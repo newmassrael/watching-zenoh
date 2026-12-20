@@ -16,9 +16,7 @@ use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{
-    AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
-};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::publish_options::PublishOptions;
@@ -37,15 +35,6 @@ const STALL: Duration = Duration::from_secs(20);
 /// The locator the listener listens on and the dialler dials: the program's, which no socket of
 /// the host's serves.
 const AT: &str = "tcp/192.0.2.9:7447";
-
-/// The program's table of links, behind a lock of the test's own.
-struct Table(Mutex<AppLinkTable>);
-
-impl TableLock for Table {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        call.run(&mut self.0.lock().unwrap())
-    }
-}
 
 /// Which session's transport an end of the program serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -246,7 +235,7 @@ fn open_on_under(
     policy: SessionPolicy,
 ) -> (Stepped, Arc<AppTransport>) {
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(End(Arc::clone(bridge), side)),
     ));
     let held = match side {

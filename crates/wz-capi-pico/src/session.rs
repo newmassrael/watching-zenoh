@@ -435,11 +435,13 @@ pub(crate) fn session_group_joins(
 /// the policy off.
 #[cfg(feature = "multicast-transport")]
 const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::GroupDeclarations {
-    if cfg!(feature = "multicast-declarations") && policy.multicast_declarations() {
-        wz_capi_port::group::GroupDeclarations::Mapped
-    } else {
-        wz_capi_port::group::GroupDeclarations::Entities
+    #[cfg(feature = "multicast-declarations")]
+    if policy.multicast_declarations() {
+        return wz_capi_port::group::GroupDeclarations::Mapped;
     }
+    #[cfg(not(feature = "multicast-declarations"))]
+    let _ = policy;
+    wz_capi_port::group::GroupDeclarations::Entities
 }
 
 /// The policies and the session limits a session [`z_open`] opens from a config runs under: the
@@ -3876,11 +3878,14 @@ const fn other_group_shape(
     if OTHER_GROUP_SHAPES == 0 {
         return None;
     }
-    let other = match group_declarations(policy) {
+    let told: GroupDeclarations = group_declarations(policy);
+    // A build without the capability names no other value, and holds no such shape.
+    #[cfg(feature = "multicast-declarations")]
+    let told = match told {
         GroupDeclarations::Mapped => GroupDeclarations::Entities,
         _ => GroupDeclarations::Mapped,
     };
-    Some(group_shape(limits, other, policy))
+    Some(group_shape(limits, told, policy))
 }
 
 /// The kinds of session the build may lay a region out for, each a shape an open makes its config
@@ -8058,9 +8063,6 @@ mod build_numbers {
     #[cfg(feature = "multicast-transport")]
     #[test]
     fn the_build_holds_a_groups_shape_for_each_multicast_declarations_a_config_selects() {
-        use wz_capi_port::group::GroupDeclarations;
-        use wz_session_core::policy::MulticastDeclarations;
-        use wz_session_core::policy_binding::PolicyValue;
         let (limits, policy) = (opening_limits(), opening_policy());
         let shapes = preset_shapes(&limits, &policy);
         let held = |told| {
@@ -8068,21 +8070,20 @@ mod build_numbers {
             shapes.iter().filter(|held| **held == shape).count()
         };
         let opening = group_declarations(&policy);
-        let other = match opening {
-            GroupDeclarations::Mapped => GroupDeclarations::Entities,
-            _ => GroupDeclarations::Mapped,
-        };
+        // A build without the capability names no other value a group could be told by.
         assert_eq!(held(opening), 1, "the opening policy's");
-        if cfg!(feature = "multicast-declarations") {
+        #[cfg(feature = "multicast-declarations")]
+        {
+            use wz_capi_port::group::GroupDeclarations;
+            use wz_session_core::policy::MulticastDeclarations;
+            use wz_session_core::policy_binding::PolicyValue;
+            let other = match opening {
+                GroupDeclarations::Mapped => GroupDeclarations::Entities,
+                _ => GroupDeclarations::Mapped,
+            };
             let selectable = cfg!(all(wz_preset_regions, feature = "config-policy"))
                 && <MulticastDeclarations as PolicyValue>::DOMAIN.len() > 1;
             assert_eq!(held(other), usize::from(selectable), "the other value's");
-        } else {
-            assert_eq!(
-                held(other),
-                1,
-                "CONTROL: one shape whatever the group is told"
-            );
         }
     }
 

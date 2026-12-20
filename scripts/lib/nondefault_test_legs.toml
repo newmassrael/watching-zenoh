@@ -737,6 +737,7 @@
 "wz-capi-coop:*:329fc648 connectivity" = ""
 "wz-capi-coop:*:329fc648 declaration-sync-lose-link" = ""
 "wz-capi-coop:*:329fc648 dial-in-flight" = ""
+"wz-capi-coop:*:329fc648 group-answer-resume" = ""
 "wz-capi-coop:*:329fc648 group-shared-port" = ""
 "wz-capi-coop:*:329fc648 grow-with-peers" = ""
 "wz-capi-coop:*:329fc648 handshake-offer" = ""
@@ -1712,6 +1713,16 @@
 "wz-capi-coop:tests::app_listen:::d0f00013 std" = ""
 "wz-capi-coop:tests::app_listen:::d0f00013 threads" = ""
 
+# A port and a group refused after the open, each tried again at the waits its own endpoint states
+# (`link-times`): the port under `listen-in-background`, the group with `group-join-retry`. No
+# other leg of the module builds either retry beside those waits.
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562" = "wz-capi-coop|hook|tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits|"
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 app-transport" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 group" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 group-join-retry" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 link-times" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_port_and_a_group_refused_are_tried_again_at_their_own_waits:d9671562 listen-in-background" = ""
+
 # A listen locator tried once behind the open, and a connection past `accept_pending` closed at
 # once, each under its policy and waited for under the policy off (`listen-in-background`,
 # `accept-pending-close`).
@@ -2363,16 +2374,32 @@
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-fragment-credit" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e tx-held-wait" = ""
 
+# The module a full group's socket is tested in, over the crate's defaults: the form whose faces
+# keep a send place each and whose group resumes an answer its socket refused part of
+# (`tests::group_congested::owed::`), and a reply the socket had no room for dropped and charged
+# to the transport's `tx.n_dropped`, as the tokio engine's group counts it. Over the build of
+# `tests::group::` above, whose filter does not reach the module.
+# NOT YET MEASURED.
+"wz-capi-coop:tests::group_congested:::a2b75760" = "wz-capi-coop|hook|tests::group_congested::|"
+"wz-capi-coop:tests::group_congested:::a2b75760 app-transport" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 group" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 query" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 queryable" = ""
+"wz-capi-coop:tests::group_congested:::a2b75760 transport-stats" = ""
+
 # The same module where one send lock takes every face's sends (`threads` without
 # `face-send-places`) and the groups lie beside the links (`multicast-beside-unicast`): a put
 # there reads its groups through its wait and none through a fan-out, so a body only a fan-out
-# calls is left out of the build, which this row compiles.
+# calls is left out of the build, which this row compiles. What a full socket makes of a put and of
+# an answer is held there too (`multicast-send-hold`, `group-answer-resume`).
 # NOT YET MEASURED.
 "wz-capi-coop:tests::group_congested:::cdabcb8c" = "wz-capi-coop|hook|tests::group_congested::|"
 "wz-capi-coop:tests::group_congested:::cdabcb8c -default" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c app-transport" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c group" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c group-answer-resume" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c multicast-beside-unicast" = ""
+"wz-capi-coop:tests::group_congested:::cdabcb8c multicast-send-hold" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c std" = ""
 "wz-capi-coop:tests::group_congested:::cdabcb8c threads" = ""
 
@@ -2396,17 +2423,31 @@
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 listen" = ""
 "wz-capi-coop:tests::group_congested::a_put_that_states_a_retry:572ab824 std" = ""
 
-# A reply a group's full socket had no room for is dropped and charged to the transport's
-# `tx.n_dropped`, as the tokio engine's group counts it. The test is a full group's socket's
-# (`tests::group_congested::`), a module beside `tests::group::` that the rows above do not
-# reach, and the one test of it that `transport-stats` compiles; over the first row's build.
+# A member's answer the group's socket refused part of, without `group-answer-resume` (a default
+# of the crate) and with the send socket's hold, as the zenoh-pico preset answers: the answer stops
+# at the refused reply with no Final (`tests::group_congested::owed::`). The crate's other
+# defaults the module reads are named, so the resume is the one switch the row leaves out.
 # NOT YET MEASURED.
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760" = "wz-capi-coop|hook|tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops|"
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 app-transport" = ""
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 group" = ""
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 query" = ""
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 queryable" = ""
-"wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 transport-stats" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb" = "wz-capi-coop|hook|tests::group_congested::owed::|"
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb -default" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb accept-cookie" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb app-transport" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb dial-address-reader" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb dial-in-flight" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb engine-rows" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb face-send-places" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb group" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb handshake-regions" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb key-matching-listener" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb multicast-locator-keys" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb multicast-send-hold" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb query-replies-with-final" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb std" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb threads" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb transport-stats" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-expiry-run" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-fragment-credit" = ""
+"wz-capi-coop:tests::group_congested::owed:::0a42eddb tx-held-wait" = ""
 
 # The endpoint a session reads its group by, as its admin space reads it, over a group transport
 # the program supplies, in a build of one thread that reads its faces' changes
@@ -2496,6 +2537,17 @@
 "wz-capi-coop:tests::host_group::a_path_holds:171274a2 query" = ""
 "wz-capi-coop:tests::host_group::a_path_holds:171274a2 queryable" = ""
 "wz-capi-coop:tests::host_group::a_path_holds:171274a2 wz-session-core/limits-zenoh" = ""
+
+# A lost group read off the registry the admin space is written from (`admin-space` with
+# `transport-stats`), over a group in memory that names its addresses: no other leg builds the
+# registry beside a group's joiner.
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5" = "wz-capi-coop|hook|tests::host_group::counted_when_lost|"
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 admin-space" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 group-host" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 listen" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 query" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 queryable" = ""
+"wz-capi-coop:tests::host_group::counted_when_lost:6ddeb5e5 transport-stats" = ""
 
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
@@ -3850,6 +3902,7 @@
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
 "wz-capi-pico:*:24b1f6a5 get-to-peer" = ""
+"wz-capi-pico:*:24b1f6a5 group-answer-resume" = ""
 "wz-capi-pico:*:24b1f6a5 group-join-retry" = ""
 "wz-capi-pico:*:24b1f6a5 group-own-source-filter" = ""
 "wz-capi-pico:*:24b1f6a5 group-port-kept" = ""

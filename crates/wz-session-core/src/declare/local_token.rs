@@ -287,7 +287,8 @@ impl<P: Storage> LocalTokenRegistry<P> {
 /// For the already-resolved Interest `pattern` (`None` = match-all, the `ke`-bit-clear tokens
 /// Interest) of the peer of the face on link `face`, write into `answers` one `DeclToken` per
 /// token of `held` the face may be told of ([`RowLinks::admits`]) whose keyexpr intersects the
-/// pattern, then the terminating `Final`, written even when no token matched.
+/// pattern, then the terminating `Final`, written even when no token matched. An answer whose link
+/// refuses a token ends there with no `Final`, which would tell the peer it was told every token.
 /// Returns the number of tokens written (the `Final` is not counted). The one answer every
 /// form of an Interest funnels into, and the no-heap one: the caller resolves the pattern.
 pub fn answer_to(
@@ -298,13 +299,18 @@ pub fn answer_to(
     answers: &dyn DeclareReplySink,
 ) -> usize {
     let mut written = 0usize;
+    let mut refused = false;
     held.each_token(face, &mut |token_id, keyexpr| {
-        if token_matches(keyexpr, pattern) {
-            let _ = answers.send_declare_token_reply(token_id, keyexpr, interest_id);
-            written = written.saturating_add(1);
+        if !refused && token_matches(keyexpr, pattern) {
+            refused = answers
+                .send_declare_token_reply(token_id, keyexpr, interest_id)
+                .is_err();
+            written = written.saturating_add(usize::from(!refused));
         }
     });
-    let _ = answers.send_declare_final_reply(interest_id);
+    if !refused {
+        let _ = answers.send_declare_final_reply(interest_id);
+    }
     written
 }
 
@@ -511,6 +517,31 @@ mod tests {
         let written = Recorder::default();
         let count = answer_to(held, face, pattern, interest_id, &written);
         (count, written.take())
+    }
+
+    /// An answer whose link refuses one of its tokens ends there: neither a later token nor the
+    /// `Final` is written, which would tell the peer it was told every token, as zenoh-pico ends
+    /// one (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `_Z_SET_IF_OK(ret, _z_interest_send_declare_final(zn, id, NULL));`). The CONTROL is the same
+    /// answer on a link that takes it. Turned red by `answer_to` writing past a refusal.
+    #[test]
+    fn an_answer_refused_a_token_ends_without_its_final() {
+        use crate::send_wire_error::SendWireError;
+        let mut reg = LocalTokenRegistry::new();
+        for (id, key) in [(1, "t/a"), (2, "t/b"), (3, "t/c")] {
+            assert_eq!(reg.register(id, key), Ok(true));
+        }
+        let (count, whole) = answered(&reg, None, 5);
+        assert_eq!((count, whole.len()), (3, 4), "CONTROL: {whole:?}");
+        for why in [
+            SendWireError::Codec(sce_forge_runtime::codec::CodecError::LengthOutOfRange),
+            SendWireError::Expired,
+            SendWireError::NoRoom,
+        ] {
+            let refusing = Recorder::refusing("token 2 ", why);
+            assert_eq!(answer_to(&reg, FaceLink::UNNAMED, None, 5, &refusing), 1);
+            assert_eq!(refusing.take(), ["token 1 t/a 5"], "{why:?}");
+        }
     }
 
     /// A peer's interest is answered with the held tokens its face may be told of: a token

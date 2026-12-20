@@ -1,0 +1,11 @@
+title = "the clock read once per pass, every body below the pass given its reading"
+design = "docs/design/pass-cost.md"
+section = "3.3"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "coop-perpass-1219"
+# put/8 -700 Ir, recv/8 -325 Ir estimated (note 3.3).
+estimate = [0, 400]
+deletes = ["Session::step_reported's clock reading", "Session::lead_read's reading after a turn", "Session::session_turn's clock reading"]
+after = ["PC-1", "one-drive"]

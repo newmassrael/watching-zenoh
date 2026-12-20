@@ -8010,7 +8010,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     #[cfg(all(test, feature = "std"))]
     plan_links: core::cell::Cell<usize>,
     /// How many places for a group's session the rows of the read slots' table made
-    /// (`Session::group_after`), which a test of a group of one thread joined again counts.
+    /// (`GroupFaces::join_group`), which a test of a group of one thread joined again counts.
     #[cfg(all(
         test,
         feature = "std",
@@ -11894,23 +11894,17 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// Read the endpoint of the config's group `at` into the plan each of its joins is opened from,
     /// kept in the group's row of the table of groups (`TransportState::plan_group`), where the
     /// open admits the group: the plan holds the endpoint as written, so the config's copy of the
-    /// text is let go of and the row's is the session's one; and the parameters each of its joins
-    /// runs on read with it, once (`group::GroupFaces::group_params`), which the open's join is
-    /// given. [`OpenError::Group`] naming the row for an endpoint that names no group this build
-    /// joins, the config's text left as it was, and for a member cap the member table cannot hold.
+    /// text is let go of and the row's is the session's one. [`OpenError::Group`] naming the row
+    /// for an endpoint that names no group this build joins, the config's text left as it was.
     #[cfg(feature = "group")]
-    fn plan_group(
-        &mut self,
-        at: usize,
-    ) -> Result<wz_session_core::multicast_params::MulticastParams, OpenError>
+    fn plan_group(&mut self, at: usize) -> Result<(), OpenError>
     where
         C: Clone;
 
     /// Join the group of the config's row `at` as the face at place `at_place`, in two phases, as
     /// a prepare comes before its commit: first what can refuse the join, the stack's join of the
     /// group, its driver held and its state made in the group's row of the table of groups, and its
-    /// session and send part given the row's pump `column`, run on the `params` the open read with
-    /// the group's plan (`Self::plan_group`); then the face, its set made where it
+    /// session and send part given the row's pump `column`; then the face, its set made where it
     /// lies in the face table and its record, all of which the open's plan sized, the face's row
     /// of the reads made by the caller before. A join refused before its face is made leaves the
     /// face table as it was. The join is held in the group's row by the first phase; a face
@@ -11921,7 +11915,6 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
         at: usize,
         at_place: usize,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
-        params: &wz_session_core::multicast_params::MulticastParams,
     ) -> Result<(), OpenError>
     where
         C: Clone;
@@ -11963,7 +11956,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
 
     /// What the group at place `at` owes its members, asked through `push`, the group's send part
     /// as the read's hold of the group's row's send place reaches it, with the session taken after
-    /// that place (`Session::group_last`): its members' keyexprs once the join's first JOIN has
+    /// that place (`Session::group_look`): its members' keyexprs once the join's first JOIN has
     /// left, and, for a join again, the tokens of each of the session's liveliness subscribers.
     #[cfg(feature = "group")]
     fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush)
@@ -12141,10 +12134,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn plan_group(
-        &mut self,
-        at: usize,
-    ) -> Result<wz_session_core::multicast_params::MulticastParams, OpenError>
+    fn plan_group(&mut self, at: usize) -> Result<(), OpenError>
     where
         C: Clone,
     {
@@ -12161,11 +12151,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             .plan_group(&join.endpoint, options)
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
         join.endpoint = String::new();
-        // Read off the plan before the table takes it, which a refusal of the parameters leaves
-        // kept as a join's would: the table is not looked in again for what was just put there.
-        let params = self.group_params(at, &plan);
         groups_of_mut(&mut self.faces).set_plan(at, plan);
-        params
+        Ok(())
     }
 
     #[cfg(feature = "group")]
@@ -12174,7 +12161,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         at: usize,
         at_place: usize,
         column: &mut group::GroupColumn<'_, SinkOf<L>, C, GroupOf<L>, Abi>,
-        params: &wz_session_core::multicast_params::MulticastParams,
     ) -> Result<(), OpenError>
     where
         C: Clone,
@@ -12197,7 +12183,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
                     if matches!(why.why, Refusal::Link(link)
                         if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared))
             },
-            |core| core.join_group(held, at, &mut *column, group::JoinOf::Open(params)),
+            |core| core.join_group(held, at, &mut *column, false),
         )?;
         self.make_group_face(at, held)?;
         self.engine.transport.links.advance_face_id();
@@ -12379,8 +12365,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         };
         let face = HeldFace::new(group.at(), group.id());
         let row = group.row();
-        self.join_group(face, row, column, group::JoinOf::Again)
-            .is_ok()
+        self.join_group(face, row, column, true).is_ok()
     }
 
     #[cfg(feature = "group")]
@@ -16588,7 +16573,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .filter(|at| faces.kind(*at) == Some(FaceKind::Group))
                 .filter_map(|at| {
                     let group = group_at(faces, at)?;
-                    let up = group.join_phase() == group::JoinPhase::Up;
+                    let up = group.stand().0 == group::Stand::Up;
                     Some((at, group.at(), faces.face(at).is_none(), up))
                 })
                 .collect()
@@ -17368,7 +17353,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many places for a group's session the session made since the open, its first join
-    /// of each group and each join again (`Session::group_after`). Compiled where its reader
+    /// of each group and each join again (`GroupFaces::join_group`). Compiled where its reader
     /// is: the groups of one thread over the program's transport (`tests::one_thread::group`).
     #[cfg(all(
         test,
@@ -18167,6 +18152,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let groups: Vec<_> = groups_of(&core.0.faces)
             .placed()
+            // A join that ended is closed with its last counts as its end is read
+            // (`EngineState::read_group_end`), and stays in its row until the group is joined again.
+            .filter(|(_, group)| !group.has_ended())
             .filter_map(|(at, group)| {
                 let (metrics, departed) = group.registry_partitions()?;
                 Some((at, metrics, departed))
@@ -21025,18 +21013,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let _ = actions.send_reply_or_err(parts);
             true
         };
-        // A query that came in on a group is answered through the group's answer sink, under the
-        // group's row's send place (`Legs::own_group`).
+        // A query that came in on a group is answered through the group's send part, under the
+        // group's row's send place (`Legs::own_group`). A group holds no reply back for its Final.
         #[cfg(feature = "group")]
         let reply = replay::Answer {
             link: reply,
             group: |push: &dyn group::GroupPush| {
-                push.answer(&mut |sink| {
-                    if !raised.get() {
-                        raised.set(sink.hold_replies());
-                    }
-                    sink.send_reply_parts(*parts);
-                });
+                push.reply(parts);
             },
         };
         let refused = core::cell::Cell::new(None);
@@ -21319,7 +21302,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     direct::OwedOn::Group(push),
                     wz_session_core::session_actions::RoomAsk::Tries,
                 );
-                push.answer(&mut |sink| sink.release_replies(replies));
             },
         };
         let answered = self.write_at_query_place(generation, &end, &mut |_| {
@@ -21371,12 +21353,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let end = replay::Answer {
             link: end,
             group: |push: &dyn group::GroupPush| {
-                push.answer(&mut |sink| {
-                    if let Some(qos) = owes.take() {
-                        sink.send_response_final(rid, qos);
-                    }
-                    sink.release_replies(replies);
-                });
+                if let Some(qos) = owes.take() {
+                    let _ = push.final_taken(rid, qos);
+                }
             },
         };
         let answered = self.write_at_query_place(generation, &end, &mut |_| {
@@ -23842,9 +23821,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// a link is: a group's
     /// window holds what the session sends on the group, as pico's batch holds what it sends on
     /// its multicast transport, and is written by a flush or a stop on the caller's thread, as a
-    /// link's is. Where each face keeps its own send place, a face's window takes the step under a
-    /// hold of that face's place alone, as a put's leg is sent, so a step waits behind no send on
-    /// another face.
+    /// link's is. A join of a group made while a window stands opens none, as zenoh-pico's
+    /// transport opened again holds none
+    /// (`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+    /// `ztm->_common._batch_state = _Z_BATCHING_IDLE;`): what is sent on it leaves as it is made
+    /// until the program starts a window again. Where each face keeps its own send place, a face's
+    /// window takes the step under a hold of that face's place alone, as a put's leg is sent, so a
+    /// step waits behind no send on another face.
     pub fn batch_all(&self, step: BatchStep) -> usize {
         self.batch_step(step).took
     }

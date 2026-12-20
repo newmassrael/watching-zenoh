@@ -13,9 +13,7 @@ use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{
-    AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
-};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::wire_const::T_MID_JOIN;
 use wz_session_core::WhatAmI;
 
@@ -178,15 +176,6 @@ impl AppPort for MemberStack {
     }
 }
 
-/// The table of a member's transport, under the host's lock.
-pub(super) struct Table(pub(super) Mutex<AppLinkTable>);
-
-impl TableLock for Table {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        call.run(&mut self.0.lock().unwrap())
-    }
-}
-
 /// What every member's beacon advertises: zenoh-pico's terms, beaconed often so the members
 /// learn each other within the test.
 pub(super) fn profile() -> GroupProfile {
@@ -246,7 +235,7 @@ pub(super) fn open_member_under(
 fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppLinks {
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(MemberStack {
             network: Arc::clone(network),
             member,
@@ -265,9 +254,29 @@ fn member_links(network: &Arc<Network>, member: u8, config: &CoopConfig) -> AppL
 #[cfg(any(
     feature = "interceptors",
     feature = "multicast-beside-unicast",
-    feature = "listen"
+    feature = "listen",
+    all(feature = "query", feature = "queryable", feature = "threads")
 ))]
 pub(super) type WorldMember = Session<AppLinks, super::sim::SetClock>;
+
+/// Open a session for `member` over a stack of `network` on a simulated world's `clock` and
+/// `entropy`, stepped by the test alone: what a test opens a member with where [`Turns`] cannot
+/// be reached, inside a hook that must be `Send`.
+#[cfg(all(feature = "query", feature = "queryable", feature = "threads"))]
+pub(super) fn open_in_world(
+    network: &Arc<Network>,
+    member: u8,
+    clock: super::sim::SetClock,
+    entropy: super::sim::SeededEntropy,
+) -> Result<EngineHold<WorldMember>, OpenError> {
+    let config = member_config(member, GROUP);
+    WorldMember::open_stated(
+        member_links(network, member, &config),
+        clock,
+        entropy,
+        config,
+    )
+}
 
 /// How far the clock moves on at each turn of [`Turns`]: well inside a beacon interval
 /// ([`profile`]), so the members beacon, and lose one another, as their terms say.

@@ -763,7 +763,6 @@ mod tests {
             Priority::DEFAULT,
             |message| stage.push_encoded(message),
         )
-        .expect("a put")
     }
 
     /// What the socket took, each as `join` or the payload of the put it carried.
@@ -812,6 +811,33 @@ mod tests {
         assert_eq!(taken(&wire), ["join", "first", "second"]);
         assert_eq!(advertised(stage), 2);
         assert_eq!(stage.drops_total(), 0);
+    }
+
+    /// A put its writer refuses (a key past the protocol's `u16` length) is answered so, with
+    /// nothing sent, no number taken and no drop counted, and the put after it leaves as the first.
+    /// The CONTROL is that put. Turned red by a push that answers a refused message as sent
+    /// (`GroupTxCore::push_riding`), or one that takes a number for it.
+    #[test]
+    fn a_put_past_its_keys_bound_is_refused_with_nothing_sent() {
+        let wire = wire(8);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        let past = "k".repeat(usize::from(u16::MAX) + 1);
+        let refused = wz_session_core::multicast_tx::multicast_tx_publication(
+            wz_session_core::declare_form::GroupKey::literal(&past),
+            wz_session_core::sample::SampleKind::Put,
+            b"refused",
+            &wz_session_core::metadata::PushMetadata::default(),
+            true,
+            Priority::DEFAULT,
+            |message| stage.push_encoded(message),
+        );
+        assert!(matches!(refused, PushOutcome::Refused(_)), "{refused:?}");
+        assert_eq!(taken(&wire), ["join"], "nothing of it left");
+        assert_eq!(advertised(stage), 0, "no number taken");
+        assert_eq!(stage.drops_total(), 0);
+        assert_eq!(push_put(stage, "first"), PushOutcome::Pushed, "CONTROL");
+        assert_eq!(taken(&wire), ["join", "first"]);
     }
 
     /// A JOIN sent ahead of what follows leaves at once, before a message sent through the state
@@ -1083,17 +1109,17 @@ mod tests {
     #[cfg(any(feature = "liveliness-token", feature = "client-subscriber"))]
     #[test]
     fn a_declaration_reply_leaves_as_its_owned_declare_would() {
+        use wz_session_core::lent_control::LentDeclaration;
         use wz_session_core::multicast_reply_sink::MulticastReply;
-        use wz_session_core::multicast_tx::DeclarationReply;
         use wz_session_core::network_message::NetworkMessage;
         use wz_session_core::owned_send::OwnedSend;
 
-        let reply = DeclarationReply::Final { interest_id: 3 };
+        let reply = LentDeclaration::FinalReply { interest_id: 3 };
         let lent_wire = wire(8);
         let lent_placed = joined(&lent_wire, &SessionLimits::defaults());
         let lent = &lent_placed.core;
         let form = lent.declare_form();
-        let owned = wz_session_core::lent_control::LentDeclaration::FinalReply { interest_id: 3 }
+        let owned = reply
             .written_as(form)
             .read_back()
             .expect("a final reply is written");
@@ -1383,8 +1409,7 @@ mod tests {
                 open.set(left);
                 outcome
             },
-        )
-        .expect("a put");
+        );
         (outcome, open.get())
     }
 

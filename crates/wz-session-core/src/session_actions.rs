@@ -3695,8 +3695,7 @@ impl<R: SessionRuntime, T: TimeSource> DeclareReplySink for SessionLinkActions<R
         ResponseSink::end_burst(self, opened)
     }
     // The reply is written into the lent slot by the one writer of the declarations a link and a
-    // group send (`LentDeclaration::TokenReply`), on the control band with the default QoS a
-    // reply with no `ext_qos` reads as.
+    // group send (`LentDeclaration::TokenReply`), at the declare QoS.
     #[cfg(feature = "liveliness-token")]
     fn send_declare_token_reply(
         &self,
@@ -13066,11 +13065,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return None;
         }
         let form = parts.form(key)?;
-        // The network counters classify a publication by its owned message.
-        #[cfg(all(feature = "transport-stats", feature = "transport-tx-lend"))]
-        if matches!(form, PushForm::Publication(..)) {
-            return None;
-        }
         #[cfg(wz_egress_gate)]
         let mut overwritten = None;
         #[cfg(wz_egress_gate)]
@@ -14345,8 +14339,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// `None`, with nothing sent, where the owned message is what goes out
     /// ([`crate::lent_push::LENT_PUBLICATION_MAY_DECLINE`]): a publication of a build that writes
-    /// none from its parts, one the counters classify by its owned message (`transport-stats`),
-    /// and every Push of a session that rewrites what it originates
+    /// none from its parts, and every Push of a session that rewrites what it originates
     /// ([`Self::rewrites_originated_keys`]), which the caller then sends. A Push the gate refuses
     /// is answered [`Probed::Sent`]: it is dropped by a rule that is not congestion.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -14407,14 +14400,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let qos = push_qos(parts.meta.qos);
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
         #[cfg(feature = "transport-stats")]
-        let class = match form {
-            #[cfg(feature = "transport-tx-lend")]
-            PushForm::Publication(..) => return None,
-            PushForm::Head(_) | PushForm::Plain => self.stats_keys_of(
-                crate::network_message::named_put_stats_class(key.text(), value.len()),
-                || Some(key.text()),
+        let class = self.stats_keys_of(
+            crate::network_message::publication_stats_class(
+                0,
+                Some(key.text()),
+                parts.kind,
+                value.len(),
+                parts.meta,
+                |_| None,
             ),
-        };
+            || Some(key.text()),
+        );
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
         let write = PushWire {
@@ -15141,35 +15137,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         complete: bool,
         interest: Option<u64>,
     ) -> Result<(), SendDeclareError> {
-        #[cfg(not(feature = "declare-queryable"))]
-        let _ = complete;
         // A declaration the link's egress gate refuses is consumed, and kept for no replay.
         #[cfg(wz_egress_gate)]
         if self.declaration_refused(kind, key) {
             return Ok(());
         }
         let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
-        let what = match kind {
-            #[cfg(feature = "declare-subscriber")]
-            DeclaredKind::Subscriber => LentDeclaration::Subscriber {
-                id: u64::from(id),
-                mapping_id,
-                suffix,
-            },
-            #[cfg(feature = "declare-queryable")]
-            DeclaredKind::Queryable => LentDeclaration::Queryable {
-                id: u64::from(id),
-                mapping_id,
-                suffix,
-                info: crate::queryable_info::QueryableInfo::local(complete),
-            },
-            #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => LentDeclaration::Token {
-                id: u64::from(id),
-                mapping_id,
-                suffix,
-            },
-        };
+        let what = kind.declared(u64::from(id), mapping_id, suffix, complete);
         let written = what.written_as(self.declare_form()).in_interest(interest);
         #[cfg(feature = "alloc")]
         {
@@ -15194,47 +15168,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             self.dispatch_written(written)
                 .map_err(SendDeclareError::from)
-        }
-    }
-
-    /// The declaration of the entity `id` of `kind` on `key`, a queryable's completeness with it.
-    #[cfg(all(
-        feature = "alloc",
-        any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token"
-        )
-    ))]
-    fn entity_declaration(
-        kind: DeclaredKind,
-        id: crate::wire_id::EntityId,
-        key: crate::named_key::NamedKey<'_>,
-        complete: bool,
-    ) -> LentDeclaration<'_> {
-        #[cfg(not(feature = "declare-queryable"))]
-        let _ = complete;
-        let (id, mapping_id, suffix) = (u64::from(id), key.wire().id(), key.wire().suffix());
-        match kind {
-            #[cfg(feature = "declare-subscriber")]
-            DeclaredKind::Subscriber => LentDeclaration::Subscriber {
-                id,
-                mapping_id,
-                suffix,
-            },
-            #[cfg(feature = "declare-queryable")]
-            DeclaredKind::Queryable => LentDeclaration::Queryable {
-                id,
-                mapping_id,
-                suffix,
-                info: crate::queryable_info::QueryableInfo::local(complete),
-            },
-            #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => LentDeclaration::Token {
-                id,
-                mapping_id,
-                suffix,
-            },
         }
     }
 
@@ -15327,15 +15260,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let key = self
             .named_key_body(&mut body, names)
             .map(crate::lent_control::NamedKeyexpr::ext);
-        let what = match kind {
-            #[cfg(feature = "declare-subscriber")]
-            DeclaredKind::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
-            #[cfg(feature = "declare-queryable")]
-            DeclaredKind::Queryable => LentDeclaration::UndeclareQueryable { id, key },
-            #[cfg(feature = "declare-token")]
-            DeclaredKind::Token => LentDeclaration::UndeclareToken { id, key },
-        };
-        self.dispatch_declare_lent(&what)
+        self.dispatch_declare_lent(&kind.retracted(id, key))
     }
 
     /// R121i — encode + dispatch a `Declare(DeclSubscriber)` on the
@@ -15481,11 +15406,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         token_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        Ok(
-            Self::entity_declaration(DeclaredKind::Token, token_id, key, false)
-                .written_as(self.declare_form())
-                .read_back()?,
-        )
+        Ok(DeclaredKind::Token
+            .declared(
+                u64::from(token_id),
+                key.wire().id(),
+                key.wire().suffix(),
+                false,
+            )
+            .written_as(self.declare_form())
+            .read_back()?)
     }
 
     /// R311ou — the BUILD half of [`Self::send_declare_subscriber`], mirroring
@@ -15506,11 +15435,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         subscriber_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        Ok(
-            Self::entity_declaration(DeclaredKind::Subscriber, subscriber_id, key, false)
-                .written_as(self.declare_form())
-                .read_back()?,
-        )
+        Ok(DeclaredKind::Subscriber
+            .declared(
+                u64::from(subscriber_id),
+                key.wire().id(),
+                key.wire().suffix(),
+                false,
+            )
+            .written_as(self.declare_form())
+            .read_back()?)
     }
 
     /// A4 — record a declared key expression for reconnect replay and send its declaration, as one
@@ -15627,11 +15560,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        Ok(
-            Self::entity_declaration(DeclaredKind::Queryable, queryable_id, key, complete)
-                .written_as(self.declare_form())
-                .read_back()?,
-        )
+        Ok(DeclaredKind::Queryable
+            .declared(
+                u64::from(queryable_id),
+                key.wire().id(),
+                key.wire().suffix(),
+                complete,
+            )
+            .written_as(self.declare_form())
+            .read_back()?)
     }
 
     /// R311ow — record a declared queryable for reconnect replay and send its declaration, as one
@@ -20506,11 +20443,10 @@ mod lent_declaration_tests {
     use super::LentDeclaration;
     use crate::tx_buf::{SliceTxBuf, TxBuf, TxSink, WireWrite};
 
-    /// A token reply is written as the declaration of its own kind, whose envelope carries no
-    /// `ext_qos`, and leaves at the QoS a message without one reads as; a final reply leaves at
-    /// the declare QoS its envelope states. Turned red by a `TokenReply` arm that writes another
-    /// declaration or swaps its two ids, a count that is not the written length, or a `qos` that
-    /// answers the declare QoS for every kind.
+    /// A token reply is written as the declaration of its own kind and leaves at the declare QoS
+    /// its envelope states, as the final reply after it does. Turned red by a `TokenReply` arm
+    /// that writes another declaration, swaps its two ids or leaves the `ext_qos` out, or a count
+    /// that is not the written length.
     #[test]
     fn a_token_reply_is_written_as_the_declaration_of_its_kind() {
         let reply = LentDeclaration::TokenReply {
@@ -20518,10 +20454,13 @@ mod lent_declaration_tests {
             token_id: 3,
             keyexpr: "lv/a",
         };
-        let want = fx::answering(fx::declare(fx::decl_token(3, 0, Some("lv/a"))), 7)
-            .try_as_borrowed()
-            .expect("a fixture has a borrowed view")
-            .encode_to_vec();
+        let want = fx::stamped(fx::answering(
+            fx::declare(fx::decl_token(3, 0, Some("lv/a"))),
+            7,
+        ))
+        .try_as_borrowed()
+        .expect("a fixture has a borrowed view")
+        .encode_to_vec();
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);
         let form = crate::policy::DeclareQosExt::Stamped;
@@ -20533,7 +20472,7 @@ mod lent_declaration_tests {
         assert_eq!(reply.encoded_len(form), want.as_slice().len());
         assert_eq!(
             reply.written_as(form).qos(),
-            crate::sample::QosLevel::DEFAULT
+            crate::declare_ext_qos::QOS_DECLARE
         );
         assert_eq!(
             LentDeclaration::FinalReply { interest_id: 7 }

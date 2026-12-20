@@ -206,8 +206,8 @@ wz-capi-coop:tests::group::watched::every_reader_reads_the_members_in_the_order_
 wz-capi-coop:tests::group::what_a_group_counted_stays_in_the_session_counts_across_a_join_again:76fc4fcc 1  # wz-capi-coop --features <3> tests::group::what_a_group_counted_stays_in_the_session_counts_across_a_join_again
 wz-capi-coop:tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close:6ad5a2e4 1  # wz-capi-coop --features <3> tests::group::what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close
 wz-capi-coop:tests::group_congested:::44fe9c7e 0  # wz-capi-coop --features <18> tests::group_congested::
+wz-capi-coop:tests::group_congested:::a2b75760 1  # carried from wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 (the leg before it was renamed)
 wz-capi-coop:tests::group_congested:::cdabcb8c 1  # wz-capi-coop --features <6> tests::group_congested::
-wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 1  # wz-capi-coop --features <5> tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops
 wz-capi-coop:tests::group_rules:::8eb0dba0 1  # wz-capi-coop --features <3> tests::group_rules::
 wz-capi-coop:tests::group_rules:::9822528a 2  # wz-capi-coop --features <6> tests::group_rules::
 wz-capi-coop:tests::handshake_axes:::11e4169d 0  # wz-capi-coop --features <4> tests::handshake_axes::

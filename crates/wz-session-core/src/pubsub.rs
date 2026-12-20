@@ -5375,11 +5375,15 @@ impl<P: Storage> InterestSide<P> {
             self.refusals.chains = self.refusals.chains.saturating_add(1);
             return 0;
         };
-        let _ = answers.send_declare_subscriber_reply(
+        let told = answers.send_declare_subscriber_reply(
             u64::from(decl_id),
             pattern.unwrap_or("**"),
             interest_id,
         );
+        // The link refused it: the row stays untold and no `Final` says it was told.
+        if told.is_err() {
+            return 0;
+        }
         #[cfg(feature = "declare-undeclare")]
         self.mark_announced(keys, interest_id);
         let _ = answers.send_declare_final_reply(interest_id);
@@ -5418,7 +5422,9 @@ impl<P: Storage> InterestSide<P> {
     /// Write the CURRENT dump of interest `interest_id` on `pattern` out of `subs` into
     /// `answers`: one declaration for each subscription the interest reaches, under that
     /// subscription's own keyexpr and by its own id, then the `Final`, which ends the peer's
-    /// solicitation even when nothing matched. How many declarations it wrote.
+    /// solicitation even when nothing matched. An answer whose link refuses a declaration ends
+    /// there with no `Final`, which would tell the peer it was told every subscription. How many
+    /// declarations it wrote.
     fn write_concrete_chain<L: LocalSubscribers + ?Sized>(
         &self,
         subs: &L,
@@ -5427,17 +5433,21 @@ impl<P: Storage> InterestSide<P> {
         answers: &dyn DeclareReplySink,
     ) -> usize {
         let mut replies = 0usize;
+        let mut refused = false;
         subs.for_each_subscription(self.face, &mut |subscription_id, sub_pattern, origin| {
-            if origin.allows_remote() && subscription_matches_interest(sub_pattern, pattern) {
-                let _ = answers.send_declare_subscriber_reply(
-                    subscription_id,
-                    sub_pattern,
-                    interest_id,
-                );
-                replies = replies.saturating_add(1);
+            if !refused
+                && origin.allows_remote()
+                && subscription_matches_interest(sub_pattern, pattern)
+            {
+                refused = answers
+                    .send_declare_subscriber_reply(subscription_id, sub_pattern, interest_id)
+                    .is_err();
+                replies = replies.saturating_add(usize::from(!refused));
             }
         });
-        let _ = answers.send_declare_final_reply(interest_id);
+        if !refused {
+            let _ = answers.send_declare_final_reply(interest_id);
+        }
         replies
     }
 
@@ -12213,6 +12223,56 @@ mod heap_table_interest_answer_tests {
         let retracted = written.take();
         assert_eq!(retracted.len() as u64, INTERESTS, "one retraction each");
         assert!(retracted.iter().all(|line| line.starts_with("undecl ")));
+    }
+
+    /// An answer whose link refuses one of its declarations ends there, with no `Final`, which
+    /// would tell the peer that it was told every subscription that matches. The CONTROL is the
+    /// same answer on a link that takes it. Turned red by `write_concrete_chain` writing past a
+    /// refusal.
+    #[test]
+    fn an_answer_refused_a_declaration_ends_without_its_final() {
+        let mut reg: SubscriberRegistry<Noop, Heap> = SubscriberRegistry::default();
+        let [first, second] = ["t/0", "t/1"].map(|key| {
+            reg.register_sink(key, Locality::Any, Noop)
+                .expect("a heap table grows")
+                .as_u64()
+        });
+        let written = Recorder::default();
+        ask(&mut reg, 1, (false, true, false), &written);
+        let whole = written.take();
+        assert_eq!(whole.len(), 3, "CONTROL: {whole:?}");
+        let refusing = Recorder::refusing(
+            &std::format!("decl {second} "),
+            crate::send_wire_error::SendWireError::Expired,
+        );
+        ask(&mut reg, 2, (false, true, false), &refusing);
+        assert_eq!(refusing.take(), [std::format!("decl {first} t/0 2")]);
+    }
+
+    /// An AGGREGATE answer whose link refuses its declaration ends with no `Final`, and its row is
+    /// held as untold, so nothing is retracted of it as its subscription goes. The CONTROL is the
+    /// same answer on a link that takes it, retracted once. Turned red by `answer_kept` writing
+    /// the `Final` past a refusal, or holding a refused aggregate as told.
+    #[cfg(feature = "declare-undeclare")]
+    #[test]
+    fn an_aggregate_answer_refused_its_declaration_is_held_as_untold() {
+        let why = crate::send_wire_error::SendWireError::Expired;
+        for (link, told, retracted) in [
+            (Recorder::default(), 2, 1),
+            (Recorder::refusing("decl ", why), 0, 0),
+        ] {
+            let mut reg: SubscriberRegistry<Noop, Heap> = SubscriberRegistry::default();
+            let id = reg
+                .register_sink("t/0", Locality::Any, Noop)
+                .expect("a heap table grows");
+            ask(&mut reg, 1, (true, true, true), &link);
+            let answer = link.take();
+            assert_eq!(answer.len(), told, "{answer:?}");
+            assert!(reg.unregister(id));
+            reg.reconcile(&link);
+            let after = link.take();
+            assert_eq!(after.len(), retracted, "{after:?}");
+        }
     }
 
     /// The side lists the key of each interest it keeps a row of, a CURRENT-only one among them,

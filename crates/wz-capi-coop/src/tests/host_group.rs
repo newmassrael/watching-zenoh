@@ -360,6 +360,179 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
     assert_eq!(joined, (String::from("1"), Some(String::from("1"))));
 }
 
+/// A group in memory that names the addresses its datagrams go to and leave from, so the registry
+/// counts it, and whose carrier a test drops, over the clock the test moves.
+#[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+mod counted_when_lost {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use wz_runtime_coop::group_transport::{
+        GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupTransport, RxBytes,
+        SplitGroup,
+    };
+    use wz_session_core::group_locator::GroupLocator;
+    use wz_session_core::stats_registry::{MetricsQuery, StatsRegistry};
+    use wz_session_core::transport_refusal::LinkOpenError;
+
+    use crate::tests::sim::Sim;
+
+    /// How long after its loss the group is joined again, in milliseconds.
+    const REJOIN_MS: u16 = 10_000;
+
+    struct Sender(Arc<AtomicBool>);
+
+    impl GroupTransport for Sender {
+        fn open(&mut self) -> bool {
+            true
+        }
+        fn close(&mut self) {}
+        fn service(&self) {}
+        fn carrier_up(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn send_to_group(&mut self, _datagram: &[u8]) {}
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+        fn group_addr(&self) -> Option<SocketAddr> {
+            Some(SocketAddr::from((Ipv4Addr::new(239, 7, 7, 7), 7447)))
+        }
+        fn source_addr(&self) -> Option<SocketAddr> {
+            Some(SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 7447)))
+        }
+    }
+
+    struct Receiver(Arc<AtomicBool>);
+
+    impl GroupReceive for Receiver {
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+        fn failed(&self) -> bool {
+            !self.0.load(Ordering::SeqCst)
+        }
+        fn close(&mut self) {}
+    }
+
+    impl SplitGroup for Sender {
+        type Receive = Receiver;
+    }
+
+    /// Joins every group, and keeps the carrier of each join in the order they were made.
+    #[derive(Clone, Default)]
+    struct InMemory(Arc<Mutex<Vec<Arc<AtomicBool>>>>);
+
+    impl<L: RxBytes> GroupJoiner<L> for InMemory {
+        type Transport = Sender;
+
+        fn join(
+            &self,
+            _group: &GroupLocator,
+            _options: GroupOptions,
+            _rx: GroupBuffer<L>,
+        ) -> Result<GroupHalves<Sender>, LinkOpenError> {
+            let carrier = Arc::new(AtomicBool::new(true));
+            self.0.lock().unwrap().push(Arc::clone(&carrier));
+            Ok(GroupHalves {
+                transport: Sender(Arc::clone(&carrier)),
+                receive: Receiver(carrier),
+            })
+        }
+    }
+
+    type InMemoryLinks = <IpLinks<
+        host::UdpSocket,
+        host::TcpDial,
+        NoDial,
+        InMemory,
+        crate::LinkCount,
+    > as crate::ComposedLinks>::Closed;
+
+    /// The transports `registry` counts as open, and whether it keeps one marked disconnected.
+    fn counted(registry: StatsRegistry) -> (String, bool) {
+        let mut doc = String::new();
+        registry
+            .reported_as("a1b2", WhatAmI::Peer, "v1")
+            .encode_metrics(
+                &mut doc,
+                MetricsQuery {
+                    disconnected: true,
+                    ..MetricsQuery::default()
+                },
+            );
+        let open = doc
+            .lines()
+            .filter(|line| line.starts_with("zenoh_transports_opened{"))
+            .find_map(|line| line.rsplit(' ').next().map(String::from))
+            .unwrap_or_else(|| panic!("no transports gauge:\n{doc}"));
+        (open, doc.contains(r#"disconnected="true""#))
+    }
+
+    /// A lost group is no open transport of the registry from the read of its end until the group
+    /// is joined again, however often the registry is read meanwhile, and is one again after. The
+    /// CONTROLs are the group counted while it is up, and the lost join kept marked disconnected,
+    /// which says its end was read. Turned red by a read of the registry that takes the counts of
+    /// an ended join its row still holds (`Session::stats_registry`), which registers it again.
+    #[test]
+    fn a_lost_group_is_no_open_transport_until_it_is_joined_again() {
+        let sim = Sim::new(0x5eed_9057);
+        let joins = InMemory::default();
+        let policy = SessionPolicy::defaults();
+        let config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
+            stats: Some(crate::SessionStats {
+                filters: Default::default(),
+                registry: true,
+            }),
+            groups: vec![GroupJoin {
+                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                profile: profile(),
+                is_shm: false,
+                declarations: GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
+            }],
+            ..config
+        });
+        let links: InMemoryLinks = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .with_groups(joins.clone())
+            .closed();
+        let member: EngineHold<Session<InMemoryLinks, _>> =
+            Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy)
+                .expect("the member joins the group in memory");
+        let read = || counted(member.stats_registry().expect("the registry is kept"));
+        let step = |ms: u64| {
+            for _ in 0..4 {
+                sim.advance_ms(ms);
+                wz_capi_port::SessionDrive::step_once(&*member, 0).expect("the session goes on");
+            }
+        };
+        step(50);
+        assert_eq!(read(), (String::from("1"), false), "CONTROL: the group up");
+
+        joins.0.lock().unwrap()[0].store(false, Ordering::SeqCst);
+        step(50);
+        for nth in ["first", "second"] {
+            assert_eq!(
+                read(),
+                (String::from("0"), true),
+                "the {nth} read after the loss"
+            );
+        }
+        assert_eq!(joins.0.lock().unwrap().len(), 1, "not joined again yet");
+
+        step(u64::from(REJOIN_MS) / 2);
+        assert_eq!(joins.0.lock().unwrap().len(), 2, "joined again");
+        assert_eq!(read().0, "1", "the group joined again is counted");
+        wz_capi_port::SessionDrive::close(&*member);
+    }
+}
+
 /// How long a wait for an event of the host may run before the test names it stalled: a guard
 /// against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(5);
@@ -470,6 +643,110 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     eventually("the first member to lose the second", || {
         first.group_member_zids().is_empty()
     });
+    SessionDrive::close(&*first);
+}
+
+/// A get one member asks of the host's group is answered by the other's queryable and ended by its
+/// Final, which a build whose every send ends in its call sends with no row of it kept. A reply
+/// whose schema is past the protocol's `u8` length comes as the Err in its place, the Final after
+/// it. The CONTROL is the reply with a schema of that length, which comes whole. The gets' timeout
+/// is past the wait for their end, so it ends none of them. Turned red by a Final or an Err in a
+/// reply's place not sent on the group (`GroupPush::final_taken`, `GroupPush::reply`).
+#[cfg(all(feature = "threads", feature = "query", feature = "queryable"))]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::AnswerParts;
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+    use wz_session_core::reply_stage::ReplyParts;
+
+    /// What a get was handed, its callback gone when it is over.
+    type Got = Arc<Mutex<Vec<(ReplyKind, Vec<u8>)>>>;
+
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let port = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| probe.local_addr())
+        .expect("a free port")
+        .port();
+    // Pinned, as a build of zenoh-pico's domain joins no group whose endpoint names no interface.
+    let endpoint = format!("udp/239.255.77.17:{port}#iface=lo");
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let first = open_member(1, &endpoint, policy);
+    let second = open_member(2, &endpoint, policy);
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    for (keyexpr, schema) in [("demo/host-group/fits", 255), ("demo/host-group/past", 256)] {
+        let schema = "s".repeat(schema);
+        second
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&second, move |query, out| {
+                        out.send(AnswerParts::keyed_encoded_parts(
+                            query.keyexpr,
+                            b"answer",
+                            (5 << 1) | 1,
+                            Some(&schema),
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+    }
+    eventually("each member to list the other", || {
+        first.group_member_zids() == [vec![2u8; 4]] && second.group_member_zids() == [vec![1u8; 4]]
+    });
+    let answer_to = |keyexpr: &str| {
+        let got = Got::default();
+        let into = Arc::clone(&got);
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        let issued = first.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                keyexpr,
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&opts.ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                into.lock()
+                    .unwrap()
+                    .push((view.kind, view.payload.to_vec()));
+            }),
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        eventually("the get to end", || Arc::strong_count(&got) == 1);
+        let replies = std::mem::take(&mut *got.lock().unwrap());
+        replies
+    };
+    assert_eq!(
+        answer_to("demo/host-group/fits"),
+        [(ReplyKind::Put, b"answer".to_vec())],
+        "CONTROL: a schema the wire carries"
+    );
+    assert_eq!(
+        answer_to("demo/host-group/past"),
+        [(ReplyKind::Err, ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
+        "the Err in the reply's place"
+    );
+    SessionDrive::close(&*second);
     SessionDrive::close(&*first);
 }
 

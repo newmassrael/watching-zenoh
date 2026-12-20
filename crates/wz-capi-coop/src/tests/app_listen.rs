@@ -17,23 +17,12 @@ use std::sync::{Arc, Mutex};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{
-    AppPort, AppTransport, LockedCall, SessionTransport, TableCall, TableLock,
-};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 
 use super::client_config;
 use super::sim::{each_seed, Sim};
 use crate::tests::app_links;
 use crate::{CoopConfig, Session};
-
-/// The program's table of links, behind a lock of the test's own.
-struct Table(Mutex<AppLinkTable>);
-
-impl TableLock for Table {
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-        call.run(&mut self.0.lock().unwrap())
-    }
-}
 
 /// A program that takes every link the session asks it to open and writes whatever is sent.
 struct Taking;
@@ -58,10 +47,7 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let config = client_config().listen(vec!["tcp/127.0.0.1:7447".to_owned()]);
-        let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
-            Box::new(Taking),
-        ));
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
         let links = app_links(SessionTransport::new(transport, &config.limits));
         if let Err(refused) =
             Session::<_, _>::open_stated(links, sim.clock(), sim.entropy(), config)
@@ -188,10 +174,7 @@ mod lent_rows {
     fn an_open_refused_at_its_zid_asks_no_memory_and_lends_no_row() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let transport = Arc::new(AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
-                Box::new(Taking),
-            ));
+            let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
             let lent = || transport.with(|table| table.lent_rows());
             let memory = || -> &'static Noting {
                 Box::leak(Box::new(Noting {
@@ -458,11 +441,8 @@ mod under_way {
     fn bound_transport() -> (Arc<AppTransport>, Arc<Asked>, usize) {
         let asked = Arc::new(Asked::default());
         let transport = Arc::new(
-            AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
-                Box::new(Late(Arc::clone(&asked))),
-            )
-            .with_thread_reader(this_thread),
+            AppTransport::new(AppLinkTable::new(), Box::new(Late(Arc::clone(&asked))))
+                .with_thread_reader(this_thread),
         );
         let word = transport.bind_drive().expect("the test's thread binds");
         (transport, asked, word)
@@ -1000,16 +980,19 @@ mod under_way {
         transport.release_drive(word);
     }
 
-    /// [`open_with`] of `config` whose endpoints read the statements `statements`.
-    #[cfg(feature = "link-times")]
+    /// [`open_with`] of `config` under `policy`, whose endpoints read the statements `statements`.
+    #[cfg(all(
+        feature = "link-times",
+        any(feature = "group", feature = "listen-in-background")
+    ))]
     fn open_stating(
         sim: &Sim,
         transport: &Arc<AppTransport>,
         config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
+        policy: wz_session_core::policy::SessionPolicy,
     ) -> Held {
         let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-        let policy = crate::engine::resolve_policy(&config);
         Session::open_made_in(
             links,
             sim.clock(),
@@ -1047,7 +1030,7 @@ mod under_way {
                 .state(group_at, stated)
                 .expect("a lease, a beacon and a count");
             let config = crate::tests::group_stack::member_config(1, group_at);
-            let engine = open_stating(&sim, &transport, config, statements);
+            let engine = open_stating(&sim, &transport, config, statements, background_off());
             let group = asked.port(group_at);
             transport.event(group, ProgramEvent::Connected).unwrap();
             let sent = |asked: &Asked| {
@@ -1072,12 +1055,19 @@ mod under_way {
         assert_eq!(sent_in_a_lease(Some(10)), 10);
     }
 
-    /// A port and a group whose endpoints state the waits between their tries, refused after the
+    /// A port under the session's `listen-in-background` policy, and a group of a build with
+    /// `group-join-retry`, whose endpoints state the waits between their tries, refused after the
     /// open returned, are tried again at those waits, the second longer than the first, and not at
     /// the pace of the open's persistence, whose first wait is 100 ms. The CONTROL is the step a
     /// millisecond before each wait is over. Turned red by a port or a group tried again at the
     /// persistence's pace (`OpenPersistence::listen_next` or the group's life given no statement).
-    #[cfg(feature = "link-times")]
+    #[cfg(all(
+        feature = "link-times",
+        any(
+            feature = "listen-in-background",
+            all(feature = "group", feature = "group-join-retry")
+        )
+    ))]
     #[test]
     fn a_port_and_a_group_refused_are_tried_again_at_their_own_waits() {
         use wz_session_core::link_settings::{LinkRetry, LinkSettings, LinkStatements};
@@ -1086,20 +1076,22 @@ mod under_way {
             listen: OpenRetry::For { ms: 60_000 },
             ..OpenPersistence::default()
         };
-        let port = format!("tcp/{LATE}");
         let tried = [
+            #[cfg(feature = "listen-in-background")]
             (
-                port.clone(),
+                format!("tcp/{LATE}"),
+                background_on(),
                 client_config()
                     .with(|config| CoopConfig {
                         persistence,
                         ..config
                     })
-                    .listen(vec![port]),
+                    .listen(vec![format!("tcp/{LATE}")]),
             ),
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "group-join-retry"))]
             (
                 String::from(crate::tests::group_stack::GROUP),
+                background_off(),
                 crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP).with(
                     |config| CoopConfig {
                         persistence,
@@ -1108,7 +1100,7 @@ mod under_way {
                 ),
             ),
         ];
-        for (endpoint, config) in tried {
+        for (endpoint, policy, config) in tried {
             let sim = Sim::new(SEED);
             let (transport, asked, word) = bound_transport();
             let mut statements = LinkStatements::new();
@@ -1119,7 +1111,7 @@ mod under_way {
             statements
                 .state(&endpoint, retry)
                 .expect("waits of at least a millisecond");
-            let engine = open_stating(&sim, &transport, config, statements);
+            let engine = open_stating(&sim, &transport, config, statements, policy);
             for (wait_ms, opens) in [(20, 2), (30, 3), (30, 4)] {
                 transport
                     .event(asked.port(&endpoint), ProgramEvent::Closed)
@@ -1283,9 +1275,13 @@ mod under_way {
     /// A group whose join the program reports only after the open returned: the open returns with
     /// it under way, and no session is seated on it, so nothing is sent to it and the session
     /// holds no transport on it, until the program reports it joined; the step after that sends
-    /// the group the join's first JOIN, and the session holds a transport from then. Turned red by
-    /// an open that fails on a join under way (`open_port` waiting as `open_link` does for a
-    /// group), by a session built on a join under way (`GroupPump::seat` not asking
+    /// the group the join's first JOIN, and the session holds a transport from then. The group's send
+    /// part is in its row's send place from the open, under way as it is, and the step that finds the
+    /// report looks at the row once before its step and once after it. Turned red by a send part
+    /// placed by the look that opens the session (`Session::open_groups` placing none), by a report
+    /// read under the session's lock and opened by a second look (`Session::group_look`), by an open
+    /// that fails on a join under way (`open_port` waiting as `open_link` does for a
+    /// group), by a session opened on a join under way (`open_group_join` not asking
     /// `GroupReceive::opening`), whose link is not open and which ends at its first step, and by a
     /// group under way counted as a transport (`TransportState::holds_transport` reading
     /// `joins_groups`, or `Session::has_transport` answering for any group it was told).
@@ -1307,9 +1303,26 @@ mod under_way {
             !engine.has_transport(),
             "a group under way is no transport yet"
         );
+        #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
+        assert!(
+            engine.holding_the_group_place(|| ()).is_some(),
+            "the group's send part is in its place, its join under way"
+        );
+        let looks = || {
+            engine
+                .takes
+                .group_looks
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let before = looks();
         transport.event(group, ProgramEvent::Connected).unwrap();
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         assert!(asked.sent_on(group), "the join's first JOIN");
+        assert_eq!(
+            looks() - before,
+            2,
+            "a look before the row's step, one after"
+        );
         assert!(engine.has_transport(), "the group joined is a transport");
         drop(engine);
         transport.release_drive(word);
@@ -1376,15 +1389,15 @@ mod under_way {
         transport.release_drive(word);
     }
 
-    /// A group seated while the program's batch window is open takes the window, as a link brought
-    /// up then does: two small puts made after it is joined leave as one datagram, at the flush. So
-    /// does a join again after the group was lost, and after the window is stopped a join leaves
-    /// each put as a datagram of its own (the CONTROL). Turned red by a join seated with the window
-    /// not read (`Session::open_group_window`), where each put leaves as it is made, and by a stop
-    /// a group not seated yet takes nothing of and opens all the same.
+    /// A join of a group made while the program's batch window stands holds no window, as
+    /// zenoh-pico's transport opened again holds none: each put on it leaves as it is made, none of
+    /// them lost, on the group's first join and on a join again after the group was lost. The
+    /// program's next start opens the join's window, where two puts leave as one datagram at the
+    /// flush (the CONTROL). Turned red by a join that takes the window the program opened before it,
+    /// where the puts wait for a flush, and by a start that opens nothing on a join made after one.
     #[cfg(feature = "group")]
     #[test]
-    fn a_group_seated_in_an_open_batch_window_takes_the_window() {
+    fn a_group_joined_in_an_open_batch_window_holds_none_until_the_next_start() {
         use wz_capi_port::{BatchStep, WireKey};
         use wz_session_core::locality::Locality;
         use wz_session_core::publish_options::PublishOptions;
@@ -1438,25 +1451,83 @@ mod under_way {
             put_two();
             assert_eq!(
                 asked.sends_on(group),
-                before,
-                "{join}: the window holds both"
+                before + 2,
+                "{join}: each put leaves as it is made"
+            );
+            assert_eq!(engine.batch_all(BatchStep::Start), 1, "{join}");
+            put_two();
+            assert_eq!(
+                asked.sends_on(group),
+                before + 2,
+                "CONTROL: {join}: the window started on it holds both"
             );
             assert_eq!(engine.batch_all(BatchStep::Flush), 1, "{join}");
-            assert_eq!(asked.sends_on(group), before + 1, "{join}: one datagram");
+            assert_eq!(
+                asked.sends_on(group),
+                before + 3,
+                "CONTROL: {join}: one datagram"
+            );
             lose(group);
         }
-        assert_eq!(
-            engine.batch_all(BatchStep::Stop),
-            0,
-            "the group is not seated yet"
+        drop(engine);
+        transport.release_drive(word);
+    }
+
+    /// A join the program refused after the open leaves the session's counts as they stood while it
+    /// was under way. The group's row takes the next join, which is the session's transport once
+    /// the program reports it. The CONTROL is that join, whose first JOIN the counts hold. Turned
+    /// red by a session opened on a refused join that sends on it, by a refused join retired into
+    /// the counts as a link lost, and by a give-up that leaves the row held
+    /// (`GroupFace::give_up` marking no end read).
+    #[cfg(all(
+        feature = "group",
+        feature = "group-join-retry",
+        feature = "session-counts"
+    ))]
+    #[test]
+    fn a_join_refused_after_the_open_leaves_the_sessions_counts_as_they_were() {
+        let group_at = crate::tests::group_stack::GROUP;
+        let sim = Sim::new(SEED);
+        let (transport, asked, word) = bound_transport();
+        let config =
+            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
+                persistence: OpenPersistence {
+                    listen: OpenRetry::For { ms: 60_000 },
+                    ..OpenPersistence::default()
+                },
+                ..config
+            });
+        let engine = match open_with(&sim, &transport, config) {
+            Ok(engine) => engine,
+            Err(refused) => panic!("a join under way refused the open: {refused:?}"),
+        };
+        let counts = || {
+            wz_capi_port::SessionApi::session_counts(&*engine).expect("an open session's counts")
+        };
+        let before = counts();
+
+        let refused = asked.port(group_at);
+        transport.event(refused, ProgramEvent::Closed).unwrap();
+        for _ in 0..2 {
+            assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        }
+        assert!(
+            !asked.sent_on(refused),
+            "no session ran on the refused join"
         );
-        let group = seat();
-        let before = asked.sends_on(group);
-        put_two();
-        assert_eq!(
-            asked.sends_on(group),
-            before + 2,
-            "CONTROL: each put leaves by itself"
+        assert_eq!(counts(), before, "the refused join counted nothing");
+        assert!(!engine.has_transport());
+
+        sim.advance_ms(100);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(group_at), 2, "the row takes the next join");
+        let again = asked.port(group_at);
+        transport.event(again, ProgramEvent::Connected).unwrap();
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert!(asked.sent_on(again) && engine.has_transport());
+        assert!(
+            counts().tx_bytes > before.tx_bytes,
+            "CONTROL: the next join's JOIN is counted"
         );
         drop(engine);
         transport.release_drive(word);

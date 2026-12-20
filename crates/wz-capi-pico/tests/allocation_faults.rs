@@ -70,8 +70,8 @@ use pipe_pair::{
     close_window, config_over, count_panics, declare_queryable, declare_subscriber, get,
     name_this_thread, open_window, payload, place_name, put, query_closure, reply_closure,
     sample_closure, trace_window, view, wait_for, window_blocks_live, window_blocks_unfollowed,
-    window_trace, Injecting, ListeningAnswer, Pair, Point, DATA_KEY, DECLARED_KEY, PANICS,
-    WAIT_BOUND,
+    window_trace, Injecting, ListeningAnswer, Pair, Point, ANSWERED_GET_TIMEOUT_MS, DATA_KEY,
+    DECLARED_KEY, GET_TIMEOUT_MS, PANICS, WAIT_BOUND,
 };
 
 /// Whether this build answers every failed allocation with a named error and leaves nothing
@@ -348,7 +348,7 @@ fn run_once(call: Call, point: Option<Point>) {
                 let over = counts.gets_over.load(Ordering::SeqCst);
                 let mut closure = reply_closure(&counts);
                 open_window(point.as_ref());
-                let rc = get(pair.dialler(), &mut closure);
+                let rc = get(pair.dialler(), &mut closure, GET_TIMEOUT_MS);
                 let seen = close_window();
                 // Taken or refused, the get ends: its closure's drop comes once either way.
                 let _ = wait_for(WAIT_BOUND, || {
@@ -1312,7 +1312,11 @@ unsafe fn exchange(pair: &Pair, traffic: Traffic) {
             let replies = pair.counts.replies.load(Ordering::SeqCst);
             let over = pair.counts.gets_over.load(Ordering::SeqCst);
             let mut closure = reply_closure(&pair.counts);
-            assert_eq!(get(pair.dialler(), &mut closure), Z_OK, "a get is taken");
+            assert_eq!(
+                get(pair.dialler(), &mut closure, ANSWERED_GET_TIMEOUT_MS),
+                Z_OK,
+                "a get is taken"
+            );
             assert!(
                 wait_for(WAIT_BOUND, || pair.counts.gets_over.load(Ordering::SeqCst)
                     > over),

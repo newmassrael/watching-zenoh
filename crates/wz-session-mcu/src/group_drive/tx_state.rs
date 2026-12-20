@@ -573,6 +573,9 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         feature = "codec-response-final",
         feature = "liveliness-token"
     ))]
+    // Out of line: each kind of reply is written by a writer of its own, and every one is offered
+    // by this one body.
+    #[inline(never)]
     fn offer_reply_body(
         &self,
         message: wz_session_core::transport_tx::Outbound,

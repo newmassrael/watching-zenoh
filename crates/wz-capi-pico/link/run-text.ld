@@ -628,7 +628,6 @@ SECTIONS
     *(.text._RNvX*NtCs*_17wz_cdylib_runtime6c_heapNtB*_5CHeapNtNtNtCs*_4core5alloc6global11GlobalAlloc12alloc_zeroed .text.unlikely._RNvX*NtCs*_17wz_cdylib_runtime6c_heapNtB*_5CHeapNtNtNtCs*_4core5alloc6global11GlobalAlloc12alloc_zeroed)
     *(.text._RNvX*NtNtCs*_12wz_capi_pico6config7entriesNtB*_4WalkNtNtNtNtCs*_4core4iter6traits8iterator8Iterator4next .text.unlikely._RNvX*NtNtCs*_12wz_capi_pico6config7entriesNtB*_4WalkNtNtNtNtCs*_4core4iter6traits8iterator8Iterator4next)
     *(.text._RNvX*NtCs*_12wz_capi_coop6engineINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_12Declarations*E15declare_key_row* .text.unlikely._RNvX*NtCs*_12wz_capi_coop6engineINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_12Declarations*E15declare_key_row*)
-    *(.text._RNvX*NtCs*_12wz_capi_coop12program_portNtB*_8PortLockNtNtCs*_15wz_session_core13app_transport9TableLock9lock_with .text.unlikely._RNvX*NtCs*_12wz_capi_coop12program_portNtB*_8PortLockNtNtCs*_15wz_session_core13app_transport9TableLock9lock_with)
     *(.text._RNvX*NtCs*_16wz_runtime_posix3netNtB*_10PosixWaitsNtNtCs*_15wz_runtime_coop13session_drive9LinkWaits4wake .text.unlikely._RNvX*NtCs*_16wz_runtime_posix3netNtB*_10PosixWaitsNtNtCs*_15wz_runtime_coop13session_drive9LinkWaits4wake)
     *(.text._RNvX*NtCs*_15wz_runtime_coop5facesINtB*_8LendInto*EINtB*_6OnLink*E2on* .text.unlikely._RNvX*NtCs*_15wz_runtime_coop5facesINtB*_8LendInto*EINtB*_6OnLink*E2on*)
     *(.text.zext_transport_new .text.unlikely.zext_transport_new)

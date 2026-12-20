@@ -225,8 +225,8 @@ this mode no call of the library waits for a program event, on any thread:
   the report inside the open.
 - **The open does not wait for a group's join.** A join (`ZEXT_LINK_GROUP`) the program answers
   `ZEXT_LINK_WOULD_BLOCK` is kept under way the same way (`AppGroupTransport::join_bounded`); its
-  receive answers `GroupReceive::opening` with `GroupOpen::UnderWay`, and the group row's pump
-  column builds no session on it (`GroupPump::seat`), the group's face is due at no time and
+  receive answers `GroupReceive::opening` with `GroupOpen::UnderWay`, and the join's
+  caller opens no session on it (`open_group_join`), the group's face is due at no time and
   changes no send place, so nothing is sent to the group, and it is no transport
   (`GroupRecord::joined`, `CoopEngine::has_transport`), until the program reports it. After
   `CONNECTED` the next step builds the session, which sends its first JOIN.
