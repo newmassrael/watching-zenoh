@@ -748,9 +748,9 @@ impl World {
     }
 
     /// [`Self::driven`], or the code the library refused the open with.
-    #[cfg(all(
-        feature = "config-policy",
-        any(feature = "listen-in-background", feature = "link-tasks")
+    #[cfg(any(
+        all(feature = "config-policy", feature = "listen-in-background"),
+        feature = "link-tasks"
     ))]
     pub(crate) fn try_driven(self: &Arc<Self>) -> Result<Node, ZResult> {
         self.try_open(Z_CONFIG_CONNECT_KEY, true)

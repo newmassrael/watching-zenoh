@@ -1226,18 +1226,19 @@ mod world_tests {
     }
 
     /// A path of the world's locator (`crate::sim_world`'s streams) that asks a receive task of
-    /// its own, stated in the config of the next session `world` opens.
+    /// its own where `receive` is 1 and a lease task where `lease_apart` is 1, stated in the
+    /// config of the next session `world` opens.
     #[cfg(feature = "link-tasks")]
-    fn next_open_asks_a_receive_task(world: &World) {
+    fn next_open_asks_tasks(world: &World, receive: u8, lease_apart: u8) {
         use crate::link_settings::{
             zext_config_set_path, zext_path_tasks_t, ZEXT_DISPATCH_OVERLOAD_BLOCK,
         };
-        world.configure_next_open(|config| {
+        world.configure_next_open(move |config| {
             let tasks = zext_path_tasks_t {
                 struct_size: core::mem::size_of::<zext_path_tasks_t>(),
                 reserved_size: [0; 8 - core::mem::size_of::<usize>()],
-                receive: 1,
-                lease_apart: 0,
+                receive,
+                lease_apart,
                 reserved: [0; 6],
                 dispatch_bytes: 0,
                 dispatch_events: 0,
@@ -1251,14 +1252,14 @@ mod world_tests {
             let stated = unsafe {
                 zext_config_set_path(
                     config,
-                    c"own-reader".as_ptr(),
+                    c"own-tasks".as_ptr(),
                     &endpoint,
                     1,
                     core::ptr::null(),
                     &tasks,
                 )
             };
-            assert_eq!(stated, Z_OK, "the build runs a path's receive task");
+            assert_eq!(stated, Z_OK, "the build runs a path's tasks");
         });
     }
 
@@ -1274,7 +1275,7 @@ mod world_tests {
         let world = World::new();
         let listening = world.listening();
         next_open_reads_concurrently(&world);
-        next_open_asks_a_receive_task(&world);
+        next_open_asks_tasks(&world, 1, 0);
         let library_driven = world
             .try_dialling_by(|session, config, options| {
                 // SAFETY: the open's own arguments, handed on whole.
@@ -1282,11 +1283,37 @@ mod world_tests {
             })
             .expect("CONTROL: a session the library drives runs the path's receive task");
         next_open_reads_concurrently(&world);
-        next_open_asks_a_receive_task(&world);
+        next_open_asks_tasks(&world, 1, 0);
         assert_eq!(
             world.try_driven().err(),
             Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
             "a session the application drives never starts the path's receive task"
+        );
+        world.end([library_driven, listening]);
+    }
+
+    /// A session the application drives starts no read task, and so no task of a path's beside
+    /// it: a path that asks a lease task, which a session of one reader runs where the library
+    /// drives it, is refused at the open of a session the application drives rather than never
+    /// run. The CONTROL is the same config opened as a session the library drives, which opens.
+    /// Turned red by an open that takes a path's lease task for a session the application drives.
+    #[cfg(feature = "link-tasks")]
+    #[test]
+    fn an_application_driven_open_whose_path_asks_a_lease_task_is_refused() {
+        let world = World::new();
+        let listening = world.listening();
+        next_open_asks_tasks(&world, 0, 1);
+        let library_driven = world
+            .try_dialling_by(|session, config, options| {
+                // SAFETY: the open's own arguments, handed on whole.
+                unsafe { crate::z_open(session, config, options) }
+            })
+            .expect("CONTROL: a session the library drives runs the path's lease task");
+        next_open_asks_tasks(&world, 0, 1);
+        assert_eq!(
+            world.try_driven().err(),
+            Some(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+            "a session the application drives never starts the path's lease task"
         );
         world.end([library_driven, listening]);
     }
