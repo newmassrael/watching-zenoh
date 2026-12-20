@@ -6046,6 +6046,9 @@ trait SessionRowOwn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     fn word_due_us(&self, epoch_us: u64) -> u64;
 
     #[cfg(any(feature = "listen", feature = "group"))]
+    fn word_is_stale(&self) -> bool;
+
+    #[cfg(any(feature = "listen", feature = "group"))]
     fn hold_word(&self);
 
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -6444,15 +6447,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         epoch_us.saturating_add(due_ms.saturating_mul(1000))
     }
 
+    /// Whether the row's link's word is to be read anew off the link (`Self::read_word`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn word_is_stale(&self) -> bool {
+        wz_session_core::due_word::wait_due_ms(&self.words.due_word.0)
+            == wz_session_core::due_word::DUE_READ_ANEW
+    }
+
     /// Read the row's link's word where it is to be read anew, before a wait is bounded by it
     /// (`Self::word_due_us`), so the wait is for what the link's timers hold and no pass is spent
-    /// only reading them.
+    /// only reading them. Its caller sits in the reader's seat.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
     fn hold_word(&self) {
-        if wz_session_core::due_word::wait_due_ms(&self.words.due_word.0)
-            == wz_session_core::due_word::DUE_READ_ANEW
-        {
+        if self.word_is_stale() {
             self.read_word();
         }
     }
@@ -12067,7 +12076,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The earliest due of the rows that are not `lent`, read off each row with nothing of the
     /// session held: the dues of its entries and its link's due word, the word read anew first
-    /// where its link left it so (`DirectFace::hold_word`). What a program asks between reads; a
+    /// where its link left it so (`DirectFace::hold_word`), in the reader's seat, as a row's read
+    /// slot is the seated reader's: a reader that sits there meanwhile reads it itself, and the row
+    /// is due at once until it did. What a program asks between reads; a
     /// read's wait reads them in the walk that gathers its entries (`Self::face_entries`). No
     /// bound over them is kept, so no write of a due reaches past its row.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -12078,7 +12089,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if lent.holds(face.at()) {
                 continue;
             }
-            face.hold_word();
+            if face.word_is_stale() {
+                if let Some(_seat) = self.seat.sit(self) {
+                    face.read_word();
+                }
+                #[cfg(feature = "threads")]
+                self.hand_over_close();
+            }
             due_us = due_us.min(self.row_due_us(face));
         }
         due_us

@@ -346,6 +346,21 @@ fn reading_concurrently() -> SessionPolicy {
     policy
 }
 
+/// The policies of a session whose faces' slots a test reaches beside its read task: those of
+/// reads that lead and follow each other, where a slot is free between turns, in a build that has
+/// them. The one reader of a session keeps every slot to itself from its seat.
+#[cfg(feature = "reassembly-router")]
+fn reached_beside_reads() -> SessionPolicy {
+    #[cfg(wz_leaders)]
+    {
+        reading_concurrently()
+    }
+    #[cfg(not(wz_leaders))]
+    {
+        SessionPolicy::defaults()
+    }
+}
+
 /// A client session that dials `endpoint`, stepped by its read task.
 fn client(endpoint: &str, id: u8) -> Stepped {
     Stepped::new(open_with(
@@ -479,7 +494,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
 
     const PUTS: usize = 40;
     let (listener, endpoint) =
-        listening_under(super::in_routers(SessionPolicy::defaults()), |config| {
+        listening_under(super::in_routers(reached_beside_reads()), |config| {
             config.idle_wait_ms = 1_000;
             config.lease_ms = 60_000;
         });
@@ -568,7 +583,7 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
     use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
 
     let (listener, endpoint) =
-        listening_under(super::in_routers(SessionPolicy::defaults()), |config| {
+        listening_under(super::in_routers(reached_beside_reads()), |config| {
             config.idle_wait_ms = 1_000;
             config.lease_ms = 60_000;
         });
@@ -5418,16 +5433,17 @@ fn the_programs_steps_wait_past_a_look_across_reads() {
 }
 
 /// A reach of a face's slot made while the read task waits for that face's input takes the slot at
-/// once: the task, or the thread of its team that owns the face (`owners`), holds a face's slot
+/// once, where reads lead and follow each other (the one reader of a session keeps every slot to
+/// itself from its seat): the task, or the thread of its team that owns the face (`owners`), holds a face's slot
 /// across the step of the face, not across its wait, so
 /// the reach returns long before the task's bound, and the put after it is heard. CONTROL: the
 /// reach finds the client's face. Turned red by a wait that holds the slots of the faces it waits
 /// on (`Session::pump`'s held slot in a session that listens), which keeps the reach for the
 /// task's bound, or by a pass that does not give the slot back, which hears no put.
-#[cfg(any(feature = "time-base", feature = "query"))]
+#[cfg(all(wz_leaders, any(feature = "time-base", feature = "query")))]
 #[test]
 fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
-    let (listener, endpoint) = listening_to_own(|config| {
+    let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
