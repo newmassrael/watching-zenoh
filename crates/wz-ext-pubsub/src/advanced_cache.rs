@@ -72,7 +72,7 @@ use crate::time_range::{self, contains_ntp64, ntp64_to_system_time, TimeRange, W
 /// evicted or the cache is freed, and that is observable: the peer is told the
 /// key is gone only then. The ring is runtime-neutral and knows nothing of a
 /// declaration, so the reference is held as an opaque owner, which a host that has something
-/// to keep holds beside the cache in chunks it keeps it for.
+/// to keep holds beside the cache it keeps it for.
 #[derive(Clone)]
 pub struct Retained {
     /// Held for its drop alone, which is why it is never read.
@@ -160,19 +160,19 @@ impl Default for CacheConfig {
     }
 }
 
-pub(crate) mod chunks;
 mod memory;
+pub(crate) mod records;
 
-use chunks::{CacheTable, ChunkQueue, Reserved};
+use core::ptr::NonNull;
+
 pub use memory::{lent_span_bytes, CacheIn, CacheMemory, CacheMemoryAt, Overflow};
+use records::{CacheTable, Record, RecordQueue, Reserved};
+use wz_session_core::byte_run::ReplyRun;
 use wz_session_core::reply_stage::ReplyEncoding;
-#[cfg(any(test, feature = "cache-heap"))]
 use wz_session_core::sink::SampleRef;
 
-use crate::walked::WalkedSample;
-
-/// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in chunks
-/// copies it into the chain it was admitted to ([`CacheIn`]), a cache on the heap into a record
+/// A sample as a put hands it to its cache, borrowed where the put holds it: a cache in a memory
+/// copies it into the block it was admitted to ([`CacheIn`]), a cache on the heap into a record
 /// of its own (`CacheStore`). The stamps a put takes only once the sample is known to fit go to
 /// `CacheStore::retain` beside it.
 pub struct SampleBody<'a> {
@@ -186,6 +186,9 @@ pub struct SampleBody<'a> {
     pub encoding: Option<EncodingRef<'a>>,
     /// The attachment, a Put's.
     pub attachment: Option<&'a [u8]>,
+    /// The bytes of the id its time will carry where its caller stamped it with another's than the
+    /// publisher's own, which a record keeps beside it; none where the publisher stamps it.
+    pub other_zid: usize,
     /// The payload when it is a buffer of shared memory, kept as the buffer, so the chunk stays
     /// allocated while the cache holds the sample and a recovery reply sends the descriptor
     /// again, as upstream's cache replies the sample it holds.
@@ -203,17 +206,18 @@ impl<'a> SampleBody<'a> {
             kind,
             encoding: None,
             attachment: None,
+            other_zid: 0,
             #[cfg(feature = "transport-shm")]
             shared: None,
         }
     }
 }
 
-/// The room a cache admitted a put's sample to ([`CacheIn::check_room`]): the chain taken for it
-/// in the cache's table, which the put fills once it was sent ([`CacheIn::keep`]) or gives back
+/// The room a cache admitted a put's sample to ([`CacheIn::check_room`]): the block taken for it
+/// in the cache's memory, which the put fills once it was sent ([`CacheIn::keep`]) or gives back
 /// when it fails after the admission ([`CacheIn::withdraw`]). A cache on the heap takes none.
 #[derive(Debug, PartialEq, Eq)]
-#[must_use = "an admitted room is kept or withdrawn, or its chunks stay taken"]
+#[must_use = "an admitted room is kept or withdrawn, or its block stays taken"]
 pub struct CacheRoom(Option<Reserved>);
 
 impl CacheRoom {
@@ -223,14 +227,31 @@ impl CacheRoom {
     }
 }
 
-/// One retained sample as an answer reads it, wherever its cache keeps it: its key, the sample
-/// over its parts ([`WalkedSample`], the one form a kept record is laid as), and the payload's
-/// buffer of shared memory when it is one.
+/// One retained sample as an answer reads it, wherever its cache keeps it: its key, the sample its
+/// record keeps, and the payload's buffer of shared memory when it is one.
 struct Answered<'a> {
     keyexpr: &'a str,
-    sample: WalkedSample<'a>,
+    sample: SampleRef<'a>,
     #[cfg(feature = "transport-shm")]
     shared: Option<&'a wz_session_core::extshm::ShmSendHandle>,
+}
+
+impl Answered<'_> {
+    /// The sample the record at `at` keeps, on no key.
+    ///
+    /// # Safety
+    /// [`Record::view`]'s, for as long as this is read.
+    unsafe fn at(at: NonNull<Record>) -> Self {
+        // SAFETY: the caller's.
+        unsafe {
+            Self {
+                keyexpr: "",
+                sample: Record::view(at),
+                #[cfg(feature = "transport-shm")]
+                shared: Record::shared(at),
+            }
+        }
+    }
 }
 
 /// The samples a cache holds, oldest first, as an answer walks them.
@@ -243,7 +264,7 @@ trait HeldSamples {
 /// on its publisher's key.
 struct QueuedSamples<'t> {
     table: &'t CacheTable,
-    queue: ChunkQueue,
+    queue: RecordQueue,
     keyexpr: &'t str,
 }
 
@@ -251,109 +272,66 @@ impl HeldSamples for QueuedSamples<'_> {
     // Out of line: an answer's count and its replies walk the queue through this one body.
     #[inline(never)]
     fn for_each_held(&self, each: &mut dyn FnMut(&Answered<'_>)) {
-        self.queue.each(self.table, &mut |kept| {
-            let Some(record) = kept.record() else {
-                return;
-            };
+        self.queue.each_at(self.table, &mut |record| {
+            // SAFETY: a record the queue keeps, while the arena is borrowed under its lock.
+            let kept = unsafe { Answered::at(record) };
             each(&Answered {
                 keyexpr: self.keyexpr,
-                sample: record.sample(),
-                #[cfg(feature = "transport-shm")]
-                shared: kept.shared(&record.head),
+                ..kept
             });
         });
     }
 }
 
-/// One sample a cache on the heap keeps: the record a cache in chunks writes across its chain, its
-/// header ([`chunks::head_in`]) then its parts, laid in one box of its own, with its key after the
-/// header, the parts after the key.
+/// One sample a cache on the heap keeps: the record a cache in a [`CacheMemory`] keeps, in a box of
+/// its own, with its key.
 #[cfg(any(test, feature = "cache-heap"))]
-struct HeapRecord {
-    bytes: alloc::boxed::Box<[u8]>,
-    /// The bytes of the key, which a record in chunks does not keep.
-    key: usize,
-    /// The payload when it is a buffer of shared memory, held as the buffer.
-    #[cfg(feature = "transport-shm")]
-    shared: Option<wz_session_core::extshm::ShmSendHandle>,
-}
+struct HeapRecord(alloc::boxed::Box<[u64]>);
 
 #[cfg(any(test, feature = "cache-heap"))]
 impl HeapRecord {
-    /// The record of `body`, sent with `source_info` and `timestamp`.
+    /// The record of `body`, sent with `source_info` and `timestamp`; `None` for one past the
+    /// address space.
     fn of(
         body: &SampleBody<'_>,
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
-    ) -> Self {
-        let mut head = [0; crate::sample_head::HEAD_BYTES];
-        crate::sample_head::write_head(&mut head, &chunks::head_in(body, source_info, timestamp));
-        let parts = [
-            body.keyexpr.as_bytes(),
-            body.encoding
-                .and_then(|encoding| encoding.schema)
-                .unwrap_or_default(),
-            body.payload,
-            body.attachment.unwrap_or_default(),
-        ];
-        let len = parts.iter().map(|part| part.len()).sum::<usize>();
-        let mut bytes = Vec::with_capacity(head.len().saturating_add(len));
-        bytes.extend_from_slice(&head);
-        parts.iter().for_each(|part| bytes.extend_from_slice(part));
-        Self {
-            bytes: bytes.into_boxed_slice(),
-            key: body.keyexpr.len(),
-            #[cfg(feature = "transport-shm")]
-            shared: body.shared.clone(),
-        }
+    ) -> Option<Self> {
+        let sample = records::sample_of(body.keyexpr, body, source_info, Some(timestamp));
+        let bytes = Record::bytes(&sample, records::shared_in(body))?;
+        let record = Self(vec![0; bytes.div_ceil(core::mem::size_of::<u64>())].into_boxed_slice());
+        // SAFETY: the box is as long as the record, laid on its alignment (asserted below), and this
+        // record's alone.
+        let written = unsafe { records::write_body(record.at(), bytes, body, &sample) };
+        written.then_some(record)
     }
 
-    /// Call `each` with the sample, read where it lies, as a record in chunks is read.
+    /// Where the record lies.
+    fn at(&self) -> NonNull<Record> {
+        NonNull::from(&*self.0).cast()
+    }
+
+    /// Call `each` with the sample, read where it lies, as a record in a memory is read.
     fn held(&self, each: &mut dyn FnMut(&Answered<'_>)) {
-        let Some((head, mut stream)) = self
-            .bytes
-            .split_first_chunk::<{ crate::sample_head::HEAD_BYTES }>()
-        else {
-            return;
-        };
-        let head = crate::sample_head::read_head(head);
-        let mut part = |len: usize| {
-            let (part, rest) = stream.split_at_checked(len).unwrap_or((stream, &[]));
-            stream = rest;
-            part
-        };
-        let keyexpr = core::str::from_utf8(part(self.key)).unwrap_or_default();
-        let schema = part(head.schema.unwrap_or(0));
-        let payload = part(head.payload);
-        let attachment = part(head.attachment.unwrap_or(0));
-        // The bytes beside a buffer of shared memory are the buffer's own, for a sink that cannot
-        // stage the buffer.
-        #[cfg(feature = "transport-shm")]
-        let payload = self
-            .shared
-            .as_ref()
-            .map_or(payload, wz_session_core::extshm::ShmSendHandle::bytes);
-        let view = SampleRef {
-            encoding: head
-                .encoding
-                .map(|packed_id| (packed_id, head.schema.map(|_| schema))),
-            attachment: head.attachment.map(|_| attachment),
-            source_info: head.source_info.as_ref(),
-            timestamp: head
-                .timestamp
-                .as_ref()
-                .map(|stamp| (stamp.time, stamp.zid_prefix())),
-            qos: head.qos,
-            ..SampleRef::new(keyexpr, payload, head.kind, head.reliability)
-        };
+        // SAFETY: written by [`Self::of`], and kept while this is borrowed.
+        let kept = unsafe { Answered::at(self.at()) };
         each(&Answered {
-            keyexpr,
-            sample: WalkedSample::of(&view),
-            #[cfg(feature = "transport-shm")]
-            shared: self.shared.as_ref(),
+            keyexpr: kept.sample.keyexpr,
+            ..kept
         });
     }
 }
+
+#[cfg(any(test, feature = "cache-heap"))]
+impl Drop for HeapRecord {
+    fn drop(&mut self) {
+        // SAFETY: written by [`Self::of`], and read no more.
+        unsafe { Record::let_go(self.at()) };
+    }
+}
+
+#[cfg(any(test, feature = "cache-heap"))]
+const _: () = assert!(core::mem::align_of::<Record>() <= core::mem::align_of::<u64>());
 
 #[cfg(any(test, feature = "cache-heap"))]
 impl HeldSamples for VecDeque<HeapRecord> {
@@ -410,7 +388,7 @@ fn evict_for_one<T>(samples: &mut VecDeque<T>, max_samples: usize) -> Option<T> 
 /// declaration (the cache's queryable each host declares on its own session).
 ///
 /// The samples lie on the heap, each a record in a box of its own, under a lock of the store's:
-/// the store of a host that keeps no memory of chunks for them (`cache-heap`). A host that keeps
+/// the store of a host that keeps no memory for them (`cache-heap`). A host that keeps
 /// one ([`CacheMemory`]) keeps each cache as a queue of its own there ([`CacheIn`]), and has no
 /// store.
 ///
@@ -525,7 +503,9 @@ impl CacheStore {
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     ) {
-        let record = HeapRecord::of(body, source_info, timestamp);
+        let Some(record) = HeapRecord::of(body, source_info, timestamp) else {
+            return;
+        };
         let evicted = self.samples.lock_called().push(record);
         drop(evicted);
     }
@@ -642,28 +622,28 @@ impl TimeFilter for ChosenTime {
 /// one mutex. Its samples are the cache's alone: a put of another cache never lets one go.
 #[derive(Clone, Copy, Debug)]
 pub struct CacheRows {
-    queue: ChunkQueue,
+    queue: RecordQueue,
     overflow: Overflow,
     replies_config: RepliesConfig,
 }
 
 impl CacheRows {
     /// A cache of `config`'s depth (one sample at least) declared in `table`, doing `overflow`
-    /// with a sample it has no room for; `None` when the table has no chunk free for the cache's
-    /// queue or no chunk that holds a sample's header.
+    /// with a sample it has no room for; `None` when the table has no block free for the cache's
+    /// queue.
     pub(crate) fn declare(
         config: CacheConfig,
         overflow: Overflow,
         table: &mut CacheTable,
     ) -> Option<Self> {
         Some(Self {
-            queue: ChunkQueue::declare(table, config.max_samples)?,
+            queue: RecordQueue::declare(table, config.max_samples)?,
             overflow,
             replies_config: config.replies_config,
         })
     }
 
-    /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `ChunkQueue::admit`).
+    /// Admit `body` to the cache in `table` ([`CacheIn::check_room`], `RecordQueue::admit`).
     pub(crate) fn check_room(
         &self,
         table: &mut CacheTable,
@@ -801,7 +781,9 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         // `z_query_reply_options_t` each do. Set on the shared `meta` so the
         // Put and Del arms cannot drift.
         let sample = &s.sample;
-        let timestamp = sample.timestamp_hint();
+        let timestamp = sample
+            .timestamp
+            .and_then(|(time, zid)| TimestampHint::new(time, zid));
         let meta = ReplyMeta::new()
             .with_timestamp(timestamp.as_ref())
             .with_source_info(sample.source_info)
@@ -815,13 +797,12 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
         let staged = match sample.kind {
             SampleKind::Put => out.send(AnswerParts::keyed_meta_run(
                 s.keyexpr,
-                sample.payload,
-                meta.with_encoding_run(
-                    sample
-                        .encoding
-                        .map(|(packed_id, schema)| ReplyEncoding { packed_id, schema }),
-                )
-                .with_attachment_run(sample.attachment),
+                ReplyRun::of(sample.payload),
+                meta.with_encoding_run(sample.encoding.map(|(packed_id, schema)| ReplyEncoding {
+                    packed_id,
+                    schema: schema.map(ReplyRun::of),
+                }))
+                .with_attachment(sample.attachment),
             )),
             SampleKind::Del => out.send(AnswerParts::keyed_del_meta(s.keyexpr, meta)),
         };
@@ -839,7 +820,7 @@ fn answer_from_ring<R: HeldSamples + ?Sized, F: TimeFilter>(
 // each closure that calls it is reached through a vtable whose shim would lay the test again.
 #[inline(never)]
 fn held_matches<F: TimeFilter>(
-    held: &WalkedSample<'_>,
+    held: &SampleRef<'_>,
     sn_range: Option<(Option<u32>, Option<u32>)>,
     time_range: Option<&F::Range>,
 ) -> bool {

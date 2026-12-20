@@ -7664,6 +7664,36 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6688": {
+      "decision_summary": "No queued item is judged alone beside the round until bx makes that judgement's commits as the repository's identity.",
+      "changes_bullets": [
+        "[land] alone is false again in bx.toml, with the reason."
+      ],
+      "verification_bullets": [
+        "The account of returned item 3249 shows gate 0c of the pre-push hook refusing a commit by bx-land@localhost that the judgement made; the commits of the item carry the identity of the repository."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx is asked to give the judgement the identity of the round; the setting comes on again after that."
+      ]
+    },
+    "Round 6689": {
+      "decision_summary": "A kept sample is written once into the publisher's own block, and the chunk pool walk and the copies beside it are deleted.",
+      "changes_bullets": [
+        "The advanced publisher's kept samples take their place in one block; the second copy of a sample and its free-list bookkeeping go."
+      ],
+      "verification_bullets": [
+        "With declaration step 1, against main before it: nostd -1,976, pdef -3,720, api -8,672 and ship -8,492 bytes of flash, RAM unchanged. A put of a publisher that keeps samples takes 5,126.7 instructions, 5,412.7 before. The forms of gate 1l compile."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The process pool of the C ABI gets its own check for a block given back twice."
+      ]
     }
   },
   "inventory_entries": {

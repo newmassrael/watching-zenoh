@@ -22,7 +22,7 @@ use core::ffi::c_char;
 
 use wz_codecs::encoding_ids::{ENCODING_ID_DEFAULT, ENCODING_NAMES};
 
-use crate::encoding::{encoding_held, z_loaned_encoding_t};
+use crate::encoding::{encoding_view, z_loaned_encoding_t};
 use crate::result::{ZResult, Z_OK};
 use crate::sized::{Out, SizedOut};
 
@@ -146,16 +146,8 @@ pub unsafe extern "C" fn zext_encoding_get_parts(
             Err(code) => return code,
         };
         // SAFETY: the caller's: a live loan or null.
-        let parts = match unsafe { encoding_held(encoding) } {
-            // A schema in pieces has no one place to name, as the contiguous view of a payload in
-            // pieces is refused.
-            Some(held) if held.schema_in_pieces() => {
-                return crate::result::Z_EINVAL;
-            }
-            Some(held) => {
-                let view = held.view();
-                parts_of(view.packed_id, view.schema)
-            }
+        let parts = match unsafe { encoding_view(encoding) } {
+            Some(view) => parts_of(view.packed_id, view.schema),
             None => parts_of(u32::from(ENCODING_ID_DEFAULT) << 1, None),
         };
         out.put(&parts);

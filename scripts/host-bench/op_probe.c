@@ -14,6 +14,9 @@
 //                other OP) sizes: zp_batch_start before the first put of every PUTS and zp_batch_stop after
 //                the last of them or of the count, so a put's figure is one that joins the frame the window
 //                holds open, with its share of the window's start and of the stop that sends it;
+//   adv-put      the put of an advanced publisher whose cache is on and holds ADV_CACHE_DEPTH samples, so past
+//                the first of them a put keeps its sample and lets the oldest go, beside the send. A library
+//                that does not export the advanced publisher refuses it, and has the other OPs all the same;
 //   get          a get and the wait for its final notification (the replies are counted);
 //   declare-sub  a subscriber declared and undeclared;
 //   declare-pub  a publisher declared and undeclared;
@@ -119,6 +122,19 @@ static size_t size = 8;
 static z_owned_session_t session;
 static z_view_keyexpr_t key;
 static z_owned_publisher_t publisher;
+#if defined(Z_FEATURE_UNSTABLE_API) && Z_FEATURE_ADVANCED_PUBLICATION == 1
+#define HAS_ADVANCED 1
+#define ADV_CACHE_DEPTH 10
+// The headers say what zenoh-pico's build has, and a wz library is built with or without the advanced publisher
+// over the same headers: weak, so that one without it links, and adv-put alone is refused (main).
+#pragma weak ze_advanced_publisher_options_default
+#pragma weak ze_declare_advanced_publisher
+#pragma weak ze_advanced_publisher_put
+#pragma weak ze_advanced_publisher_loan
+#pragma weak ze_advanced_publisher_move
+#pragma weak ze_advanced_publisher_drop
+static ze_owned_advanced_publisher_t adv_publisher;
+#endif
 static z_owned_subscriber_t last_sub;
 static z_owned_querier_t querier;
 static z_owned_bytes_t payload;
@@ -271,6 +287,34 @@ static int op_put(void) {
     return z_publisher_put(z_loan(publisher), z_move(p), NULL);
 }
 
+// The caching publisher of adv-put declared: 0, or 1 with the reason printed.
+static int declare_adv_publisher(void) {
+#ifdef HAS_ADVANCED
+    if (ze_declare_advanced_publisher != NULL) {
+        ze_advanced_publisher_options_t options;
+        ze_advanced_publisher_options_default(&options);
+        options.cache.is_enabled = true;
+        options.cache.max_samples = ADV_CACHE_DEPTH;
+        const z_result_t rc = ze_declare_advanced_publisher(z_loan(session), &adv_publisher, z_loan(key), &options);
+        if (rc == 0) return 0;
+        printf("op_probe: unable to declare the advanced publisher (%d)\n", (int)rc);
+        return 1;
+    }
+#endif
+    printf("op_probe: this library is built without the advanced publisher, so adv-put has none\n");
+    return 1;
+}
+
+static int op_adv_put(void) {
+#ifdef HAS_ADVANCED
+    z_owned_bytes_t p;
+    z_bytes_clone(&p, z_loan(payload));
+    return ze_advanced_publisher_put(z_loan(adv_publisher), z_move(p), NULL);
+#else
+    return -1;
+#endif
+}
+
 // put-batched's operation i (see the header). Its code is the first refusal of the window's start, the put
 // and the window's stop.
 static int put_in_window(unsigned long i, unsigned long count, unsigned long window) {
@@ -352,6 +396,7 @@ static const struct {
     {"none", op_none},
     {"put", op_put},
     {"put-batched", op_put},
+    {"adv-put", op_adv_put},
     {"get", op_get},
     {"declare-sub", op_declare_sub},
     {"declare-pub", op_declare_pub},
@@ -735,6 +780,9 @@ int main(int argc, char **argv) {
             printf("op_probe: unable to declare the publisher (%d)\n", (int)rc);
             return 1;
         }
+    }
+    if (run == op_adv_put && declare_adv_publisher() != 0) return 1;
+    if (run == op_put || run == op_adv_put) {
         uint8_t *value = (uint8_t *)z_malloc(size);
         if (value == NULL) {
             printf("op_probe: no memory for a payload of %zu bytes\n", size);
@@ -817,10 +865,11 @@ int main(int argc, char **argv) {
     fflush(stdout);
     bench_sleep_until_ns(t0 + span + (uint64_t)margin_ms * 1000000ULL);
 
-    if (run == op_put) {
-        z_drop(z_move(publisher));
-        z_drop(z_move(payload));
-    }
+    if (run == op_put) z_drop(z_move(publisher));
+#ifdef HAS_ADVANCED
+    if (run == op_adv_put) z_drop(z_move(adv_publisher));
+#endif
+    if (run == op_put || run == op_adv_put) z_drop(z_move(payload));
     if (!opens) z_drop(z_move(session));
     return 0;
 }
