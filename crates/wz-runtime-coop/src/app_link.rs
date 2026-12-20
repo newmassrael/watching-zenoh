@@ -1464,13 +1464,15 @@ impl StreamSocket for AppStreamSocket {
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, AppLinkError> {
         let handle = self.held.handle;
-        // The read, its end and the links it read down that the program refused are one hold.
+        // The read, its end and the links it read down that the program refused are one hold. The
+        // end's cause is looked up only for a read that met the end, so a read finds the link once.
         let (read, end, drained) = self.held.transport.with(|table| {
-            (
-                table.read_stream(handle, buf, None),
-                table.end_cause(handle),
-                table.take_drained(),
-            )
+            let read = table.read_stream(handle, buf, None);
+            let end = match read {
+                StreamRead::End => table.end_cause(handle),
+                StreamRead::Bytes(_) | StreamRead::Empty => None,
+            };
+            (read, end, table.take_drained())
         });
         self.held.transport.perform(drained);
         match (read, end) {
