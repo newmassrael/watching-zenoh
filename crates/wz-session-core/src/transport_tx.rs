@@ -1074,14 +1074,20 @@ impl<R: SessionRuntime> LinkTx<R> {
         ))
     }
 
-    /// Write the link's slot, `None` for none: one store of its word. Its one reader is a link
+    /// Write the link's slot, `None` for none: one store of its word. Its readers are a link
     /// joining a session's aggregate (`SessionLinkActions::add_link`), which reopens the link in the
-    /// aggregate's partition.
+    /// aggregate's partition, and a link to a group, reopened under the group's labels
+    /// (`SessionLinkActions::count_link_as`).
     #[cfg(all(
         feature = "transport-stats",
-        feature = "transport-multilink",
-        feature = "storage-profile",
-        feature = "session-unicast"
+        any(
+            feature = "session-multicast",
+            all(
+                feature = "transport-multilink",
+                feature = "storage-profile",
+                feature = "session-unicast"
+            )
+        )
     ))]
     pub(crate) fn set_stats_slot(&self, slot: Option<crate::stats_registry::LinkSlot>) {
         crate::runtime_cell::WordCell::store(
@@ -1309,6 +1315,10 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// (`TxRoute::select_link`); empty while the session drives one link.
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     pub links: &'a crate::session_actions::LinkSet<R>,
+    /// Whether the link waits for a frame's room in place whatever the runtime's links do: a
+    /// group's send, made under its own place alone (`DispatchStage::OfGroup`).
+    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+    pub waits_in_place: bool,
     /// What a link that paces its fragments is told the time by, and the state whose due its
     /// next fragment is held in: a unicast session's, whose own link is established as one that
     /// paces; `None` for every other route.
@@ -1685,6 +1695,34 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "fragment-pacing")]
         self.hold_own_paced_due();
         sent
+    }
+
+    /// Write into `on` the number each conduit and channel takes next in the ring of `sn_mask`:
+    /// what a JOIN sent next advertises. Each conduit is read under its lock, after the frame a
+    /// batch window holds open there is handed to the link, and the link is then told that what it
+    /// holds leaves before the Control message handed to it next, which the JOIN is. So no frame
+    /// the JOIN can pass carries a number below what it advertises.
+    pub(crate) fn advertise(
+        &self,
+        sn_mask: crate::sn::Sn,
+        on: &mut crate::sn::MulticastTxConduits,
+    ) {
+        for wire in 0..Priority::NUM {
+            let priority = Priority::from_wire(wire as u8);
+            self.tx
+                .conduits
+                .with_conduit(priority, |batch: &mut BatchTx| {
+                    #[cfg(feature = "transport-batching")]
+                    let _ = self.flush_conduit(priority, batch);
+                    for reliable in [true, false] {
+                        let next = crate::sn::from_wire(batch.numbers().count(reliable));
+                        on.set_next(priority, reliable, next & sn_mask);
+                    }
+                });
+        }
+        if let Some(driver) = self.own.hold() {
+            crate::link::BoxedLinkDriver::tx_fence(&*driver);
+        }
     }
 
     /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
@@ -2115,6 +2153,18 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         self.tx.told(link, len, outcome, reliability, priority)
     }
 
+    /// Whether the link a frame of this route leaves by waits for its room in place: as the
+    /// runtime's links do, or as its one send does (`waits_in_place`).
+    #[cfg(wz_data_send)]
+    #[inline(always)]
+    pub(crate) fn links_wait(&self) -> bool {
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        if self.waits_in_place {
+            return true;
+        }
+        R::LINKS_WAIT_FOR_ROOM
+    }
+
     /// The room the link a frame of `reliability` and `priority` leaves by has within what is
     /// left of `deadline`, which the ask spends: free, full for the whole of it, or gone, the link
     /// retired under the half. A sender that holds the room (`reserved`, see
@@ -2150,7 +2200,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     &*driver,
                     reliability,
                     priority,
-                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
+                    deadline.ask().for_links(self.links_wait()),
                 ),
                 // A retired link has no room to wait for: the send answers that its writer went.
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
@@ -2927,6 +2977,8 @@ impl<R: SessionRuntime> GroupTx<R> {
             own: &self.link,
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             links: &self.no_links,
+            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+            waits_in_place: false,
             // A group's link paces in its own stage, on the clock its engine lends it.
             #[cfg(feature = "fragment-pacing")]
             pacing: None,
@@ -3093,21 +3145,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// carries a number below what it advertises, and a frame numbered after the read carries that
     /// number or one past it, wherever it leaves.
     pub fn advertise(&self, on: &mut crate::sn::MulticastTxConduits) {
-        for wire in 0..Priority::NUM {
-            let priority = Priority::from_wire(wire as u8);
-            self.tx
-                .conduits
-                .with_conduit(priority, |batch: &mut BatchTx| {
-                    #[cfg(feature = "transport-batching")]
-                    let _ = self.route().flush_conduit(priority, batch);
-                    for reliable in [true, false] {
-                        on.set_next(priority, reliable, self.sn_of(batch, reliable));
-                    }
-                });
-        }
-        if let Some(driver) = self.link.hold() {
-            crate::link::BoxedLinkDriver::tx_fence(&*driver);
-        }
+        self.route().advertise(self.limits.sn_mask, on);
     }
 
     /// The conduit a message of `priority` rides in this group ([`GroupTxLimits::conduit_of`]):
@@ -3598,7 +3636,7 @@ pub(crate) const WINDOW_CALLER: u64 = 1;
     feature = "transport-batching",
     any(feature = "session-unicast", wz_data_send)
 ))]
-const WINDOW_LINK: u64 = 1 << 1;
+pub(crate) const WINDOW_LINK: u64 = 1 << 1;
 /// The face's read holds the replies it sends in their conduits' open frames
 /// (`SessionLinkActions::hold_replies`). Joined by replies alone: every other message is sent
 /// at once, after what the replies left open, so a hold opens no window for them.

@@ -1324,6 +1324,18 @@ impl TransportMetrics {
         }
     }
 
+    /// Take the counts of what was sent from `sent`, a partition of the same transport over the same
+    /// links, leaving what this one counted of what was received.
+    fn take_sent(&mut self, sent: &Self) {
+        let tx = StatsDirection::Tx;
+        tx.of_mut(&mut self.directions)
+            .clone_from(tx.of(&sent.directions));
+        for (link, from) in self.links.iter_mut().zip(&sent.links) {
+            tx.of_mut(&mut link.directions)
+                .clone_from(tx.of(&from.directions));
+        }
+    }
+
     /// Close every open link, as a transport's teardown drops them all.
     pub fn close_all_links(&mut self) {
         for slot in 0..self.links.len() {
@@ -1576,6 +1588,12 @@ impl MulticastMetrics {
     /// go here while no transmit state holds the partition ([`Self::lend_transport`]).
     pub fn cells(&mut self) -> GroupCells<'_> {
         GroupCells::new(&mut self.transport, self.slot)
+    }
+
+    /// Take what the group's link sent from `sent`, the partition its transmit state counts in
+    /// (`SessionLinkActions::count_link_as`), this record counting what the group received.
+    pub fn take_sent(&mut self, sent: &TransportMetrics) {
+        self.transport.take_sent(sent);
     }
 
     /// The group's link's cells in the group's partition, wherever the partition is held.
