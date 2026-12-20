@@ -24,7 +24,7 @@ inside the hold.
 
 Left out: the seat's lock and zenoh-pico's read task's, and on the answering side the payload pool's 2 and the
 row lock's 1. The query plane's six are the run's callers of its lock: `arrive`, `answering`, `calling`,
-`take_raised`, `end_owing` and a reply's `raise`. No run receives a put: its row is read off the source
+`take_raised`, `end_owing` and a reply's `answer_of`. No run receives a put: its row is read off the source
 (`DirectSink::take_session`, let go in `Session::pin_and_call` before the first call), as is zenoh-pico's
 (the key's alias resolved under one lock, the subscribers found under another).
 
@@ -137,7 +137,8 @@ gives less.
   at `LiveCore`, which PC-2 would hand down: it would hand `CoreGuard` down instead.
 - The query plane's lock, 6 takes a query of one reply, each with a search of its row by generation and
   request id.
-  zenoh-pico keeps that state in the query the program holds, with no lock. Not part of this step.
+  zenoh-pico keeps that state in the query the program holds, with no lock. Not part of this step:
+  `query-object.md` reads it and does not take it.
 
 ## 6. What a test has to hold
 
