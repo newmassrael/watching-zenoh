@@ -3715,38 +3715,6 @@ config WZ_POLICY_REPLY_EXT_CHAIN_ALLOWS_READ_PAST
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_OUTBOUND_KEY_CANON
-	bool "outbound-key-canon"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
-	depends on WZ_CAP_OUTBOUND_KEY_CANON
-	help
-	  Whether a key a session declares, asks or sends is held to canon form before it
-	  leaves. Off, as zenoh-pico, every key is declared and sent as the program holds
-	  it. On, a key not in canon form is refused, as zenoh refuses one where a key is
-	  made, and so is a key a zenoh-pico peer's canonizer aborts on, before anything
-	  is declared. A build without the outbound-key-canon capability has only off.
-	  Upstream: zenoh-pico sends the text its key holds
-	  (`vendor/zenoh-pico/src/net/primitives.c` @
-	  `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`)
-	  and checks canon form only where its view of a key is made.
-
-config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_OFF
-	bool "outbound-key-canon allows off" if WZ_POLICY_OUTBOUND_KEY_CANON
-	default y
-	help
-	  Whether `off` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
-	bool "outbound-key-canon allows on" if !WZ_POLICY_OUTBOUND_KEY_CANON
-	default y
-	depends on WZ_CAP_OUTBOUND_KEY_CANON
-	help
-	  Whether `on` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
 config WZ_POLICY_TLS_MATERIAL_AT_LINK
 	bool "tls-material-at-link"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

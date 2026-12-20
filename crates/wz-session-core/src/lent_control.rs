@@ -204,7 +204,7 @@ impl NamedKeyexpr {
 /// suffix]`, borrowed from where it was written: a session's [`NamedKeyexpr`], or, for a key no
 /// session bound holds, a node's heap (`LiteralKeyexpr`).
 #[cfg(feature = "codec-declare")]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct KeyexprExt<'a> {
     body: &'a [u8],
 }
@@ -903,7 +903,7 @@ impl crate::tx_buf::WireWrite for ResponseFinalOf {
         feature = "declare-relay"
     )
 ))]
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub enum LentDeclaration<'a> {
     /// The close of an interest's answer.
     #[cfg(any(
@@ -1078,6 +1078,68 @@ pub enum LentDeclaration<'a> {
 #[cfg(all(
     feature = "codec-declare",
     any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    )
+))]
+impl crate::declare_form::DeclaredKind {
+    /// The declaration of the entity `id` of this kind on the key `mapping_id` and `suffix`
+    /// name, a queryable answering for the whole of its key when `complete`: the one place an
+    /// entity's kind becomes the declaration a link and a group send.
+    pub fn declared(
+        self,
+        id: u64,
+        mapping_id: crate::wire_id::ExprId,
+        suffix: Option<&str>,
+        complete: bool,
+    ) -> LentDeclaration<'_> {
+        #[cfg(not(feature = "declare-queryable"))]
+        let _ = complete;
+        match self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber => LentDeclaration::Subscriber {
+                id,
+                mapping_id,
+                suffix,
+            },
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable => LentDeclaration::Queryable {
+                id,
+                mapping_id,
+                suffix,
+                info: crate::queryable_info::QueryableInfo::local(complete),
+            },
+            #[cfg(feature = "declare-token")]
+            Self::Token => LentDeclaration::Token {
+                id,
+                mapping_id,
+                suffix,
+            },
+        }
+    }
+
+    /// The retraction of the entity `id` of this kind, naming its key when `key` holds it: the
+    /// one place an entity's kind becomes the retraction a link and a group send.
+    #[cfg(any(
+        feature = "declare-undeclare",
+        all(feature = "session-multicast", feature = "alloc")
+    ))]
+    pub fn retracted(self, id: u64, key: Option<KeyexprExt<'_>>) -> LentDeclaration<'_> {
+        match self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber => LentDeclaration::UndeclareSubscriber { id, key },
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable => LentDeclaration::UndeclareQueryable { id, key },
+            #[cfg(feature = "declare-token")]
+            Self::Token => LentDeclaration::UndeclareToken { id, key },
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "codec-declare",
+    any(
         all(feature = "session-multicast", feature = "alloc"),
         feature = "declare-keyexpr",
         feature = "declare-subscriber",
@@ -1088,6 +1150,39 @@ pub enum LentDeclaration<'a> {
     )
 ))]
 impl LentDeclaration<'_> {
+    /// What the egress rules of a governed group judge the declaration by where it answers a
+    /// member's interest: its kind, whether it is a retraction, and the literal key it names, as
+    /// the answer carries it. `None` for a declaration that answers none.
+    #[cfg(all(
+        wz_egress_gate,
+        feature = "session-multicast",
+        feature = "alloc",
+        any(feature = "liveliness-token", feature = "declare-subscriber")
+    ))]
+    pub(crate) fn answered(&self) -> Option<(crate::judged::DeclareArm, bool, Option<&str>)> {
+        use crate::judged::DeclareArm;
+        match *self {
+            Self::FinalReply { .. } => Some((DeclareArm::Final, false, None)),
+            Self::KeyexprReply { .. } => Some((DeclareArm::Keyexpr, false, None)),
+            #[cfg(feature = "declare-subscriber")]
+            Self::SubscriberReply { keyexpr, .. } => {
+                Some((DeclareArm::Subscriber, false, Some(keyexpr)))
+            }
+            #[cfg(feature = "declare-queryable")]
+            Self::QueryableReply { keyexpr, .. } => {
+                Some((DeclareArm::Queryable, false, Some(keyexpr)))
+            }
+            #[cfg(feature = "liveliness-token")]
+            Self::TokenReply { keyexpr, .. } => Some((DeclareArm::Token, false, Some(keyexpr))),
+            // An aggregate the interest was told of, retracted by its id alone.
+            #[cfg(feature = "declare-subscriber")]
+            Self::UndeclareSubscriber { key: None, .. } => {
+                Some((DeclareArm::Subscriber, true, None))
+            }
+            _ => None,
+        }
+    }
+
     /// The bytes the declaration encodes to: what a send asks its link to lend for it, since a
     /// `Declare` has no size constant. A declaration that cannot be composed counts as zero: its
     /// writer then refuses it with the same error.

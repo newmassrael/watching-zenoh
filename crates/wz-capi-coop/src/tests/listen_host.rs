@@ -5068,7 +5068,7 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
 
 /// A get's leg the request's write finds refused while its face keeps its link is taken back by the
 /// write's report alone, by the face's place: no loss of the face clears that place, so only the
-/// report (`GetSend::told`, then `SessionTables::unsent_leg`) lets the get end at the other
+/// report (`GetSend::told`, then `SessionTables::settle_get_issue`) lets the get end at the other
 /// face's Final, long before its deadline; the get counts the other face's leg alone, ends once,
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
 /// red by a refused write left unreported (the get then stands until its deadline, past the wait)

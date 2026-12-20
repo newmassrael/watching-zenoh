@@ -32,7 +32,9 @@ use alloc::vec::Vec;
 ))]
 use crate::qos::Priority;
 
-/// The bytes `body` encodes to, or `None` when its encoder refuses the message.
+/// The bytes `body` encodes to, zero for one its encoder refuses, which its push refuses with the
+/// same error. Asked only where a frame is sized by it (`transport_tx::size_hint`), as a link asks
+/// it, so a lend-only build writes each message once.
 #[cfg(all(
     feature = "alloc",
     any(
@@ -41,405 +43,100 @@ use crate::qos::Priority;
         feature = "codec-response-final"
     )
 ))]
-fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> Option<usize> {
+fn encoded_size(body: &crate::frame_encode::BodyEncoder<'_>) -> usize {
     #[cfg(feature = "transport-tx-lend")]
-    let size = crate::tx_buf::encoded_len(body);
+    {
+        crate::tx_buf::encoded_len(body)
+    }
     // A build whose encoders write a vector counts by writing one.
     #[cfg(not(feature = "transport-tx-lend"))]
-    let size = {
+    {
         let mut bytes = Vec::new();
         match body.write_body(&mut crate::tx_buf::TxSink::new(&mut bytes)) {
             Ok(()) => bytes.len(),
             Err(_) => 0,
         }
-    };
-    (size > 0).then_some(size)
+    }
 }
 
 /// `f` handed `interest`, an interest written in place ([`crate::lent_control`]), as a
-/// message lent for the call: framed as the owned `Interest` is. `None` when its encoder refuses
-/// it, with `f` not called.
+/// message lent for the call: framed as the owned `Interest` is.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_interest<R>(
     interest: &crate::lent_control::LentInterest<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
+) -> R {
     let body = crate::lent_control::InterestOf(interest);
-    let size = encoded_size(&body)?;
-    Some(f(&crate::transport_tx::OutboundMessage::interest(
+    f(&crate::transport_tx::OutboundMessage::interest(
         // An interest written in place carries no `ext_qos` (`lent_control::interest_exact`).
         crate::sample::QosLevel::DEFAULT,
         true,
         crate::interest_build::asked_once(interest.header()),
-        crate::transport_tx::size_hint(|| size),
+        crate::transport_tx::size_hint(|| encoded_size(&body)),
         &body,
-    )))
+    ))
 }
 
-/// `f` handed the answer to a member's interest in liveliness tokens for one held token, written
-/// from its parts by the group's one writer of its declarations ([`GroupDeclare::TokenReply`]) as
-/// a message lent for the call, framed at the declare QoS. `None` when its writer refuses it (a
-/// keyexpr past the protocol's bound), with `f` not called.
-#[cfg(all(feature = "alloc", feature = "liveliness-token"))]
-pub fn multicast_tx_token_reply<R>(
-    form: crate::policy::DeclareQosExt,
-    token_id: u64,
-    keyexpr: &str,
-    interest_id: u64,
-    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
-    multicast_tx_declaration(
-        form,
-        GroupDeclare::TokenReply {
-            token_id,
-            keyexpr,
-            interest_id,
-        },
-        f,
-    )
-}
-
-/// A declaration that answers a member's interest, as the arguments of the writer that makes it
-/// ([`crate::lent_control`]): what a group's dispatch hands its reply backing
-/// ([`MulticastReply::Declaration`](crate::multicast_reply_sink::MulticastReply::Declaration)).
-/// Every backing writes it from these (`multicast_tx_declaration_reply`): one that sends at once
-/// where it is written, one that queues it as the bytes written
-/// (`owned_send::OwnedSend::written`).
-#[cfg(all(
-    feature = "alloc",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclarationReply<'a> {
-    /// The final of an interest's answer.
-    Final {
-        /// The interest it ends.
-        interest_id: u64,
-    },
-    /// A subscriber of the session whose key meets the interest's.
-    #[cfg(feature = "declare-subscriber")]
-    Subscriber {
-        /// The interest it answers.
-        interest_id: u64,
-        /// The subscriber's id.
-        subscriber_id: u64,
-        /// The subscriber's key, literal.
-        keyexpr: &'a str,
-    },
-    /// A queryable of the session whose key meets the interest's.
-    #[cfg(feature = "declare-queryable")]
-    Queryable {
-        /// The interest it answers.
-        interest_id: u64,
-        /// The queryable's id.
-        queryable_id: u64,
-        /// The queryable's key, literal.
-        keyexpr: &'a str,
-        /// Whether the queryable is complete.
-        complete: bool,
-    },
-    /// The retraction of an aggregate subscriber the interest was told of, by its id alone.
-    #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-    UndeclareSubscriber {
-        /// The id the subscriber was declared by.
-        subscriber_id: u64,
-    },
-    /// A keyexpr the session declared to the group, sent to a member that asked for the keyexprs
-    /// held now.
-    Keyexpr {
-        /// The interest it answers.
-        interest_id: u64,
-        /// The id the keyexpr was declared as.
-        mapping_id: core::num::NonZero<crate::wire_id::ExprId>,
-        /// The keyexpr, literal.
-        keyexpr: &'a str,
-    },
-}
-
-/// A declaration a group sends, as the arguments of the writer that makes it
-/// ([`crate::lent_control`]): an answer to a member's interest, the answer to a member's interest
-/// in tokens, an entity of the session told to the group or retracted from it, and a keyexpr the
-/// session declares to the group or undeclares. Every one is written by the one writer of the
-/// declarations a link and a group send ([`crate::lent_control::LentDeclaration`]), so the encoder
-/// of each kind is compiled once into it whoever sends it, and a send is one call of
-/// `multicast_tx_declaration` with this value.
-#[cfg(all(feature = "alloc", feature = "codec-declare"))]
-#[derive(Clone, Copy)]
-pub enum GroupDeclare<'a> {
-    /// An answer to a member's interest.
-    #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    Reply(DeclarationReply<'a>),
-    /// The answer to a member's interest in liveliness tokens for one held token.
-    #[cfg(feature = "liveliness-token")]
-    TokenReply {
-        /// The held token's id.
-        token_id: u64,
-        /// The held token's key, literal.
-        keyexpr: &'a str,
-        /// The interest it answers.
-        interest_id: u64,
-    },
-    /// An entity of the session told to the group, its key named as the group names keys
-    /// ([`GroupKey`](crate::declare_form::GroupKey)).
-    Announcement {
-        /// The kind of entity.
-        what: crate::declare_form::GroupDeclaration,
-        /// The id the group is told it by.
-        id: u64,
-        /// Its key, as the group names it.
-        key: crate::declare_form::GroupKey<'a>,
-    },
-    /// The retraction of an entity the group was told of, its key named in its `ext_keyexpr`.
-    Retraction {
-        /// The kind of entity.
-        what: crate::declare_form::GroupDeclaration,
-        /// The id the group was told it by.
-        id: u64,
-        /// The `ext_keyexpr` body of the key it was told it on.
-        key: &'a crate::lent_control::NamedKeyexpr,
-    },
-    /// A keyexpr the session declares to the group.
-    Keyexpr {
-        /// The id the keyexpr is declared as.
-        mapping_id: core::num::NonZero<crate::wire_id::ExprId>,
-        /// The keyexpr, literal.
-        keyexpr: &'a str,
-    },
-    /// The undeclaration of a keyexpr the session declared to the group.
-    UndeclareKeyexpr {
-        /// The id the keyexpr was declared as.
-        mapping_id: crate::wire_id::ExprId,
-    },
-}
-
+/// `f` handed `declaration`, written in `form` by the one writer of the declarations a link and a
+/// group send ([`crate::lent_control::LentDeclaration`]), as a message lent for the call: framed and
+/// counted as its owned `Declare` is, on the band its own `ext_qos` names. One its writer refuses (a
+/// keyexpr past the protocol's bound) is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
-impl<'a> GroupDeclare<'a> {
-    /// The declaration as the arguments of the one writer a link writes its declarations with
-    /// too ([`crate::lent_control::LentDeclaration`]), so the encoder of each kind is compiled
-    /// once into that writer whoever sends it. `None` for a kind this build has no declaration
-    /// plane of, which the senders refuse before they get here
-    /// (`multicast_tx_group_announcement`, `multicast_tx_group_retraction`).
-    fn parts(self) -> Option<crate::lent_control::LentDeclaration<'a>> {
-        // Named by the arms of the kinds this build declares, which may be none.
-        #[cfg(any(
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "liveliness-token"
-        ))]
-        use crate::declare_form::GroupDeclaration;
-        use crate::lent_control::LentDeclaration as Lent;
-        Some(match self {
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Reply(DeclarationReply::Final { interest_id }) => {
-                Lent::FinalReply { interest_id }
-            }
-            #[cfg(feature = "declare-subscriber")]
-            Self::Reply(DeclarationReply::Subscriber {
-                interest_id,
-                subscriber_id,
-                keyexpr,
-            }) => Lent::SubscriberReply {
-                interest_id,
-                subscriber_id,
-                keyexpr,
-            },
-            #[cfg(all(
-                feature = "declare-queryable",
-                any(feature = "liveliness-token", feature = "declare-subscriber")
-            ))]
-            Self::Reply(DeclarationReply::Queryable {
-                interest_id,
-                queryable_id,
-                keyexpr,
-                complete,
-            }) => Lent::QueryableReply {
-                interest_id,
-                queryable_id,
-                keyexpr,
-                complete,
-            },
-            #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            Self::Reply(DeclarationReply::UndeclareSubscriber { subscriber_id }) => {
-                Lent::UndeclareSubscriber {
-                    id: subscriber_id,
-                    key: None,
-                }
-            }
-            #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-            Self::Reply(DeclarationReply::Keyexpr {
-                interest_id,
-                mapping_id,
-                keyexpr,
-            }) => Lent::KeyexprReply {
-                interest_id,
-                mapping_id,
-                keyexpr,
-            },
-            #[cfg(feature = "liveliness-token")]
-            Self::TokenReply {
-                token_id,
-                keyexpr,
-                interest_id,
-            } => Lent::TokenReply {
-                token_id,
-                keyexpr,
-                interest_id,
-            },
-            #[cfg(feature = "declare-subscriber")]
-            Self::Announcement {
-                what: GroupDeclaration::Subscriber,
-                id,
-                key,
-            } => Lent::Subscriber {
-                id,
-                mapping_id: key.mapping_id,
-                suffix: key.suffix,
-            },
-            #[cfg(feature = "declare-queryable")]
-            Self::Announcement {
-                what: GroupDeclaration::Queryable { complete },
-                id,
-                key,
-            } => Lent::Queryable {
-                id,
-                mapping_id: key.mapping_id,
-                suffix: key.suffix,
-                info: crate::queryable_info::QueryableInfo::local(complete),
-            },
-            #[cfg(feature = "liveliness-token")]
-            Self::Announcement {
-                what: GroupDeclaration::Token,
-                id,
-                key,
-            } => Lent::Token {
-                id,
-                mapping_id: key.mapping_id,
-                suffix: key.suffix,
-            },
-            #[cfg(feature = "declare-subscriber")]
-            Self::Retraction {
-                what: GroupDeclaration::Subscriber,
-                id,
-                key,
-            } => Lent::UndeclareSubscriber {
-                id,
-                key: Some(key.ext()),
-            },
-            #[cfg(feature = "declare-queryable")]
-            Self::Retraction {
-                what: GroupDeclaration::Queryable { .. },
-                id,
-                key,
-            } => Lent::UndeclareQueryable {
-                id,
-                key: Some(key.ext()),
-            },
-            #[cfg(feature = "liveliness-token")]
-            Self::Retraction {
-                what: GroupDeclaration::Token,
-                id,
-                key,
-            } => Lent::UndeclareToken {
-                id,
-                key: Some(key.ext()),
-            },
-            #[cfg(not(all(
-                feature = "declare-subscriber",
-                feature = "declare-queryable",
-                feature = "liveliness-token"
-            )))]
-            Self::Announcement { .. } | Self::Retraction { .. } => return None,
-            Self::Keyexpr {
-                mapping_id,
-                keyexpr,
-            } => Lent::Keyexpr {
-                mapping_id,
-                suffix: keyexpr,
-            },
-            Self::UndeclareKeyexpr { mapping_id } => Lent::UndeclareKeyexpr { mapping_id },
-        })
-    }
-}
-
-/// `f` handed `declaration`, written in `form` from its parts by the one writer of the declarations
-/// a link and a group send ([`crate::lent_control::LentDeclaration`]), as a message lent for the call:
-/// framed and counted as its owned `Declare` is, on the band its own `ext_qos` names. `None`
-/// when its writer refuses it (a keyexpr past the protocol's bound) or this build has no plane of
-/// its kind, with `f` not called.
-#[cfg(all(feature = "alloc", feature = "codec-declare", wz_data_send))]
+#[inline]
 pub fn multicast_tx_declaration<R>(
     form: crate::policy::DeclareQosExt,
-    declaration: GroupDeclare<'_>,
+    declaration: &crate::lent_control::LentDeclaration<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
-    let declaration = declaration.parts()?;
+) -> R {
     let written = declaration.written_as(form);
-    let size = encoded_size(&written)?;
-    let qos = written.qos();
-    Some(f(&crate::transport_tx::OutboundMessage::declaration(
-        qos,
+    f(&crate::transport_tx::OutboundMessage::declaration(
+        written.qos(),
         true,
-        crate::transport_tx::size_hint(|| size),
+        crate::transport_tx::size_hint(|| encoded_size(&written)),
         &written,
-    )))
-}
-
-/// `f` handed `reply`, written in `form` from its parts by the writer of its kind, as a message
-/// lent for the call: framed and counted as a declaration of its own `ext_qos`. `None` when its
-/// writer refuses it (a keyexpr past the protocol's bound), with `f` not called.
-#[cfg(all(
-    feature = "alloc",
-    any(feature = "liveliness-token", feature = "declare-subscriber")
-))]
-pub fn multicast_tx_declaration_reply<R>(
-    form: crate::policy::DeclareQosExt,
-    reply: DeclarationReply<'_>,
-    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
-    multicast_tx_declaration(form, GroupDeclare::Reply(reply), f)
+    ))
 }
 
 /// `f` handed the final of the replies to `request_id`, written from its two numbers as a link's
 /// writer writes it ([`crate::lent_control::ResponseFinalOf`]), as a message lent for the call:
 /// framed and counted as the owned final of the same numbers is, on the band `qos` names
-/// and the reliable channel. `None` when its writer refuses it, with `f` not called.
+/// and the reliable channel.
 #[cfg(all(feature = "alloc", feature = "codec-response-final"))]
 pub fn multicast_tx_response_final<R>(
     request_id: crate::wire_id::RequestId,
     qos: crate::sample::QosLevel,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
+) -> R {
     let body = crate::lent_control::ResponseFinalOf { request_id, qos };
-    let size = encoded_size(&body)?;
-    Some(f(&crate::transport_tx::OutboundMessage::response_final(
+    f(&crate::transport_tx::OutboundMessage::response_final(
         qos,
         true,
-        crate::transport_tx::size_hint(|| size),
+        crate::transport_tx::size_hint(|| encoded_size(&body)),
         &body,
-    )))
+    ))
 }
 
 /// `f` handed a queryable's reply written from the parts its stage lends
 /// ([`crate::lent_response::ResponseWriter`]), as a message lent for the call: framed and counted
 /// as the owned `Response` the same parts build is, on the band their `qos` names and the reliable
-/// channel. `None` when its writer refuses it, with `f` not called.
+/// channel. `None` when its parts make no reply, with `f` not called; one its writer refuses (a
+/// field past its bound) is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-response"))]
 pub fn multicast_tx_reply_parts<R>(
-    parts: crate::reply_stage::ReplyParts<'_>,
+    parts: &crate::reply_stage::ReplyParts<'_>,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
 ) -> Option<R> {
-    let writer = crate::lent_response::ResponseWriter::new(parts).ok()?;
-    let size = writer.encoded_len().ok()?;
+    let writer = crate::lent_response::ResponseWriter::new(*parts).ok()?;
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
     // Counted as the owned `Response` the same parts build is.
     #[cfg(feature = "transport-stats")]
-    let class = crate::network_message::reply_parts_stats_class(&parts);
+    let class = crate::network_message::reply_parts_stats_class(parts);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
     Some(f(&crate::transport_tx::OutboundMessage::reply(
         parts.qos,
         true,
-        crate::transport_tx::size_hint(|| size),
+        crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
         &body,
     )))
@@ -447,106 +144,34 @@ pub fn multicast_tx_reply_parts<R>(
 
 /// `f` handed the get `writer` writes from its borrowed parts
 /// ([`crate::lent_request::RequestWriter`]), as a message lent for the call: framed as the owned
-/// `Request` is, on the band its own `ext_qos` (`qos`) names, reliable. `None` when its writer
-/// refuses it, with `f` not called.
+/// `Request` is, on the band its own `ext_qos` (`qos`) names, reliable. One its writer refuses (a
+/// field past its bound) is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-push", feature = "request-query"))]
 pub fn multicast_tx_request<R>(
     writer: &crate::lent_request::RequestWriter<'_>,
     qos: crate::sample::QosLevel,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Option<R> {
+) -> R {
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| writer.encode_tx(sink);
-    // Counted by the writer's one layout laid out into nothing, as a link's get is.
-    let size = writer.encoded_len().ok().filter(|&size| size > 0)?;
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::get_stats_class(writer, |_| None);
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    Some(f(&crate::transport_tx::OutboundMessage::query(
+    f(&crate::transport_tx::OutboundMessage::query(
         qos,
         true,
-        crate::transport_tx::size_hint(|| size),
+        // Counted by the writer's one layout laid out into nothing, as a link's get is.
+        crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0)),
         class,
         &body,
-    )))
-}
-
-/// The announcement of the entity `what` as `id` on `key` to a group, written in `form` from
-/// its parts ([`GroupDeclare::Announcement`]) and handed to `f` as a message lent for the call
-/// ([`multicast_tx_declaration`]); refused with `LengthOutOfRange` for a key past the protocol's
-/// bound, and `FeatureDisabled` for a kind this build has no declaration plane of.
-#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
-pub fn multicast_tx_group_announcement<R>(
-    form: crate::policy::DeclareQosExt,
-    what: crate::declare_form::GroupDeclaration,
-    id: u64,
-    key: crate::declare_form::GroupKey<'_>,
-    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Result<R, crate::send_wire_error::SendWireError> {
-    use crate::send_wire_error::SendWireError;
-    if !has_plane_of(what) {
-        return Err(SendWireError::FeatureDisabled);
-    }
-    multicast_tx_declaration(form, GroupDeclare::Announcement { what, id, key }, f).ok_or(
-        SendWireError::Codec(sce_forge_runtime::codec::CodecError::LengthOutOfRange),
-    )
-}
-
-/// The retraction of the entity `what` as `id` from a group, naming `key`, written in `form`
-/// from its parts ([`GroupDeclare::Retraction`]), its key's `ext_keyexpr` body on the stack, and handed to `f`
-/// as a message lent for the call; refused with `LengthOutOfRange` for a key past the build's
-/// longest, and `FeatureDisabled` for a kind this build has no declaration plane of.
-#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
-pub fn multicast_tx_group_retraction<R>(
-    form: crate::policy::DeclareQosExt,
-    what: crate::declare_form::GroupDeclaration,
-    id: u64,
-    key: crate::declare_form::GroupKey<'_>,
-    f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Result<R, crate::send_wire_error::SendWireError> {
-    use crate::send_wire_error::SendWireError;
-    let refused = SendWireError::Codec(sce_forge_runtime::codec::CodecError::LengthOutOfRange);
-    // A group holds no limits snapshot of its own: its key is bounded by the build's longest. The
-    // key is read before the kind, so a key past it is refused whatever its kind.
-    let mut named = crate::lent_control::NamedKeyexpr::empty();
-    named
-        .name(
-            key.mapping_id,
-            key.suffix.unwrap_or(""),
-            crate::limits::MaxKeyexprBytesHeld::default(),
-        )
-        .map_err(|_| refused)?;
-    if !has_plane_of(what) {
-        return Err(SendWireError::FeatureDisabled);
-    }
-    multicast_tx_declaration(
-        form,
-        GroupDeclare::Retraction {
-            what,
-            id,
-            key: &named,
-        },
-        f,
-    )
-    .ok_or(refused)
-}
-
-/// Whether this build has the declaration plane of `what`: the kinds a group is told of and has
-/// retracted, which the group's writer has an arm for.
-#[cfg(all(feature = "alloc", feature = "codec-push", feature = "codec-declare"))]
-fn has_plane_of(what: crate::declare_form::GroupDeclaration) -> bool {
-    use crate::declare_form::GroupDeclaration;
-    (cfg!(feature = "declare-subscriber") && what == GroupDeclaration::Subscriber)
-        || (cfg!(feature = "declare-queryable")
-            && matches!(what, GroupDeclaration::Queryable { .. }))
-        || (cfg!(feature = "liveliness-token") && what == GroupDeclaration::Token)
+    ))
 }
 
 /// A Put or a Del a group session publishes, written from its parts
 /// ([`crate::lent_push::write_publication`]) and handed to `f` as a message lent for the call:
 /// framed as the owned Push of the same publication is, on `priority` and the channel
-/// `reliable`. The writer's refusal, `LengthOutOfRange` (a key, a payload or a field past its
-/// bound, which the owned builders refuse alike), with `f` not called.
+/// `reliable`. One its writer refuses, as `LengthOutOfRange` (a key, a payload or a field past its
+/// bound, which the owned builders refuse alike), is refused by the write `f` makes of it.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 pub fn multicast_tx_publication<R>(
     key: crate::declare_form::GroupKey<'_>,
@@ -556,7 +181,7 @@ pub fn multicast_tx_publication<R>(
     reliable: bool,
     priority: Priority,
     f: impl FnOnce(&crate::transport_tx::OutboundMessage<'_>) -> R,
-) -> Result<R, sce_forge_runtime::codec::CodecError> {
+) -> R {
     #[cfg(feature = "pubsub-qos")]
     let qos = meta.qos.unwrap_or(crate::sample::QosLevel::DEFAULT);
     #[cfg(not(feature = "pubsub-qos"))]
@@ -566,13 +191,6 @@ pub fn multicast_tx_publication<R>(
     let body = |sink: &mut crate::tx_buf::TxSink<'_>| {
         crate::lent_push::write_publication(sink, mapping_id, suffix, kind, &run, meta)
     };
-    // A publication with no body field has its length worked out from its parts, so its writer
-    // runs once, into the frame; one a field rides is counted by a run of the writer.
-    let size = match crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta) {
-        Some(len) => (len > 0).then_some(len),
-        None => encoded_size(&body),
-    }
-    .ok_or(sce_forge_runtime::codec::CodecError::LengthOutOfRange)?;
     #[cfg(feature = "transport-stats")]
     let class = crate::network_message::publication_stats_class(
         mapping_id,
@@ -584,14 +202,19 @@ pub fn multicast_tx_publication<R>(
     );
     #[cfg(not(feature = "transport-stats"))]
     let class = crate::stats::NetworkStatsClass::unread();
-    Ok(f(&crate::transport_tx::OutboundMessage::publication(
+    f(&crate::transport_tx::OutboundMessage::publication(
         priority,
         reliable,
         qos,
-        crate::transport_tx::size_hint(|| size),
+        // A publication with no body field has its length worked out from its parts, so its writer
+        // runs once, into the frame; one a field rides is counted by a run of the writer.
+        crate::transport_tx::size_hint(|| {
+            crate::lent_push::publication_len(mapping_id, suffix, kind, &run, meta)
+                .unwrap_or_else(|| encoded_size(&body))
+        }),
         class,
         &body,
-    )))
+    ))
 }
 
 /// How many datagrams a push of `send` can take on a group of `params` over a link whose
@@ -817,12 +440,11 @@ pub fn multicast_tx_offer_encoded<R>(
         let _ = form;
         let push = crate::lent_push::literal_put(offer.keyexpr, offer.payload).ok()?;
         let body = |sink: &mut crate::tx_buf::TxSink<'_>| push.encode(sink);
-        let size = crate::tx_buf::encoded_len(&body);
         Some(f(&crate::transport_tx::OutboundMessage::publication(
             offer.priority,
             offer.reliable,
             crate::sample::QosLevel::DEFAULT,
-            crate::transport_tx::size_hint(|| size),
+            crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&body)),
             crate::stats::NetworkStatsClass::unread(),
             &body,
         )))
@@ -1227,8 +849,7 @@ mod push_tests {
                 #[cfg(feature = "transport-stats")]
                 assert_eq!(*lent.count.class(), owned_class);
                 (lent.outbound, written(lent.body))
-            })
-            .expect("a final written from its numbers");
+            });
             assert_eq!(by_lent, by_owned, "{qos:?}");
         }
     }
@@ -1284,24 +905,30 @@ mod push_tests {
 ))]
 mod group_declarations_written_from_parts {
     use super::*;
-    use crate::declare_form::{GroupDeclaration, GroupKey};
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    use crate::declare_form::{DeclaredKind, GroupKey};
+    use crate::lent_control::LentDeclaration;
     use alloc::vec::Vec;
 
     /// The `Declare` a peer answers with for `reply` in `form`, built apart from the writer, the
     /// oracle its writer is held to: `None` for a keyexpr past the protocol's bound, which the
-    /// writer refuses.
+    /// writer refuses, and for a declaration that is no answer here.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     fn owned_answer(
-        reply: DeclarationReply<'_>,
+        reply: LentDeclaration<'_>,
         form: crate::policy::DeclareQosExt,
     ) -> Option<crate::transport_profile::owned::DeclareOwned> {
         let within = |keyexpr: &str| keyexpr.len() <= usize::from(u16::MAX);
         let answer = match reply {
-            DeclarationReply::Final { interest_id } => {
+            LentDeclaration::FinalReply { interest_id } => {
                 fx::answering(fx::declare(fx::decl_final()), interest_id)
             }
             #[cfg(feature = "declare-subscriber")]
-            DeclarationReply::Subscriber {
+            LentDeclaration::SubscriberReply {
                 interest_id,
                 subscriber_id,
                 keyexpr,
@@ -1315,7 +942,7 @@ mod group_declarations_written_from_parts {
                 )
             }
             #[cfg(feature = "declare-queryable")]
-            DeclarationReply::Queryable {
+            LentDeclaration::QueryableReply {
                 interest_id,
                 queryable_id,
                 keyexpr,
@@ -1336,10 +963,10 @@ mod group_declarations_written_from_parts {
                 )
             }
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            DeclarationReply::UndeclareSubscriber { subscriber_id } => {
-                fx::declare(fx::undecl_subscriber(subscriber_id))
+            LentDeclaration::UndeclareSubscriber { id, key: None } => {
+                fx::declare(fx::undecl_subscriber(id))
             }
-            DeclarationReply::Keyexpr {
+            LentDeclaration::KeyexprReply {
                 interest_id,
                 mapping_id,
                 keyexpr,
@@ -1352,6 +979,7 @@ mod group_declarations_written_from_parts {
                     interest_id,
                 )
             }
+            _ => return None,
         };
         Some(fx::stamped_if(
             form == crate::policy::DeclareQosExt::Stamped,
@@ -1367,22 +995,44 @@ mod group_declarations_written_from_parts {
         bytes
     }
 
-    /// Every kind this build has a declaration plane of.
-    fn kinds() -> Vec<GroupDeclaration> {
+    /// Every kind this build declares, a queryable of each completeness.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
+    fn kinds() -> Vec<(DeclaredKind, bool)> {
         Vec::from([
             #[cfg(feature = "declare-subscriber")]
-            GroupDeclaration::Subscriber,
+            (DeclaredKind::Subscriber, false),
             #[cfg(feature = "declare-queryable")]
-            GroupDeclaration::Queryable { complete: true },
+            (DeclaredKind::Queryable, true),
             #[cfg(feature = "declare-queryable")]
-            GroupDeclaration::Queryable { complete: false },
-            #[cfg(feature = "liveliness-token")]
-            GroupDeclaration::Token,
+            (DeclaredKind::Queryable, false),
+            #[cfg(feature = "declare-token")]
+            (DeclaredKind::Token, false),
         ])
+    }
+
+    /// Whether the writer of `declaration` refuses it where its push writes it, for a field past
+    /// its bound.
+    fn refused_by_its_writer(declaration: &LentDeclaration<'_>) -> bool {
+        let form = crate::policy::DeclareQosExt::Stamped;
+        let wrote = multicast_tx_declaration(form, declaration, |m| {
+            let mut bytes = Vec::new();
+            m.body
+                .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+        });
+        wrote == Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
     }
 
     /// The keys a group names: a literal, an alias with a suffix, an alias alone, and a multi-byte
     /// id.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
     fn keys() -> [GroupKey<'static>; 4] {
         [
             GroupKey {
@@ -1404,63 +1054,86 @@ mod group_declarations_written_from_parts {
         ]
     }
 
-    /// The announcement of `what` as `id` on `key` in the stamped form, built apart from the
-    /// writer as a peer's is.
+    /// The declaration of an entity of `kind` as `id` on `key` in the stamped form, built apart
+    /// from the writer as a peer's is.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
     fn announced(
-        what: GroupDeclaration,
+        (kind, complete): (DeclaredKind, bool),
         id: u64,
         key: GroupKey<'_>,
     ) -> crate::transport_profile::owned::DeclareOwned {
+        let _ = complete;
         let GroupKey { mapping_id, suffix } = key;
-        fx::stamped(match what {
-            GroupDeclaration::Subscriber => {
-                fx::declare(fx::decl_subscriber(id, mapping_id, suffix))
-            }
-            GroupDeclaration::Queryable { complete } => fx::declare(fx::decl_queryable_with_info(
+        fx::stamped(match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => fx::declare(fx::decl_subscriber(id, mapping_id, suffix)),
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => fx::declare(fx::decl_queryable_with_info(
                 id, mapping_id, suffix, complete, 0,
             )),
-            GroupDeclaration::Token => fx::declare(fx::decl_token(id, mapping_id, suffix)),
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => fx::declare(fx::decl_token(id, mapping_id, suffix)),
         })
     }
 
-    /// The retraction of `what` as `id`, naming `key` in its `ext_keyexpr`, in the stamped
-    /// form, built apart from the writer as a peer's is.
+    /// The retraction of an entity of `kind` as `id`, naming `key` in its `ext_keyexpr`, in the
+    /// stamped form, built apart from the writer as a peer's is.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
     fn retracted(
-        what: GroupDeclaration,
+        kind: DeclaredKind,
         id: u64,
         key: GroupKey<'_>,
     ) -> crate::transport_profile::owned::DeclareOwned {
         let (mapping_id, suffix) = (key.mapping_id, key.suffix.unwrap_or(""));
-        fx::stamped(match what {
-            GroupDeclaration::Subscriber => {
+        fx::stamped(match kind {
+            #[cfg(feature = "declare-subscriber")]
+            DeclaredKind::Subscriber => {
                 fx::declare(fx::undecl_subscriber_naming(id, mapping_id, suffix))
             }
-            GroupDeclaration::Queryable { .. } => {
+            #[cfg(feature = "declare-queryable")]
+            DeclaredKind::Queryable => {
                 fx::declare(fx::undecl_queryable_naming(id, mapping_id, suffix))
             }
-            GroupDeclaration::Token => fx::declare(fx::undecl_token_naming(id, mapping_id, suffix)),
+            #[cfg(feature = "declare-token")]
+            DeclaredKind::Token => fx::declare(fx::undecl_token_naming(id, mapping_id, suffix)),
         })
     }
 
     /// A retraction written from its parts is a peer's retraction of the entity (the key in its
     /// `ext_keyexpr`), counted as long as it is, and framed as a declaration. Turned red by a
     /// retraction that names its key apart from the peer's, or by one that drops the key.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
     #[test]
     fn a_group_retraction_written_from_its_parts_is_its_builders_bytes() {
         let mut compared = 0usize;
-        for what in kinds() {
+        for (kind, _) in kinds() {
             for key in keys() {
-                let owned = retracted(what, 5, key);
+                let owned = retracted(kind, 5, key);
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-                let (bytes, framing) = multicast_tx_group_retraction(
-                    crate::policy::DeclareQosExt::Stamped,
-                    what,
-                    5,
-                    key,
-                    |m| (written(m.body), m.outbound),
+                let named = crate::lent_control::NamedKeyexpr::new(
+                    key.mapping_id,
+                    key.suffix.unwrap_or(""),
+                    crate::limits::MaxKeyexprBytesHeld::default(),
                 )
-                .expect("a retraction written from its parts");
-                assert_eq!(bytes, expected, "{what:?} on {key:?}");
+                .expect("a key within the bound");
+                let (bytes, framing) = multicast_tx_declaration(
+                    crate::policy::DeclareQosExt::Stamped,
+                    &kind.retracted(5, Some(named.ext())),
+                    |m| (written(m.body), m.outbound),
+                );
+                assert_eq!(bytes, expected, "{kind:?} on {key:?}");
                 assert_eq!(
                     framing,
                     crate::transport_tx::Outbound::control(
@@ -1480,21 +1153,24 @@ mod group_declarations_written_from_parts {
 
     /// An announcement written from its parts is a peer's announcement of the entity. Turned red by
     /// a writer that announces another id, key or queryable info than the peer's.
+    #[cfg(any(
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token"
+    ))]
     #[test]
     fn a_group_announcement_written_from_its_parts_is_its_builders_bytes() {
         let mut compared = 0usize;
         for what in kinds() {
             for key in keys() {
+                let (kind, complete) = what;
                 let owned = announced(what, 5, key);
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
-                let bytes = multicast_tx_group_announcement(
+                let bytes = multicast_tx_declaration(
                     crate::policy::DeclareQosExt::Stamped,
-                    what,
-                    5,
-                    key,
+                    &kind.declared(5, key.mapping_id, key.suffix, complete),
                     |m| written(m.body),
-                )
-                .expect("an announcement written from its parts");
+                );
                 assert_eq!(bytes, expected, "{what:?} on {key:?}");
                 compared += 1;
             }
@@ -1505,7 +1181,7 @@ mod group_declarations_written_from_parts {
     /// A keyexpr the session declares to the group and its undeclaration, written from their parts
     /// by the group's one writer, are the bytes of a peer's (one with a multi-byte id and key among
     /// them), counted as long as they are and framed as a declaration; a keyexpr past the
-    /// protocol's bound is refused with `f` not called. Turned red by a writer arm that declares
+    /// protocol's bound is refused where its push writes it. Turned red by a writer arm that declares
     /// another id or key, or carries another envelope, than the peer's.
     #[test]
     fn a_keyexpr_declared_to_the_group_is_its_builders_bytes() {
@@ -1515,14 +1191,14 @@ mod group_declarations_written_from_parts {
             let mapping_id = core::num::NonZero::new(id).expect("a declared id");
             let cases = [
                 (
-                    GroupDeclare::Keyexpr {
+                    LentDeclaration::Keyexpr {
                         mapping_id,
-                        keyexpr,
+                        suffix: keyexpr,
                     },
                     fx::stamped(fx::declare(fx::decl_kexpr(id.into(), keyexpr))),
                 ),
                 (
-                    GroupDeclare::UndeclareKeyexpr { mapping_id: id },
+                    LentDeclaration::UndeclareKeyexpr { mapping_id: id },
                     fx::stamped(fx::declare(fx::undecl_kexpr(id.into()))),
                 ),
             ];
@@ -1530,10 +1206,9 @@ mod group_declarations_written_from_parts {
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
                 let (bytes, framing) = multicast_tx_declaration(
                     crate::policy::DeclareQosExt::Stamped,
-                    declaration,
+                    &declaration,
                     |m| (written(m.body), m.outbound),
-                )
-                .expect("a declaration written from its parts");
+                );
                 assert_eq!(bytes, expected, "{id} {keyexpr:?}");
                 assert_eq!(
                     framing,
@@ -1552,101 +1227,16 @@ mod group_declarations_written_from_parts {
         assert_eq!(compared, 4);
 
         let past = "k".repeat(usize::from(u16::MAX) + 1);
-        let refused = GroupDeclare::Keyexpr {
+        let refused = LentDeclaration::Keyexpr {
             mapping_id: core::num::NonZero::new(5).expect("a declared id"),
-            keyexpr: &past,
+            suffix: &past,
         };
-        let mut called = false;
-        assert!(
-            multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, refused, |_| called =
-                true)
-            .is_none()
-        );
-        assert!(!called, "a refused declaration is handed to nobody");
-    }
-
-    /// A kind this build has no declaration plane of is refused as `FeatureDisabled` by the
-    /// announcement and the retraction, with `f` not called, and the one send of a declaration
-    /// refuses it if it is handed one all the same. Turned red by a sender that writes a kind it
-    /// has no plane of, or reports its refusal as another error.
-    #[cfg(not(all(
-        feature = "declare-subscriber",
-        feature = "declare-queryable",
-        feature = "liveliness-token"
-    )))]
-    #[test]
-    fn a_kind_without_its_plane_is_refused_before_it_is_written() {
-        use crate::send_wire_error::SendWireError;
-        let missing = Vec::from([
-            #[cfg(not(feature = "declare-subscriber"))]
-            GroupDeclaration::Subscriber,
-            #[cfg(not(feature = "declare-queryable"))]
-            GroupDeclaration::Queryable { complete: true },
-            #[cfg(not(feature = "liveliness-token"))]
-            GroupDeclaration::Token,
-        ]);
-        assert!(!missing.is_empty(), "this build lacks one plane at least");
-        let mut named = crate::lent_control::NamedKeyexpr::empty();
-        named
-            .name(0, "demo/k", crate::limits::MaxKeyexprBytesHeld::default())
-            .expect("a named key");
-        for what in missing {
-            for key in keys() {
-                let mut called = false;
-                assert_eq!(
-                    multicast_tx_group_announcement(
-                        crate::policy::DeclareQosExt::Stamped,
-                        what,
-                        5,
-                        key,
-                        |_| called = true
-                    )
-                    .err(),
-                    Some(SendWireError::FeatureDisabled),
-                    "{what:?} on {key:?}"
-                );
-                assert_eq!(
-                    multicast_tx_group_retraction(
-                        crate::policy::DeclareQosExt::Stamped,
-                        what,
-                        5,
-                        key,
-                        |_| called = true
-                    )
-                    .err(),
-                    Some(SendWireError::FeatureDisabled),
-                    "{what:?} on {key:?}"
-                );
-                assert!(!called, "a refused kind is handed to nobody");
-            }
-            let mut called = false;
-            assert!(multicast_tx_declaration(
-                crate::policy::DeclareQosExt::Stamped,
-                GroupDeclare::Announcement {
-                    what,
-                    id: 5,
-                    key: keys()[0],
-                },
-                |_| called = true
-            )
-            .is_none());
-            assert!(multicast_tx_declaration(
-                crate::policy::DeclareQosExt::Stamped,
-                GroupDeclare::Retraction {
-                    what,
-                    id: 5,
-                    key: &named,
-                },
-                |_| called = true
-            )
-            .is_none());
-            assert!(!called, "the send refuses a kind it has no writer arm for");
-        }
+        assert!(refused_by_its_writer(&refused));
     }
 
     /// The answer to a member's interest in tokens is the bytes of a peer's token reply, counted
     /// as long as it is and framed at the QoS that reply reads as; a keyexpr past the protocol's
-    /// bound is refused with `f` not called. Turned red by a writer that answers with another
+    /// bound is refused where its push writes it. Turned red by a writer that answers with another
     /// header, id or key than the peer's reply, a size that is not its length, or a framing that
     /// reads another QoS than the peer's reply.
     #[cfg(feature = "liveliness-token")]
@@ -1665,11 +1255,11 @@ mod group_declarations_written_from_parts {
             ] {
                 let stamps =
                     crate::policy_binding::in_build(form) == crate::policy::DeclareQosExt::Stamped;
-                let reply = fx::answering(
+                let peers = fx::answering(
                     fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
                     interest_id,
                 );
-                let bytes = fx::stamped_if(stamps, reply)
+                let bytes = fx::stamped_if(stamps, peers)
                     .try_as_borrowed()
                     .expect("a fixture has a borrowed view")
                     .encode_to_vec();
@@ -1681,11 +1271,13 @@ mod group_declarations_written_from_parts {
                 })
                 .expect("an owned reply");
                 let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
+                let reply = LentDeclaration::TokenReply {
+                    token_id,
+                    keyexpr,
+                    interest_id,
+                };
                 let (bytes, framing) =
-                    multicast_tx_token_reply(form, token_id, keyexpr, interest_id, |m| {
-                        (written(m.body), m.outbound)
-                    })
-                    .expect("a reply written from the borrowed one");
+                    multicast_tx_declaration(form, &reply, |m| (written(m.body), m.outbound));
                 assert_eq!(bytes, expected, "token {token_id} on {keyexpr}");
                 assert_eq!(
                     framing,
@@ -1698,64 +1290,60 @@ mod group_declarations_written_from_parts {
             }
         }
         let past = "k".repeat(usize::from(u16::MAX) + 1);
-        let mut called = false;
-        assert!(multicast_tx_token_reply(
-            crate::policy::DeclareQosExt::Stamped,
-            1,
-            &past,
-            2,
-            |_| called = true
-        )
-        .is_none());
-        assert!(!called, "a refused reply is handed to nobody");
+        let refused = LentDeclaration::TokenReply {
+            token_id: 1,
+            keyexpr: &past,
+            interest_id: 2,
+        };
+        assert!(refused_by_its_writer(&refused));
     }
 
     /// Every answer to an interest this build writes from its parts: a final, a keyexpr (one with
     /// a multi-byte id and key), and with their planes a subscriber, a queryable of each
     /// completeness and an aggregate subscriber's retraction.
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
-    fn answers(long: &str) -> Vec<DeclarationReply<'_>> {
+    fn answers(long: &str) -> Vec<LentDeclaration<'_>> {
         let key = core::num::NonZero::new(300).expect("a declared id");
         Vec::from([
-            DeclarationReply::Final { interest_id: 42 },
-            DeclarationReply::Keyexpr {
+            LentDeclaration::FinalReply { interest_id: 42 },
+            LentDeclaration::KeyexprReply {
                 interest_id: 42,
                 mapping_id: key,
                 keyexpr: "demo/k",
             },
-            DeclarationReply::Keyexpr {
+            LentDeclaration::KeyexprReply {
                 interest_id: 70_000,
                 mapping_id: key,
                 keyexpr: long,
             },
             #[cfg(feature = "declare-subscriber")]
-            DeclarationReply::Subscriber {
+            LentDeclaration::SubscriberReply {
                 interest_id: 42,
                 subscriber_id: 9,
                 keyexpr: "demo/s",
             },
             #[cfg(feature = "declare-queryable")]
-            DeclarationReply::Queryable {
+            LentDeclaration::QueryableReply {
                 interest_id: 42,
                 queryable_id: 9,
                 keyexpr: "demo/q",
                 complete: true,
             },
             #[cfg(feature = "declare-queryable")]
-            DeclarationReply::Queryable {
+            LentDeclaration::QueryableReply {
                 interest_id: 42,
                 queryable_id: 9,
                 keyexpr: "demo/q",
                 complete: false,
             },
             #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
-            DeclarationReply::UndeclareSubscriber { subscriber_id: 9 },
+            LentDeclaration::UndeclareSubscriber { id: 9, key: None },
         ])
     }
 
     /// An answer to an interest written from its parts is the bytes of the owned `Declare` a
     /// backing that queues owned items builds, counted as long as it is, and framed and tallied as
-    /// that one is; a keyexpr past the protocol's bound is refused with `f` not called. Turned red
+    /// that one is; a keyexpr past the protocol's bound is refused where its push writes it. Turned red
     /// by a writer of a kind that answers with another header, id, key or info than a peer's
     /// (`LentDeclaration`'s writer), a size that is not its
     /// length, or a framing or a tally that reads another QoS than the owned reply's.
@@ -1769,10 +1357,9 @@ mod group_declarations_written_from_parts {
                 owned_answer(reply, crate::policy::DeclareQosExt::Stamped).expect("an owned reply");
             let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
             let (bytes, framing) =
-                multicast_tx_declaration_reply(crate::policy::DeclareQosExt::Stamped, reply, |m| {
+                multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &reply, |m| {
                     (written(m.body), m.outbound)
-                })
-                .expect("an answer written from its parts");
+                });
             assert_eq!(bytes, expected, "{reply:?}");
             assert_eq!(
                 framing,
@@ -1788,12 +1375,10 @@ mod group_declarations_written_from_parts {
             );
             #[cfg(feature = "transport-stats")]
             {
-                let tally = multicast_tx_declaration_reply(
-                    crate::policy::DeclareQosExt::Stamped,
-                    reply,
-                    |m| m.count,
-                )
-                .expect("an answer");
+                let tally =
+                    multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, &reply, |m| {
+                        m.count
+                    });
                 let owned_send = crate::owned_send::OwnedSend::reliable(
                     crate::network_message::NetworkMessage::Declare(alloc::boxed::Box::new(
                         owned.clone(),
@@ -1812,7 +1397,7 @@ mod group_declarations_written_from_parts {
         assert_eq!(compared, answers(&long).len());
 
         let past = "k".repeat(usize::from(u16::MAX) + 1);
-        let refused = DeclarationReply::Keyexpr {
+        let refused = LentDeclaration::KeyexprReply {
             interest_id: 42,
             mapping_id: core::num::NonZero::new(5).expect("a declared id"),
             keyexpr: &past,
@@ -1821,14 +1406,7 @@ mod group_declarations_written_from_parts {
             owned_answer(refused, crate::policy::DeclareQosExt::Stamped).is_none(),
             "the owned form refuses it too"
         );
-        let mut called = false;
-        assert!(multicast_tx_declaration_reply(
-            crate::policy::DeclareQosExt::Stamped,
-            refused,
-            |_| called = true
-        )
-        .is_none());
-        assert!(!called, "a refused answer is handed to nobody");
+        assert!(refused_by_its_writer(&refused));
     }
 
     /// A declaration written from its parts is counted as the owned one is, a control message of
@@ -1840,25 +1418,29 @@ mod group_declarations_written_from_parts {
     fn a_control_message_written_from_its_parts_is_counted_by_its_kind() {
         use crate::stats::{MessageLabel, NetworkStatsClass};
         let declare = NetworkStatsClass::control(MessageLabel::Declare);
-        let mut compared = 0usize;
-        for what in kinds() {
+        let counted = |declaration: &LentDeclaration<'_>| {
+            let tally =
+                multicast_tx_declaration(crate::policy::DeclareQosExt::Stamped, declaration, |m| {
+                    m.count
+                });
+            *tally.class()
+        };
+        #[cfg(any(
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token"
+        ))]
+        for (kind, complete) in kinds() {
             for key in keys() {
-                let tally = multicast_tx_group_announcement(
-                    crate::policy::DeclareQosExt::Stamped,
-                    what,
-                    5,
-                    key,
-                    |m| m.count,
-                )
-                .expect("an announcement written from its parts");
-                assert_eq!(*tally.class(), declare, "{what:?} on {key:?}");
-                compared += 1;
+                let told = kind.declared(5, key.mapping_id, key.suffix, complete);
+                assert_eq!(counted(&told), declare, "{kind:?} on {key:?}");
             }
         }
-        assert_eq!(compared, kinds().len() * keys().len());
+        let undeclared = LentDeclaration::UndeclareKeyexpr { mapping_id: 7 };
+        assert_eq!(counted(&undeclared), declare);
 
         let interest = crate::lent_control::interest_final(9);
-        let tally = multicast_tx_interest(&interest, |m| m.count).expect("an interest");
+        let tally = multicast_tx_interest(&interest, |m| m.count);
         assert_eq!(
             *tally.class(),
             NetworkStatsClass::control(MessageLabel::Interest)
@@ -1866,15 +1448,12 @@ mod group_declarations_written_from_parts {
 
         #[cfg(feature = "liveliness-token")]
         {
-            let tally = multicast_tx_token_reply(
-                crate::policy::DeclareQosExt::Stamped,
-                9,
-                "demo/token",
-                42,
-                |m| m.count,
-            )
-            .expect("a reply");
-            assert_eq!(*tally.class(), declare);
+            let reply = LentDeclaration::TokenReply {
+                token_id: 9,
+                keyexpr: "demo/token",
+                interest_id: 42,
+            };
+            assert_eq!(counted(&reply), declare);
         }
     }
 }
@@ -1924,7 +1503,6 @@ mod group_publications_written_from_parts {
                 bytes
             },
         )
-        .expect("written from its parts")
     }
 
     /// A literal key, named `(0, Some(keyexpr))` as the group's publish names it, and an aliased
@@ -2009,7 +1587,6 @@ mod group_publications_written_from_parts {
             Priority::DataHigh,
             |message| read(&message.count),
         )
-        .expect("written from its parts")
     }
 
     /// What the owned `push` queued on the band `DataHigh` is counted as.
@@ -2150,7 +1727,6 @@ mod lent_get_tallies {
             let writer =
                 crate::lent_request::RequestWriter::new(parts, crate::policy::QueryForm::DEFAULT);
             multicast_tx_request(&writer, parts.query.qos, |m| *m.count.class())
-                .expect("written from its parts")
         };
         let mut compared = 0usize;
         for key in keys {
@@ -2160,7 +1736,7 @@ mod lent_get_tallies {
                         let parts = GetParts {
                             rid: 7,
                             key,
-                            query: QueryParts {
+                            query: &QueryParts {
                                 value,
                                 attachment,
                                 qos,
@@ -2203,7 +1779,7 @@ mod lent_get_tallies {
         let admin = GetParts {
             rid: 7,
             key: WireKey::literal("@/demo").expect("a literal"),
-            query: QueryParts {
+            query: &QueryParts {
                 value: values[1],
                 attachment: b"attached",
                 ..QueryParts::PLAIN
@@ -2300,7 +1876,7 @@ mod reply_tallies {
                     let expected = owned(&parts);
                     assert_eq!(
                         read(
-                            &multicast_tx_reply_parts(parts, |m| m.count)
+                            &multicast_tx_reply_parts(&parts, |m| m.count)
                                 .expect("written from its parts")
                         ),
                         expected,
@@ -2320,7 +1896,7 @@ mod reply_tallies {
         assert_eq!(
             read(
                 &multicast_tx_reply_parts(
-                    parts(
+                    &parts(
                         "@/a",
                         PartsBody::Put(crate::byte_run::ReplyRun::of(b"answer")),
                         Some(&b"att"[..])

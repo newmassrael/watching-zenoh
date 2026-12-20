@@ -1,0 +1,20 @@
+summary = '''
+A key is judged once, where it is made: a checked constructor refuses a text not in canon form with
+`Z_EINVAL`, and no door judges the key again when it declares, asks, sends or answers under it. The
+capability `outbound-key-canon`, the second judgement a build could carry, is retired:
+`ZEXT_CAP_OUTBOUND_KEY_CANON` and `ZEXT_FEATURE_OUTBOUND_KEY_CANON` are gone, its id is never
+given again, and `zext_capability_present` answers false for it. A key in canon form that a
+zenoh-pico peer's canonizer does not end on (`**/c/*`) is made, declared and sent in every build, as
+zenoh-pico sends it. The `outbound_key_canon` member of `zext_session_facts_t` keeps its offset and
+its size and is reserved: always false, and no longer read.
+'''
+change = "break"
+reason = '''
+The doors' second judgement refused a key its constructor had already admitted, or one a program
+made unchecked and answers for itself, which upstream zenoh and zenoh-pico send as it is held. Of a
+key in canon form it refused only those zenoh-pico's canonizer fails on, which is that library's to
+mend and not a form this one withholds. A reply named with an unchecked key is sent under it as
+well: whether the query covers the key is judged, as zenoh-pico judges it, and its form is not.
+'''
+approved_by = "the owner, 2026-12-19"
+retires = ["outbound-key-canon"]

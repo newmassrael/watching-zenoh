@@ -1,0 +1,19 @@
+title = "is_canon asks the one status walk: the comparison walk and its writer deleted"
+design = "docs/size/steps/key-form.md"
+section = "3"
+status = "branch"
+branch = "key-form-kf5-1220"
+change = "Id1900aec87f5eae187cce2eaa67a403ff168c47f"
+families = ["keyexpr"]
+cases = ["pico-api-coop-nostd"]
+owner = "key-form-1219"
+# zenoh-pico's walk of the same question, `__zp_canon_prefix`, stays and is what `canon_status` is:
+# the step deletes the second walk beside it.
+estimate = [300, 600]
+deletes = ["is_canon_walked", "verdict_walk", "is_plain_canon", "canon_verdict", "OfText"]
+after = ["KF-4"]
+# Its own share, in bytes of the symbols of the canonizer and of wz_capi_pico::keyexpr alone: the
+# tip less its merge base, and KF-4's tip less its own, whose difference is this step. Read off the
+# flash the two tips differ by more, since main shrank the tables' declare between the two bases.
+# ship: not measured, as KF-3's row says; it is read on main after the landing.
+measured = ["nostd=-490", "pdef=-490", "api=-490"]

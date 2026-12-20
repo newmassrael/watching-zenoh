@@ -889,12 +889,6 @@ pub(crate) unsafe fn declare_publisher_stated(
         }) else {
             return Z_ENULL;
         };
-        // The same outbound canonicity gate the session put applies, hoisted to
-        // the DECLARATION so a program learns its keyexpr is unusable when it
-        // declares rather than on every later put.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
-            return Z_EINVAL;
-        }
         // Every publisher is declared through the session's engine, which it holds counted so
         // that its filter is let go of after the session handle has been.
         let engine = held.engine();

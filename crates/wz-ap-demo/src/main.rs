@@ -87,7 +87,7 @@
 use std::env;
 use std::process::ExitCode;
 
-use wz::runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe;
+use wz::runtime_tokio::keyexpr_canon::validate_keyexpr;
 
 // Every module of the binary reads the AP runtime a preset brings, so a build of its other
 // features alone stops at an unresolved import that names no preset.
@@ -2914,26 +2914,10 @@ fn demo_main() -> ExitCode {
         log::info!("on-query-final-log = true");
     }
 
-    // R300 — eager argv-level validation of the keyexprs that flow onto the
-    // OUTBOUND wire. The same gate fires later at send-time (so library API
-    // users are equally protected), but argv-level eager-fail gives the CLI
-    // user a faster + more locatable error than waiting for the Established
-    // gate to fire 5s later.
-    //
-    // R311ou — `--key` joined this list: it now declares a ROUTED subscriber
-    // (`Session::declare_subscriber` emits `Declare(DeclSubscriber)` so a
-    // router routes matching Pushes back), so its keyexpr reaches the outbound
-    // wire and must pass the pico-safety gate.
-    //
-    // R311ow — `--queryable` likewise joined: `Session::declare_queryable` now
-    // declares a ROUTED queryable (emits `Declare(DeclQueryable)` so a router
-    // routes matching Query requests here), so its keyexpr also reaches the
-    // outbound wire. The remaining receive-side keyexprs (--query,
-    // --liveliness-subscribe) are still NOT gated: their patterns match INBOUND
-    // peer keyexprs, never emitted by wz.
-    //
-    // `--reply-keyexpr` joins as a list: each one is the wire keyexpr of a
-    // Response wz emits, so it is outbound exactly as the queryable's own is.
+    // The keys the demo declares and answers under are made here, of argv texts,
+    // so their form is judged here: the user learns which flag is wrong at once
+    // and not when the session is established. No send judges a reply's key or a
+    // put's, so a malformed one would leave as it is written.
     let reply_keyexprs_outbound: &[String] = match queryable_spec.as_ref().map(|q| &q.reply) {
         Some(QueryableReply::Ok { keyexprs, .. }) => keyexprs,
         _ => &[],
@@ -2961,11 +2945,8 @@ fn demo_main() -> ExitCode {
             .map(|k| ("--reply-keyexpr", Some(k.as_str()))),
     ) {
         if let Some(keyexpr) = keyexpr_opt {
-            if let Err(e) = check_outbound_keyexpr_pico_safe(keyexpr) {
-                eprintln!(
-                    "wz-ap-demo: {flag}={keyexpr:?} rejected by R300 outbound \
-                     DECLARE gate: {e}"
-                );
+            if let Err(e) = validate_keyexpr(keyexpr) {
+                eprintln!("wz-ap-demo: {flag}={keyexpr:?} is no key expression: {e}");
                 return ExitCode::from(2);
             }
         }

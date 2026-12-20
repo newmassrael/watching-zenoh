@@ -480,7 +480,7 @@ and not the twin's. Per symbol:
 
 | id | declaration | wz | zenoh-pico | switch |
 |----|-------------|----|------------|--------|
-| B1 | publisher | refuses a derived `@adv` key the outbound gate refuses (`check_outbound_keyexpr_pico_safe`) before anything is declared | joins the key (`z_keyexpr_join`) after its publisher and cache stand, and retracts them when the join refuses | none proposed: the same refusal, earlier, so no publisher goes on the wire to be retracted |
+| B1 | publisher | refuses a derived `@adv` text that is no key expression (`validate_keyexpr`, in `PublisherPlan::check`) before anything is declared | joins the key (`z_keyexpr_join`) after its publisher and cache stand, and retracts them when the join refuses | none proposed: the same refusal, earlier, so no publisher goes on the wire to be retracted |
 | B2 | publisher | the node clock under the clock-quality policy | `z_timestamp_new` | `advanced-node-clock` (O3), landed |
 | B3 | subscriber | one periodic re-ask job, started at the declaration, that re-asks every source it knows | a periodic query task per sequenced source, spawned when the source is first met (`advanced_subscriber.c` @ `__unsafe_ze_advanced_subscriber_spawn_periodic_query(state, rc_states, &source_id);`, in the sample callback) | to read as a contract row: the same re-ask, whose first period starts at the declaration and not when the source appears; a per-source task would be a task per source the session's fixed tables would have to hold |
 | B4 | subscriber | the source sweep job | none | `advanced-source-retention` (O2), landed |

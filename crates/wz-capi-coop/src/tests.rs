@@ -339,7 +339,6 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
         region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -2224,7 +2223,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 qos,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2239,7 +2238,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 anyke: true,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2255,7 +2254,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 parameters: &parameters,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -8309,6 +8308,14 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
+// What the tests beside it hand a group's member and read it say: those a read task steps, and
+// those of an answer the full socket refuses, in either form of the engine's calls.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    any(feature = "threads", feature = "multicast-send-hold")
+))]
+mod group_said;
 // A build that holds one group refuses a second, in both forms of the engine's calls.
 #[cfg(all(
     feature = "group",

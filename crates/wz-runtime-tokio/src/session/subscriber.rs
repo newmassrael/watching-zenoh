@@ -841,9 +841,8 @@ impl<R: SessionRuntime> Drop for SubscriberAnnouncement<R> {
 }
 
 /// R245 / R311ou — typed error returned by
-/// [`Session::declare_subscriber_aliased`]. `transport-unicast`-gated (it names
-/// [`OutboundKeyexprError`] and the aliased declare lives on
-/// `impl Session<R, T, Unicast>`). Structurally identical to
+/// [`Session::declare_subscriber_aliased`]. `transport-unicast`-gated (the
+/// aliased declare lives on `impl Session<R, T, Unicast>`). Structurally identical to
 /// [`LivelinessAliasError`]: the alias resolution can miss (`UnknownMapping`),
 /// and — since R311ou routed the aliased subscriber by delegating to the
 /// emitting literal [`Session::declare_subscriber`] — the wire
@@ -858,11 +857,9 @@ pub enum SubscribeAliasError {
     /// outbound mapping table (or a later `send_undeclare_kexpr`
     /// retracted it before the declare_subscriber_aliased call).
     UnknownMapping(wz_session_core::wire_id::ExprId),
-    /// R311ou — the resolved keyexpr (`outbound_mapping[id] || inline_suffix`)
-    /// failed the R300 outbound pico-safety gate. Projected from
-    /// [`SubscribeError::InvalidKeyexpr`]; the local registration was rolled
-    /// back, so no orphan subscriber lingers.
-    InvalidKeyexpr(OutboundKeyexprError),
+    /// The resolved text (`outbound_mapping[id] || inline_suffix`) is no key
+    /// expression in canon form. Nothing was registered and nothing announced.
+    InvalidKeyexpr(KeyexprRefusal),
     /// R311ou — the resolved keyexpr exceeded the bounded-codec capacity.
     /// Projected from [`SubscribeError::ExceedsCapacity`].
     ExceedsCapacity,
@@ -925,7 +922,7 @@ impl std::fmt::Display for SubscribeAliasError {
             ),
             SubscribeAliasError::InvalidKeyexpr(e) => write!(
                 f,
-                "SubscribeAliasError: resolved keyexpr failed the outbound pico-safety gate: {e}"
+                "SubscribeAliasError: the resolved text is no key expression: {e}"
             ),
             SubscribeAliasError::ExceedsCapacity => write!(
                 f,
@@ -967,19 +964,16 @@ impl std::error::Error for SubscribeAliasError {}
 /// `impl Session<R, T, Unicast>`, so a multicast call is a compile error, not a
 /// runtime reject (typestate makes the transport mismatch unrepresentable).
 ///
-/// `transport-unicast`-gated: it names [`OutboundKeyexprError`] (the
-/// `transport-unicast`-gated R300 gate type) and is returned only by the
-/// unicast `Session::declare_subscriber`, so a multicast-only build neither has
-/// the type in scope nor a caller — mirroring the `liveliness` submodule's gate
-/// on `LivelinessAliasError`.
+/// `transport-unicast`-gated: it is returned only by the unicast
+/// `Session::declare_subscriber`, so a multicast-only build has no caller —
+/// mirroring the `liveliness` submodule's gate on `LivelinessAliasError`.
 #[cfg(feature = "transport-unicast")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubscribeError {
-    /// R300 — the keyexpr failed the outbound pico-safety gate: either
-    /// non-canonical per the zenoh keyexpr grammar, OR matching the R299 bug #3
-    /// SIGABRT pattern family. The wire bytes never left; the local
-    /// registration was rolled back so no orphan subscriber lingers.
-    InvalidKeyexpr(OutboundKeyexprError),
+    /// The text is no key expression in canon form. The door makes the key of
+    /// the caller's text, so the text is judged there, before anything is
+    /// registered or announced.
+    InvalidKeyexpr(KeyexprRefusal),
     /// W3 — the literal keyexpr exceeded the declared bounded-codec capacity
     /// (`MAX_KEYEXPR_BYTES`) while copying into the no-alloc owned DECLARE
     /// mirror, so no wire bytes were emitted. The local registration was
@@ -1015,10 +1009,7 @@ impl std::fmt::Display for SubscribeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SubscribeError::InvalidKeyexpr(e) => {
-                write!(
-                    f,
-                    "SubscribeError: keyexpr failed the outbound pico-safety gate: {e}"
-                )
+                write!(f, "SubscribeError: the text is no key expression: {e}")
             }
             SubscribeError::ExceedsCapacity => write!(
                 f,

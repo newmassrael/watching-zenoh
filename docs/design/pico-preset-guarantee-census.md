@@ -66,16 +66,12 @@ switch to.
 ## Already switches
 
 Every row of `deploy/wz-config.toml` whose `upstream_off` names `zenoh-pico` is a stronger
-guarantee or a wz-own door, off in this preset (`ext-body-rules`, `outbound-key-canon`,
-`scouting-ext-read-past`, `multicast-locator-keys`, the `advanced-*` rows, the `tx-*` and
-`dial-*` rows, and the rest). One site was found outside its switch and is fixed: the
-advanced publisher's declare judged its `@adv` key with the outbound key gate whether
-`outbound-key-canon` was on or not. It now goes through the door's gate
-(`crates/wz-capi-pico/src/advanced_block.rs` @ `crate::keyexpr::pico_safe_key(widest)?;`),
-which judges the key where the switch is on and admits every key where it is off, as zenoh-pico
-declares that key unjudged. `advanced` is off in the preset and on in the twin, so the twin's
-reading above carried the gate (`check_outbound_keyexpr_pico_safe`, 572 B) and a reading after
-the fix does not.
+guarantee or a wz-own door, off in this preset (`ext-body-rules`, `scouting-ext-read-past`,
+`multicast-locator-keys`, the `advanced-*` rows, the `tx-*` and `dial-*` rows, and the rest).
+A key is judged where it is made and by no door that sends it, so the advanced publisher's
+declare judges its `@adv` key no more than zenoh-pico's does. `advanced` is off in the preset and
+on in the twin, whose reading above was taken while that declare still judged the key
+(`check_outbound_keyexpr_pico_safe`, 572 B).
 
 ## The twin's features beside the preset's
 
@@ -93,8 +89,8 @@ defconfig alone. The two differ only in these lines:
 | `CONFIG_WZ_CAP_UNSTABLE_API` | `n` | `y` | zenoh-pico's |
 | `CONFIG_WZ_CAP_CONNECTIVITY` | `n` | `y` | zenoh-pico's |
 
-Every other line is the defconfig's in both: each `advanced-*` behaviour, `config-limits`,
-`outbound-key-canon` and the rest of wz's own behaviours are off in both, and no
+Every other line is the defconfig's in both: each `advanced-*` behaviour, `config-limits`
+and the rest of wz's own behaviours are off in both, and no
 `zext_*` door is in either. Built as one crate, the twin is the library crate
 `wz-capi-pico-lib` with `--no-default-features --features`
 `abi/os-host,abi/link-udp,abi/scout,abi/peer,abi/multicast-transport,abi/query,abi/queryable,`

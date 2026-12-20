@@ -11405,33 +11405,42 @@ fn the_drive_loops_interest_reply_leaves_with_the_observer_free() {
 
 #[cfg(feature = "declare-subscriber")]
 #[test]
-fn declare_subscriber_invalid_keyexpr_rejects_and_rolls_back_local_registration() {
-    // R311ou — pico parity (`_z_register_subscriber`, primitives.c:243): when
-    // the wire `Declare(DeclSubscriber)` emit is suppressed by the R300 outbound
-    // pico-safety gate, the just-registered LOCAL subscriber is rolled back, so a
-    // rejected declare leaves NO orphan subscriber in the registry. "**/c/*" is
-    // the R299 bug-#3 family pattern (`**` + non-`*` chunk + `*`-shape chunk) the
-    // gate rejects (`keyexpr_canon::check_outbound_keyexpr_pico_safe`).
+fn a_subscriber_on_a_text_that_is_no_key_expression_is_refused_before_anything_is_registered() {
+    // Turned red by a door that announces the caller's text unjudged. The last three are texts a
+    // canonizer rewrites: upstream's `keyexpr::new` refuses them, so this door does.
     let (session, driver) = build_session();
-    let result = session.declare_subscriber("**/c/*", SubscribeOptions::default(), |_| {});
-    assert!(
-        matches!(result, Err(SubscribeError::InvalidKeyexpr(_))),
-        "the bug-#3 keyexpr is rejected by the R300 outbound gate, not declared"
-    );
-    assert_eq!(
-        driver.frame_count(),
-        0,
-        "a gate-rejected declare emits no wire frame (the reject is pre-send)"
-    );
+    for text in [
+        "",
+        "home//temp",
+        "home/a?b",
+        "home/$*/temp",
+        "home/**/*",
+        "home/**/**",
+    ] {
+        let result = session.declare_subscriber(text, SubscribeOptions::default(), |_| {});
+        assert!(
+            matches!(result, Err(SubscribeError::InvalidKeyexpr(_))),
+            "{text}"
+        );
+    }
+    assert_eq!(driver.frame_count(), 0, "nothing was announced");
     let registered = session
         .observer()
         .lock()
         .unwrap()
         .read_app(|app_half| app_half.subscribers.len());
-    assert_eq!(
-        registered, 0,
-        "pico-parity rollback: the rejected declare left no orphan local subscriber"
-    );
+    assert_eq!(registered, 0, "nothing was registered");
+}
+
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_subscriber_takes_a_key_a_pico_peers_canonizer_stops_on() {
+    // `**/c/*` is in canon form, so it is declared as any key is. Turned red by a door that
+    // refuses a key for what one peer's canonizer does with it.
+    let (session, driver) = build_session();
+    let declared = session.declare_subscriber("**/c/*", SubscribeOptions::default(), |_| {});
+    assert!(declared.is_ok());
+    assert_eq!(driver.frame_count(), 1, "the declaration left");
 }
 
 // ── R2291 (open-debt item 628) — the interest-reply stage/drain guard,
@@ -11669,6 +11678,30 @@ fn a_subscription_declared_inside_the_retraction_window_keeps_the_aggregate() {
     );
 }
 
+/// Declare a subscriber while the link is released, then stand the link
+/// established again. The refusal comes from the announcement, after the local
+/// registration, which is what makes it a rollback rather than a text the door
+/// turns away.
+#[cfg(feature = "declare-subscriber")]
+fn declare_on_a_released_link(session: &TokioSession) {
+    let actions = session.actions();
+    actions.reset_for_reopen(actions.kernel_peer());
+    let standing = || {
+        let observer = session.observer();
+        let held = observer.lock().unwrap();
+        held.read_app(|app_half| app_half.subscribers.len())
+    };
+    let before = standing();
+    let refused = session.declare_subscriber("home/rolled", SubscribeOptions::default(), |_| {});
+    assert!(matches!(refused, Err(SubscribeError::TransportUnavailable)));
+    assert_eq!(
+        standing(),
+        before,
+        "the refused subscriber is registered no longer"
+    );
+    actions.enter_established();
+}
+
 /// R2291 (open-debt item 628) — THE DEFECT, through the product door, over the
 /// whole population.
 ///
@@ -11676,9 +11709,9 @@ fn a_subscription_declared_inside_the_retraction_window_keeps_the_aggregate() {
 /// the UNDECLARE route into the stage/drain window. It left the DECLARE
 /// ROLLBACK open: `declare_subscriber` registers the subscription LOCALLY first
 /// — and that table insert stages a future-push reply against every standing
-/// interest the new pattern matches — then unregisters it again when the R300
-/// outbound gate rejects the keyexpr (the `announce_subscriber` `Err` arm in
-/// this module). Nothing makes that pair atomic, so a staged reply can outlive
+/// interest the new pattern matches — then unregisters it again when the link
+/// refuses the announcement (the `announce_subscriber` `Err` arm in
+/// this module), as one between its release and its re-establishment does. Nothing makes that pair atomic, so a staged reply can outlive
 /// a subscription that was never announced at all.
 ///
 /// R2290's four witnesses opened the window by calling
@@ -11701,13 +11734,7 @@ fn a_rolled_back_declare_leaves_no_reply_on_the_wire_for_either_interest_kind() 
         let (session, driver) = build_session();
         deliver_future_subscriber_interest(&session, aggregate);
 
-        let rejected = session.declare_subscriber("**/c/*", SubscribeOptions::default(), |_| {});
-        assert!(
-            matches!(rejected, Err(SubscribeError::InvalidKeyexpr(_))),
-            "the R299 bug-#3 keyexpr must be REJECTED by the R300 outbound gate \
-             — that rejection is what makes this a rollback rather than a \
-             declare (aggregate = {aggregate})"
-        );
+        declare_on_a_released_link(&session);
         let before_drain = driver.frame_count();
 
         drain_one_drive_iteration(&session);
@@ -11752,12 +11779,7 @@ fn a_rolled_back_declare_announces_nothing_to_an_aggregate_interest_a_live_subsc
         .expect("remote declare against the test link succeeds");
     deliver_future_subscriber_interest(&session, /*aggregate=*/ true);
 
-    let rejected = session.declare_subscriber("**/c/*", SubscribeOptions::default(), |_| {});
-    assert!(
-        matches!(rejected, Err(SubscribeError::InvalidKeyexpr(_))),
-        "the same rejection as the test above — the two differ only in whether \
-         an unrelated subscription survives the window"
-    );
+    declare_on_a_released_link(&session);
     let before_drain = driver.frame_count();
     drain_one_drive_iteration(&session);
     assert_eq!(
@@ -12905,33 +12927,55 @@ fn a_queryable_row_outlives_what_its_link_was_told_of_it() {
 
 #[cfg(all(feature = "query-queryable", feature = "declare-queryable"))]
 #[test]
-fn declare_queryable_invalid_keyexpr_rejects_and_rolls_back_local_registration() {
-    // R311ow — pico parity (`_z_register_queryable`, primitives.c:359): when the
-    // wire `Declare(DeclQueryable)` emit is suppressed by the R300 outbound
-    // pico-safety gate, the just-registered LOCAL queryable is rolled back, so a
-    // rejected declare leaves NO orphan queryable in the registry. "**/c/*" is
-    // the R299 bug-#3 family pattern (`**` + non-`*` chunk + `*`-shape chunk) the
-    // gate rejects (`keyexpr_canon::check_outbound_keyexpr_pico_safe`).
+fn a_queryable_on_a_text_that_is_no_key_expression_is_refused_before_anything_is_registered() {
+    // Turned red by a door that announces the caller's text unjudged. The key a pico peer's
+    // canonizer stops on is a key expression and is declared: turned red by a door that refuses
+    // one for that.
     let (session, driver) = build_session();
-    let result = session.declare_queryable("**/c/*", QueryableOptions::default(), |_q, _r| {});
-    assert!(
-        matches!(result, Err(QueryableError::InvalidKeyexpr(_))),
-        "the bug-#3 keyexpr is rejected by the R300 outbound gate, not declared"
-    );
-    assert_eq!(
-        driver.frame_count(),
-        0,
-        "a gate-rejected declare emits no wire frame (the reject is pre-send)"
-    );
+    let registered = || {
+        let observer = session.observer();
+        let held = observer.lock().unwrap();
+        held.read_app(|app_half| app_half.queryables.len())
+    };
+    for text in [
+        "",
+        "home//temp",
+        "home/a?b",
+        "home/$*/temp",
+        "home/**/*",
+        "home/**/**",
+    ] {
+        let result = session.declare_queryable(text, QueryableOptions::default(), |_q, _r| {});
+        assert!(
+            matches!(result, Err(QueryableError::InvalidKeyexpr(_))),
+            "{text}"
+        );
+    }
+    assert_eq!(driver.frame_count(), 0, "nothing was announced");
+    assert_eq!(registered(), 0, "nothing was registered");
+
+    let declared = session.declare_queryable("**/c/*", QueryableOptions::default(), |_q, _r| {});
+    assert!(declared.is_ok());
+    assert_eq!(driver.frame_count(), 1, "the declaration left");
+    assert_eq!(registered(), 1);
+}
+
+#[cfg(all(feature = "query-queryable", feature = "declare-queryable"))]
+#[test]
+fn a_queryable_the_link_refuses_to_announce_is_registered_no_longer() {
+    // pico parity (`_z_register_queryable`, primitives.c:359): the local registration goes when
+    // its announcement is refused. Turned red by a door that leaves it standing.
+    let (session, _driver) = build_session();
+    let actions = session.actions();
+    actions.reset_for_reopen(actions.kernel_peer());
+    let refused = session.declare_queryable("home/temp", QueryableOptions::default(), |_q, _r| {});
+    assert!(matches!(refused, Err(QueryableError::TransportUnavailable)));
     let registered = session
         .observer()
         .lock()
         .unwrap()
         .read_app(|app_half| app_half.queryables.len());
-    assert_eq!(
-        registered, 0,
-        "pico-parity rollback: the rejected declare left no orphan local queryable"
-    );
+    assert_eq!(registered, 0);
 }
 
 #[cfg(all(
@@ -13302,6 +13346,53 @@ fn declare_token_is_refused_once_every_u32_token_id_is_spent() {
         Some(LivelinessAliasError::IdsExhausted)
     );
     assert_eq!(driver.frame_count(), frames, "no DECLARE is emitted");
+}
+
+/// A token on a text that is no key expression, written whole or composed of an alias and a
+/// suffix, is refused before it takes an id; the key a pico peer's canonizer stops on is declared.
+/// Turned red by a door that announces the text unjudged, or judges it once the id is taken.
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "declare-keyexpr",
+    feature = "liveliness-token"
+))]
+#[test]
+fn a_token_on_a_text_that_is_no_key_expression_is_refused_before_it_takes_an_id() {
+    let (session, driver) = build_session();
+    for text in [
+        "",
+        "home//temp",
+        "home/a?b",
+        "home/$*/temp",
+        "home/**/*",
+        "home/**/**",
+    ] {
+        assert!(
+            matches!(
+                session.declare_token(text, LivelinessOptions::default()),
+                Err(LivelinessAliasError::InvalidKeyexpr(_))
+            ),
+            "{text}"
+        );
+    }
+    session
+        .actions()
+        .send_declare_keyexpr(7, "home")
+        .expect("the test link takes the declaration");
+    let frames = driver.frame_count();
+    assert!(matches!(
+        session.declare_token_aliased(7, Some("//temp"), LivelinessOptions::default()),
+        Err(LivelinessAliasError::InvalidKeyexpr(_))
+    ));
+    assert_eq!(driver.frame_count(), frames, "nothing was announced");
+    let token = session
+        .declare_token("**/c/*", LivelinessOptions::default())
+        .expect("a key in canon form");
+    let (untouched, _driver) = build_session();
+    let first = untouched
+        .declare_token("home/temp", LivelinessOptions::default())
+        .expect("a key in canon form");
+    assert_eq!(token.id(), first.id(), "no refused token took an id");
 }
 
 #[cfg(feature = "liveliness-token")]

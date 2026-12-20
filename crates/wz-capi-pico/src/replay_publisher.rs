@@ -54,8 +54,8 @@ use crate::abi::{
 };
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{
-    bytes_arg, clear_refusal, holds_keys_to_the_gate, keyexpr_text, locked,
-    refused_by_the_key_gate, session_facts, utf8_arg, write_refusal, Mutex, ReplayPolicies,
+    bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, utf8_arg, write_refusal, Mutex,
+    ReplayPolicies,
 };
 use crate::ext_interface::zext_interface_declare_history_queryable;
 use crate::ffi::{guard_val, guarded};
@@ -378,9 +378,6 @@ struct Handle {
     shared: Arc<Shared>,
     session: z_loaned_session_t,
     queryable: Mutex<Option<z_owned_queryable_t>>,
-    /// Whether the session holds the key it serves on to the outbound key gate, as its facts said
-    /// when the cache was made (`zext_session_facts_t::outbound_key_canon`, fixed at its open).
-    outbound_key_canon: bool,
 }
 
 impl zext_owned_replay_publisher_t {
@@ -726,7 +723,6 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             shared,
             session: core::ptr::read(session),
             queryable: Mutex::new(None),
-            outbound_key_canon: holds_keys_to_the_gate(&facts),
         });
         (*this_).handle = Box::into_raw(handle).cast::<c_void>();
         Z_OK
@@ -860,8 +856,7 @@ pub unsafe extern "C" fn zext_replay_serve_options_default(
 /// gravestone, or under `segmented` null options, profile or values; `ZEXT_ERR_UNSUPPORTED` under
 /// `segmented` for a reserved byte of `options` set; `Z_EINVAL` for a suffix or
 /// text that is not UTF-8, a cache that serves already, or a chunk size of 0 under `segmented`;
-/// `Z_EINVAL` for a suffixed key the session's outbound key gate refuses (its
-/// `outbound-key-canon` on), and for one that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
+/// `Z_EINVAL` for a suffixed key that is not a key expression; `_Z_ERR_CONFIG_INVALID_VALUE`
 /// for a segment profile or values refused; otherwise what `z_declare_queryable` answers.
 ///
 /// # Safety
@@ -888,11 +883,8 @@ pub unsafe extern "C" fn zext_replay_publisher_serve(
             return Z_EINVAL;
         };
         let served = format!("{key}{suffix}");
-        if refused_by_the_key_gate(handle.outbound_key_canon, &served) {
-            return Z_EINVAL;
-        }
-        // A text no view holds is refused before anything else is read, as the gate's refusal is,
-        // whatever gate the session holds its keys to.
+        // The key is made here, of the caller's key and suffix: a text no view holds is refused
+        // before anything else is read.
         let mut view: z_view_keyexpr_t = core::mem::zeroed();
         let made =
             z_view_keyexpr_from_substr(&mut view, served.as_ptr().cast::<c_char>(), served.len());

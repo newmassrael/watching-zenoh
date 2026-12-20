@@ -415,37 +415,23 @@ mod tests {
 
     /// A declaration its door refuses leaves the caller's block null, whatever it held: the door
     /// nulls it first and writes a handle only for an entity declared. Turned red by a handle
-    /// written for a refusal, or a block left as it was. The refusal is the outbound key gate's,
-    /// which a session holds its keys to only where its `outbound-key-canon` policy is on, so the
-    /// session is opened under it; a build without the gate has none to make.
-    #[cfg(all(
-        feature = "peer",
-        feature = "outbound-key-canon",
-        feature = "config-policy"
-    ))]
+    /// written for a refusal, or a block left as it was. The refusal is of a key longer than a row of
+    /// the session stores, which every build makes.
+    #[cfg(feature = "peer")]
     #[test]
     #[cfg(feature = "link-tcp")]
     fn a_refused_declaration_leaves_the_block_null() {
-        use crate::session::{listening_on_loopback_with, z_session_drop, z_session_move};
+        use crate::session::{listening_on_loopback, z_session_drop, z_session_move};
 
-        let mut session = listening_on_loopback_with(|config| {
-            // SAFETY: the config is live and lent mutably for the call.
-            let stated = unsafe {
-                crate::config_policy::zext_config_set_policy(
-                    config,
-                    c"outbound-key-canon".as_ptr(),
-                    c"on".as_ptr(),
-                )
-            };
-            assert_eq!(stated, crate::result::Z_OK, "on is in the gate's domain");
-        });
+        let mut session = listening_on_loopback();
+        let long = "k".repeat(wz_session_core::caps::MAX_KEYEXPR_BYTES + 1);
         // SAFETY: any bits are a block the door overwrites.
         let mut owned: crate::pubsub::z_owned_subscriber_t =
             unsafe { core::mem::transmute([0xAAusize; 4]) };
         assert_ne!(
-            declare_subscriber(&session, &mut owned, "demo//not/canon"),
+            declare_subscriber(&session, &mut owned, &long),
             crate::result::Z_OK,
-            "CONTROL: a key not in canon form is refused"
+            "CONTROL: a key no row stores is refused"
         );
         // SAFETY: the block is this frame's.
         let words: [usize; 4] = unsafe { core::mem::transmute(owned) };

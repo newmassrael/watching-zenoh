@@ -53,19 +53,17 @@ use crate::config::{
     Z_CONFIG_SESSION_ZID_KEY,
 };
 use crate::config_policy::PolicyStatements;
+use crate::endpoint::Side;
 use crate::ffi::guarded;
+use crate::open_purpose::OpenOf;
 use crate::option_defaults::{write_defaults, Defaults};
 use crate::prelude::*;
-// The read-task doors' refusals, which only the multi-threaded arm has.
-use crate::endpoint::Side;
-use crate::open_purpose::OpenOf;
-#[cfg(feature = "multi-thread")]
-use crate::result::Z_EINVAL;
+// The read-task doors' refusal, which only the multi-threaded arm has.
 #[cfg(feature = "multi-thread")]
 use crate::result::Z_ERR_SYSTEM_GENERIC;
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_NOT_AVAILABLE,
-    Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
+    Z_ERR_TRANSPORT_NOT_AVAILABLE, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 #[cfg(not(feature = "multi-thread"))]
 use crate::result::{
@@ -437,11 +435,13 @@ pub(crate) fn session_group_joins(
 /// the policy off.
 #[cfg(feature = "multicast-transport")]
 const fn group_declarations(policy: &SessionPolicy) -> wz_capi_port::group::GroupDeclarations {
-    if cfg!(feature = "multicast-declarations") && policy.multicast_declarations() {
-        wz_capi_port::group::GroupDeclarations::Mapped
-    } else {
-        wz_capi_port::group::GroupDeclarations::Entities
+    #[cfg(feature = "multicast-declarations")]
+    if policy.multicast_declarations() {
+        return wz_capi_port::group::GroupDeclarations::Mapped;
     }
+    #[cfg(not(feature = "multicast-declarations"))]
+    let _ = policy;
+    wz_capi_port::group::GroupDeclarations::Entities
 }
 
 /// The policies and the session limits a session [`z_open`] opens from a config runs under: the
@@ -1032,8 +1032,8 @@ impl Told {
 
 /// The session and the key a door that declares an entity reads before it takes the entity's
 /// place, in that order: the session as [`session_handle`] reads it (`Z_ERR_NULL` for none), a
-/// closed one refused as `on_closed` says, then the key as [`crate::keyexpr::outbound_keyexpr`]
-/// judges it, then a declaration the session cannot tell its links
+/// closed one refused as `on_closed` says, then the key as it is held
+/// ([`crate::keyexpr::keyexpr_str`], `Z_EINVAL` for none), then a declaration the session cannot tell its links
 /// (`wz_capi_coop::Session::declaration_unlinked`) refused as `told` says; and, in a build
 /// whose closed key set names an entity's set (`entity-link-table`), the set the entity is
 /// declared on: `entity` holds its kind (`None` for one the key set declares no row of) and the
@@ -1043,7 +1043,7 @@ impl Told {
 /// set is read by this one way whatever door declares it.
 ///
 /// # Safety
-/// As [`session_handle`] and [`crate::keyexpr::outbound_keyexpr`].
+/// As [`session_handle`] and [`crate::keyexpr::keyexpr_str`].
 #[inline(never)]
 pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     zs: *const z_loaned_session_t,
@@ -1059,7 +1059,7 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     if matches!(on_closed, OnClosed::Refuse) && handle.is_closed() {
         return Err(Z_ERR_SESSION_CLOSED);
     }
-    let key = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
+    let key = crate::keyexpr::keyexpr_str(keyexpr).ok_or(Z_EINVAL)?;
     let engine: &Engine = engine_held(handle);
     if engine.declaration_unlinked() {
         let whole = crate::keyexpr::declared_of(keyexpr)
@@ -3882,11 +3882,14 @@ const fn other_group_shape(
     if OTHER_GROUP_SHAPES == 0 {
         return None;
     }
-    let other = match group_declarations(policy) {
+    let told: GroupDeclarations = group_declarations(policy);
+    // A build without the capability names no other value, and holds no such shape.
+    #[cfg(feature = "multicast-declarations")]
+    let told = match told {
         GroupDeclarations::Mapped => GroupDeclarations::Entities,
         _ => GroupDeclarations::Mapped,
     };
-    Some(group_shape(limits, other, policy))
+    Some(group_shape(limits, told, policy))
 }
 
 /// The kinds of session the build may lay a region out for, each a shape an open makes its config
@@ -8069,9 +8072,6 @@ mod build_numbers {
     #[cfg(feature = "multicast-transport")]
     #[test]
     fn the_build_holds_a_groups_shape_for_each_multicast_declarations_a_config_selects() {
-        use wz_capi_port::group::GroupDeclarations;
-        use wz_session_core::policy::MulticastDeclarations;
-        use wz_session_core::policy_binding::PolicyValue;
         let (limits, policy) = (opening_limits(), opening_policy());
         let shapes = preset_shapes(&limits, &policy);
         let held = |told| {
@@ -8079,21 +8079,20 @@ mod build_numbers {
             shapes.iter().filter(|held| **held == shape).count()
         };
         let opening = group_declarations(&policy);
-        let other = match opening {
-            GroupDeclarations::Mapped => GroupDeclarations::Entities,
-            _ => GroupDeclarations::Mapped,
-        };
+        // A build without the capability names no other value a group could be told by.
         assert_eq!(held(opening), 1, "the opening policy's");
-        if cfg!(feature = "multicast-declarations") {
+        #[cfg(feature = "multicast-declarations")]
+        {
+            use wz_capi_port::group::GroupDeclarations;
+            use wz_session_core::policy::MulticastDeclarations;
+            use wz_session_core::policy_binding::PolicyValue;
+            let other = match opening {
+                GroupDeclarations::Mapped => GroupDeclarations::Entities,
+                _ => GroupDeclarations::Mapped,
+            };
             let selectable = cfg!(all(wz_preset_regions, feature = "config-policy"))
                 && <MulticastDeclarations as PolicyValue>::DOMAIN.len() > 1;
             assert_eq!(held(other), usize::from(selectable), "the other value's");
-        } else {
-            assert_eq!(
-                held(other),
-                1,
-                "CONTROL: one shape whatever the group is told"
-            );
         }
     }
 

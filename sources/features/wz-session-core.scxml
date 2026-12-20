@@ -52,7 +52,6 @@
   <sce:feature name="carries-multicast-declarations"/>
   <sce:feature name="carries-multicast-loopback"/>
   <sce:feature name="carries-multicast-send-hold"/>
-  <sce:feature name="carries-outbound-key-canon"/>
   <sce:feature name="carries-peer-close-final"/>
   <sce:feature name="carries-query-replies-with-final"/>
   <sce:feature name="carries-reassembly-router"/>
@@ -171,7 +170,6 @@
   <sce:feature name="original-zenoh" requires="tcp-mss-batch"/>
   <sce:feature name="original-zenoh-c" requires="tcp-mss-batch"/>
   <sce:feature name="original-zenoh-pico"/>
-  <sce:feature name="outbound-key-canon"/>
   <sce:feature name="paced-window" requires="alloc session-unicast transport-batching"/>
   <sce:feature name="peer-row-pools" requires="storage-profile"/>
   <sce:feature name="policy-selection"/>

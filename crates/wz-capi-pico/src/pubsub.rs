@@ -5436,10 +5436,9 @@ pub(crate) unsafe fn write_family(
 }
 
 /// Send a write on a session's key, [`write_family`]'s for a session. The text the key holds is
-/// sent as it is held, as zenoh-pico sends it: a session that holds its keys to the outbound key
-/// gate refuses one not in canon form ([`written_key`](crate::keyexpr::written_key)), which only an
-/// unchecked view can hold, and nothing is sent. The key is read where it lies and named as its declaration names it on this session
-/// ([`wire_key_of`]), which is the reason `z_declare_keyexpr` exists: pico's `_z_write` reads
+/// sent as it is held, as zenoh-pico sends it: its form was judged where the key was made, and is
+/// the caller's to answer for in an unchecked view. The key is read where it lies and named as its
+/// declaration names it on this session ([`wire_key_of`]), which is the reason `z_declare_keyexpr` exists: pico's `_z_write` reads
 /// the same discriminant off its `_z_declared_keyexpr_t`. Each face resolves the literal from its
 /// own outbound mapping table, so this is right for a face that joined after the declaration and
 /// got it by replay.
@@ -5490,9 +5489,6 @@ unsafe fn send_on_session<'a>(
     let Some(held) = keyexpr_str(keyexpr) else {
         return Z_EINVAL;
     };
-    if let Err(code) = crate::keyexpr::written_key(held, state.ext.key_gate()) {
-        return code;
-    }
     let engine = engine_ref(state);
     // A session closed by `z_close`, or whose close has begun, is refused as closed, a write
     // meant for its own subscribers alone too (`life_refusal`). A prepared session takes no

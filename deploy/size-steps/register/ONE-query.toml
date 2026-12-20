@@ -16,4 +16,4 @@ owner = "one-owner-1218"
 # d06ef06537's 152 / 104 / 144, the put and decl steps paying what their merges added.
 estimate = [8000, 8000]
 deletes = ["Session::get_on", "order_get", "Session::hand_reply", "send_reply", "Session::retire_gets_by", "Session::reply_query", "z_owned_query_t::keep_copy", "Session::run_peer_queryable", "SessionTables::take_get", "DirectSink::request", "SessionTables::settle_leg"]
-after = ["ONE-query-1", "ONE-query-door-1", "ONE-query-own-1", "ONE-query-end-1"]
+after = ["ONE-query-1", "ONE-query-door-1", "ONE-query-own-1", "ONE-query-end-1", "ONE-query-ask-1", "ONE-query-fold-1", "ONE-query-hold-1", "ONE-query-answer-1", "ONE-query-marshal-1", "ONE-query-body-1", "ONE-query-legs-1"]
