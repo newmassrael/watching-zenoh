@@ -5264,11 +5264,7 @@ mod sessions {
                 };
                 assert_eq!(
                     zext_publisher_set_settings(z_publisher_loan(&publisher), &any),
-                    if cfg!(feature = "local-subscriber") {
-                        Z_EINVAL
-                    } else {
-                        ZEXT_ERR_UNSUPPORTED
-                    },
+                    Z_EINVAL,
                     "a publisher for one node is given no reach of the session's own"
                 );
             }
