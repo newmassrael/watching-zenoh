@@ -123,12 +123,16 @@ request, the answer's decode and the calls. This note does not claim the whole g
 | own time | `read_due` 1060 / 1031, `due_ms` 225 / 229 | 1285 / 1260 | 1183 / 536 | 1100 / 900 | one body for the lease and the keep-alive, with the open's times |
 | sum | | 29274 / 13350 | 8524 / 4701 | 12900 / 6600 | |
 
-Beside it and not in the sum, the declarations' read: `lend_view::<DeclareView>` 4108 / 4048 and
-`read_control` with `read_control_in_place` 5654 / 4643, against zenoh-pico's 1592 for its whole
-declare decode. Of `lend_view`, about 900 are `read_into_with` and 885 the runtime's
-`chain.rs:1111`, each written once per kind of declaration, where zenoh-pico's four undeclares
-share one body of 108 and one of 241. Both are the codec generator's output: work of the
-generator's lane, not a step here.
+Beside it and not in the sum, two decodes:
+
+- The declarations', `lend_view::<DeclareView>` 4108 / 4048 against zenoh-pico's 1592. About 900
+  of it are `read_into_with` and 885 the runtime's `chain.rs:1111`, each written once per kind of
+  declaration, where zenoh-pico's four undeclares share one body of 108 and one of 241. It is the
+  codec generator's output and its runtime: work of the generator's lane, not a step here.
+- The transport's control messages', `read_control` with `read_control_in_place` 5654 / 4643 against
+  zenoh-pico's 1188 for the four read here (`_z_transport_message_decode` 241, `_z_init_decode`
+  614, `_z_open_decode` 307, `_z_keep_alive_decode` 26). It is written here and reads through the
+  generated codecs, so part of it may be a step after step 5; it has not been read line by line.
 
 ## 4. The bodies that stay, one for each of zenoh-pico's
 
@@ -212,4 +216,4 @@ of step 2's one due.
 
 1. Whether step 1's `wait_ready` is the transport lane's to write or this lane's.
 2. Whether the claims of `lead` stay behind `concurrent-reads`, as written here.
-3. Which lane has the declarations' read of 3.3.
+3. Which lane has the two decodes of 3.3.
