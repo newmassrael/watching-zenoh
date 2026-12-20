@@ -13759,6 +13759,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
             #[cfg(not(feature = "transport-closed-whole"))]
             let _ = closed_whole;
         }
+        // Closed in the registry now, as every other read of the session has the face gone from
+        // here on: the loss, which comes once the link's Close is written, brings its last counts.
+        #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+        {
+            let now_ms = self.engine.clock.now_us() / 1000;
+            if let Some(stats) = self.engine.face_stats.as_mut() {
+                stats.ended(at, now_ms);
+            }
+        }
     }
 
     #[cfg(feature = "group")]
@@ -18176,6 +18185,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let groups: Vec<_> = groups_of(&core.0.faces)
             .placed()
+            // A join that ended is closed with its last counts as its end is read
+            // (`EngineState::read_group_end`), and stays in its row until the group is joined again.
+            .filter(|(_, group)| !group.has_ended())
             .filter_map(|(at, group)| {
                 let (metrics, departed) = group.registry_partitions()?;
                 Some((at, metrics, departed))

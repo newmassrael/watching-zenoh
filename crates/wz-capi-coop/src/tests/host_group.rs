@@ -360,6 +360,179 @@ fn a_peer_counts_the_group_it_joined_in_its_registry() {
     assert_eq!(joined, (String::from("1"), Some(String::from("1"))));
 }
 
+/// A group in memory that names the addresses its datagrams go to and leave from, so the registry
+/// counts it, and whose carrier a test drops, over the clock the test moves.
+#[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+mod counted_when_lost {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use wz_runtime_coop::group_transport::{
+        GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupTransport, RxBytes,
+        SplitGroup,
+    };
+    use wz_session_core::group_locator::GroupLocator;
+    use wz_session_core::stats_registry::{MetricsQuery, StatsRegistry};
+    use wz_session_core::transport_refusal::LinkOpenError;
+
+    use crate::tests::sim::Sim;
+
+    /// How long after its loss the group is joined again, in milliseconds.
+    const REJOIN_MS: u16 = 10_000;
+
+    struct Sender(Arc<AtomicBool>);
+
+    impl GroupTransport for Sender {
+        fn open(&mut self) -> bool {
+            true
+        }
+        fn close(&mut self) {}
+        fn service(&self) {}
+        fn carrier_up(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn send_to_group(&mut self, _datagram: &[u8]) {}
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+        fn group_addr(&self) -> Option<SocketAddr> {
+            Some(SocketAddr::from((Ipv4Addr::new(239, 7, 7, 7), 7447)))
+        }
+        fn source_addr(&self) -> Option<SocketAddr> {
+            Some(SocketAddr::from((Ipv4Addr::new(192, 0, 2, 1), 7447)))
+        }
+    }
+
+    struct Receiver(Arc<AtomicBool>);
+
+    impl GroupReceive for Receiver {
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+        fn failed(&self) -> bool {
+            !self.0.load(Ordering::SeqCst)
+        }
+        fn close(&mut self) {}
+    }
+
+    impl SplitGroup for Sender {
+        type Receive = Receiver;
+    }
+
+    /// Joins every group, and keeps the carrier of each join in the order they were made.
+    #[derive(Clone, Default)]
+    struct InMemory(Arc<Mutex<Vec<Arc<AtomicBool>>>>);
+
+    impl<L: RxBytes> GroupJoiner<L> for InMemory {
+        type Transport = Sender;
+
+        fn join(
+            &self,
+            _group: &GroupLocator,
+            _options: GroupOptions,
+            _rx: GroupBuffer<L>,
+        ) -> Result<GroupHalves<Sender>, LinkOpenError> {
+            let carrier = Arc::new(AtomicBool::new(true));
+            self.0.lock().unwrap().push(Arc::clone(&carrier));
+            Ok(GroupHalves {
+                transport: Sender(Arc::clone(&carrier)),
+                receive: Receiver(carrier),
+            })
+        }
+    }
+
+    type InMemoryLinks = <IpLinks<
+        host::UdpSocket,
+        host::TcpDial,
+        NoDial,
+        InMemory,
+        crate::LinkCount,
+    > as crate::ComposedLinks>::Closed;
+
+    /// The transports `registry` counts as open, and whether it keeps one marked disconnected.
+    fn counted(registry: StatsRegistry) -> (String, bool) {
+        let mut doc = String::new();
+        registry
+            .reported_as("a1b2", WhatAmI::Peer, "v1")
+            .encode_metrics(
+                &mut doc,
+                MetricsQuery {
+                    disconnected: true,
+                    ..MetricsQuery::default()
+                },
+            );
+        let open = doc
+            .lines()
+            .filter(|line| line.starts_with("zenoh_transports_opened{"))
+            .find_map(|line| line.rsplit(' ').next().map(String::from))
+            .unwrap_or_else(|| panic!("no transports gauge:\n{doc}"));
+        (open, doc.contains(r#"disconnected="true""#))
+    }
+
+    /// A lost group is no open transport of the registry from the read of its end until the group
+    /// is joined again, however often the registry is read meanwhile, and is one again after. The
+    /// CONTROLs are the group counted while it is up, and the lost join kept marked disconnected,
+    /// which says its end was read. Turned red by a read of the registry that takes the counts of
+    /// an ended join its row still holds (`Session::stats_registry`), which registers it again.
+    #[test]
+    fn a_lost_group_is_no_open_transport_until_it_is_joined_again() {
+        let sim = Sim::new(0x5eed_9057);
+        let joins = InMemory::default();
+        let policy = SessionPolicy::defaults();
+        let config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(1),
+            limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
+            stats: Some(crate::SessionStats {
+                filters: Default::default(),
+                registry: true,
+            }),
+            groups: vec![GroupJoin {
+                endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
+                profile: profile(),
+                is_shm: false,
+                declarations: GroupDeclarations::Entities,
+                slot: wz_session_core::link_restriction::LinkSlot::group(0),
+                loopback: None,
+            }],
+            ..config
+        });
+        let links: InMemoryLinks = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
+            .waited_by_owner()
+            .with_groups(joins.clone())
+            .closed();
+        let member: EngineHold<Session<InMemoryLinks, _>> =
+            Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy)
+                .expect("the member joins the group in memory");
+        let read = || counted(member.stats_registry().expect("the registry is kept"));
+        let step = |ms: u64| {
+            for _ in 0..4 {
+                sim.advance_ms(ms);
+                wz_capi_port::SessionDrive::step_once(&*member, 0).expect("the session goes on");
+            }
+        };
+        step(50);
+        assert_eq!(read(), (String::from("1"), false), "CONTROL: the group up");
+
+        joins.0.lock().unwrap()[0].store(false, Ordering::SeqCst);
+        step(50);
+        for nth in ["first", "second"] {
+            assert_eq!(
+                read(),
+                (String::from("0"), true),
+                "the {nth} read after the loss"
+            );
+        }
+        assert_eq!(joins.0.lock().unwrap().len(), 1, "not joined again yet");
+
+        step(u64::from(REJOIN_MS) / 2);
+        assert_eq!(joins.0.lock().unwrap().len(), 2, "joined again");
+        assert_eq!(read().0, "1", "the group joined again is counted");
+        wz_capi_port::SessionDrive::close(&*member);
+    }
+}
+
 /// How long a wait for an event of the host may run before the test names it stalled: a guard
 /// against a hang, never a verdict.
 const STALL: Duration = Duration::from_secs(5);
