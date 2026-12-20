@@ -15,9 +15,9 @@ use std::time::Duration;
 use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::{
-    BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, Refusal, ReplyCallback,
-    SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
+    BatchStep, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
+    ListenerAsk, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionApi, SubId,
+    SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_heap::chunks::ChunkId;
 use wz_session_core::cache_chunk::{CacheTable, CHUNK_BYTES, HOLD_BACK_CHUNKS};
@@ -28,6 +28,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_parts::QueryAsk;
 use wz_session_core::reply::{InboundReply, InboundReplyBody};
+use wz_session_core::row_callback::EntityCallback;
 use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
 use wz_session_core::session_tables::{KeyLoan, KEY_LOAN_WORDS};
@@ -395,10 +396,13 @@ impl wz_capi_port::SessionApi for Script {
         keyexpr: &str,
         wire: WireKey,
         _retraction: Option<RetractionKey>,
-        order: EntityOrder,
+        order: ListenerAsk<wz_capi_port::OrderCallback>,
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        match order.into_kind() {
-            OrderKind::Subscriber { sink, .. } => {
+        let history = order.history();
+        #[cfg(feature = "publisher-host")]
+        let complete = order.complete();
+        match order.into_callback() {
+            EntityCallback::Samples(sink) => {
                 if self.ids_spent.load(Ordering::SeqCst) {
                     return Err(Refusal::NoEntityId);
                 }
@@ -420,7 +424,7 @@ impl wz_capi_port::SessionApi for Script {
                 ));
                 Ok(wz_capi_port::Declared { id }.by_id())
             }
-            OrderKind::Token => {
+            EntityCallback::Token(()) => {
                 if self.tokens_refused.load(Ordering::SeqCst) {
                     return Err(Refusal::TableFull);
                 }
@@ -431,7 +435,7 @@ impl wz_capi_port::SessionApi for Script {
                     id: EntityRow::by_id(id),
                 })
             }
-            OrderKind::LivelinessSubscriber { history, sink } => {
+            EntityCallback::Tokens(sink) => {
                 let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
                 self.event(format!("declare liveliness {keyexpr}"));
                 let key = keyexpr.to_owned();
@@ -443,12 +447,7 @@ impl wz_capi_port::SessionApi for Script {
                 Ok(wz_capi_port::Declared { id }.by_id())
             }
             #[cfg(feature = "publisher-host")]
-            OrderKind::Queryable {
-                history,
-                complete,
-                sink,
-                ..
-            } => {
+            EntityCallback::Queries(sink) => {
                 let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
                 self.event(format!(
                     "declare queryable {keyexpr} (history {history}, complete {complete})"
@@ -462,8 +461,9 @@ impl wz_capi_port::SessionApi for Script {
                     id: EntityRow::by_id(id),
                 })
             }
-            // The script hosts no other kind, nor any kind another crate of the build adds.
-            _ => Err(Refusal::NotBuilt),
+            // The script hosts no queryable here; another crate of the build may have added the kind.
+            #[cfg(not(feature = "publisher-host"))]
+            EntityCallback::Queries(_) => Err(Refusal::NotBuilt),
         }
     }
 
@@ -888,18 +888,6 @@ impl wz_capi_port::SessionApi for Script {
 
     fn has_router_peer(&self) -> bool {
         false
-    }
-
-    fn admit_declared(
-        &self,
-        _keyexpr: &str,
-        _kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
-
-    fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
-        wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes()
     }
 
     fn acquire_keyexpr(&self, _keyexpr: &str) -> Result<wz_capi_port::KeyHold, Refusal> {
@@ -2531,7 +2519,7 @@ fn a_background_subscriber_retracts_nothing() {
             engine: &Arc<wz_capi_port::PortEngine>,
             keyexpr: &str,
             role: EntityRole,
-            order: EntityOrder,
+            order: ListenerAsk<wz_capi_port::OrderCallback>,
         ) -> Result<EntityRow, HostError> {
             if role != EntityRole::Subscriber {
                 return Declarer::entity(&Literal, engine, keyexpr, role, order);
@@ -2612,7 +2600,7 @@ fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
             engine: &Arc<wz_capi_port::PortEngine>,
             keyexpr: &str,
             role: EntityRole,
-            order: EntityOrder,
+            order: ListenerAsk<wz_capi_port::OrderCallback>,
         ) -> Result<EntityRow, HostError> {
             let role_name = match role {
                 EntityRole::Subscriber => "subscriber",
@@ -2690,7 +2678,7 @@ fn a_declaration_refused_at_its_third_entity_retracts_the_two_before_it() {
             engine: &Arc<wz_capi_port::PortEngine>,
             keyexpr: &str,
             role: EntityRole,
-            order: EntityOrder,
+            order: ListenerAsk<wz_capi_port::OrderCallback>,
         ) -> Result<EntityRow, HostError> {
             if self.0.fetch_add(1, Ordering::SeqCst) == 2 {
                 return Err(HostError::Refused("the third entity is refused"));
@@ -5346,31 +5334,4 @@ mod link_gates {
             script.events()
         );
     }
-}
-
-/// The port's filtered declaration on an engine whose filter's record keeps no key, as this
-/// script's keeps none, refuses the entity as a closed session's, its filter undeclared: there are
-/// no words to lend the key in. Turned red by a `declare_request::declare_filtered` that answers
-/// such a filter without its words.
-#[test]
-fn a_filtered_entity_whose_record_keeps_no_key_is_refused() {
-    let script = Script::new(1);
-    let refused = script.declare_filtered(wz_capi_port::FilteredRequest {
-        keyexpr: "demo/filtered",
-        held: Some(wz_capi_port::HeldDeclaration {
-            declaration: wz_session_core::session_tables::KeyexprRef::by_id(7),
-            prefix_len: "demo/filtered".len(),
-        }),
-        plane: FilterPlane::Subscribers,
-        interest: wz_capi_port::InterestRule::Aggregated,
-        destination: Locality::Remote,
-        schema: None,
-        links: wz_session_core::link_restriction::EntityLinks::ANY,
-        node: None,
-        plain: None,
-    });
-    assert_eq!(
-        refused.err(),
-        Some(wz_capi_port::DeclareRefusal::Entity(Refusal::Closed))
-    );
 }

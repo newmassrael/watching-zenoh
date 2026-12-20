@@ -99,7 +99,7 @@ fn hear(engine: &Engine) -> Heard {
             "lab/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
@@ -486,7 +486,7 @@ fn a_denied_declaration_is_not_told_to_the_group() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                     ),
@@ -557,7 +557,7 @@ fn a_governed_groups_put_leaves_on_the_band_the_overwrite_rules_give() {
                 "lab/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push((
@@ -670,7 +670,7 @@ mod asked {
                 "lab/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,

@@ -18,12 +18,14 @@ use crate::limit_binding::Quota;
 use crate::link_restriction::RowLinks;
 use crate::locality::Locality;
 use crate::policy::EntityKeyDeclaration;
+use crate::qos::QosLevels;
 use crate::registry_error::RegisterError;
 use crate::row_callback::ListenerKind;
+use crate::session_zid::SessionZid;
 use crate::wire_id::EntityId;
 
 #[cfg(doc)]
-use super::EntityAsk;
+use super::FilterFacts;
 use super::{
     DeclaredEntity, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared, KeyexprGone,
     KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, OwnDeclaration, Plane,
@@ -156,6 +158,10 @@ pub enum KeyedKind {
     Token,
     /// A liveliness subscriber, whose Interest names the key.
     LivelinessSubscriber,
+    /// A publisher, whose write filter's Interest names the key.
+    Publisher,
+    /// A querier, whose write filter's Interest names the key.
+    Querier,
 }
 
 /// What an entity declares of its key and which key it is announced on.
@@ -173,6 +179,7 @@ impl EntityKeyDeclaration {
     pub const fn rule(self, kind: KeyedKind) -> OwnKeyRule {
         let (own, on_callers_key) = match (in_build(self), kind) {
             (_, KeyedKind::Queryable) => (OwnPrefix::NonWild, false),
+            (_, KeyedKind::Publisher | KeyedKind::Querier) => (OwnPrefix::Whole, false),
             (Self::Zenoh, KeyedKind::Subscriber) => (OwnPrefix::NonWild, false),
             (Self::ZenohPico, KeyedKind::Subscriber) => (OwnPrefix::NonWild, true),
             (Self::Zenoh, KeyedKind::Token | KeyedKind::LivelinessSubscriber) => {
@@ -278,13 +285,12 @@ pub enum KeyStated {
     /// By the entity's own declaration of the key up to `cut`, the caller holding `held`, its
     /// retraction naming its own key where `retracts`; announced on the key the caller handed
     /// where `announced`, or on that declaration. The session's key gate admits the key in the
-    /// role `gate` names first, `None` for one it does not ask.
+    /// entity's role first ([`RowAsk::gated_kind`]).
     Own {
         cut: OwnPrefix,
         held: Option<HeldDeclaration>,
         retracts: bool,
         announced: bool,
-        gate: Option<EntityKind>,
     },
 }
 
@@ -413,21 +419,25 @@ pub enum RowAsk<'k, 's, C> {
     /// its door made, in the caller's place, which the row's callback is made of once, at the
     /// row's write. The order leaves the place only for the write; a refusal leaves it there.
     Listener(&'s mut Option<ListenerAsk<C>>),
-    /// A write filter, as [`EntityAsk::WriteFilter`] states one: what it counts, whether the
-    /// session's own entities and the peers' declarations count, whether its Interest asks for
-    /// aggregated answers, when the
-    /// session's faces are asked it, and the schema of its entity's encoding; and how a write of
-    /// its entity that brings nothing of its own is sent plain, `None` for the general way, which
-    /// its row keeps where the entity's own declaration names its key.
+    /// A write filter, as its row keeps it: what it counts; the word of what every write of its
+    /// entity is sent with ([`FilterFacts::word`]), whose destination says whether the session's
+    /// own entities and the peers' declarations count; the timeout every get of a querier is asked
+    /// with, zero for a publisher; the one node its writes are addressed to, `None` for every
+    /// node, kept in a build with `publish-statements`; whether its Interest asks for aggregated
+    /// answers and when the session's faces are asked it; the schema of its entity's encoding;
+    /// and whether a write of its entity that brings nothing of its own is sent plain, which its
+    /// row keeps where the entity's own declaration names its key and it is addressed to no one
+    /// node.
     WriteFilter {
         plane: Plane,
-        count_local: bool,
-        count_peers: bool,
+        word: u32,
+        timeout_ms: u32,
+        node: Option<SessionZid>,
         aggregate: bool,
         asks: Asking,
         schema: Option<&'k [u8]>,
         #[cfg(feature = "alloc")]
-        plain: Option<crate::publish_options::QosLevels>,
+        plain: bool,
     },
 }
 
@@ -495,6 +505,25 @@ impl<C> RowAsk<'_, '_, C> {
                 Some(_) => Ok(Retraction::Own),
             },
             Self::WriteFilter { .. } => Ok(Retraction::ById),
+        }
+    }
+
+    /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
+    /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of
+    /// a query's selector, and for an order of a kind this build keeps no row of.
+    pub(super) fn gated_kind(&self) -> Option<EntityKind> {
+        match self {
+            Self::Listener(place) => match place.as_ref()?.kind() {
+                ListenerKind::Samples => Some(EntityKind::Subscriber),
+                ListenerKind::Queries => Some(EntityKind::Queryable),
+                ListenerKind::Token => Some(EntityKind::LivelinessToken),
+                _ => None,
+            },
+            Self::WriteFilter {
+                plane: Plane::Subscribers,
+                ..
+            } => Some(EntityKind::Publisher),
+            Self::WriteFilter { .. } => Some(EntityKind::Querier),
         }
     }
 }
@@ -579,7 +608,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The key step of `order` in zenoh-pico's order, written to `step`, which the caller hands as
     /// a step that took nothing: a set the session honours none of refused by name, the key
-    /// admitted by the closed key gate in its role, the entity's own declaration found or made
+    /// admitted by the closed key gate in the role `gate` names, `None` for one it does not ask,
+    /// the entity's own declaration found or made
     /// ([`Self::declare_own`], which writes `told`), and the entity's id where it is `numbered`
     /// apart. Refused, what it took up to the refusal stays written to `step`, for the one
     /// declaration to give back.
@@ -588,6 +618,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn name_key(
         &mut self,
         order: &DeclareOrder<'_>,
+        gate: Option<EntityKind>,
         numbered: bool,
         step: &mut Step,
         usable: impl KeyIdRule,
@@ -596,14 +627,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let cut = order
             .cut
             .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
-        if let (
-            Some(OwnCut {
-                prefix,
-                named: held,
-                ..
-            }),
-            KeyStated::Own { gate, .. },
-        ) = (cut, order.stated)
+        if let Some(OwnCut {
+            prefix,
+            named: held,
+        }) = cut
         {
             if order.restricted && !self.declare_rules.honours() {
                 return Err(match held {
@@ -611,7 +638,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     Some(_) => RefusedAt::Entity(Unnamed::SetNotHonoured),
                 });
             }
-            if let (true, Some(kind)) = (CLOSED_BUILT, gate) {
+            if let Some(kind) = gate {
                 self.admit_declared(order.key, kind)
                     .map_err(|why| RefusedAt::Entity(Unnamed::Gate(why)))?;
             }
@@ -669,7 +696,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let retract = entity.retract().map_err(|why| order.refused(why))?;
         let mut step = Step::default();
         let numbered = matches!(entity, RowAsk::WriteFilter { .. });
-        if let Err(at) = self.name_key(order, numbered, &mut step, usable, told) {
+        // An open gate admits every key, and the kind is read for a closed one alone.
+        let gate = if CLOSED_BUILT {
+            entity.gated_kind()
+        } else {
+            None
+        };
+        if let Err(at) = self.name_key(order, gate, numbered, &mut step, usable, told) {
             self.give_back(&step);
             return Err(at);
         }
@@ -717,8 +750,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             // to them, and asks nothing of the peers under `write-filter-scope = off`.
             RowAsk::WriteFilter {
                 plane,
-                count_local,
-                count_peers,
+                word,
+                timeout_ms,
+                node,
                 aggregate,
                 asks,
                 schema,
@@ -726,18 +760,27 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 plain,
             } => {
                 let rules = self.declare_rules;
-                // The row keeps the entity's id and its plain way as it is put, under this take:
-                // the way only where the entity's own declaration names its key, whose head a
-                // plain Put writes.
+                let destination = QosLevels::of_bits(word).destination;
+                #[cfg(not(feature = "publish-statements"))]
+                let _ = node;
+                // The row keeps the entity's facts and its plain way as it is put, under this
+                // take: the way only where the entity's own declaration names its key, whose head
+                // a plain Put writes, and to no one node, as the plain way writes to every face.
                 let filter = FilterAsk {
                     plane,
                     key: order.key,
-                    count_local: count_local && rules.counts_own(plane),
-                    count_peers,
+                    count_local: destination.allows_local() && rules.counts_own(plane),
+                    count_peers: destination.allows_remote(),
                     schema,
                     entity: step.entity,
+                    word,
+                    timeout_ms,
+                    #[cfg(feature = "publish-statements")]
+                    node,
                     #[cfg(feature = "alloc")]
-                    plain: plain.zip(step.own.filter(|own| own.id != 0)),
+                    plain: step
+                        .own
+                        .filter(|own| plain && node.is_none() && own.id != 0),
                 };
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.

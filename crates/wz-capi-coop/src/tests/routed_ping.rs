@@ -20,12 +20,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
-    DeclareRequest, EngineHolder, EntityOrder, FanoutError, FilterPlane, FilteredPut,
-    FilteredRequest, InterestRule, OwnPrefix, SessionDrive, SubscriberSink,
+    EngineHolder, FanoutError, FilteredPut, OwnPrefix, SessionDrive, SubscriberSink,
 };
 use wz_session_core::link_restriction::EntityLinks;
 use wz_session_core::locality::Locality;
-use wz_session_core::publish_options::PublishOptions;
+use wz_session_core::session_tables::{own_key::RowAsk, ListenerAsk};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
@@ -95,51 +94,34 @@ struct Ping {
 /// the plain way a put with no options is sent, and the subscriber announced on its key's text
 /// with its key declared beside.
 fn declare(engine: &Engine) -> Ping {
-    let declared = engine
-        .declare_filtered(FilteredRequest {
-            keyexpr: PING,
-            held: None,
-            plane: FilterPlane::Subscribers,
-            interest: InterestRule::Aggregated,
-            destination: Locality::Remote,
-            schema: None,
-            links: EntityLinks::ANY,
-            node: None,
-            plain: None,
-        })
+    let levels = super::levels_to(Locality::Remote);
+    let (publisher, loan) = engine
+        .declare_row(
+            PING,
+            super::filter_key(None),
+            EntityLinks::ANY,
+            super::publisher_ask(levels, true),
+        )
         .expect("the publisher is declared");
-    let ping = declared.own.id;
+    let ping = super::lent_id(loan);
     assert_ne!(
         ping, 0,
         "CONTROL: the publisher's declaration names its whole key"
     );
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a put with no options of its own is plain");
-    engine.keep_write_filter_plain(
-        declared.filter,
-        Some((
-            wz_session_core::publish_options::QosLevels::of_plain(&params),
-            declared.own,
-        )),
-    );
     let heard = Arc::new(AtomicUsize::new(0));
     let counted = heard.clone();
     engine
-        .declare_entity(DeclareRequest {
-            keyexpr: PONG,
-            own: OwnPrefix::NonWild,
-            held: None,
-            announced: true,
-            retracts_naming_key: false,
-            links: EntityLinks::ANY,
-            order: EntityOrder::subscriber(
+        .declare_row(
+            PONG,
+            super::own_key(OwnPrefix::NonWild, None),
+            EntityLinks::ANY,
+            RowAsk::Listener(&mut Some(ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     counted.fetch_add(1, Ordering::SeqCst);
                 }),
-            ),
-        })
+            ))),
+        )
         .expect("the subscriber is declared");
     let pong = engine
         .keyexpr_declarations()
@@ -147,9 +129,12 @@ fn declare(engine: &Engine) -> Ping {
         .find_map(|(id, text)| (text == PONG).then_some(id))
         .expect("the subscriber's key is declared");
     Ping {
-        filter: declared.filter,
+        filter: publisher.row_id(),
         #[cfg(feature = "liveliness-get")]
-        interest: u64::from(declared.entity) + 1,
+        interest: u64::from(
+            // SAFETY: the loan is the publisher's row's, which stands for the session.
+            unsafe { wz_session_core::session_tables::FilterFacts::beside_loan(loan) }.entity(),
+        ) + 1,
         #[cfg(feature = "liveliness-get")]
         ping,
         pong,
@@ -364,44 +349,27 @@ struct Pong {
 /// answers each of the first `count` pings with one put through the publisher, made once, as
 /// the program's is.
 fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
-    let declared = engine
-        .declare_filtered(FilteredRequest {
-            keyexpr: PONG,
-            held: None,
-            plane: FilterPlane::Subscribers,
-            interest: InterestRule::Aggregated,
-            destination: Locality::Remote,
-            schema: None,
-            links: EntityLinks::ANY,
-            node: None,
-            plain: None,
-        })
+    let levels = super::levels_to(Locality::Remote);
+    let (publisher, _) = engine
+        .declare_row(
+            PONG,
+            super::filter_key(None),
+            EntityLinks::ANY,
+            super::publisher_ask(levels, true),
+        )
         .expect("the publisher is declared");
-    let params = PublishOptions::put()
-        .plain_put_params()
-        .expect("a put with no options of its own is plain");
-    engine.keep_write_filter_plain(
-        declared.filter,
-        Some((
-            wz_session_core::publish_options::QosLevels::of_plain(&params),
-            declared.own,
-        )),
-    );
-    let filter = declared.filter;
+    let filter = publisher.row_id();
     let heard = Arc::new(AtomicUsize::new(0));
     let answered = Arc::new(AtomicUsize::new(0));
     let refused = Arc::new(AtomicUsize::new(0));
     let (counted, took, failed) = (heard.clone(), answered.clone(), refused.clone());
     let session = EngineHold::<Engine>::downgrade(engine);
     engine
-        .declare_entity(DeclareRequest {
-            keyexpr: PING,
-            own: OwnPrefix::NonWild,
-            held: None,
-            announced: true,
-            retracts_naming_key: false,
-            links: EntityLinks::ANY,
-            order: EntityOrder::subscriber(
+        .declare_row(
+            PING,
+            super::own_key(OwnPrefix::NonWild, None),
+            EntityLinks::ANY,
+            RowAsk::Listener(&mut Some(ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     if counted.fetch_add(1, Ordering::SeqCst) >= count {
@@ -415,8 +383,8 @@ fn declare_pong(engine: &EngineHold<Engine>, count: usize) -> Pong {
                         _ => failed.fetch_add(1, Ordering::SeqCst),
                     };
                 }),
-            ),
-        })
+            ))),
+        )
         .expect("the subscriber is declared");
     let ping = engine
         .keyexpr_declarations()

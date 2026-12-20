@@ -51,7 +51,7 @@ fn filter_on(engine: &IpEngine, key: &str) -> FilterId {
 
 /// A write filter on `key` as [`filter_on`]'s, whose entity's writes name the declaration `wire`
 /// names: the filter is declared on that wire, so its row holds the declaration and names the key
-/// by it, as a publisher's is declared on its own declaration (`declare_filtered`).
+/// by it, as a publisher's is declared on its own declaration (`Session::declare_row`).
 fn filter_named(engine: &impl SessionApi, key: &str, wire: &WireKey) -> FilterId {
     engine
         .declare_write_filter(
@@ -1034,7 +1034,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
                         "other/s",
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::subscriber(
+                        wz_capi_port::ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                         ),
@@ -2297,7 +2297,7 @@ mod searches {
                             "other/s",
                             WireKey::literal(),
                             None,
-                            wz_capi_port::EntityOrder::subscriber(
+                            wz_capi_port::ListenerAsk::subscriber(
                                 Locality::Any,
                                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                             ),
@@ -2368,7 +2368,7 @@ mod searches {
                                 "other/s",
                                 WireKey::literal(),
                                 None,
-                                wz_capi_port::EntityOrder::subscriber(
+                                wz_capi_port::ListenerAsk::subscriber(
                                     Locality::Any,
                                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                                 ),

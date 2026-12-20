@@ -888,7 +888,7 @@ fn declare_admin_space(
     use wz_capi_coop::admin_space::config::AdminConfig;
     use wz_capi_coop::admin_space::{AdminSpace, AdminStated};
     use wz_capi_port::{
-        EngineHolder, EntityOrder, QueryRow, QueryableSink, SubscriberSink, WireKey,
+        EngineHolder, ListenerAsk, QueryRow, QueryableSink, SubscriberSink, WireKey,
     };
     use wz_host_sync::Mutex;
     use wz_session_core::locality::Locality;
@@ -924,7 +924,7 @@ fn declare_admin_space(
             &key,
             WireKey::literal(),
             None,
-            EntityOrder::queryable(
+            ListenerAsk::queryable(
                 Locality::Any,
                 wz_capi_coop::admin_space::COMPLETE,
                 false,
@@ -940,7 +940,7 @@ fn declare_admin_space(
             &writes_key,
             WireKey::literal(),
             None,
-            EntityOrder::subscriber(Locality::Any, sink),
+            ListenerAsk::subscriber(Locality::Any, sink),
         )
         .map(|_| ())
         .map_err(|_| NotOpened::AdminSpace)
@@ -955,7 +955,7 @@ fn declare_admin_space(
 /// [`declare_admin_space`] holds it.
 #[cfg(all(feature = "queryable", feature = "local-queryable"))]
 fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
-    use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink, SessionApi, WireKey};
+    use wz_capi_port::{EngineHolder, ListenerAsk, QueryRow, QueryableSink, SessionApi, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::query_sink::QueryRef;
 
@@ -978,7 +978,7 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
             &key,
             WireKey::literal(),
             None,
-            EntityOrder::queryable(Locality::SessionLocal, true, false, sink),
+            ListenerAsk::queryable(Locality::SessionLocal, true, false, sink),
         );
     }
     // Each transport and link that comes or goes is put or deleted on the session alone, as

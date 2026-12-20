@@ -1232,7 +1232,8 @@ mod tests {
         let wire = wire(8);
         let stage_placed = joined_paced(&wire);
         let stage = &stage_placed.core;
-        let long = "x".repeat(3_000);
+        // Two fragments: what one datagram carries and some more.
+        let long = "x".repeat(usize::from(UDP_GROUP_DATAGRAM) + 100);
         let _ = push_put(stage, &long);
         assert_eq!(fragments_taken(&wire), 1, "the first fragment left");
         assert!(stage.holds(), "the next is kept for its gap");
@@ -1259,7 +1260,8 @@ mod tests {
         wire.borrow_mut().can_hold = true;
         let stage_placed = joined_paced(&wire);
         let stage = &stage_placed.core;
-        let long = "x".repeat(3_000);
+        // Two fragments: what one datagram carries and some more.
+        let long = "x".repeat(usize::from(UDP_GROUP_DATAGRAM) + 100);
         assert_eq!(push_put(stage, &long), PushOutcome::Pushed);
         assert_eq!(fragments_taken(&wire), 2, "the chain left in the call");
         assert_eq!(wire.borrow().held, [1_000], "the gap, held once");

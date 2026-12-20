@@ -103,7 +103,7 @@ fn subscribe_to(client: &IpEngine, keyexpr: &str, origin: Locality) -> Result<En
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 origin,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),

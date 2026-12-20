@@ -547,7 +547,7 @@ mod resident {
         use std::sync::Arc;
         use std::time::{Duration, Instant};
 
-        use wz_capi_port::{EntityOrder, SessionDrive, SubscriberSink, WireKey};
+        use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
         use wz_runtime_posix::host;
         use wz_session_core::limits::SessionLimits;
         use wz_session_core::locality::Locality;
@@ -643,7 +643,7 @@ mod resident {
                         KEY,
                         WireKey::literal(),
                         None,
-                        EntityOrder::subscriber(
+                        ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                                 count.fetch_add(1, Ordering::SeqCst);

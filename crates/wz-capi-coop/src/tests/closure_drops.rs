@@ -68,7 +68,7 @@ fn declare(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
         )
         .map(|declared| declared.id)
 }
@@ -125,53 +125,41 @@ fn an_undeclaration_names_the_row_by_its_whole_generation() {
     });
 }
 
-/// The port's undeclaration of an entity lets a row of no entity be: a write filter's row, named by
-/// its word, is answered unknown and stands, as the one undeclaration of every table would
-/// otherwise take it. Turned red by `Session::undeclare_entity_as` handing a row of a table that
-/// keeps no entity to `undeclare_row_as`.
+/// The undeclaration of an entity is one for every kind: a publisher's, named by the word its
+/// declaration answered, takes its write filter's row, and that word is answered unknown after it.
+/// The CONTROL is the filter standing before. Turned red by `Session::undeclare_entity_as`
+/// answering a filter's word as no entity's, or leaving the row.
 #[test]
-fn an_entitys_undeclaration_lets_a_write_filters_row_be() {
-    use core::num::NonZeroU32;
-    use wz_session_core::session_tables::{kind, DeclaredRow};
-    use wz_session_core::slot_map::Handle;
-
+fn an_entitys_undeclaration_takes_a_write_filters_row() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let _router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
-        let filter = engine
-            .declare_write_filter(
-                wz_capi_port::FilterPlane::Subscribers,
+        let (row, _) = engine
+            .declare_row(
                 "demo/be/filter",
-                &WireKey::literal(),
-                None,
-                Locality::Any,
-                None,
+                super::filter_key(None),
+                wz_session_core::link_restriction::EntityLinks::ANY,
+                super::publisher_ask(super::levels_to(Locality::Any), false),
             )
-            .expect("a row is free")
-            .id;
-        let handle =
-            Handle::<kind::WriteFilter>::from_bits(NonZeroU32::new(filter).expect("a row"))
-                .expect("a filter's handle");
-        // The filter's word as a declaration answers it: its table above its handle's bits, the
-        // whole generation's low half.
-        let word = wz_capi_port::EntityRow::from_bits(
-            (u64::from(DeclaredRow::of(handle).table as u8)
-                << wz_session_core::session_tables::ENTITY_WORD_TABLE_SHIFT)
-                | handle.to_word(),
-        );
-        assert_eq!(
-            engine.undeclare_entity(word),
-            wz_capi_port::Retraction::Unknown
-        );
+            .expect("a row is free");
+        let filter = row.row_id();
         assert!(
             engine.filter_key_loan(filter).is_some(),
-            "the filter stands"
+            "CONTROL: the filter stands"
         );
-        engine.undeclare_write_filter(filter);
+        assert_eq!(
+            engine.undeclare_entity(row),
+            wz_capi_port::Retraction::Retracted
+        );
         assert!(
             engine.filter_key_loan(filter).is_none(),
-            "CONTROL: its own undeclaration takes it"
+            "the undeclaration takes it"
+        );
+        assert_eq!(
+            engine.undeclare_entity(row),
+            wz_capi_port::Retraction::Unknown,
+            "which names no row once it went"
         );
     });
 }
@@ -343,7 +331,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
                     "demo/drop/q",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(Locality::Any, false, false, sink,)
+                    wz_capi_port::ListenerAsk::queryable(Locality::Any, false, false, sink,)
                 )
                 .is_ok());
         }
@@ -358,7 +346,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
                     "demo/drop/l",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::liveliness_subscriber(false, sink,)
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink,)
                 )
                 .is_ok());
         }
@@ -466,7 +454,7 @@ fn a_liveliness_subscribers_callback_is_dropped_once_on_each_end() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::liveliness_subscriber(false, sink(counts)),
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink(counts)),
                 )
                 .map(|declared| declared.id)
         };
@@ -520,7 +508,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -608,7 +596,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                     "demo/drop/owed",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(Locality::Remote, false, false, sink(me)),
+                    wz_capi_port::ListenerAsk::queryable(Locality::Remote, false, false, sink(me)),
                 )
                 .expect("a row is free")
                 .id
@@ -687,7 +675,7 @@ fn a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_
                     "demo/drop/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::liveliness_subscriber(false, sink(me)),
+                    wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink(me)),
                 )
                 .expect("a row is free")
                 .id
@@ -1248,7 +1236,7 @@ mod searches {
                     "demo/inner/a",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::SessionLocal, inner_sink),
+                    wz_capi_port::ListenerAsk::subscriber(Locality::SessionLocal, inner_sink),
                 )
                 .expect("declared")
                 .id;

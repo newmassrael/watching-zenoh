@@ -272,7 +272,7 @@ fn hearing(session: &Engine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let into = into.clone();
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());

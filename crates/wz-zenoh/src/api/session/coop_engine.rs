@@ -713,7 +713,7 @@ impl CoopSession {
         #[cfg(feature = "plugins")] plugins: crate::api::plugins::PluginsStatus,
     ) {
         use wz_capi_coop::admin_space::{AdminStated, COMPLETE};
-        use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink};
+        use wz_capi_port::{EngineHolder, ListenerAsk, QueryRow, QueryableSink};
         use wz_session_core::query_sink::QueryRef;
 
         let Some(space) = self.admin_space.clone() else {
@@ -745,7 +745,7 @@ impl CoopSession {
             &key,
             port_glue::wire_key_of(0, None),
             None,
-            EntityOrder::queryable(
+            ListenerAsk::queryable(
                 port_glue::engine_locality(Locality::Any),
                 COMPLETE,
                 false,
@@ -895,7 +895,7 @@ impl CoopSession {
             wire,
             links,
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 port_glue::engine_locality(origin),
                 port_glue::subscriber_sink(
                     callback,
@@ -1051,7 +1051,7 @@ impl CoopSession {
             wire,
             links,
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 port_glue::engine_locality(origin),
                 complete,
                 false,
@@ -1150,7 +1150,7 @@ impl CoopSession {
             port_glue::wire_key_of(scope, suffix),
             links,
             None,
-            wz_capi_port::EntityOrder::token(),
+            wz_capi_port::ListenerAsk::token(()),
         )
         .map_err(|refused| zerror!("the engine refused a liveliness token: {refused}"))?;
         self.keep_row(declared.id, "liveliness token")
@@ -1187,7 +1187,7 @@ impl CoopSession {
             wire,
             links,
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(
+            wz_capi_port::ListenerAsk::liveliness_subscriber(
                 history,
                 wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
                     callback, notifier,

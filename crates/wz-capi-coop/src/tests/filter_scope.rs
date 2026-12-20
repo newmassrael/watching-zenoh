@@ -610,7 +610,7 @@ mod groups {
                     KEY,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                     ),

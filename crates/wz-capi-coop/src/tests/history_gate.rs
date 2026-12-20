@@ -59,7 +59,7 @@ fn history(engine: &IpEngine, key: &str, answer: impl Fn() + Send + Sync + 'stat
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Remote,
                 false,
                 false,
@@ -598,7 +598,7 @@ fn a_gate_is_refused_where_the_session_cannot_keep_it() {
                 "demo/gate/heard",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
                 ),
