@@ -144,6 +144,13 @@ struct ProgramRef(*mut zext_owned_transport_t);
 // SAFETY: the place is the world's, reached under the world's lock or once the world has ended.
 unsafe impl Send for ProgramRef {}
 
+/// A session the turns step, by where its handle lies.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SessionRef(*const z_owned_session_t);
+
+// SAFETY: the handle is the test's `Node`, which stands while the turns step it.
+unsafe impl Send for SessionRef {}
+
 #[derive(Default)]
 struct State {
     /// The program's own reference to each transport the world made, by index, at a place of its
@@ -193,7 +200,7 @@ struct State {
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
-    stepped: Vec<usize>,
+    stepped: Vec<SessionRef>,
     /// The transports of the sessions whose open is under way, each waiting on an answer that only
     /// a turn brings: what they hold is the open's to read once the send it made returns.
     opening: Vec<usize>,
@@ -506,8 +513,8 @@ impl Node {
         core::ptr::from_ref(&self.0.session)
     }
 
-    fn key(&self) -> usize {
-        self.place() as usize
+    fn key(&self) -> SessionRef {
+        SessionRef(self.place())
     }
 }
 
@@ -1331,13 +1338,7 @@ impl World {
             let mut report = zext_session_step_report_t::default();
             // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`),
             // and a report of this frame.
-            let step = unsafe {
-                zext_session_step(
-                    z_session_loan(session as *const z_owned_session_t),
-                    0,
-                    &mut report,
-                )
-            };
+            let step = unsafe { zext_session_step(z_session_loan(session.0), 0, &mut report) };
             if step == Z_OK {
                 soonest = soonest.min(report.next_due_ms);
             } else {
@@ -1512,9 +1513,9 @@ impl World {
 
 /// Whether the session whose handle lies at `session` holds input its next step takes at once
 /// (`Session::holds_input`).
-fn holds_input(session: usize) -> bool {
+fn holds_input(session: SessionRef) -> bool {
     // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
-    let handle = unsafe { session_handle(z_session_loan(session as *const z_owned_session_t)) };
+    let handle = unsafe { session_handle(z_session_loan(session.0)) };
     handle.is_some_and(|handle| engine_held(handle).holds_input())
 }
 
