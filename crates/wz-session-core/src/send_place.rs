@@ -2434,23 +2434,18 @@ impl PlaceState {
             // A fragment after the first waits for room within the message's wait as a message
             // does: behind a kept datagram, and on its link unless the sender holds that room (a
             // covered wait). One that finds none, or no bytes to be written into, cuts the chain
-            // there; a link whose writer went takes no more of it. The first is the message's. The
-            // span says which it is, so the first's steps are not compiled twice over.
+            // there; a link whose writer went takes no more of it. The first is written in the
+            // bytes claimed for the frame the message did not fit. The span says which it is, so
+            // the first's steps are not compiled twice over.
             if span.first {
-                if self.claimed {
-                    #[cfg(any(not(wz_ring_place), test))]
-                    io.reopened(BatchFor {
-                        priority: lane.priority,
-                        reliable: lane.reliable,
-                        kind: BatchKind::Fragment,
-                        #[cfg(feature = "room-promises")]
-                        promised: covered,
-                    });
-                } else if self.claim_fragment(io, lane, &span, RoomAsk::not_with_bytes(covered))
-                    != Reserved::Claimed
-                {
-                    return io.unlent();
-                }
+                #[cfg(any(not(wz_ring_place), test))]
+                io.reopened(BatchFor {
+                    priority: lane.priority,
+                    reliable: lane.reliable,
+                    kind: BatchKind::Fragment,
+                    #[cfg(feature = "room-promises")]
+                    promised: covered,
+                });
             } else {
                 // Asked with the fragment's bytes, unless the sender holds the room (a covered
                 // wait).
