@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The send is one walk: a put writes every link through write_lane, and the second walk beside it is deleted.
+'''
+changes = '''
+send_by_passes and legs_after_take are deleted from the engine, TxRoute::write is joined to push, and the lending side asks for room in one way. A chain writes its first fragment in the claim it holds.
+'''
+verification = '''
+nostd -1,104 and api -2,112 bytes of flash against main 1974c3d434, RAM unchanged. A put costs 2,061.0 instructions where it cost 2,082.9; a get 12,162.6 asking and 10,510.1 answering, both fewer. Clippy of three crates and the send tests pass on the merge with main.
+'''
+carry = '''
+A search test of a put beside one that keeps its slot is red on main before this change and is read separately.
+'''
