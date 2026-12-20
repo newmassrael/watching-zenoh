@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open short of memory for its read task answers that there is no room, and one the system gives no thread answers that, as zenoh-pico does.
+'''
+changes = '''
+A spawn answers ThreadRefused, NoRoom or NoThread, in place of None. The open carries the first to -78 and the second to -80.
+'''
+verification = '''
+z_open_meets_a_failed_allocation passes in the default and the smallest form. nostd +0, pdef +64, api +48 and ship +80 bytes of flash, RAM unchanged: the price of the second answer.
+'''
+carry = '''
+None.
+'''
