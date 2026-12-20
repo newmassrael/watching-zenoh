@@ -565,7 +565,6 @@ unsafe fn state_initial_final(_cfg: &mut z_owned_config_t, value: &CStr) {
 /// sync was told where it is owed, told the watch after it.
 #[cfg(feature = "declarations-synced-event")]
 unsafe fn dialler_ends_its_initial_declarations(every: Option<&CStr>, told: bool) {
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     let watcher = open_watcher(&world, &streams);
@@ -606,6 +605,7 @@ unsafe fn dialler_ends_its_initial_declarations(every: Option<&CStr>, told: bool
 #[cfg(feature = "declarations-synced-event")]
 #[test]
 fn a_peer_that_only_dials_and_states_nothing_tells_its_first_transport_no_final() {
+    let _program = crate::programs::admit();
     // SAFETY: as the tests above.
     unsafe { dialler_ends_its_initial_declarations(None, false) };
 }
@@ -621,6 +621,7 @@ fn a_peer_that_only_dials_and_states_nothing_tells_its_first_transport_no_final(
 ))]
 #[test]
 fn each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_says() {
+    let _program = crate::programs::admit();
     // SAFETY: as the tests above.
     unsafe {
         dialler_ends_its_initial_declarations(Some(c"on"), true);
@@ -636,6 +637,7 @@ fn each_dialling_peer_of_one_build_ends_its_initial_declarations_as_its_policy_s
 ))]
 #[test]
 fn a_build_without_the_capability_refuses_a_session_that_tells_every_link_its_final() {
+    let _program = crate::programs::admit();
     // SAFETY: a fresh config, let go of here.
     unsafe {
         let mut cfg = config();

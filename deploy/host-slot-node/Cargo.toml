@@ -135,7 +135,7 @@ wz-session-mcu = { path = "../../crates/wz-session-mcu", default-features = fals
 ] }
 # The slot profile of the cooperative runtime, named to turn its selector on (the facade links the
 # same instance).
-wz-runtime-coop = { path = "../../crates/wz-runtime-coop", default-features = false, features = ["session-slot"] }
+wz-runtime-coop = { path = "../../crates/wz-runtime-coop", default-features = false, features = ["session-slot", "keeps-rest"] }
 # The host's seams: clock, entropy, date, UDP socket, image glue. Defaults off, so no heap form of
 # the cooperative runtime is named.
 wz-runtime-posix = { path = "../../crates/wz-runtime-posix", default-features = false, features = ["session-slot"] }
