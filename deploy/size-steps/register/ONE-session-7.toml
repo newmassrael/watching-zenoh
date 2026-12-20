@@ -12,7 +12,7 @@ owner = "one-owner-1218"
 # texts are lent and each row is made with its join read in. The door judged each address it dials
 # and walked the list again to view and count it: one pass does the three.
 # The estimate was 1,200 B of api, the bytes of the bodies deleted without those that stand in for
-# them. Measured at 46b6d94803 against fa9e07fbbd; the tip differs from it by tests and comments.
+# them. Measured at 9747144d80 against fa9e07fbbd; the tip differs from it by this row and the note.
 # RAM +0 in all four.
 deletes = ["CoopConfig.groups (Vec<GroupJoin>)", "TransportState::plan_group", "EngineHalf::plan_group", "stated_dials", "opens"]
 measured = ["nostd=-236", "pdef=-528", "api=-384", "ship=-144"]
