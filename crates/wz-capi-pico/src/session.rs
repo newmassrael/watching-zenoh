@@ -5619,37 +5619,57 @@ unsafe fn place_session(
     // The session's links come from a stage of their own (`session_links`): the host's sockets',
     // and the stacks the build carries beside them, made once the drive thread is bound and given
     // back before the engine is assembled, so none of the values they are wrapped through lies in
-    // this frame while it is. The stage writes them here, where the engine is handed them from.
-    let mut made = core::mem::MaybeUninit::<PicoLinks>::uninit();
-    // SAFETY: `made` is a `PicoLinks`'s place, aligned for it, and read only once the stage
-    // answers that it wrote the links there.
-    unsafe {
-        session_links(
-            LinkSources {
-                limits,
-                #[cfg(any(
-                    feature = "tls-mbedtls",
-                    feature = "transport-link-tls",
-                    feature = "transport-link-quic"
-                ))]
-                tls: &tls,
-                #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-                clock: &clock,
-                policy: &policy,
-                #[cfg(feature = "transport-link-ws")]
-                accept_pending,
-                #[cfg(feature = "app-transport")]
-                app_transport,
-                #[cfg(all(feature = "app-transport", feature = "time-base"))]
-                time_base: cfg.time_base.as_ref(),
-                #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-                both_stacks: stacks == crate::link_settings::SessionStacks::Both,
-            },
-            core::ptr::NonNull::from(&mut made).cast(),
-        )?;
-    }
-    // SAFETY: the stage answered that it wrote the links in `made`.
-    let links = unsafe { made.assume_init() };
+    // this frame while it is. What of them may be refused is made first, in the order the stage
+    // would meet it, so the stage cannot fail: it answers the links themselves, made in the one
+    // place of this frame the engine is handed them from, and a refusal leaves none to drop.
+    // The `tls/` link's secure channel over the host's streams, for the dial and the listen, made
+    // from the material the config's keys named. A config whose material cannot make a channel
+    // (half a listener, a key that is not its chain's) fails the open, as a malformed value does
+    // at the keys, and never degrades to a session without the protection asked for. An inbound
+    // handshake is timed on the session's clock, as the session's own handshake is.
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    let host_tls = wz_capi_coop::tls::HostTls::from_session(
+        crate::coop_host::tcp_dial(&policy),
+        &tls,
+        limits.pico_accept_timeout_ms() as u64,
+        &clock,
+    )
+    .map_err(|_| crate::result::Z_EINVAL)?;
+    // The sessions of the `dtls/` links, each of the key its endpoint states: a key the library
+    // refuses fails the open, as a `tls/` link's does.
+    #[cfg(feature = "link-dtls")]
+    let dtls = crate::coop_host::dtls(&tls, &clock).ok_or(crate::result::Z_EINVAL)?;
+    // The TLS of the `quic/` links, of the material the config's keys name for its `tls/` links:
+    // material that cannot make it fails the open, as a `tls/` link's does.
+    #[cfg(feature = "transport-link-quic")]
+    let quic = wz_capi_coop::quic::quic_tls(&tls.session).map_err(|_| crate::result::Z_EINVAL)?;
+    // The program's transport, with the clock its links' opens wait on: the time base a session
+    // on one bounds the opens over the program's transport by.
+    #[cfg(all(feature = "app-transport", feature = "time-base"))]
+    let program_time = cfg.time_base.as_ref();
+    #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
+    let program_time = None::<&()>;
+    #[cfg(feature = "app-transport")]
+    let app_transport = match app_transport {
+        Some(transport) => Some((transport, app_clock(program_time)?)),
+        None => None,
+    };
+    let links = session_links(LinkSources {
+        limits,
+        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+        tls: host_tls,
+        #[cfg(feature = "link-dtls")]
+        dtls,
+        #[cfg(feature = "transport-link-quic")]
+        quic,
+        policy: &policy,
+        #[cfg(feature = "transport-link-ws")]
+        accept_pending,
+        #[cfg(feature = "app-transport")]
+        app_transport,
+        #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+        both_stacks: stacks == crate::link_settings::SessionStacks::Both,
+    });
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -5772,8 +5792,6 @@ unsafe fn place_session(
                 clock_moves,
                 // The clock pico's session stamps with, whatever its role, in the engine's place.
                 node_clock,
-                // The session limits the config states, which the engine's tables are held to.
-                limits: *limits,
                 // The process's snapshot, which `zext_runtime_limits_apply_document` states before
                 // the first machine and this open takes.
                 process_rows: purpose.process_rows(),
@@ -5839,6 +5857,10 @@ unsafe fn place_session(
                 sample_judge: None,
                 // zenoh-pico keeps no transport counters.
                 stats: None,
+                // The session limits the config states, which the engine's tables are held to.
+                // Last, so they are copied once, from where the reading stated them into the
+                // config: a field read before a call that follows it is first copied aside.
+                limits: *limits,
             },
             endpoints: unicast_endpoints(&dial_views, &listen_text, groups.as_slice()),
             // What each link states apart from the session's, which the session holds and reads
@@ -6081,46 +6103,44 @@ unsafe fn start_session(zs: *mut z_owned_session_t, opening: &Opening) -> ZResul
 }
 
 /// What the open makes its links of ([`session_links`]): borrowed, what the open goes on to
-/// use after it, and moved, what of the request only the links take.
+/// use after it, and moved, what of the request only the links take, the parts a config may be
+/// refused for already made.
 struct LinkSources<'a> {
-    /// The session limits, whose batch a datagram link reads into and whose accept timeout a
-    /// `tls/` listener's handshake is given.
+    /// The session limits, whose batch a datagram link reads into.
     limits: &'a SessionLimits,
-    #[cfg(any(
-        feature = "tls-mbedtls",
-        feature = "transport-link-tls",
-        feature = "transport-link-quic"
-    ))]
-    tls: &'a SessionTls,
-    /// The session's clock, which times an inbound `tls/` handshake.
+    /// The secure channel of the `tls/` links over the host's streams.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-    clock: &'a SessionClockOf,
+    tls: wz_capi_coop::tls::HostTls<crate::coop_host::TcpDial, SessionClockOf>,
+    /// The sessions of the `dtls/` links over the host's UDP sockets.
+    #[cfg(feature = "link-dtls")]
+    dtls: crate::coop_host::HostDtls<SessionClockOf>,
+    /// The TLS the `quic/` links run under.
+    #[cfg(feature = "transport-link-quic")]
+    quic: wz_capi_coop::quic::QuicTls,
     /// The session's policies, under which its `tcp/` sockets are kept alive and its groups are
     /// joined.
     policy: &'a SessionPolicy,
     #[cfg(feature = "transport-link-ws")]
     accept_pending: usize,
+    /// The program's transport, with the clock its links' opens wait on.
     #[cfg(feature = "app-transport")]
-    app_transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
-    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-    time_base: Option<&'a wz_node_time::time_base::TimeBaseHold>,
+    app_transport: Option<(
+        alloc::sync::Arc<wz_session_core::app_transport::AppTransport>,
+        Option<wz_capi_coop::app_link::SharedClock>,
+    )>,
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     both_stacks: bool,
 }
 
 /// The links of [`place_session`]: the host's sockets', over a secure channel and joining groups
 /// where the build does either, and the stacks the build carries beside them (WebSocket, tty,
-/// FIFO and QUIC links, the program's transport), written at `at`. Each step wraps the one before
-/// it by value, so where the build carries a stack the stage is out of line: its values are given
-/// back before the engine is assembled, and never lie in the open's frame beside the session's
-/// config while it is. The links are written where the open holds them and not answered in a
-/// `Result`, whose value the open would move out again: its frame holds them once. Where the
-/// build carries no stack the stage is a few wraps of the host's links, made in its one caller. A
-/// refusal is the code the open answers, and writes nothing.
-///
-/// # Safety
-/// `at` is valid for writes of a [`PicoLinks`] and aligned for it; it holds the links once this
-/// answers `Ok`, and nothing it must drop otherwise.
+/// FIFO and QUIC links, the program's transport). Each step wraps the one before it by value, so
+/// where the build carries a stack the stage is out of line: its values are given back before the
+/// engine is assembled, and never lie in the open's frame beside the session's config while it
+/// is. It cannot fail, every part a config may be refused for made by the open before it, so its
+/// answer is the links themselves, written where the open holds them and hands them on: the
+/// open's frame holds them once. Where the build carries no stack the stage is a few wraps of the
+/// host's links, made in its one caller.
 #[cfg_attr(
     any(
         feature = "transport-link-ws",
@@ -6143,46 +6163,27 @@ struct LinkSources<'a> {
     )),
     inline(always)
 )]
-unsafe fn session_links(
-    stage: LinkSources<'_>,
-    at: core::ptr::NonNull<PicoLinks>,
-) -> Result<(), ZResult> {
+fn session_links(stage: LinkSources<'_>) -> PicoLinks {
     let LinkSources {
         limits,
-        #[cfg(any(
-            feature = "tls-mbedtls",
-            feature = "transport-link-tls",
-            feature = "transport-link-quic"
-        ))]
-        tls,
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        clock,
+        tls,
+        #[cfg(feature = "link-dtls")]
+        dtls,
+        #[cfg(feature = "transport-link-quic")]
+        quic,
         policy,
         #[cfg(feature = "transport-link-ws")]
         accept_pending,
         #[cfg(feature = "app-transport")]
         app_transport,
-        #[cfg(all(feature = "app-transport", feature = "time-base"))]
-        time_base,
         #[cfg(all(feature = "app-transport", feature = "link-settings"))]
         both_stacks,
     } = stage;
     let links = crate::coop_host::links(policy).with_rx_capacity(limits.pico_unicast_batch_bytes());
-    // The `tls/` link: the secure channel over the host's streams, for the dial and the listen,
-    // made from the material the config's keys named. A config whose material cannot make a
-    // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
-    // value does at the keys, and never degrades to a session without the protection asked for.
-    // An inbound handshake is timed on the session's clock, as the session's own handshake is.
+    // The `tls/` link: the secure channel over the host's streams, for the dial and the listen.
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-    let links = match wz_capi_coop::tls::HostTls::from_session(
-        crate::coop_host::tcp_dial(policy),
-        tls,
-        limits.pico_accept_timeout_ms() as u64,
-        clock,
-    ) {
-        Ok(tls) => links.with_tls(tls),
-        Err(_) => return Err(crate::result::Z_EINVAL),
-    };
+    let links = links.with_tls(tls);
     // A group is joined on the host's sockets, under the session's two link policies, as the
     // tokio engine's group sockets are, and a `reth/` group on a raw packet socket.
     #[cfg(feature = "multicast-transport")]
@@ -6203,15 +6204,11 @@ unsafe fn session_links(
     // Every link the session reads is the one type the host's links are, those the stacks below
     // add placed as its variants (`ReadSocketLinks`).
     let links: ReadSocketLinks = links.closed().placed_in::<BuildPlace>();
-    // The host's DTLS sessions are links beside its sockets, each made of the key its endpoint
-    // states, placed and listened over by the host's stack as its `udp/` links are and waited
-    // for as those are. A key the library refuses fails the open, as a `tls/` link's does; an
-    // outbound handshake is bounded by the session's opening of its link.
+    // The host's DTLS sessions are links beside its sockets, placed and listened over by the
+    // host's stack as its `udp/` links are and waited for as those are; an outbound handshake is
+    // bounded by the session's opening of its link.
     #[cfg(feature = "link-dtls")]
-    let links: SealedLinks = match crate::coop_host::with_dtls(links, tls, clock) {
-        Some(links) => links.waited_by_owner(),
-        None => return Err(crate::result::Z_EINVAL),
-    };
+    let links: SealedLinks = wz_capi_coop::tls::dtls::with_dtls(links, dtls).waited_by_owner();
     // WebSocket links run over the host's TCP beside its sockets, waited for as those are, each
     // listener answering as many opening requests at once as the session admits handshakes.
     #[cfg(feature = "transport-link-ws")]
@@ -6225,31 +6222,18 @@ unsafe fn session_links(
     #[cfg(all(feature = "transport-link-unixpipe", unix))]
     let links = crate::coop_host::with_unixpipe(links).waited_by_owner();
     // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
-    // same way, under the TLS the config's keys name for its `tls/` links: a `quic/` locator is
-    // dialled and listened on over them. Material that cannot make the TLS fails the open, as a
-    // `tls/` link's does.
+    // same way: a `quic/` locator is dialled and listened on over them.
     #[cfg(feature = "transport-link-quic")]
-    let links = match wz_capi_coop::quic::quic_tls(&tls.session) {
-        Ok(tls) => crate::coop_host::with_quic(links, tls).waited_by_owner(),
-        Err(_) => return Err(crate::result::Z_EINVAL),
-    };
-    // The time base a session on one bounds the opens over the program's transport by.
-    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-    let program_time = time_base;
-    #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-    let program_time = None::<&()>;
+    let links = crate::coop_host::with_quic(links, quic).waited_by_owner();
     #[cfg(feature = "app-transport")]
-    let Some(transport) = app_transport
+    let Some((transport, clock)) = app_transport
     else {
-        // SAFETY: `at` is a `PicoLinks`'s place, as the caller states.
-        unsafe { at.write(PicoLinks::Left(links)) };
-        return Ok(());
+        return PicoLinks::Left(links);
     };
     // The program's links are made where they lie, set as the builders would set them, and moved
     // once into the links the open answers: no chain of their values lies in this frame.
     #[cfg(feature = "app-transport")]
     let app_links = {
-        let clock = app_clock(program_time)?;
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
         unsafe {
@@ -6269,15 +6253,11 @@ unsafe fn session_links(
     // each link opened over the one its endpoint states.
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     if both_stacks {
-        // SAFETY: as above.
-        unsafe { at.write(PicoLinks::both(links, app_links)) };
-        return Ok(());
+        return PicoLinks::both(links, app_links);
     }
     #[cfg(feature = "app-transport")]
     let links = PicoLinks::Right(app_links);
-    // SAFETY: as above.
-    unsafe { at.write(links) };
-    Ok(())
+    links
 }
 
 /// Undo what `before` declared into a session the open is about to drop.
