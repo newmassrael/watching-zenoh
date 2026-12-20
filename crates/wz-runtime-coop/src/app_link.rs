@@ -210,10 +210,15 @@ mod wait_parked {
         }
     }
 
+    /// The bound of a look ([`super::LOOK_US`]) as a wait counts it.
+    const LOOK_MS: u64 = super::LOOK_US.div_ceil(1_000);
+
     /// When a wait of `timeout_ms` ends: on the session's clock when the links were given one
     /// ([`Waits::count_on`]), else on the host's monotonic clock (`wz_host_sync::monotonic_ns`),
-    /// with `std` or without. A session has one source of time, so a wait on a clock the program
-    /// moves never reads the host's.
+    /// with `std` or without. A session has one source of time, so a due on a clock the program
+    /// moves never reads the host's. A look is no due: its waiter bounds it because nothing
+    /// announces what it looks for, so it ends on the host's clock however long the program leaves
+    /// its own where it stands.
     struct Deadline<'a> {
         clock: Option<&'a super::SharedClock>,
         at_ns: u64,
@@ -221,6 +226,7 @@ mod wait_parked {
 
     impl<'a> Deadline<'a> {
         fn after_ms(clock: Option<&'a super::SharedClock>, timeout_ms: u64) -> Self {
+            let clock = clock.filter(|_| timeout_ms > LOOK_MS);
             let at_ns = Self::now_ns(clock).saturating_add(timeout_ms.saturating_mul(1_000_000));
             Self { clock, at_ns }
         }
@@ -272,8 +278,8 @@ mod wait_parked {
             }
         }
 
-        /// Count every bounded wait on these, and on each clone made of them from now on, on
-        /// `clock`, the session's, whose every move wakes them.
+        /// Count every bounded wait on these longer than a look ([`Deadline`]), and on each clone
+        /// made of them from now on, on `clock`, the session's, whose every move wakes them.
         pub(super) fn count_on(&mut self, clock: super::SharedClock) {
             clock.watch_moves(self.waker.clone());
             self.clock = Some(clock);
@@ -1784,9 +1790,9 @@ impl<N: CountKind, P> AppLinks<N, P> {
         self
     }
 
-    /// Links whose every bounded wait, an open's for the program to report a link up for its
-    /// `OPEN_WAIT_MS` among them, counts on `clock` and reads no other: the clock of a session timed
-    /// by a time base the program supplies, in place of the wall clock.
+    /// Links whose every bounded wait longer than a look ([`LOOK_US`]), an open's for the program to
+    /// report a link up for its `OPEN_WAIT_MS` among them, counts on `clock` and reads no other: the
+    /// clock of a session timed by a time base the program supplies, in place of the wall clock.
     #[must_use]
     pub fn counted_on(mut self, clock: SharedClock) -> Self {
         self.waits.wake.count_on(clock);
@@ -3796,11 +3802,13 @@ mod tests {
     #[test]
     fn a_wait_on_the_sessions_clock_standing_still_ends_only_on_what_it_waits_for() {
         const WAKES: usize = 16;
+        // A due of the session's, past a look, which ends on the host's time.
+        const BOUND_MS: u64 = 60_000;
         let until = Arc::new(Until::default());
         let mut waits = wait::Waits::new();
         waits.count_on(Arc::clone(&until) as SharedClock);
         let mut looks = 0;
-        waits.wait_while(1, &mut |_: Option<&core::task::Waker>| {
+        waits.wait_while(BOUND_MS, &mut |_: Option<&core::task::Waker>| {
             looks += 1;
             // A wake that moves no clock.
             until.wake_moves();
@@ -4971,6 +4979,36 @@ mod tests {
                     spent_ms(|| waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000_000)),
                     1,
                     "a look is a millisecond"
+                );
+            });
+        }
+
+        /// A wait bounded at a look ends within it while the session's clock stands still, on a
+        /// link's input and for its room alike: a send that looks for a room nothing announces (a
+        /// slot another sender's frame holds) looks again however long the program leaves its clock
+        /// where it is. Turned red by a look counted on the session's clock, which nothing here
+        /// moves: the run then ends with no thread that can go on.
+        #[test]
+        fn a_look_ends_while_the_sessions_clock_stands_still() {
+            check(|| {
+                let (script, transport) = transport();
+                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                let mut waits = AppWaits::new(Arc::clone(&transport));
+                let stream = AppStreamSocket::dial(&session(&transport, 4), &waits, PEER).unwrap();
+                waits
+                    .wake
+                    .count_on(Arc::new(Until::default()) as SharedClock);
+                assert_eq!(stream.write(b"abcd"), Ok(4), "the link holds its bound");
+                let on = WaitOn::AppLink(stream.held.handle);
+                assert_eq!(
+                    spent_ms(|| waits.wait(&[LinkWait::input(on)], LOOK_US)),
+                    1,
+                    "a look for input is a millisecond"
+                );
+                assert_eq!(
+                    spent_ms(|| assert!(!waits.wait_room(on, LOOK_US), "no room came")),
+                    1,
+                    "a look for room is a millisecond"
                 );
             });
         }
