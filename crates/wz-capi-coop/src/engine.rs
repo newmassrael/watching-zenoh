@@ -2038,7 +2038,10 @@ fn wait_head<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
 /// ABI's door for one is a key of its own. Read by an open laid out from its config
 /// (`runtime-plan`) and by the shape of a session that takes faces in the one-lock form
 /// (`arena::PlanShape::of`).
-#[cfg(any(test, all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+#[cfg(any(
+    all(test, feature = "std"),
+    all(wz_one_lock, any(feature = "listen", feature = "group"))
+))]
 pub(crate) fn resolve_policy(_config: &CoopConfig) -> SessionPolicy {
     SessionPolicy::defaults()
 }
@@ -2549,8 +2552,8 @@ pub enum OpenError {
     /// which is open (`RowClaim::hold_to`). Nothing was reserved, bound, joined or dialled. A build
     /// without the table never answers it.
     NoEngineRow,
-    /// The heap had no room for a link's shared handle, or, at the open, for the lane of a path's
-    /// dispatch task. Nothing of the link, or of the session, stays.
+    /// The heap had no room for a link's shared handle, or, at the open, for the tasks of
+    /// its paths. Nothing of the link, or of the session, stays.
     HeapRefused,
     /// The host made none of what the session's waits are made of (`LinksRefused::NoWait`): on
     /// Windows its completion port, or the timer of high resolution its waits end at. The
@@ -2726,7 +2729,7 @@ pub(crate) fn lend_exhausted(asked: usize) -> ArenaRefused {
 /// open refuses none this way.
 #[cfg(any(
     wz_on_use,
-    test,
+    all(test, feature = "std"),
     feature = "udp-listen",
     feature = "group",
     feature = "app-transport"
@@ -14319,9 +14322,9 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
     ingress_rules: ingress::IngressRules,
     #[cfg(feature = "sample-verdict")]
     sample_judge: Option<SessionSampleJudge>,
-    /// The lanes of the paths that ask a dispatch task, which the open made.
-    #[cfg(feature = "link-dispatch")]
-    dispatch_lanes: path_tasks::DispatchLanes,
+    /// The tasks the session's paths ask, made where the open may still refuse them.
+    #[cfg(feature = "link-tasks")]
+    paths: path_tasks::PathTasks,
     /// The engine's types, which a build that keeps none of the parts names nowhere else.
     of: core::marker::PhantomData<EngineTypesOf<L, C, Abi>>,
 }
@@ -14784,12 +14787,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "key-wire-forms"))]
         key_ids.admit(&policy)?;
-        // A lane's area is as long as its path's statement names, which no build bounds: made
-        // here, after every refusal that costs nothing, where the open may still refuse the
-        // heap's answer.
-        #[cfg(feature = "link-dispatch")]
-        let dispatch_lanes = path_tasks::DispatchLanes::of(&link_settings, resolve_limits(&config))
-            .ok_or(OpenError::HeapRefused)?;
+        // Made after every refusal that costs nothing, where the open may still refuse the heap's
+        // answer.
+        #[cfg(feature = "link-tasks")]
+        let paths = path_tasks::PathTasks::of(
+            &link_settings,
+            #[cfg(feature = "link-dispatch")]
+            resolve_limits(&config),
+        )
+        .ok_or(OpenError::HeapRefused)?;
         #[cfg(any(
             feature = "transport-qos",
             feature = "transport-lowlatency",
@@ -15612,8 +15618,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ingress_rules,
                 #[cfg(feature = "sample-verdict")]
                 sample_judge,
-                #[cfg(feature = "link-dispatch")]
-                dispatch_lanes,
+                #[cfg(feature = "link-tasks")]
+                paths,
                 of: core::marker::PhantomData,
             },
         ))
@@ -15653,8 +15659,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ingress_rules,
             #[cfg(feature = "sample-verdict")]
             sample_judge,
-            #[cfg(feature = "link-dispatch")]
-            dispatch_lanes,
+            #[cfg(feature = "link-tasks")]
+            paths,
             of: _,
         } = parts;
         let this = claim.value();
@@ -15707,12 +15713,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the engine holds the handle beside the state that owns the rooms, which is
         // dropped before the handle and hands out no `&mut` of them.
         let rooms = unsafe { core.engine.rooms.share() };
-        #[cfg(feature = "link-tasks")]
-        let paths = path_tasks::PathTasks::of(
-            &core.engine.transport.link_settings,
-            #[cfg(feature = "link-dispatch")]
-            dispatch_lanes,
-        );
         let wait_before_drop_us = core.engine.config.tx_queue.wait_before_drop_us;
         #[cfg(wz_owes_answers)]
         let owed_wait_us = blocking_wait_us(
