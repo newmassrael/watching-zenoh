@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put is left to its door, kept as its own take decided it, and sent from the slot it is kept in.
+'''
+changes = '''
+wz-capi-coop, wz-capi-port, wz-session-core: the two copies of a kept put, their reader and the second asking of the verdict are deleted; steps 1m to 1p are filed.
+'''
+verification = '''
+The api image shrinks 4492 B over the lane's base 54cf65eaa8, of which earlier items hold a part; nostd 1296 B, the ship image 3240 B. Tests: 205 and 406 by name, one red of the get that its own queued item repairs; clippy rc 0.
+'''
+carry = '''
+Instructions of this tip are being read; a step before it read a put at 2275.8 against 2395.0.
+'''
