@@ -3375,7 +3375,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
                 }
                 body.run();
             })
-            .ok_or(wz_capi_port::ReadTaskStartRefused::NoThread)
+            .map_err(|_| wz_capi_port::ReadTaskStartRefused::NoThread)
         })
         .expect("the read task starts");
     // No callback runs before an owner's thread does, so the gate is the test's to open.
