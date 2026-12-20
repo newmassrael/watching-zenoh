@@ -13394,7 +13394,8 @@ mod tests {
     }
 
     /// A read waits on each link's handle, for its input, and for its room as well while it owes
-    /// its stack a write; what is waited on beside the links (a group's input) follows them.
+    /// its stack a write, which no link of a build that writes each frame in its call does; what is
+    /// waited on beside the links (a group's input) follows them.
     /// Turned red by a link that owes and is waited on for its input alone, or one that does not
     /// owe and wakes its owner on room.
     #[test]
@@ -13404,7 +13405,14 @@ mod tests {
         let group = LinkWait::input(WaitOn::Socket(9));
         for (owes, first) in [
             (false, LinkWait::input(WaitOn::Socket(3)).of_face(0)),
-            (true, LinkWait::input_or_room(WaitOn::Socket(3)).of_face(0)),
+            (
+                true,
+                if cfg!(wz_link_owes) {
+                    LinkWait::input_or_room(WaitOn::Socket(3)).of_face(0)
+                } else {
+                    LinkWait::input(WaitOn::Socket(3)).of_face(0)
+                },
+            ),
         ] {
             let mut faces = supervisor(
                 Link::Placed(waited_wire(&local, WaitOn::Socket(3), owes)),

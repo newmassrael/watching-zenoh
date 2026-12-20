@@ -2652,9 +2652,11 @@ const NO_WAIT: u64 = u64::MAX;
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
+    #[cfg(feature = "keeps-rest")]
+    use crate::atomic::AtomicBool;
     #[cfg(not(feature = "keeps-rest"))]
     use crate::atomic::AtomicU8;
-    use crate::atomic::{AtomicBool, Ordering};
+    use crate::atomic::Ordering;
     use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
 
@@ -8466,15 +8468,16 @@ mod tests {
     }
 
     /// A stream that fails a write while its reads stand ends the link for that failure at the
-    /// next receive that finds nothing more queued, after what was queued is handed over, and the
-    /// sender is told the link owes that end (`owes_write_if_free`), which wakes its reader: a link
-    /// that writes nothing more keeps no peer, whose end the stream may never give. Turned red by a
+    /// next receive that finds nothing more queued, after what was queued is handed over, and where
+    /// the link's writes may be owed (`keeps-rest`) the sender is told the link owes that end
+    /// (`owes_write_if_free`), which wakes its reader: a link that writes nothing more keeps no peer, whose end the stream may never give. Turned red by a
     /// receive that keeps a link whose write failed when nothing more is queued (the `Ok(None)` arm
     /// of `StreamFlow::receive`), and by a failed link that owes nothing, whose reader then waits
     /// for input that never comes.
     #[test]
     fn a_failed_write_ends_the_link_once_its_receive_finds_nothing_more_queued() {
         let link = trying();
+        #[cfg(feature = "keeps-rest")]
         assert_eq!(
             link.owes_write_if_free(),
             Some(false),
@@ -8486,6 +8489,7 @@ mod tests {
             link.send_blocking(b"ours", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
         );
+        #[cfg(feature = "keeps-rest")]
         assert_eq!(
             link.owes_write_if_free(),
             Some(true),
@@ -8499,6 +8503,7 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"sent before"[..]));
         assert_eq!(received(&link), None);
         assert_eq!(link.lost(), Some(LostCause::OsError(BROKEN_NUMBER)));
+        #[cfg(feature = "keeps-rest")]
         assert_eq!(
             link.owes_write_if_free(),
             Some(false),
@@ -8511,6 +8516,7 @@ mod tests {
     /// flush's) waits for nothing. The CONTROL is the same link before the failure, whose write
     /// answers none. Turned red by a `write_owed_now` that answers a failed stream's write as one
     /// that went.
+    #[cfg(feature = "keeps-rest")]
     #[test]
     fn a_link_whose_stream_failed_a_write_answers_its_owed_write_with_the_failure() {
         let link = trying();
@@ -9397,6 +9403,7 @@ mod tests {
         link.pipe().gathers.set(true);
         assert_eq!(park_lent(&link, b"one"), LinkSendOutcome::Sent);
         assert!(link.pipe().writes.borrow().is_empty(), "left for later");
+        #[cfg(feature = "keeps-rest")]
         assert!(
             !link.owes_write(),
             "nothing asks the owner to wait for room"
@@ -9537,7 +9544,6 @@ mod tests {
                 [batch(b"first")[..3].to_vec(), batch(b"first")[3..].to_vec()]
             );
             assert!(ring_is_free(&link));
-            assert!(!link.owes_write(), "no step of the link's reader is owed");
         }
 
         /// A stream that takes a few bytes after each wait is waited for as long as it takes: the
@@ -9557,8 +9563,8 @@ mod tests {
         }
 
         /// A stream that takes nothing for the link's whole wait ends the link: the send answers the
-        /// writer gone, the link's reader is owed the step that ends it, and the link is lost for the
-        /// time. A link told a wait of nothing asks for the room once, for no wait. Turned red by a wait with no
+        /// writer gone, and the link's receive loses it for the time. A link told a wait of nothing
+        /// asks for the room once, for no wait. Turned red by a wait with no
         /// bound, by a failed write that leaves the link standing, or by a reader told nothing.
         #[test]
         fn a_stream_that_takes_nothing_ends_its_link_at_the_bound() {
@@ -9570,8 +9576,6 @@ mod tests {
                 );
                 assert_eq!(*link.pipe().room_waits.borrow(), waits);
                 assert!(ring_is_free(&link), "the frame's bytes are free");
-                assert!(link.owes_write(), "the reader's step is owed");
-                assert_eq!(link.owes_write_if_free(), Some(true));
                 assert_eq!(link.lost(), None, "CONTROL: the receive has not met it");
                 assert_eq!(
                     link.send_blocking(b"late", Reliability::Reliable),
@@ -9579,7 +9583,6 @@ mod tests {
                 );
                 assert_eq!(received(&link), None);
                 assert_eq!(link.lost(), Some(LostCause::Timeout));
-                assert!(!link.owes_write(), "an ended link owes nothing");
             }
         }
 
@@ -9599,7 +9602,6 @@ mod tests {
             assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
             assert!(ring_is_free(&link), "the frame's bytes are free");
             assert!(!link.unwritable(), "the link stands");
-            assert!(!link.owes_write(), "no step of the link's reader is owed");
             let no_room = LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
             assert_eq!(send_lent(&link, b"behind", Some(0)), no_room);
             assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US, 0], "no wait");
