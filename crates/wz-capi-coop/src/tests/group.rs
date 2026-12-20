@@ -4817,7 +4817,7 @@ mod mapped {
     /// off the order the datagrams were sent in once the ask was answered, not off how long it
     /// took. Turned red by an ask made before the join's link is up, spent there and reaching no
     /// one (`Groups::ask_group` called before the join is up), or one that leaves ahead of the join's first JOIN
-    /// (`GroupTxCore::announced`).
+    /// (`GroupTx::join_at_once` establishing the link before it).
     #[test]
     fn a_member_joined_again_asks_for_keyexprs_behind_its_first_join() {
         use wz_session_core::wire_const::T_MID_JOIN;
@@ -5314,7 +5314,7 @@ mod cut {
     /// row's due, offers the frame again on the group's tick and not at the next beacon a minute
     /// away. CONTROL: before the put the row is due at that beacon, and the put's frame is held,
     /// not sent nor dropped. Turned red by a put that leaves its group's row due as it was
-    /// (`GroupTx::left`).
+    /// (`GroupTx::send`).
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
@@ -5362,7 +5362,7 @@ mod cut {
     /// the group's tick and not at the next beacon a minute away, whichever form the operation
     /// tells the group in: a plan's leg to the row or a try of the row's send place. CONTROL: the
     /// declaration's frame is not on the wire while the socket is full. Turned red by a tell that
-    /// leaves its group's row due as it was (`GroupTx::left`).
+    /// leaves its group's row due as it was (`GroupTx::send`).
     #[test]
     fn a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
@@ -6154,7 +6154,7 @@ mod woken {
     /// whose next step, which the frame's wake asks for, writes it: the datagram is written by the
     /// read's thread, after the put returned. Turned red by a put that sends its own frame while a
     /// read waits (`GroupTx::coalesces`), or a frame left open that no step of the read sends
-    /// (`RowWake::arm`, `RowSends::lend`).
+    /// (`RowWake::arm`, `RowSends::tx`).
     #[cfg(wz_tx_coalesce)]
     #[test]
     fn coalescing_a_put_made_while_a_read_waits_is_written_by_the_read() {
@@ -9113,7 +9113,7 @@ mod tx_coalesce {
     /// leave at the step of the read the first one woke, which a group whose own cadence is
     /// seconds apart meets only so. The CONTROL is the policy off. Turned red by a frame left open
     /// that wakes no read (`RowWake::arm` from `GroupTx::push`), a step that does not send it
-    /// (`GroupTxCore::offer_held`, the step's try in `RowSends::lend`), or puts reordered.
+    /// (`RowSends::tx`), or puts reordered.
     #[test]
     fn puts_made_while_the_read_waits_leave_in_order_at_its_next_step() {
         for coalesce in [GroupTxCoalesce::Off, GroupTxCoalesce::On] {

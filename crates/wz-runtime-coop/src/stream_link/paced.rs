@@ -161,7 +161,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Have the link keep what its socket has no room for, as one opened so does
-    /// (`Opening::holding`).
+    /// (`Opening::of_group`).
     #[cfg(all(
         test,
         feature = "multicast-send-hold",

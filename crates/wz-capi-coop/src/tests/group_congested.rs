@@ -4,8 +4,8 @@
 //! A member whose group socket fills. Each put is written through the group's transmit state on
 //! the putting thread and offered to the socket from where it was encoded; what a full socket
 //! makes of it is the session's `multicast-send-hold` policy, which only a build with the hold
-//! can turn on: on, the frame is held in the driver's slot and the next put offers it first and
-//! waits for the socket within its own wait; off, upstream's, the put waits on the socket until it
+//! can turn on: on, the link keeps the frame and the next put offers it first and waits for the
+//! socket within its own wait; off, upstream's, the put waits on the socket until it
 //! takes the frame. Nothing reads the session until a
 //! test says so. Each test but one runs in both forms of the engine's calls: where a read task
 //! steps the session (`threads`), and where the program's own reads step each group's session
@@ -482,7 +482,7 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
 /// marks the group's row due at once, in either form of the engine's calls, so the read offers the
 /// frame again on the group's tick and not at the next beacon a minute away. CONTROL: the socket
 /// takes nothing while it is full. Turned red by a tell that leaves its group's row due as it was
-/// (`GroupTx::left`).
+/// (`GroupTx::send`).
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {

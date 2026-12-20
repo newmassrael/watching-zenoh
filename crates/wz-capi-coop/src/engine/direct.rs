@@ -6876,7 +6876,28 @@ where
     Ok(actions)
 }
 
-/// What the stack's answer of the join the group's row at `at` holds unopened, `slot` its read
+/// Let go of the join the group's row `face` holds, `slot` its read slot, in the row and in the
+/// group's face, under `placing` as `DirectFace::drop_join` lets go of its link.
+#[cfg(feature = "group")]
+fn let_go_join<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
+    state: &EngineState<L, C, Abi>,
+    face: &DirectFace<L, C, Abi>,
+    slot: &mut RowRead<L, C, Abi>,
+    #[cfg(wz_place_waits)] placing: Option<&mut DirectPlacing<'_, L, C, Abi>>,
+) {
+    #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
+    if let Some(group) = super::group_at(&state.faces, face.at()) {
+        group.let_go_link();
+    }
+    face.drop_join(
+        slot,
+        PlaceKey::under(state),
+        #[cfg(wz_place_waits)]
+        placing,
+    );
+}
+
+/// What the stack's answer of the join the group's row `face` holds unopened, `slot` its read
 /// slot, is to the group's life, as the answer of a dial is to a link's: the group joined, the
 /// answer a program has yet to give, or the join refused, which is let go of with why kept in the
 /// group's face. A stack that answers as it is asked joined every group it did not refuse. Asked
@@ -6884,8 +6905,9 @@ where
 #[cfg(feature = "group")]
 fn join_answered<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     state: &mut EngineState<L, C, Abi>,
-    at: usize,
+    face: &DirectFace<L, C, Abi>,
     slot: &mut RowRead<L, C, Abi>,
+    #[cfg(wz_place_waits)] placing: Option<&mut DirectPlacing<'_, L, C, Abi>>,
 ) -> LinkInput {
     #[cfg(feature = "app-transport")]
     {
@@ -6897,7 +6919,14 @@ fn join_answered<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
             Some(GroupOpen::Joined) => LinkInput::DialMade,
             Some(GroupOpen::UnderWay) => LinkInput::DialPending,
             Some(GroupOpen::Refused) => {
-                pump.drop_join();
+                let at = face.at();
+                let_go_join(
+                    state,
+                    face,
+                    slot,
+                    #[cfg(wz_place_waits)]
+                    placing,
+                );
                 keep_refusal(state, at, EndpointAt::Unnamed, Refusal::GroupLinkDidNotOpen);
                 end_join_retry(state, at);
                 LinkInput::DialRefused
@@ -6907,7 +6936,9 @@ fn join_answered<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     }
     #[cfg(not(feature = "app-transport"))]
     {
-        let _ = (state, at, slot);
+        let _ = (state, face, slot);
+        #[cfg(wz_place_waits)]
+        let _ = placing;
         LinkInput::DialMade
     }
 }
@@ -8042,7 +8073,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         );
         let Err(why) = joined else {
-            return join_answered(state, at, self.slot);
+            return join_answered(
+                state,
+                self.face,
+                self.slot,
+                #[cfg(wz_place_waits)]
+                self.placing.as_mut(),
+            );
         };
         let retries = matches!(&why, TransportRefusal::Group(refused)
             if refused.why.retries()
@@ -8076,13 +8113,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Let go of the join the row holds.
     fn drop_join(&mut self, state: &EngineState<L, C, Abi>) {
-        #[cfg(any(feature = "link-facts", feature = "transport-stats"))]
-        if let Some(group) = super::group_at(&state.faces, self.face.at()) {
-            group.let_go_link();
-        }
-        self.face.drop_join(
+        let_go_join(
+            state,
+            self.face,
             self.slot,
-            PlaceKey::under(state),
             #[cfg(wz_place_waits)]
             self.placing.as_mut(),
         );
@@ -11703,7 +11737,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         core: &mut EngineState<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
+        #[cfg(wz_place_waits)] placing: Option<&mut DirectPlacing<'_, L, C, Abi>>,
     ) -> LinkInput {
+        // Read by a program's answer alone.
+        #[cfg(all(wz_place_waits, not(feature = "app-transport")))]
+        let _ = placing;
         use super::group::Came;
         let at = face.at();
         if core
@@ -11724,7 +11762,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Came::Opened => LinkInput::Tick,
             #[cfg(feature = "app-transport")]
-            Came::Nothing => join_answered(core, at, slot),
+            Came::Nothing => join_answered(
+                core,
+                face,
+                slot,
+                #[cfg(wz_place_waits)]
+                placing,
+            ),
             #[cfg(not(feature = "app-transport"))]
             Came::Nothing => LinkInput::Tick,
         }
@@ -14040,7 +14084,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> LinkInput {
         #[cfg(feature = "group")]
         if face.words.read.marks.kind() == RowKind::Group {
-            return self.group_input(face, core, slot);
+            return self.group_input(
+                face,
+                core,
+                slot,
+                #[cfg(wz_place_waits)]
+                placing.as_mut(),
+            );
         }
         // First: a link taken off a port, or one whose placing was left to the place. A tell left
         // for a dial instead finds the record holding no link: the dial is made again below. A

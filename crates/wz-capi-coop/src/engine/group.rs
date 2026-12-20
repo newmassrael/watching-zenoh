@@ -964,7 +964,7 @@ pub(super) struct RowCells {
     join_asked: AtomicBool,
     /// Whether a message left the group's frame open for the messages after it
     /// ([`GroupTx::push`]), which the session's next step sends where its try of the row's send
-    /// place takes it (`RowSends::lend`): written by holders of that place, so a word another
+    /// place takes it (`RowSends::tx`): written by holders of that place, so a word another
     /// thread may write while the session steps.
     #[cfg(wz_tx_coalesce)]
     drive_owed: AtomicBool,
@@ -1951,10 +1951,9 @@ impl<
         self.slot.row().facts()
     }
 
-    /// Hand `tell` the group's send part by a try of its row's send place under `key`, and end
-    /// the send as every holder of the place ends one (`GroupTx::left`): what an operation that
-    /// writes no plan tells the group through (`super::through_group`). Nothing while another
-    /// holder has the place, or the place holds no group's.
+    /// Hand `tell` the group's send part by a try of its row's send place under `key`: what an
+    /// operation that writes no plan tells the group through (`super::through_group`). Nothing while
+    /// another holder has the place, or the place holds no group's.
     pub(super) fn tell_now(&self, key: PlaceKey<'_>, tell: impl FnOnce(&dyn GroupPush)) {
         let Some(row) = self.slot.row_place() else {
             return;
@@ -2891,7 +2890,7 @@ pub(super) trait GroupPush {
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome;
 
     /// The form the group's session writes its Declares in and reads an unstamped one by
-    /// (`GroupTxCore::declare_form`).
+    /// (`SessionLinkActions::declare_form`).
     fn declare_form(&self) -> DeclareQosExt;
 
     /// What the session's egress rules answer of the message of `facts` the group is about to
