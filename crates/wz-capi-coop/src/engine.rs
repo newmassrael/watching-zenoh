@@ -2423,7 +2423,8 @@ fn admit_node_groups(config: &CoopConfig) -> Result<(), OpenError> {
 /// What an open reads of its config alone, decided before it takes anything ([`plan_session`]):
 /// the shape its region admits it by, or its rows are laid out by, and the counts it reserves by.
 pub(crate) struct SessionPlan {
-    /// The config's shape over the session's links ([`crate::arena::PlanShape::over_streams`]).
+    /// The config's shape under the open's own policy, over the session's links
+    /// ([`crate::arena::PlanShape::over_streams`]).
     pub(crate) shape: crate::arena::PlanShape,
     /// The handles the session's links may hold at once ([`crate::arena::handles_of`]).
     pub(crate) handles: usize,
@@ -2483,7 +2484,9 @@ pub(crate) fn plan_session(
     #[cfg(not(feature = "key-wire-forms"))]
     key_ids.admit(policy)?;
     Ok(SessionPlan {
-        shape: crate::arena::PlanShape::of(config).over_streams(streams),
+        shape: crate::arena::PlanShape::of(config)
+            .under_held_publish_drop(policy.held_publish_drop())
+            .over_streams(streams),
         handles: crate::arena::handles_of(config)
             .ok_or(OpenError::Arena(ArenaRefused::TooLarge))?,
         #[cfg(feature = "group")]
