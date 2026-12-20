@@ -143,7 +143,8 @@ impl RingLend {
         #[cfg(not(feature = "room-promises"))]
         let (answer, record) =
             BoxedLinkDriver::ring_reserve(&*driver, want, reliability, what.priority, wait);
-        if let Some(deadline) = room {
+        // A send that ends in its call has its whole wait at each write (`PlaceState::chain_from`).
+        if let Some(deadline) = room.filter(|_| !R::SENDS_END_IN_CALL) {
             deadline.spend(answer.waited_us);
         }
         if answer.room != LinkRoom::Free {
@@ -216,9 +217,9 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for RingLend {
         wire: &LinkWire<'r, 'a, R>,
         want: usize,
         what: BatchFor,
-        deadline: &mut PushDeadline,
+        room: Option<&mut PushDeadline>,
     ) -> Reserved {
-        self.lend(wire, want, what, Some(deadline))
+        self.lend(wire, want, what, room)
     }
 
     /// The record committed to the link that holds it (`RingLend::hand_on`).

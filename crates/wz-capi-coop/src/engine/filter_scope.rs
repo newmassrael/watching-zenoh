@@ -186,7 +186,10 @@ impl<'k> Reach<'k> {
     /// This reach of a put whose publisher's gates read `gate` as it was decided
     /// (`link-history-gate`): narrowed to the faces whose link's gate was not closed then; as it
     /// is for a put no gate holds.
-    #[cfg(feature = "link-history-gate")]
+    #[cfg(all(
+        feature = "link-history-gate",
+        any(feature = "push", feature = "filter-links")
+    ))]
     pub(super) fn gated(self, gate: Option<GatedBy>) -> Self {
         Self { gate, ..self }
     }
@@ -326,7 +329,7 @@ impl<'k> Reach<'k> {
     }
 
     /// This reach narrowed to the faces of `nodes`, and to no group.
-    #[cfg(feature = "publish-targets")]
+    #[cfg(all(feature = "publish-targets", feature = "push"))]
     pub(super) fn to_nodes(self, nodes: TargetNodes<'k>) -> Self {
         Self {
             nodes: Some(nodes),

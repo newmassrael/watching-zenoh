@@ -23,8 +23,7 @@ use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
 use crate::arena::{
-    ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, PlanShape,
-    ShapeRegion,
+    ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, ShapeRegion,
 };
 use crate::{CoopConfig, EngineHold, OpenError};
 
@@ -143,7 +142,7 @@ fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenEr
         sim.ip_links(SESSION_HOST),
         sim.clock(),
         sim.entropy(),
-        config,
+        config(),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         OpenStorage {

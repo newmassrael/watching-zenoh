@@ -8174,7 +8174,10 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> reg
 /// message the face carried states as its link's peer (`wz_session_core::link_peer`). None for a
 /// face the table holds no more and for one whose peer said nothing of itself, a group's face
 /// among them, which no one node is at the far end of.
-#[cfg(feature = "link-peer")]
+#[cfg(all(
+    feature = "link-peer",
+    any(feature = "push", feature = "query", feature = "queryable")
+))]
 fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
     faces: &FaceTable<FaceRec<C, L, Abi>>,
     face: registry::HeldFace,
@@ -9707,7 +9710,7 @@ pub(crate) fn unsent_refusal(why: Option<SendWireError>) -> Declined {
 /// The buffer of shared memory a put's payload or a query's value lies in, which a link whose peer
 /// reads its protocol is sent as its descriptor and any other link as its bytes (`transport-shm`):
 /// `None` for one of bytes.
-#[cfg(feature = "transport-shm")]
+#[cfg(all(feature = "transport-shm", any(feature = "push", feature = "query")))]
 type InShm<'a> = Option<&'a wz_session_core::extshm::ShmSendHandle>;
 
 /// What a payload lies in beside its bytes in a build without `transport-shm`: nothing, in no
@@ -9718,7 +9721,7 @@ type InShm<'a> = core::marker::PhantomData<&'a ()>;
 /// A message whose payload or value is the descriptor of a buffer of shared memory, beside the
 /// reference that descriptor carries for its peer, which the message's send keeps once its link
 /// took it (`LinkLeg::shm_push`).
-#[cfg(feature = "transport-shm")]
+#[cfg(all(feature = "transport-shm", any(feature = "push", feature = "query")))]
 struct ShmMessage {
     msg: wz_session_core::network_message::NetworkMessage,
     reservation: Box<dyn wz_session_core::extshm::ShmReservation>,
@@ -18618,56 +18621,83 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
-    /// Send `leg` to each face of `to` where every send ends in its call, with the session's lock
-    /// let go of and its send lock held by the caller: each face in turn by one send that waits for
-    /// its link's room there within the message's own deadline (`FaceSend::Send`), as zenoh-pico's
-    /// put writes each peer's socket under its transmit lock
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`), the face
-    /// marked as the send's (`SendingOn`) for as long as it is sent, which a droppable put that
-    /// finds the send lock held reads. A face the take found up whose place holds no link by now
-    /// is the leg's to answer (`LegAfterTake::on_no_link`).
-    /// What the last leg that failed came to, else `Ok(0)`; `wait` is told which links took it.
-    /// A get's request's walk: a put's legs are walked by their own (`Self::write_lane`).
-    #[cfg(all(
-        wz_send_legs,
-        wz_send_lock,
-        wz_in_place,
-        any(feature = "query", all(test, feature = "std", wz_reached_faces))
-    ))]
-    fn legs_after_take<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
+    /// `leg`, a put's or a get's request, written to each face of `reached` where every face shares
+    /// the session's send lock and every send ends in its call, under `held`, the caller's hold of
+    /// that lock: each face in the set's order by its one send, which waits for its link's room
+    /// within the message's own deadline (`FaceSend::Send`), its place held as every send after a
+    /// take holds it (`Self::lend_after_take`) and the face marked as the send's (`SendingOn`), as
+    /// zenoh-pico's put writes each peer under its transmit lock
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). The one
+    /// walk of this form: a prepared put's legs and a take's (`Self::put_by_passes`), and a get's
+    /// request (`Self::own_after_take`). A face whose place holds no link by now, or one its take
+    /// did not find, is the leg's to answer (`LegAfterTake::on_no_link`). What the last face that
+    /// failed came to, else `Ok(0)`; `wait` is told which links took it.
+    // Out of line and over the leg's trait object: one body for every caller.
+    #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
+    #[inline(never)]
+    fn write_lane(
         &self,
-        leg: &G,
-        to: &DroppedOn,
+        leg: &dyn LegAfterTake<C, SinkOf<L>>,
+        reached: &DroppedOn,
         wait: &SendWait,
+        held: SendHeld<'_>,
     ) -> Result<usize, FanoutError> {
+        // Marked as a send's holder of the send lock between its faces' sends.
+        #[cfg(feature = "push")]
+        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
         let mut outcome = Ok(0);
-        let last = to.last();
-        for at in (0..=last.unwrap_or(0)).filter(|at| last.is_some() && to.contains(*at)) {
-            let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-                let _sending =
-                    SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-                #[cfg(all(test, feature = "std", feature = "push"))]
-                self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
-                leg.send_on(at, actions, wz_session_core::face_send::FaceSend::Send, 0)
-            };
-            let sent = self
-                .direct
-                .get(at)
-                .and_then(|face| self.lend_after_take(face, at, to, step));
-            let Some(sent) = sent else {
-                leg.on_no_link(at);
-                continue;
-            };
-            #[cfg(all(test, feature = "push"))]
-            if sent.planned {
-                self.takes.planned.fetch_add(1, Ordering::Relaxed);
-            }
-            wait.made(sent.fate);
-            if sent.outcome.is_err() {
-                outcome = sent.outcome;
+        // A lane of one face, the most of them, reads its face off the set once; a lane of more is
+        // walked in the set's order.
+        if let Some(at) = reached.only() {
+            self.write_face(leg, at, reached, wait, &mut outcome);
+        } else {
+            let mut from = 0;
+            while let Some(at) = reached.next_from(from) {
+                from = at.saturating_add(1);
+                self.write_face(leg, at, reached, wait, &mut outcome);
             }
         }
+        drop(held);
         outcome
+    }
+
+    /// The face at place `at` of the lane `reached` written `leg` (`Self::write_lane`): its
+    /// place held as every send after a take holds it, the face marked as the send's, its one send
+    /// waiting for its link's room within the message's deadline, and settled in the put's report
+    /// where it states one (`LegAfterTake::send_on`). A failure is kept in `outcome`; a face whose
+    /// place holds no link by now, or one its take did not find, is the leg's to answer.
+    #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place))]
+    #[inline(always)]
+    fn write_face(
+        &self,
+        leg: &dyn LegAfterTake<C, SinkOf<L>>,
+        at: usize,
+        reached: &DroppedOn,
+        wait: &SendWait,
+        outcome: &mut Result<usize, FanoutError>,
+    ) {
+        let step = |actions: &LinkHandle<C, SinkOf<L>>| {
+            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+            #[cfg(all(test, feature = "std", feature = "push"))]
+            self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
+            leg.send_on(at, actions, wz_session_core::face_send::FaceSend::Send, 0)
+        };
+        let Some(sent) = self
+            .direct
+            .get(at)
+            .and_then(|face| self.lend_after_take(face, at, reached, step))
+        else {
+            leg.on_no_link(at);
+            return;
+        };
+        #[cfg(all(test, feature = "push"))]
+        if sent.planned {
+            self.takes.planned.fetch_add(1, Ordering::Relaxed);
+        }
+        wait.made(sent.fate);
+        if sent.outcome.is_err() {
+            *outcome = sent.outcome;
+        }
     }
 
     /// Whether a droppable put one of its faces drops behind another sender is dropped on every
@@ -18771,35 +18801,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// `leg` sent to each face of `to` once the take that decided it is let go of, where every send
-    /// ends in its call: a get's request, once to each face under the send lock, whose hold `held`
-    /// its caller took, each link's room waited for there (`Self::legs_after_take`), as
-    /// zenoh-pico's put writes the message it encoded once to each peer under its transmit lock. A
-    /// put's legs are walked by their own walk (`Self::write_lane`). What the last leg that failed
-    /// came to, else `Ok(0)`.
-    // Generic over the leg, as the form with passes is.
-    #[cfg(all(wz_send_legs, wz_send_lock, wz_in_place, feature = "query"))]
-    #[inline(never)]
-    fn send_by_passes<G: LegAfterTake<C, SinkOf<L>> + ?Sized>(
-        &self,
-        leg: &G,
-        to: &DroppedOn,
-        wait: &SendWait,
-        held: SendHeld<'_>,
-    ) -> Result<usize, FanoutError> {
-        // Marked as a send's holder of the send lock for as long as it holds it.
-        #[cfg(feature = "push")]
-        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-        let sent = self.legs_after_take(leg, to, wait);
-        drop(held);
-        sent
-    }
-
     /// The request `send` of a get written to each face of `to` once the take that decided it is
     /// let go of, where the faces share the session's send lock: sent as a put's leg is
-    /// (`Self::send_by_passes`) within a blocking message's wait, whose last want of room is the
-    /// request's expiry. Each face is told what came of it (`RequestLeg`), and what a link refused
-    /// the request for is the get's to read (`GetSend::refused`).
+    /// (`Self::send_by_passes`, `Self::write_lane` where every send ends in its call) within a
+    /// blocking message's wait, whose last want of room is the request's expiry. Each face is told
+    /// what came of it (`RequestLeg`), and what a link refused the request for is the get's to read
+    /// (`GetSend::refused`).
     #[cfg(all(wz_send_lock, feature = "query"))]
     fn own_after_take(&self, send: &GetSend<'_>, to: &DroppedOn) {
         let leg = RequestLeg {
@@ -18807,7 +18814,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(test)]
             refuse_at: self.takes.refuse_own_at.load(Ordering::Relaxed),
         };
+        #[cfg(not(wz_in_place))]
         let _ = self.send_by_passes(&leg, to, &SendWait::of(false), self.send_held());
+        #[cfg(wz_in_place)]
+        let _ = self.write_lane(&leg, to, &SendWait::of(false), self.send_held());
     }
 
     /// The request `send` of a get written to each face of `to` once the take that decided it is

@@ -9,4 +9,4 @@ owner = "fold-codec"
 # of theirs (section 8), so one probe that deletes the whole list decides this row.
 estimate = [5100, 8500]
 deletes = ["RingLend::lend", "TransportTx::emit_on_link", "SessionLinkActions::put_by", "SessionLinkActions::asked_pass", "SessionLinkActions::write_close_on_this_link", "SessionLinkActions::send_control_lent", "engine::batch_link", "BatchSteps", "SenderInside"]
-after = ["SND-1"]
+after = ["SND-2a"]

@@ -1084,8 +1084,9 @@ def cmd_forms(root: Path, apply: bool, land: bool, today: dt.date, run=None) -> 
                 asked.setdefault(form.unit_id(), (form, landing, change, owner))
     again = {str(r["lane"]): leg_forms.Form.of_command(str(r.get("note", "")).split(FORMS_NOTE, 1)[0])
              for r in rows if r.get("source") == "land"}
-    units = {unit: leg_forms.unit(form) for unit, form in again.items() if form is not None}
-    units.update({unit: leg_forms.unit(form) for unit, (form, _, _, _) in asked.items()})
+    tree_of_tip = leg_forms.GitTree(root, tip)
+    units = {unit: leg_forms.unit(form, tree_of_tip) for unit, form in again.items() if form is not None}
+    units.update({unit: leg_forms.unit(form, tree_of_tip) for unit, (form, _, _, _) in asked.items()})
     print(f"red-sheriff: {len(landings)} landing(s) read, {len(asked)} form(s) past the first "
           f"{leg_forms.LAND_FIRST} asked, {len(again)} open form row(s), compiled at {tip[:12]}")
     if units:
