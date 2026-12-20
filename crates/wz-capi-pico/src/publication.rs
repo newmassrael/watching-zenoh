@@ -5055,15 +5055,19 @@ mod sessions {
                             )
                         },
                     );
-                    silence.refused("z_query_reply, a key not in canon form", Z_EINVAL, || {
-                        let mut bytes = byte();
-                        z_query_reply(
-                            query,
-                            &key("demo/asked//x"),
-                            z_bytes_move(&mut bytes),
-                            core::ptr::null(),
-                        )
-                    });
+                    silence.refused(
+                        "z_query_reply, a key not in canon form, so outside the query",
+                        Z_ERR_KEYEXPR_NOT_MATCH,
+                        || {
+                            let mut bytes = byte();
+                            z_query_reply(
+                                query,
+                                &key("demo/asked//x"),
+                                z_bytes_move(&mut bytes),
+                                core::ptr::null(),
+                            )
+                        },
+                    );
                     silence.refused(
                         "z_query_reply_del, a key outside the query",
                         Z_ERR_KEYEXPR_NOT_MATCH,
