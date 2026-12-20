@@ -4781,6 +4781,10 @@ type AdmittedKey<Key> = (
     Option<(KeyexprHandle, core::ptr::NonNull<KeyexprFacts>)>,
 );
 
+/// The slot an admitted row is written in, of either table, and its key
+/// ([`SessionTables::admit`]).
+type AdmittedRow<'a, K> = (Vacant<'a, (), ()>, AdmittedKey<K>);
+
 /// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, each
 /// declaration it names found once, and one whose hold `form` hands not at all, numbered from `ids` (`None` for a row nothing names on
 /// the wire, which spends none of the bounded ids) and holding the one declaration its row holds
@@ -5719,7 +5723,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         spends: bool,
         key: &str,
         form: KeyForm,
-    ) -> Result<(Vacant<'_, (), ()>, AdmittedKey<P::Key>), RegisterError> {
+    ) -> Result<AdmittedRow<'_, P::Key>, RegisterError> {
         let filter = quota.is_filter();
         let (table, full) = match filter {
             // Tables that keep no write filter have no room for one.
