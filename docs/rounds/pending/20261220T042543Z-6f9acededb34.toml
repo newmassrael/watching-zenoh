@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Reply's extension chain is refused by the rule the build states, as every other chain is.
+'''
+changes = '''
+wz-session-core: the rule is asked of the view the codec gives; the hook's arm nothing reached is deleted.
+'''
+verification = '''
+The admission test expects a Reply's chain by the build's rule and was red before the fix. The policy of refusal had no effect on receive. The api image grows 144 B.
+'''
+carry = '''
+None.
+'''

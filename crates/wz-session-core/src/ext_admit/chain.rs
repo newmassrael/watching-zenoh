@@ -285,18 +285,6 @@ impl<'a> ChainAdmission<'a> {
             let judged = super::JudgedEntry::of(entry);
             return super::judge_entry(self.rules, carrier_of(site)?, judged);
         }
-        // A Reply's chain refused whole under its rule, as zenoh-pico's reader of a Reply refuses
-        // any entry (`ChainRules::refuses_every_entry`): its document reads past one that is not
-        // mandatory, as zenoh's reader does, and states no rule a session chooses.
-        if site.codec == "reply"
-            && self
-                .rules
-                .refuses_every_entry(ExtCarrier::Zenoh(super::ZenohBody::Reply))
-        {
-            return Some(ExtAdmission::UnknownMandatory {
-                eid: crate::ext_header::ext_eid(entry.header),
-            });
-        }
         #[cfg(feature = "codec-request")]
         if crate::ext_header::ext_eid(entry.header) == super::TARGET_EID
             && crate::ext_view::ExtEntryView::zint(entry).is_some_and(|target| target > 2)
@@ -486,7 +474,8 @@ const fn admission_set(rules: ChainRules, scouting: ScoutingExtRule) -> &'static
 
 /// The carrier the chain `site` is judged against by the rules of C33 past what its document says:
 /// a network message's or a body's, and none for a transport or a scouting message's, whose
-/// documents say the whole rule.
+/// documents say the whole rule, nor for a Reply's, whose document names no identity, so the hook
+/// is shown none of its entries.
 #[cfg(feature = "ext-body-rules")]
 fn carrier_of(site: ChainSite) -> Option<ExtCarrier> {
     use super::{DeclarationKind as K, NetworkEnvelope as N, ZenohBody as Z};
@@ -503,7 +492,6 @@ fn carrier_of(site: ChainSite) -> Option<ExtCarrier> {
         "undecl_token" => ExtCarrier::Declaration(K::UndeclToken),
         "msg_put" => ExtCarrier::Zenoh(Z::Put),
         "msg_del" => ExtCarrier::Zenoh(Z::Del),
-        "reply" => ExtCarrier::Zenoh(Z::Reply),
         "err" => ExtCarrier::Zenoh(Z::Err),
         _ => return None,
     })
