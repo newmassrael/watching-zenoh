@@ -537,7 +537,7 @@ impl PublisherState {
     /// its own goes where it is plain on its session: what its declaration decided.
     /// Read off the options every write of it starts from, as its row's facts keep them, which
     /// are the declaration's.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "peer"))]
     pub(crate) fn keeps_plain(&self) -> bool {
         self.row().is_some_and(|(_, facts)| {
             plain_levels(
