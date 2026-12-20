@@ -640,7 +640,7 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
                 "demo/g/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
@@ -2602,7 +2602,7 @@ fn a_get_leg_on_an_ended_stream_ends_alone_in_every_form() {
                     "demo/x/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                             count.fetch_add(1, Ordering::SeqCst);

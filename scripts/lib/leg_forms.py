@@ -76,6 +76,12 @@ form, its command and the compiler's first error. The forms past the cut are com
 the landing, by the red sheriff (`red_life.py --forms`), and a form that does not compile there is
 a row of deploy/red-lanes.json owned by the landing's item. Both are compile checks of the change's
 forms, not a run of a lane.
+
+Each unit says what it reads (`inputs`), so a form compiled at one commit is not compiled again at
+another whose files for it are the same: a candidate judged again after the queue split its prefix
+compiles the forms the split changed. A file the inputs leave out cannot pass a stale verdict: bx
+runs the unit in a copy that holds the inputs alone, and a read past them makes the run unmeasured
+and runs the unit once more over the whole tree, keyed by nothing (bx RFC 0020, 5.2).
 """
 
 from __future__ import annotations
@@ -120,6 +126,9 @@ LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
 FORM_UNIT = "form"
 #: A word of a source, and what follows the name of a function where it is called or named with its types.
+#: The characters a path pattern of bx reads as its own, or refuses.
+NOT_SPELLED = frozenset("[]{}\\*?\n")
+
 WORD = re.compile(r"\w+")
 CALLED = re.compile(r"\s*(?:\(|::\s*<)")
 #: A form's command as `Form.command` writes it.
@@ -727,18 +736,85 @@ def held_by(form: Form) -> str:
     return f"leg {form.legs[0]}" + (f" and {len(form.legs) - 1} more" if len(form.legs) > 1 else "")
 
 
-def unit(form: Form) -> dict:
-    """The form as a unit of `LAND_SET`: run by the runner of `[checks.preflight]`, which prints the
-    compiler's first error of a failed build, and holding its workspace's target directory as a
-    unit of that set does (`preflight_shapes.unit`)."""
+def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: set[str]) -> list[str]:
+    """`taken` files, `links` submodules and the names in the directories `listed`, of a tree whose
+    paths are `entries`, as bx's input patterns (bx RFC 0020, 4.2): `<dir>/**` for the highest
+    directory all of whose paths are given, which lists it too, a path for a file beside one that is
+    not, and `<dir>/` for the names alone. Every pattern is made of paths of the tree. Unread for a
+    path no pattern spells."""
+    given = taken | links
+    partial = {""}
+    for path in set(entries) - given:
+        parts = path.split("/")
+        partial.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    whole: set[str] = set()
+    out: set[str] = set()
+    for path in given:
+        parts = path.split("/")
+        above = ("/".join(parts[:i]) for i in range(1, len(parts) + (path in links)))
+        top = next((d for d in above if d not in partial), None)
+        if top is None:
+            out.add(path)
+        else:
+            whole.add(top)
+    for d in listed:
+        parts = d.split("/")
+        if not any("/".join(parts[:i]) in whole for i in range(1, len(parts) + 1)):
+            out.add(f"{d}/")
+    odd = next((p for p in sorted(out | whole) if not NOT_SPELLED.isdisjoint(p)), None)
+    if odd is not None:
+        raise Unread(f"the name of {odd!r} has a character no pattern of bx spells")
+    return sorted(out | {f"{d}/**" for d in whole})
+
+
+def inputs(form: Form, tree: GitTree) -> list[str]:
+    """What the form's unit reads of `tree`, as bx's input patterns: the listing `lane_digest` keys
+    the same build by (`build_record`), what cargo touches of the packages it loads and does not
+    build (`lane_graph.loaded`), and the runner's own files. Unread where that listing is the whole
+    tree or cannot be made."""
+    import lane_digest  # noqa: PLC0415 -- the reader of a build's inputs, for units alone
+    import preflight_shapes  # noqa: PLC0415
+    import shape_runner  # noqa: PLC0415
+    import tool_memory  # noqa: PLC0415
+
+    call = lane_digest.Call("clippy", (form.package,), posixpath.join(form.root, "Cargo.toml"), False, None, "",
+                            form.features, form.default)
+    try:
+        # The toolchain of the machine is bx's to key, by the unit's platform.
+        record = lane_digest.build_record(tree.root, tree.commit, call, argv=[], runner=preflight_shapes.RUNNER,
+                                          env_reader=lambda _channel: {})
+        space = lane_digest.context(tree.root, tree.commit).spaces[form.root]
+    except (lane_digest.DigestError, lane_graph.GraphError, KeyError) as err:
+        raise Unread(f"its build is not read: {err}") from err
+    if record["opaque"]:
+        raise Unread("; ".join(record["opaque"]))
+    files, listed = lane_graph.loaded(tree, space)
+    files |= {row[0] for row in record["inputs"]["files"]}
+    # Python lists the runner's directory to find what it imports.
+    place = posixpath.dirname(preflight_shapes.RUNNER)
+    files |= {p for p in (preflight_shapes.RUNNER, shape_runner.BUILD_EVIDENCE, f"{place}/tool_memory.py",
+                          f"{place}/{tool_memory.TABLE}") if p in tree.entries}
+    return patterns(tree.entries, files, {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place})
+
+
+def unit(form: Form, tree: GitTree) -> dict:
+    """The form as a unit of `LAND_SET` at `tree`: run by the runner of `[checks.preflight]`, which
+    prints the compiler's first error of a failed build, holding its workspace's target directory as
+    a unit of that set does (`preflight_shapes.unit`), and keyed by its `inputs`. One whose inputs
+    cannot be said is keyed by the whole tree, as bx keys a unit that declares none."""
     import preflight_shapes  # noqa: PLC0415 -- the planner is read only where units are printed
 
     argv = ["python3", preflight_shapes.RUNNER, "--cwd", "."]
     for word in form.env:
         argv += ["--env", word]
-    return {"name": form.unit_id(), "argv": argv + ["--", "cargo", *form.cargo()],
-            "exclusive": [preflight_shapes.target_key(form.root or ".")],
-            "unmeasured_status": list(preflight_shapes.UNMEASURED_STATUSES)}
+    out = {"name": form.unit_id(), "argv": argv + ["--", "cargo", *form.cargo()],
+           "exclusive": [preflight_shapes.target_key(form.root or ".")],
+           "unmeasured_status": list(preflight_shapes.UNMEASURED_STATUSES)}
+    try:
+        out["inputs"] = inputs(form, tree)
+    except Unread as err:
+        print(f"land-forms: {form.unit_id()} is keyed by the whole tree: {err}", file=sys.stderr)
+    return out
 
 
 def rustc(*args: str) -> str:
@@ -881,7 +957,7 @@ def main(root: Path, span: str | None, paths: list[str], first: int | None = Non
         return 2
     if units:
         for _, form, _ in report.part(first, after):
-            print(json.dumps(unit(form), sort_keys=True))
+            print(json.dumps(unit(form, tip), sort_keys=True))
     print("\n".join(report.lines(first, after)), file=sys.stderr if units else sys.stdout)
     return 0
 
@@ -965,10 +1041,12 @@ def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
 def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, Form, str]]:
     """The forms the run failed, each with its rank and the compiler's first error: a unit whose
     results line exits other than 0 and other than the statuses it said measure nothing."""
+    import preflight_shapes  # noqa: PLC0415 -- as in `unit`
+
     out = []
     for rank, form, _ in chosen:
         row = ran.results.get(form.unit_id())
-        if row is None or row.get("exit") in (0, *unit(form)["unmeasured_status"]):
+        if row is None or row.get("exit") in (0, *preflight_shapes.UNMEASURED_STATUSES):
             continue
         out.append((rank, form, first_error(log_of(form.unit_id(), ran.logs))))
     return out
@@ -995,7 +1073,7 @@ def land_judge(root: Path, span: str, first: int, run=bx_run) -> int:
     if not chosen:
         print(f"land-forms: {span} asks for no form: it changes no Rust source a package builds")
         return 0
-    ran = run(root, tip.commit, [unit(form) for _, form, _ in chosen])
+    ran = run(root, tip.commit, [unit(form, tip) for _, form, _ in chosen])
     broke = failed(chosen, ran)
     for rank, form, error in broke:
         print(f"land-forms: FAIL form {rank} of {len(report.forms)}, {form.unit_id()} ({held_by(form)})",
@@ -1281,13 +1359,61 @@ def selftest() -> None:
     assert cut.lines(first=2)[0].endswith(", ranks 1 to 2 shown") and cut.lines()[0].endswith("3 of 9 form(s)")
     # A form's unit: its id is a row's unit of deploy/red-lanes.json, its argv the runner's around the
     # form's cargo words, and a form's environment words reach the runner.
-    locked_unit = unit(locked)
+    with contextlib.redirect_stderr(io.StringIO()) as why, Fixture() as bare:
+        bare.commit(FIXTURE)
+        locked_unit = unit(locked, GitTree(bare.root, "HEAD"))
+    # A tree whose builds are not read gives no inputs, and says so: bx keys the unit by the whole tree.
+    assert "inputs" not in locked_unit and f"{locked.unit_id()} is keyed by the whole tree: " in why.getvalue()
     assert re.fullmatch(r"form:engine\.[0-9a-f]{8}", locked.unit_id()) and locked_unit["name"] == locked.unit_id()
     assert locked_unit["argv"][:6] == ["python3", "scripts/lib/shape_runner.py", "--cwd", ".", "--env", "ENGINE_LOCKS=off"]
     assert locked_unit["argv"][6:] == ["--", "cargo", *locked.cargo()] and locked_unit["exclusive"], locked_unit
     assert locked.unit_id() != Form("w", "", "engine", ("team",)).unit_id()
     assert first_error("warning: x\nerror: could not compile `engine`\n") == "error: could not compile `engine`"
     assert first_error("PASS\n") == "" and plan_units([json.dumps(locked_unit)]) == [locked_unit]
+    # The patterns: the highest directory given whole, a file beside one that is not, the names alone
+    # of a directory, a submodule. Red if a directory with a path left out is given whole, if one
+    # given whole is listed again, or if a name bx reads as a pattern is written as one.
+    held = ["a/b/c.rs", "a/b/d.rs", "a/e.rs", "f/g.rs", "f/h.rs", "v/sub", "top"]
+    assert patterns(held, {"a/b/c.rs", "a/b/d.rs", "f/g.rs", "top"}, {"v/sub"}, {"f", "a/b"}) \
+        == ["a/b/**", "f/", "f/g.rs", "top", "v/**"]
+    assert patterns([*held, "v/x"], set(), {"v/sub"}, set()) == ["v/sub/**"]
+    for name in ("a/[b].rs", "a/*"):
+        try:
+            patterns([name, "a/z"], {name}, set(), set())
+            raise AssertionError(name)
+        except Unread:
+            pass
+
+    # What a unit is keyed by: the sources of the packages its form builds move it; of another package
+    # of the workspace, only what cargo touches to load it does: its manifest, its target roots and
+    # the names in its directories of targets. Red if a dependency's source is left out of the inputs,
+    # if a package it does not build is whole in them, or if a pattern names no path.
+    with Fixture() as repo:
+        def keyed(files: dict[str, str | None], form: Form = Form("w", "", "app", ())) -> dict[str, str]:
+            repo.commit(files)
+            tree = GitTree(repo.root, "HEAD")
+            given = unit(form, tree)["inputs"]
+            got: dict[str, str] = {}
+            for p in given:
+                base = p[:-len("**")] if p.endswith("/**") else p
+                rows = {e: "" if p.endswith("/") else tree.entries[e].oid for e in tree.entries
+                        if e == p or (base.endswith("/") and e.startswith(base))}
+                assert rows, f"{p} names no path of the tree"
+                got.update({f"{p} {e}": oid for e, oid in rows.items()})
+            return got
+
+        first = keyed({**FIXTURE, "scripts/run-ci.sh": "", ".github/workflows/ci.yml": "jobs: {}\n",
+                       "scripts/lib/shape_runner.py": "", "rust-toolchain.toml": "",
+                       "w/core/src/more.rs": "", "w/tool/src/more.rs": "", "w/tool/tests/t.rs": "", "docs/x.md": ""})
+        assert keyed({"w/tool/src/more.rs": "pub fn n() {}\n", "w/tool/tests/t.rs": "\n", "docs/x.md": "y"}) == first
+        for moved in ({"w/core/src/more.rs": "pub fn n() {}\n"}, {"w/engine/src/new.rs": ""}, {"w/app/src/lib.rs": ""},
+                      {"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"] + "y = []\n"}, {"w/tool/tests/u.rs": ""},
+                      {"w/Cargo.lock": FIXTURE["w/Cargo.lock"] + "\n"}, {"scripts/lib/shape_runner.py": "pass\n"},
+                      {"rust-toolchain.toml": "\n"}, {"w/tool/src/lib.rs": ""}):
+            after = keyed(moved)
+            assert after != first, moved
+            first = after
+
     # A command read back is the form it was written from: a row of a form red after its landing
     # keeps the command, and the sheriff compiles it again from there. Red if a word is lost.
     for form in (locked, Form("w", "k", "engine", ("-default", "lone")), Form("", "", "p", ()), pair):

@@ -93,7 +93,7 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
             "demo/heap/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     into.fetch_add(1, Ordering::Relaxed);

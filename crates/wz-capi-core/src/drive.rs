@@ -7328,7 +7328,7 @@ mod tests {
             "demo/close/kept",
             wz_capi_port::WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 wz_session_core::locality::Locality::Any,
                 true,
                 false,
@@ -7466,7 +7466,7 @@ mod tests {
             "demo/bound/kept",
             wz_capi_port::WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 wz_session_core::locality::Locality::Any,
                 true,
                 false,
@@ -8253,7 +8253,7 @@ mod multicast_face_tests {
                     "demo/mc/q",
                     crate::faces::WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         true,
                         false,

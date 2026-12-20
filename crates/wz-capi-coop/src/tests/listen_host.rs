@@ -378,7 +378,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -429,7 +429,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -489,7 +489,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -578,7 +578,7 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -684,7 +684,7 @@ fn seat_waits_over_puts(listen: &str) -> (usize, usize) {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -736,7 +736,7 @@ fn a_pass_reads_the_faces_dues_once() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -922,7 +922,7 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -1034,7 +1034,7 @@ fn sorted_behind_the_walk(listener: &Stepped, endpoint: &str) -> (usize, usize) 
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -1143,7 +1143,7 @@ fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -1231,7 +1231,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         "demo/qg/**",
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::queryable(
+        wz_capi_port::ListenerAsk::queryable(
             Locality::Any,
             false,
             false,
@@ -1299,7 +1299,7 @@ fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
             "demo/left/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -1366,7 +1366,7 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
             "demo/mv/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -1588,7 +1588,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PING,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+        wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 let Some(engine) = session.upgrade() else {
                     return;
@@ -1611,7 +1611,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PONG,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+        wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
             SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                 if let Some(engine) = session.upgrade() {
                     after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -1769,7 +1769,7 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     into.store(true, Ordering::SeqCst);
                     let stalled = Instant::now() + STALL;
@@ -1879,7 +1879,7 @@ fn hearing_each(
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     then(count.load(Ordering::SeqCst));
@@ -2256,7 +2256,7 @@ fn two_program_threads_read(
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if let [from, high, low] = *sample.payload {
                         into.lock()
@@ -2399,7 +2399,7 @@ fn two_faces_are_processed_in_parallel() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
@@ -2541,7 +2541,7 @@ fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -2677,7 +2677,7 @@ fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
                 QUIET,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         into.lock().unwrap().insert(wz_platform::os::current_word());
@@ -2807,7 +2807,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if let [from, high, low] = *sample.payload {
@@ -2850,7 +2850,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
                         QUIET,
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::subscriber(
+                        wz_capi_port::ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                 calls.fetch_add(1, Ordering::SeqCst);
@@ -2990,7 +2990,7 @@ fn a_new_links_pushes_are_read_by_its_own_declarations() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -3053,7 +3053,7 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
@@ -3145,7 +3145,7 @@ fn two_peers_flood(puts: u32) -> Flood {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::Relaxed);
                 })
@@ -3335,7 +3335,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     enters
                         .lock()
@@ -3465,7 +3465,7 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if let [from, high, low] = *sample.payload {
                         let n = u16::from_be_bytes([high, low]);
@@ -3609,7 +3609,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     into.store(true, Ordering::SeqCst);
                     let stalled = Instant::now() + STALL;
@@ -3685,7 +3685,7 @@ fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -3936,7 +3936,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PING,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+        wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 let Some(engine) = session.upgrade() else {
                     return;
@@ -3959,7 +3959,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PONG,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(
+        wz_capi_port::ListenerAsk::subscriber(
             Locality::Any,
             SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                 if let Some(engine) = session.upgrade() {
@@ -4163,7 +4163,7 @@ fn a_link_comes_up_while_every_owners_callback_is_blocked() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if block.load(Ordering::SeqCst) {
@@ -4533,7 +4533,7 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     // SAFETY: the listener's engine, alive while its read task runs.
                     let engine = unsafe { &*(at as *const Engine) };
@@ -4610,7 +4610,7 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     // SAFETY: the listener's engine, alive while its faces are read.
                     let engine = unsafe { &*(at as *const Engine) };
@@ -4685,7 +4685,7 @@ fn in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
@@ -4737,7 +4737,7 @@ fn subscribe(session: &Engine, key: &str) {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
             ),
@@ -4990,7 +4990,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                 "demo/back/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -5125,7 +5125,7 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
             "demo/kept/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -5196,7 +5196,7 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
             "demo/report/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -5293,7 +5293,7 @@ fn a_step_after_the_read_task_stops_takes_the_seat() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -5363,7 +5363,7 @@ fn the_programs_steps_wait_past_a_look_across_reads() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -5429,7 +5429,7 @@ fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -5513,6 +5513,16 @@ fn listening_on_a_path(
     tasks: wz_session_core::link_settings::PathTasks,
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (Stepped, String) {
+    listening_on_a_path_under(reading_concurrently(), tasks, tune)
+}
+
+/// [`listening_on_a_path`] of a session under `policy`.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn listening_on_a_path_under(
+    policy: SessionPolicy,
+    tasks: wz_session_core::link_settings::PathTasks,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+) -> (Stepped, String) {
     use wz_session_core::link_settings::{LinkSettings, LinkStatements};
 
     let config = listener_config(tune);
@@ -5531,7 +5541,7 @@ fn listening_on_a_path(
         wz_runtime_posix::host::Clock,
         wz_runtime_posix::host::Entropy,
         config.stating(statements),
-        reading_concurrently(),
+        policy,
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
@@ -5566,7 +5576,7 @@ fn hearing_on_threads(session: &Engine, key: &str) -> (Arc<AtomicUsize>, Threads
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     into.lock().unwrap().insert(wz_platform::os::current_word());
@@ -5676,7 +5686,7 @@ fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
             BLOCKING,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let (state, told) = &*held;
@@ -5733,7 +5743,9 @@ fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
 }
 
 /// A path's lease task sends its links' keep-alives while the path's read blocks in a callback: a
-/// client that holds the listener to a short lease keeps its link across a callback of the path's
+/// client that holds the listener to a short lease (the listener's policy `link-lease` at
+/// `peers`, which takes the lease the client's Open states: under `dialler-adopts` the listener
+/// keeps its own) keeps its link across a callback of the path's
 /// that blocks for two of those leases, and the listener's KeepAlives go on meanwhile; the
 /// session's task doors name the task after its path. CONTROL: the blocking callback began and has
 /// not returned when the KeepAlives are counted, and the same listener whose path asks no lease
@@ -5751,7 +5763,12 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             lease_apart,
             ..RECEIVE
         };
-        let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
+        let mut policy = reading_concurrently();
+        policy
+            .select_link_lease(wz_session_core::policy::LinkLease::Peers)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let (listener, endpoint) =
+            listening_on_a_path_under(policy, tasks, |config| config.lease_ms = 60_000);
         assert_eq!(listener.path_task_count(), 1 + usize::from(lease_apart));
         assert_eq!(
             listener.path_task_name(1),
@@ -5765,7 +5782,7 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
                 BLOCKING,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         let (state, told) = &*held;
@@ -5876,7 +5893,7 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
                 BLOCKING,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let n = <[u8; 4]>::try_from(sample.payload)
@@ -6024,7 +6041,7 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
             BLOCKING,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let n =
@@ -6277,7 +6294,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place_not_a_sends(
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     heard.fetch_add(1, Ordering::SeqCst);
@@ -6391,7 +6408,7 @@ fn a_client_drains_a_peers_back_to_back_puts_of_every_size_without_a_silence_a_r
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
@@ -6478,7 +6495,7 @@ fn two_sessions_putting_to_each_other_at_once_each_drain_their_link_without_a_si
             KEY[at ^ 1],
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()

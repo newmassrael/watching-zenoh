@@ -40,10 +40,10 @@
 use core::ffi::c_void;
 
 use crate::ffi::{guarded, InCallback};
-use crate::pubsub::{with_publisher_filter, z_closure_drop_callback_t, z_loaned_publisher_t};
+use crate::pubsub::{z_closure_drop_callback_t, z_loaned_publisher_t};
 use crate::refusal::{refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
-use crate::write_filter::FilterOn;
+use crate::write_filter::{with_filter, FilterOn};
 
 /// pico `z_matching_status_t` — `{ bool matching }`, 1 B measured, field at
 /// offset 0. Passed to the callback BY POINTER, so its layout is read by C.
@@ -330,7 +330,7 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
     guarded(|| {
-        with_publisher_filter(publisher, |filter| {
+        with_filter(publisher.cast(), |filter| {
             status_on_filter(filter, matching_status)
         })
     })
@@ -356,7 +356,8 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
 ) -> ZResult {
     guarded(|| {
         #[cfg(feature = "publisher-settings")]
-        if crate::pubsub::publisher_at(publisher.cast()).is_some_and(|at| !at.takes_matching()) {
+        if crate::write_filter::filtered_at(publisher.cast()).is_some_and(|at| !at.takes_matching())
+        {
             // Declared on no filter: the slot and the closure are left as every refusal leaves
             // them, and a call with no closure keeps its own code.
             return match declare_on_filter(None, publisher.cast(), listener, callback) {
@@ -364,7 +365,7 @@ pub unsafe extern "C" fn z_publisher_declare_matching_listener(
                 _ => crate::result::ZEXT_ERR_POLICY_OFF,
             };
         }
-        with_publisher_filter(publisher, |filter| {
+        with_filter(publisher.cast(), |filter| {
             declare_on_filter(filter.ok(), publisher.cast(), listener, callback)
         })
     })

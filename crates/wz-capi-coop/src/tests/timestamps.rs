@@ -51,7 +51,7 @@ fn a_subscriber_sees_the_timestamp_as_the_sessions_policy_says() {
                     "demo/ts/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                         let into = into.clone();
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             // Read as the pico ABI reads it (`wz-capi-pico`'s `with_metadata`): where the
@@ -180,7 +180,7 @@ fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
                     "demo/ts/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             into.lock().unwrap().push(sample.timestamp_hint());

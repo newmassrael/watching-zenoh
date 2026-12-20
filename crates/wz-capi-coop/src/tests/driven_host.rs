@@ -191,7 +191,7 @@ fn subscribe(session: &Engine, call: impl Fn() + Send + Sync + 'static) {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| call()),
             ),
@@ -503,7 +503,7 @@ fn meeting_on(
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if sample.payload != b"m" {

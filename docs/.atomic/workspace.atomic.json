@@ -7516,6 +7516,169 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6679": {
+      "decision_summary": "A prepared put is claimed, written and sent by one body, as zenoh-pico writes one into its buffer.",
+      "changes_bullets": [
+        "The send place takes a whole message in one walk: the claim, the write and the send of a batch are one body each, and the bodies a put and the other messages had apart are deleted. Three claims in the tests of a bundle name their room as an option."
+      ],
+      "verification_bullets": [
+        "nostd -1,104, pdef -2,032 and api -2,112 bytes of flash, RAM unchanged. A put runs 2,061.0 instructions against 2,071.9 of zenoh-pico, where it ran 2,083.0. Clippy of wz-session-core is clean in its default form and in the two forms that refused the item before, and of the coop engine in its default form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A get still runs 12,162.6 instructions against 10,395 of zenoh-pico; step 3 writes a message into one buffer."
+      ]
+    },
+    "Round 6680": {
+      "decision_summary": "Structural replacement of the row layer's step, step 1 of 5: each run of lent rows carries a ready word in its head's spare bytes (no RAM added). A program's call marks its row's bit (fetch_or Release) after it writes the table, a step takes the word (swap Acquire) before it reads the table, and a row left unread is marked again; bit 31 marks every row past the word and the heap rows. The door is one: take the ready bits, which host socket links can share. No step uses it yet; later steps delete the waits and searches it replaces.",
+      "changes_bullets": [
+        "session-core: ReadyRows, RowsLease::take_ready and ready_again; Link::wake takes a mark, so no unmarked wake compiles.",
+        "runtime-coop: AppLinks::take_ready and ready_again; ready_in on the stream, datagram, listener and dial sockets; an answer to a dial marks its row.",
+        "Time-driven work carries no bit (documented)."
+      ],
+      "verification_bullets": [
+        "Named tests 8 and model tests 2 pass, among them a_row_past_the_words_bits_marks_every_row and an_answer_to_a_dial_marks_its_row.",
+        "Mutants red: mark Relaxed, take Relaxed, take as load and store, each of the three re-marks removed, the wake's mark removed.",
+        "clippy -D warnings rc 0 for session-core app-link and model,app-link and runtime-coop app-link; static gates 14 and wz-verify four rc 0.",
+        "size-verdict against fa9e07fbbd: four images flash and RAM +0. No step reads the word yet, so no Ir moved."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Step 2 (the engine calls the door; direct.rs, drive lane), step 3 deletes wait_link, poll_readable, the reader waker, next_accepted's double find, the find before read_stream, Ports::settle's walk, Found and AnyReady; step 4 parks the multi-thread read task on the word; step 5 moves the table under the session hold."
+      ]
+    },
+    "Round 6681": {
+      "decision_summary": "The landing queue judges each waiting item alone beside the round, and a form that compiles is kept by the files it reads.",
+      "changes_bullets": [
+        "bx.toml sets alone of the land section, and each unit of the land-forms checks names its inputs, so a verdict is kept across changes that touch none of them."
+      ],
+      "verification_bullets": [
+        "The self test of leg_forms.py passes, merge_drivers.py --check passes, and bx reads the queue with the new key. Every host of the queue runs a release that knows it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The inputs of a form are read from its records only after the shadow period bx requires."
+      ]
+    },
+    "Round 6682": {
+      "decision_summary": "Structural replacement of the open's frame, step 1: place_session held the links twice (the stage's Result and the local handed to assemble) and the limits twice (the reading and the snapshots). The links stage now writes its whole value into a place the open hands it, or nothing on a refusal, and the snapshots borrow the limits the reading stated. No signature of the engine changes.",
+      "changes_bullets": [
+        "capi-pico session.rs: session_links writes the links in place (the make_in form) and answers Result<(), ZResult>.",
+        "OpenSnapshots borrows the stated limits where the config may state a policy or limits; the region build is unchanged."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0 in the default, the 98-feature and the ship DLL forms; nondefault_legs forms --judge rc 0 (3 forms).",
+        "Named tests ran 1 passed each: two open_snapshot_tests, a_dial_refused_at_the_links_step_leaves_no_session_and_answers_why, one_session_dials_over_the_programs_transport_and_listens_on_the_systems_sockets.",
+        "size-verdict against cb812a0aac: four images flash and RAM +0.",
+        "The open's frame in the release form is measured after landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "z_open_meets_a_failed_allocation_at_every_point_of_its_call fails on base too: points 3 and 4 answer -80 where the test expects -78; counts per point unchanged.",
+        "Below about 4,144 B the frame needs assemble to stop taking the links and the input by value (engine lane)."
+      ]
+    },
+    "Round 6683": {
+      "decision_summary": "Repay the formal layer's red that the time base models brought: they landed with no recorded run, so the judge refused the manifest. The holding run's distinct states are recorded and each unit's memory is measured, so the layer judges them and its scheduler can place them.",
+      "changes_bullets": [
+        "models.json: TimeBaseHolds.cfg records 19513 distinct states.",
+        "unit-memory.json: the six TimeBaseHolds units, at most 0.34 GB each."
+      ],
+      "verification_bullets": [
+        "The pinned judge on each unit: the holding run holds with 19513 states; the five runs without a mechanism each violate their declared invariant (NoReleasedCall twice, EndedReadsTop, NewLeaseFromZero, NeverBack).",
+        "Each unit runs under one second; unit-memory.sh measured all six; static gates and wz-verify rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6684": {
+      "decision_summary": "An entity is declared by one body behind its door: the order types beside the request are deleted.",
+      "changes_bullets": [
+        "EntityOrder and OrderKind are deleted with the bodies that copied one into the other, and the request a door makes reaches the engine as it is. Step DT-6 is folded into this replacement."
+      ],
+      "verification_bullets": [
+        "nostd -1,392, pdef -2,792, api -2,160 and ship -2,256 bytes of flash, RAM unchanged. The counts of a put, a get and a received declaration stay as on main. Clippy of the coop engine, the core and both C APIs is clean, and the fuzz target of the engine compiles. The thirty forms of gate 1l compile at the tip."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 2 deletes the bodies around SessionTables::declare."
+      ]
+    },
+    "Round 6685": {
+      "decision_summary": "A session names the declaration it writes by its path, with no import under a list of features.",
+      "changes_bullets": [
+        "The import of LentDeclaration in session_actions.rs repeated the features of its users and is deleted; each user names the type."
+      ],
+      "verification_bullets": [
+        "Clippy of wz-session-core is clean in the form with declare-token alone, which was red, and with its default and all features."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6686": {
+      "decision_summary": "The tests and helpers of wz-capi-coop build in the forms that were red on main, and two tests state what they hold.",
+      "changes_bullets": [
+        "Five helpers and two test-only functions are built where they are called, the late-rows session opens from its config, the open-turn test pushes once the client session is up, the path lease test states the lease policy, and an unused import is deleted."
+      ],
+      "verification_bullets": [
+        "The forms of gate 1l compile at the tip. The open_turn, late_rows and path_task_lease_keeps tests pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The three functions of the link-dispatch form alone are deleted with the path tasks."
+      ]
+    },
+    "Round 6687": {
+      "decision_summary": "The packager's export check read a fixed list of headers, so a package that ships a header of its own had every function it declares reported as exported with no header. The check now reads every top-level header the package archive ships.",
+      "changes_bullets": [
+        "pico_windows_package.py: header_probe reads the archive's own include/*.h (package_own_headers) instead of a fixed list."
+      ],
+      "verification_bullets": [
+        "pico_windows_package.py --selftest rc 0.",
+        "On a package archive whose own header declares 14 exports: 14 findings before, 0 after."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6688": {
+      "decision_summary": "No queued item is judged alone beside the round until bx makes that judgement's commits as the repository's identity.",
+      "changes_bullets": [
+        "[land] alone is false again in bx.toml, with the reason."
+      ],
+      "verification_bullets": [
+        "The account of returned item 3249 shows gate 0c of the pre-push hook refusing a commit by bx-land@localhost that the judgement made; the commits of the item carry the identity of the repository."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "bx is asked to give the judgement the identity of the round; the setting comes on again after that."
+      ]
     }
   },
   "inventory_entries": {

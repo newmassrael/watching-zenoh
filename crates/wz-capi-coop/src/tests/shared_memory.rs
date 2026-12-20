@@ -242,7 +242,7 @@ impl Sends {
                     "shm/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,
@@ -261,7 +261,7 @@ impl Sends {
                 .expect("the listener declares");
             return;
         }
-        let order = wz_capi_port::EntityOrder::subscriber(
+        let order = wz_capi_port::ListenerAsk::subscriber(
             Locality::Any,
             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 into.lock()
@@ -486,7 +486,7 @@ fn a_buffer_given_up_to_a_peer_and_an_own_subscriber_is_held_by_the_two_alone() 
                 own_key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::SessionLocal,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         if sample.payload_shared.is_some() {

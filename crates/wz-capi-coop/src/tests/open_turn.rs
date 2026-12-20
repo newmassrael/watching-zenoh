@@ -107,9 +107,11 @@ fn an_open_no_one_answers_ends_with_the_refusal_of_its_endpoint() {
 
 /// What the tests of a port the open bound read: a peer that listens on `LISTEN_AT` and dials a
 /// router the world holds frozen, opened while a client dials its port. Inside the open's first
-/// wait at rest the client dials; at the next, where `early` holds, the client pushes
-/// `demo/early`; at the one after, the router is thawed and answers the open's handshake. With
-/// the client and the router, each held by the world while the test holds it.
+/// wait at rest the client dials; at the first that finds the client's handshake done, where
+/// `early` holds, the client pushes `demo/early`; at the one after, the router is thawed and
+/// answers the open's handshake. How many reads the peer makes of a taken connection before it
+/// answers it is the engine's, and differs by its form. With the client and the router, each held
+/// by the world while the test holds it.
 #[cfg(feature = "listen")]
 mod port_during_open {
     use std::cell::RefCell;
@@ -149,17 +151,16 @@ mod port_during_open {
                 let dialler =
                     Rc::new(world.tcp_stand_in_dialling(host(3), listen_at, 0xc1, WhatAmI::Client));
                 *dialled.borrow_mut() = Some(dialler.clone());
+                let up = dialler.clone();
+                let opened = move || up.established();
                 let thaw = move || router.thaw();
                 if early {
-                    beside_a_later_idle_wait(
-                        || true,
-                        move || {
-                            dialler.push("demo/early", b"e");
-                            beside_a_later_idle_wait(|| true, thaw);
-                        },
-                    );
+                    beside_a_later_idle_wait(opened, move || {
+                        dialler.push("demo/early", b"e");
+                        beside_a_later_idle_wait(|| true, thaw);
+                    });
                 } else {
-                    beside_a_later_idle_wait(|| true, thaw);
+                    beside_a_later_idle_wait(opened, thaw);
                 }
             },
         );
@@ -233,7 +234,7 @@ fn no_callback_runs_during_the_open() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);

@@ -2,7 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The C handle of an entity the session keeps a row of: the entity's owned block holds its
-//! session's engine weakly and the row, and nothing else. The block keeps the engine standing no
+//! session's engine weakly and the row, and for a publisher and a querier the loan of their key in
+//! the row's words ([`crate::write_filter::WriteFilter`]), which every write and get reads with no
+//! lookup. The block keeps the engine standing no
 //! longer than the session's own holders do: an entity kept past its session's last holder reaches
 //! no engine, and its doors answer a session closed, as zenoh-pico's entity holds its session
 //! (`vendor/zenoh-pico/include/zenoh-pico/net/subscribe.h` @ `_z_session_weak_t _zn;`). What the entity is (its key, its id, its
@@ -12,17 +14,19 @@
 //! body lets every kind go ([`release_entity_handle`]).
 
 use wz_capi_port::EntityRow;
+use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::session::{EngineHold, EngineWeak};
 
 /// What an entity's owned C block holds: a weak hold of its session's engine, first, so the
 /// block's first word is never null while the entity stands and a block of zero bits is null, and
-/// the row of the session's tables the entity is.
+/// the entity, whose first word is its row of the session's tables: the row alone, or a write
+/// filter's with the loan of its key ([`crate::write_filter::FilterHandle`]).
 #[repr(C)]
-pub(crate) struct EntityHandle {
+pub(crate) struct EntityHandle<T = BlockWord> {
     engine: EngineWeak,
-    row: BlockWord,
+    entity: T,
 }
 
 /// A 64-bit word of an engine (a row's, a listener's id) as a handle in a C block keeps it: two
@@ -46,6 +50,28 @@ impl BlockWord {
     }
 }
 
+impl<T> EntityHandle<T> {
+    /// The handle of `entity` of `engine`'s session: a weak hold of the engine, for the block.
+    pub(crate) fn of(engine: &EngineHold, entity: T) -> Self {
+        Self {
+            engine: EngineHold::weak(engine),
+            entity,
+        }
+    }
+
+    /// A holder of the session's engine for the length of a door's call, while one of the
+    /// session's holders is left: `None` once the last let go. Every door of an entity reaches its
+    /// session through it.
+    pub(crate) fn engine(&self) -> Option<EngineHold> {
+        self.engine.hold()
+    }
+
+    /// The entity.
+    pub(crate) fn entity(&self) -> &T {
+        &self.entity
+    }
+}
+
 impl EntityHandle {
     /// The handle of the entity `row` of `engine`'s session, the engine written as the owner of
     /// the loan of its key the session wrote in the row's own words: a weak hold of the engine, for
@@ -64,17 +90,7 @@ impl EntityHandle {
     /// The handle of the entity `row` of `engine`'s session, of a kind that lends no key (a
     /// token, whose key no door asks for): a weak hold of the engine, for the block.
     pub(crate) fn keyless(engine: &EngineHold, row: EntityRow) -> Self {
-        Self {
-            engine: EngineHold::weak(engine),
-            row: BlockWord::new(row.bits()),
-        }
-    }
-
-    /// A holder of the session's engine for the length of a door's call, while one of the
-    /// session's holders is left: `None` once the last let go. Every door of an entity reaches its
-    /// session through it.
-    pub(crate) fn engine(&self) -> Option<EngineHold> {
-        self.engine.hold()
+        Self::of(engine, BlockWord::new(row.bits()))
     }
 
     /// The entity's row: read by the entity id door (`unstable-api`), the set read back
@@ -85,14 +101,14 @@ impl EntityHandle {
         all(test, feature = "peer", feature = "link-tcp")
     ))]
     pub(crate) fn row(&self) -> EntityRow {
-        EntityRow::from_bits(self.row.get())
+        EntityRow::from_bits(self.entity.get())
     }
 
     /// The loan of the entity's key, where the row keeps it: null once the entity is retracted or
     /// its session closed, as a closed session keeps no row, and once its session is gone.
     pub(crate) fn key_loan(&self) -> *const z_loaned_keyexpr_t {
         self.engine()
-            .and_then(|engine| engine.entity_key_loan(EntityRow::from_bits(self.row.get())))
+            .and_then(|engine| engine.entity_key_loan(EntityRow::from_bits(self.entity.get())))
             .map_or(core::ptr::null(), |words| {
                 words.as_ptr().cast_const().cast()
             })
@@ -106,14 +122,26 @@ impl EntityHandle {
 /// `block` is null or an entity's owned or loaned block, whose handle stands while it is
 /// borrowed.
 pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'a EntityHandle> {
+    // SAFETY: the caller's.
+    unsafe { handle_at(block) }
+}
+
+/// [`entity_of`] of a block that holds the handle of a `T`.
+///
+/// # Safety
+/// As [`entity_of`]'s, for a block of an entity whose handle is an `EntityHandle<T>`.
+pub(crate) unsafe fn handle_at<'a, T>(
+    block: *const core::ffi::c_void,
+) -> Option<&'a EntityHandle<T>> {
     if block.is_null() || block.cast::<*const u8>().read().is_null() {
         return None;
     }
     // SAFETY: the caller's: a live block holds a handle, its first word not null.
-    Some(unsafe { &*block.cast::<EntityHandle>() })
+    Some(unsafe { &*block.cast::<EntityHandle<T>>() })
 }
 
-/// The one release of every entity kind's block: the entity undeclared, which returns once its
+/// The one release of every entity kind's block, whatever its handle keeps past its row: the entity
+/// undeclared, which returns once its
 /// callback has been let go of as the engine's undeclaration does, and the block's weak hold of
 /// the engine given back. An entity whose session is gone was let go of with it, and is answered
 /// as one a close ended. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers as
@@ -126,9 +154,10 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
 // would grow the one body every family's drop shares.
 #[inline(never)]
 pub(crate) unsafe fn release_entity_handle(block: *mut u8) -> crate::result::ZResult {
-    // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
+    // SAFETY: the caller's: the block holds a live handle, its engine and its row read out once and
+    // not used after; a write filter's keeps its key's loan past them, which nothing lets go of.
     let handle = unsafe { block.cast::<EntityHandle>().read() };
-    let row = EntityRow::from_bits(handle.row.get());
+    let row = EntityRow::from_bits(handle.entity.get());
     let found = handle
         .engine()
         .map_or(wz_capi_port::Retraction::Closed, |engine| {
@@ -140,13 +169,18 @@ pub(crate) unsafe fn release_entity_handle(block: *mut u8) -> crate::result::ZRe
 /// The code the undeclaration of the entity `row` names answers for what it found: `Z_OK`
 /// whatever it found for a matching listener, whose row carries a listener's tag on either engine
 /// (`EntityRow::of_matching`) and whose removal from its filter zenoh-pico answers nothing of
-/// (`vendor/zenoh-pico/src/net/matching.c` @ `_z_write_filter_ctx_remove_callback`); what it
-/// found for every other kind ([`retraction_code`]).
+/// (`vendor/zenoh-pico/src/net/matching.c` @ `_z_write_filter_ctx_remove_callback`), and for a
+/// publisher and a querier, whose row is their write filter's and whose undeclaration asks nothing
+/// of its session (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_write_filter_clear(&pub->_filter);`); what it found for every other kind
+/// ([`retraction_code`]).
 pub(crate) fn undeclare_code(
     row: EntityRow,
     found: wz_capi_port::Retraction,
 ) -> crate::result::ZResult {
-    if row.as_matching().is_some() {
+    let filter = DeclaredRow::in_word(row.bits())
+        .is_some_and(|(named, _)| named.table == DeclaredTable::Interests);
+    if filter || row.as_matching().is_some() {
         crate::result::Z_OK
     } else {
         retraction_code(found)
@@ -168,12 +202,16 @@ pub(crate) fn retraction_code(found: wz_capi_port::Retraction) -> crate::result:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_session_core::session_tables::ENTITY_WORD_TABLE_SHIFT;
 
-    /// A matching listener's row answers `Z_OK` for every finding, and an entity's and a
-    /// declaration watch's each finding's own code. Turned red by `undeclare_code` reading the
-    /// tag of another kind as a listener's, or a listener's as any other.
+    /// A matching listener's row and a write filter's answer `Z_OK` for every finding, and an
+    /// entity's and a declaration watch's each finding's own code. Turned red by `undeclare_code`
+    /// reading the tag of another kind as a listener's or a filter's, or either as any other.
     #[test]
-    fn a_listeners_row_answers_ok_and_any_other_what_it_found() {
+    fn a_listeners_and_a_filters_row_answer_ok_and_any_other_what_it_found() {
+        let of = |table: DeclaredTable| {
+            EntityRow::from_bits(u64::from(table as u8) << ENTITY_WORD_TABLE_SHIFT | 1 << 16 | 1)
+        };
         use wz_capi_port::Retraction;
         for found in [
             Retraction::Retracted,
@@ -183,6 +221,14 @@ mod tests {
             assert_eq!(
                 undeclare_code(EntityRow::of_matching(7), found),
                 crate::result::Z_OK
+            );
+            assert_eq!(
+                undeclare_code(of(DeclaredTable::Interests), found),
+                crate::result::Z_OK
+            );
+            assert_eq!(
+                undeclare_code(of(DeclaredTable::Subscribers), found),
+                retraction_code(found)
             );
             assert_eq!(
                 undeclare_code(EntityRow::by_id(7), found),
