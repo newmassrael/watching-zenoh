@@ -7620,6 +7620,10 @@ mod tests {
     /// network and is what a refusal before any I/O can never produce; the
     /// listener drops what it accepts, so the handshake fails at once.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn a_named_ws_or_tls_dial_is_refused_only_without_its_link() {
         for (scheme, wired) in [
             ("ws", cfg!(feature = "transport-link-ws")),
@@ -7674,6 +7678,11 @@ mod tests {
     /// endpoint asked for.
     #[cfg(feature = "transport-link-udp")]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test resolves a host name through the system's resolver, which the \
+                  interpreter refuses with its isolation on"
+    )]
     async fn a_named_udp_locator_resolves_and_dials() {
         match dial_endpoint("udp/localhost:17457", &DialConfig::default()).await {
             Ok(DialedLink::Udp { peer, .. }) => {
@@ -7696,6 +7705,10 @@ mod tests {
     //    Numeric loopback only — the DNS routing is proven purely above, so
     //    this exercises no resolver (no-flaky: no /etc/hosts dependency).
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn dial_endpoint_connects_numeric_loopback_with_and_without_scheme() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -7720,6 +7733,10 @@ mod tests {
     /// batches pool eight on a link of 16000, and the default pools upstream's one.
     #[cfg(not(feature = "runtime-zero-copy"))]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn a_sessions_rx_buffer_size_sizes_the_pool_of_the_link_it_wires() {
         const WIDEST: usize = u16::MAX as usize;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -7819,6 +7836,11 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test resolves a host name through the system's resolver, which the \
+                  interpreter refuses with its isolation on"
+    )]
     async fn mesh_dial_target_resolves_a_name_of_any_ip_scheme() {
         // A DNS-named mesh peer was impossible before R311y809 (`str::parse::
         // <SocketAddr>` has no resolver) and, until R2233, possible only for
@@ -8016,6 +8038,10 @@ mod tests {
     /// its new `true` polarity; `boundlistener_quic_is_mesh_capable` (R311y404) pins
     /// quic at its new `true` polarity (was the once-`false` inline-handshake arm).
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn boundlistener_tcp_is_mesh_capable() {
         let l = bind_tcp(
             "127.0.0.1:0".parse().expect("loopback addr"),
@@ -8039,6 +8065,10 @@ mod tests {
     /// accept_loop.
     #[cfg(all(feature = "transport-link-unixpipe", unix))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn boundlistener_unixpipe_is_mesh_capable() {
         use crate::unixpipe_pipeline::bind_unixpipe;
         let base = std::env::temp_dir()
@@ -8068,6 +8098,10 @@ mod tests {
     /// `mesh_accept_loop_holds_two_quic_peers` in accept_loop.
     #[cfg(feature = "transport-link-quic")]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn boundlistener_quic_is_mesh_capable() {
         use wz_runtime_tokio_test_support::localhost_cert_key_pem;
         let (cert_pem, key_pem) = localhost_cert_key_pem();
@@ -8103,6 +8137,10 @@ mod tests {
     /// `mesh_accept_loop_holds_two_quic_datagram_peers` in accept_loop.
     #[cfg(feature = "transport-link-quic-datagram")]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn boundlistener_quic_datagram_is_mesh_capable() {
         use wz_runtime_tokio_test_support::localhost_cert_key_pem;
         let (cert_pem, key_pem) = localhost_cert_key_pem();
@@ -8142,6 +8180,10 @@ mod tests {
 
     #[cfg(all(feature = "transport-link-unixsock", unix))]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn advertised_unixsock_locator_uses_the_zenoh_scheme_and_parses_back() {
         let path = std::env::temp_dir()
             .join(format!("wz-adv-{}.sock", std::process::id()))
@@ -8175,6 +8217,10 @@ mod tests {
 
     #[cfg(feature = "transport-link-quic-datagram")]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn advertised_quic_datagram_locator_uses_zenoh_quic_scheme_and_rel_metadata() {
         use wz_runtime_tokio_test_support::localhost_cert_key_pem;
         let (cert_pem, key_pem) = localhost_cert_key_pem();
@@ -8310,6 +8356,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn advertised_tcp_locator_is_scheme_plus_address() {
         // CONTROL: the 7 variants whose log word already IS their zenoh scheme
         // must be untouched by the two special arms.
