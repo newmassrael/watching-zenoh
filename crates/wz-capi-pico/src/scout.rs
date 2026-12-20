@@ -248,7 +248,9 @@ pub(crate) struct HelloState {
 #[repr(C)]
 pub(crate) struct OwnedHello {
     hello: HelloState,
-    _locators: Box<OwnedStringArray>,
+    /// The box of the array, held by its place: a box moved in would end the pointer the hello
+    /// lends. Let go at the drop.
+    locators: core::ptr::NonNull<OwnedStringArray>,
 }
 
 #[cfg(test)]
@@ -271,10 +273,18 @@ impl OwnedHello {
         whatami: z_whatami_t,
         locators: Box<OwnedStringArray>,
     ) -> Result<Box<Self>, NoRoom> {
-        try_box(Self {
-            hello: HelloState::lent(zid, whatami, &locators),
-            _locators: locators,
-        })
+        let locators = core::ptr::NonNull::from(Box::leak(locators));
+        // SAFETY: the array just let go of by its box, which the hello holds until its drop.
+        let hello = HelloState::lent(zid, whatami, unsafe { locators.as_ref() });
+        try_box(Self { hello, locators })
+    }
+}
+
+#[cfg(test)]
+impl Drop for OwnedHello {
+    fn drop(&mut self) {
+        // SAFETY: the box `Self::owning` let go of, taken back once.
+        drop(unsafe { Box::from_raw(self.locators.as_ptr()) });
     }
 }
 
