@@ -250,13 +250,36 @@ impl<S: DeclareReplySink + ?Sized> DeclareReplySink for alloc::sync::Arc<S> {
 /// the makers of the answers.
 #[cfg(test)]
 #[derive(Debug, Default)]
-pub struct Recorder(core::cell::RefCell<alloc::vec::Vec<alloc::string::String>>);
+pub struct Recorder {
+    lines: core::cell::RefCell<alloc::vec::Vec<alloc::string::String>>,
+    /// The beginning of the lines it refuses, and with what ([`Self::refusing`]).
+    #[cfg(any(
+        feature = "liveliness-token",
+        feature = "declare-subscriber",
+        all(feature = "alloc", feature = "declare-queryable")
+    ))]
+    refused: Option<(alloc::string::String, crate::send_wire_error::SendWireError)>,
+}
 
 #[cfg(test)]
 impl Recorder {
+    /// A writer whose link refuses with `why` the answers whose lines begin with `lines`, which are
+    /// not written, and takes every other.
+    #[cfg(any(
+        feature = "liveliness-token",
+        feature = "declare-subscriber",
+        all(feature = "alloc", feature = "declare-queryable")
+    ))]
+    pub fn refusing(lines: &str, why: crate::send_wire_error::SendWireError) -> Self {
+        Self {
+            lines: core::cell::RefCell::default(),
+            refused: Some((alloc::string::String::from(lines), why)),
+        }
+    }
+
     /// The lines written since the last take, in order.
     pub fn take(&self) -> alloc::vec::Vec<alloc::string::String> {
-        self.0.take()
+        self.lines.take()
     }
 
     #[cfg(any(
@@ -264,8 +287,15 @@ impl Recorder {
         feature = "declare-subscriber",
         all(feature = "alloc", feature = "declare-queryable")
     ))]
-    fn push(&self, line: core::fmt::Arguments<'_>) {
-        self.0.borrow_mut().push(alloc::format!("{line}"));
+    fn push(&self, line: core::fmt::Arguments<'_>) -> ReplySent {
+        let line = alloc::format!("{line}");
+        match &self.refused {
+            Some((refused, why)) if line.starts_with(refused.as_str()) => Err(*why),
+            _ => {
+                self.lines.borrow_mut().push(line);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -278,13 +308,11 @@ impl DeclareReplySink for Recorder {
         keyexpr: &str,
         interest_id: u64,
     ) -> ReplySent {
-        self.push(format_args!("token {token_id} {keyexpr} {interest_id}"));
-        Ok(())
+        self.push(format_args!("token {token_id} {keyexpr} {interest_id}"))
     }
     #[cfg(any(feature = "liveliness-token", feature = "declare-subscriber"))]
     fn send_declare_final_reply(&self, interest_id: u64) -> ReplySent {
-        self.push(format_args!("final {interest_id}"));
-        Ok(())
+        self.push(format_args!("final {interest_id}"))
     }
     #[cfg(feature = "declare-subscriber")]
     fn send_declare_subscriber_reply(
@@ -293,13 +321,11 @@ impl DeclareReplySink for Recorder {
         keyexpr: &str,
         interest_id: u64,
     ) -> ReplySent {
-        self.push(format_args!("decl {subscriber_id} {keyexpr} {interest_id}"));
-        Ok(())
+        self.push(format_args!("decl {subscriber_id} {keyexpr} {interest_id}"))
     }
     #[cfg(all(feature = "declare-subscriber", feature = "declare-undeclare"))]
     fn send_undeclare_subscriber_reply(&self, subscriber_id: u64) -> ReplySent {
-        self.push(format_args!("undecl {subscriber_id}"));
-        Ok(())
+        self.push(format_args!("undecl {subscriber_id}"))
     }
     #[cfg(all(feature = "alloc", feature = "declare-queryable"))]
     fn send_declare_queryable_reply(
@@ -311,8 +337,7 @@ impl DeclareReplySink for Recorder {
     ) -> ReplySent {
         self.push(format_args!(
             "queryable {queryable_id} {keyexpr} {interest_id}"
-        ));
-        Ok(())
+        ))
     }
 }
 
@@ -345,7 +370,7 @@ impl crate::response_sink::ResponseSink for Unanswered {
 impl crate::response_sink::ResponseSink for Recorder {
     #[cfg(feature = "codec-response")]
     fn send_reply_parts(&self, parts: crate::reply_stage::ReplyParts<'_>) {
-        self.0
+        self.lines
             .borrow_mut()
             .push(alloc::format!("reply {}", parts.rid));
     }
@@ -355,7 +380,7 @@ impl crate::response_sink::ResponseSink for Recorder {
         request_id: crate::wire_id::RequestId,
         _qos: crate::sample::QosLevel,
     ) {
-        self.0
+        self.lines
             .borrow_mut()
             .push(alloc::format!("response-final {request_id}"));
     }

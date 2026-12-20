@@ -1249,25 +1249,28 @@ mod group_declarations_written_from_parts {
             (300, long.as_str(), 70_000),
         ];
         for (token_id, keyexpr, interest_id) in cases {
-            let bytes = fx::answering(
-                fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
-                interest_id,
-            )
-            .try_as_borrowed()
-            .expect("a fixture has a borrowed view")
-            .encode_to_vec();
-            let owned = wz_codecs::lent::Declare::decode(
-                &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
-            )
-            .and_then(|reply| {
-                reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
-            })
-            .expect("an owned reply");
-            let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
             for form in [
                 crate::policy::DeclareQosExt::Stamped,
                 crate::policy::DeclareQosExt::Implied,
             ] {
+                let stamps =
+                    crate::policy_binding::in_build(form) == crate::policy::DeclareQosExt::Stamped;
+                let peers = fx::answering(
+                    fx::declare(fx::decl_token(token_id, 0, Some(keyexpr))),
+                    interest_id,
+                );
+                let bytes = fx::stamped_if(stamps, peers)
+                    .try_as_borrowed()
+                    .expect("a fixture has a borrowed view")
+                    .encode_to_vec();
+                let owned = wz_codecs::lent::Declare::decode(
+                    &mut sce_forge_runtime::codec::SceCursor::new(&bytes),
+                )
+                .and_then(|reply| {
+                    reply.try_into_owned_in::<crate::transport_profile::TransportStorage>()
+                })
+                .expect("an owned reply");
+                let expected = written(&|sink: &mut crate::tx_buf::TxSink<'_>| owned.encode(sink));
                 let reply = LentDeclaration::TokenReply {
                     token_id,
                     keyexpr,

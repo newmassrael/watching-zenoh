@@ -13150,6 +13150,55 @@ mod room_ask {
         assert_eq!(written[0], written[1], "the same bytes from both queues");
     }
 
+    /// A token's answer to an Interest that its link has no room for, on a session that waits, waits
+    /// and ends as the `Final` after it does, in either form of a Declare: both leave in the class
+    /// that is never a congestion drop, so a token is not dropped with its sender told it left
+    /// while the `Final` tells the peer it was told every token. Upstream's router answers with one
+    /// class for both (`zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `ext_qos: declare::ext::QoSType::DECLARE,`). Turned red by a token's answer sent at another
+    /// QoS than the declare one (`lent_control::WrittenDeclaration::qos`).
+    #[cfg(feature = "liveliness-token")]
+    #[test]
+    fn a_tokens_answer_waits_for_room_as_its_final_does() {
+        use crate::declare_reply_sink::{DeclareReplySink, ReplySent};
+        use crate::policy::DeclareQosExt;
+        use crate::policy_binding::PolicyValue;
+        type Answer = fn(&dyn DeclareReplySink) -> ReplySent;
+        let token: Answer = |sink| sink.send_declare_token_reply(3, "demo/t", 42);
+        let last: Answer = |sink| sink.send_declare_final_reply(42);
+        let mut read = 0usize;
+        for form in [DeclareQosExt::Stamped, DeclareQosExt::Implied] {
+            if !<DeclareQosExt as PolicyValue>::DOMAIN.contains(form) {
+                continue;
+            }
+            let [token, last] = [token, last].map(|answer| {
+                let mut params = params();
+                params
+                    .policy
+                    .select_declare_qos_ext(form)
+                    .expect("a form of the build");
+                let link = RoomLink::new(false);
+                let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+                let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                    sink, params, StillClock,
+                )
+                .expect("the heap has room");
+                actions.enter_established();
+                let sent = answer(&*actions);
+                assert!(link.sent().is_empty(), "nothing left: {form:?}");
+                (sent, link.asked())
+            });
+            assert_eq!(token, last, "{form:?}");
+            assert_ne!(
+                last.1,
+                [drop_wait_us()],
+                "CONTROL: the Final does not wait as a droppable message: {form:?}"
+            );
+            read += 1;
+        }
+        assert!(read > 0, "a form was read");
+    }
+
     /// `SessionLinkActions::try_send_push_qos` on a session that tries answers a put its link has
     /// no room for as its own `Probed::NoRoom`, though its second send is the caller's own, which
     /// the session's way refuses. Turned red by the second send's `NoRoom` refusal handed to the
