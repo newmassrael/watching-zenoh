@@ -1007,7 +1007,7 @@ mod tests {
                 ),
                 Z_RES_CHANNEL_NODATA
             );
-            assert_eq!(_z_fifo_mt_close(&mut fifo), Z_OK);
+            assert_eq!(_z_fifo_mt_close(ctx.cast()), Z_OK);
             assert_eq!(
                 _z_fifo_mt_pull(
                     (&mut out as *mut usize).cast::<c_void>(),
@@ -1061,7 +1061,7 @@ mod tests {
             for value in 1..=2usize {
                 assert_eq!(_z_ring_mt_push(elem(value), ctx, Some(free_usize)), Z_OK);
             }
-            assert_eq!(_z_ring_mt_close(&mut ring), Z_OK);
+            assert_eq!(_z_ring_mt_close(ctx.cast()), Z_OK);
             let refused = elem(3);
             assert_eq!(
                 _z_ring_mt_push(refused, ctx, Some(free_usize)),
@@ -1139,7 +1139,7 @@ mod tests {
                 "an empty open fifo answers at once"
             );
             assert_eq!(out, 99, "and moves nothing into the destination");
-            assert_eq!(_z_fifo_mt_close(&mut fifo), Z_OK);
+            assert_eq!(_z_fifo_mt_close(ctx.cast()), Z_OK);
             assert_eq!(
                 _z_fifo_mt_pull(dst, ctx, Some(move_usize)),
                 Z_RES_CHANNEL_CLOSED
