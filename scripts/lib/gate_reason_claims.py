@@ -271,7 +271,10 @@ BUDGET = {
 # asks whether the new citation is real, one fewer and the pin comes down in
 # the same commit. An author who wants to quiet an unresolved citation by
 # prefixing it still has to move a number and answer for it.
-DECLARED_UPSTREAM = 3
+#
+# 3 -> 2: `dissect_name_census`'s row for a Request's target no longer cites
+# `zenoh:network/request.rs`; the codec names that field now.
+DECLARED_UPSTREAM = 2
 
 
 class Fatal(Exception):
