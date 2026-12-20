@@ -471,7 +471,7 @@ struct Dues<'a> {
 }
 
 /// The rows of a session's links that had something come since it last took them
-/// ([`crate::app_transport::RowsLease::take_ready`]): input, room, a link accepted, the answer to
+/// ([`crate::app_transport::ReadyAt::take`]): input, room, a link accepted, the answer to
 /// an open or the end. Each row is a bit, and one bit stands for every row: a row past the others,
 /// and every link of a session that lent the table no rows. What comes with time alone (a lease or
 /// a keep-alive due) marks nothing: the session reads its own due beside these.

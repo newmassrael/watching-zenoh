@@ -554,7 +554,48 @@ pub struct RowsLease {
     /// The word the rows are marked in as their links have something come, in the head of the
     /// rows' run: it stays there until the run retires, which it does only after this lease's
     /// drop withdrew it, and the table it lies in is the transport's, which this lease holds.
-    ready: NonNull<ReadyWord>,
+    ready: ReadyAt,
+}
+
+/// The word a session's lent rows are marked in as their links have something come
+/// ([`RowsLease::ready`]), in the head of the rows' run in the storage the session lent: what
+/// the session's waits carry, so its step takes the rows with no hold of the session's own.
+#[cfg(target_has_atomic = "ptr")]
+#[derive(Clone, Copy)]
+pub struct ReadyAt(NonNull<ReadyWord>);
+
+// SAFETY: every reach of the word is an atomic one, and its place is the caller's to keep
+// standing (`ReadyAt::take`).
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Send for ReadyAt {}
+// SAFETY: as above.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Sync for ReadyAt {}
+
+#[cfg(target_has_atomic = "ptr")]
+impl ReadyAt {
+    /// The rows of the session's links that had something come since the last take, cleared,
+    /// taken before the step reads them. A read that leaves something in its row marks the row
+    /// again; a row the step takes and does not read is the step's to mark again
+    /// ([`Self::ready_again`]).
+    ///
+    /// # Safety
+    /// The storage the rows were lent of stands: the lease is held, or the storage's memory is.
+    pub unsafe fn take(self) -> ReadyRows {
+        // SAFETY: the caller's.
+        ReadyRows::of_bits(unsafe { self.0.as_ref() }.take())
+    }
+
+    /// Mark `rows` again: rows a step took and did not read, so the next step reads them.
+    ///
+    /// # Safety
+    /// As [`Self::take`]'s.
+    pub unsafe fn ready_again(self, rows: ReadyRows) {
+        if !rows.is_empty() {
+            // SAFETY: the caller's.
+            unsafe { self.0.as_ref() }.mark(rows.bits());
+        }
+    }
 }
 
 // SAFETY: the lease reaches the ready word alone beside its transport, and the word is atomic, so
@@ -567,21 +608,10 @@ unsafe impl Sync for RowsLease {}
 
 #[cfg(target_has_atomic = "ptr")]
 impl RowsLease {
-    /// The rows of the session's links that had something come since the last take, cleared,
-    /// taken before the step reads them. A read that leaves something in its row marks the row
-    /// again; a row the step takes and does not read is the step's to mark again
-    /// ([`Self::ready_again`]).
-    pub fn take_ready(&self) -> ReadyRows {
-        // SAFETY: the word stands while the lease does (`Self::ready`).
-        ReadyRows::of_bits(unsafe { self.ready.as_ref() }.take())
-    }
-
-    /// Mark `rows` again: rows a step took and did not read, so the next step reads them.
-    pub fn ready_again(&self, rows: ReadyRows) {
-        if !rows.is_empty() {
-            // SAFETY: as in `Self::take_ready`.
-            unsafe { self.ready.as_ref() }.mark(rows.bits());
-        }
+    /// The word the rows are marked in, standing while this lease does, or past it while their
+    /// storage's memory does ([`ReadyAt::take`]).
+    pub fn ready(&self) -> ReadyAt {
+        self.ready
     }
 }
 
@@ -644,7 +674,7 @@ impl SessionTransport {
         Some(RowsLease {
             transport: Arc::clone(&self.transport),
             lender,
-            ready,
+            ready: ReadyAt(ready),
         })
     }
 
@@ -993,7 +1023,7 @@ mod tests {
     /// A lease takes the rows of its session's links that had something come, cleared, and marks
     /// again the rows its step took and did not read; marking none changes nothing. Turned red by
     /// a lease whose word is not its run's (`SessionTransport::lend_rows`), or a mark again that
-    /// is lost (`RowsLease::ready_again`).
+    /// is lost (`ReadyAt::ready_again`).
     #[test]
     fn a_lease_takes_its_rows_and_marks_again_those_left_unread() {
         let queue = Quota::at_most(64);
@@ -1014,19 +1044,21 @@ mod tests {
         let second = session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447")
             .expect("a lent row");
-        let _ = lease.take_ready();
+        let at = lease.ready();
+        // SAFETY: the lease stands past every take below.
+        let take = || unsafe { at.take() };
+        // SAFETY: as `take`'s.
+        let again = |rows| unsafe { at.ready_again(rows) };
+        let _ = take();
         session.transport.received(first, b"abc", None).unwrap();
-        let ready = lease.take_ready();
+        let ready = take();
         assert!(ready.holds(first) && !ready.holds(second), "{ready:?}");
-        assert_eq!(lease.take_ready(), ReadyRows::NONE, "the take cleared it");
-        lease.ready_again(ReadyRows::NONE);
-        assert_eq!(lease.take_ready(), ReadyRows::NONE);
-        lease.ready_again(ready);
-        assert_eq!(
-            lease.take_ready(),
-            ready,
-            "the rows left unread are taken again"
-        );
+        assert_eq!(take(), ReadyRows::NONE, "the take cleared it");
+        again(ReadyRows::NONE);
+        assert_eq!(take(), ReadyRows::NONE);
+        again(ready);
+        assert_eq!(take(), ready, "the rows left unread are taken again");
+        drop(lease);
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never

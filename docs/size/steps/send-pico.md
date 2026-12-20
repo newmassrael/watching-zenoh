@@ -1,8 +1,8 @@
 # The send as zenoh-pico's: one lock, one frame, one write
 
-Status: approved, 2026-12-20, lane `fold-codec`, structural replacement `SND`. SND-1 landed and
-SND-2a is built and measured. The probes of the other steps are in section 8, which replaces the
-order of section 6.
+Status: approved, 2026-12-20, lane `fold-codec`, structural replacement `SND`. Closed after three
+steps, 2026-12-21: SND-1, SND-2a and SND-2c. Section 10 says why the other steps are not built and
+what is left. The probes are in section 8, which replaces the order of section 6.
 
 It stands on the link replacement `LNK` (`links-pico.md`, approved): a link's `write` answers how
 much it took, owes nothing after a call, reads no clock and takes no lock, and the sender writes a
@@ -202,7 +202,7 @@ reaches half of its target.
 | SND-2 | `169e051315`, the one encode alone | +48 / +176 | | not built |
 | SND-3 | `1f19b3a0b3`, the conduit's lock gone | -160 / -384 | -1,076 / -1,963 | not built |
 | SND-4 | `5dcf53aa2f` | -32 / +272 | -2,357 / -4,037 | not built |
-| SND-5 | `10b0284896` | no measurement | -593 / -350 | |
+| SND-5 | `10b0284896` | no measurement | -593 / -350 | not built (section 10) |
 | SND-6 | `37d20ab57c` | +32 / -128 | -407 / -752 | not built; the window's bytes leave with `LNK`'s owed write |
 
 Taken one at a time, a step deletes a body whose callers keep their own ways to it, and the compiler
@@ -218,7 +218,11 @@ put deleted. So the plan stays, and the list is cut in two:
 | step | deletes | keeps, and why |
 |---|---|---|
 | SND-2a | a get's own walk of the faces (the put's `write_lane` is the one), `TxRoute::write` apart from the push, the flush of a frame the place sends itself, the second claim of a chain's first fragment, the drain of an express message in a build of one conduit | the conduit's lock and the plan |
-| SND-2b | the conduit's lock and its sender flag, the lock the prepared plan is read under | after `reseed_tx_sn` and `settle_class` run under the send lock |
+| SND-2b | the conduit's lock and its sender flag | closed, not built: without the lock 0 / -128, before what the read needs to take the send lock |
+| SND-2c | the buffers between the place and a message's writer, and the bytes kept apart to be copied in (section 9) | the copies of the batch's end that the link owns |
+
+The plan is read under the send lock alone where the faces share one. The lock of its own
+(`prepared_lock`) is in the form of a place a face, which has no lock its puts share.
 
 What a send that does not end in its call still needs stays in the source and leaves the images of
 the others by `SENDS_END_IN_CALL`: the stages `Probe`, `Spent`, `ToEnd` and `Reserved`, the chain
@@ -238,11 +242,142 @@ place with it; and, in api, the place's calls through that trait.
 | who | holds |
 |---|---|
 | `put_by`, `send_get_parts`, `send_declare_entity_in`, `dispatch_written`, the batch's step and stop, `tell_link_end` | the send place |
-| `send_keep_alive` and the `flush_open_batch` before it, in the read | the read's seat, a slot, the face's place |
-| `reseed_tx_sn` at the handshake's OpenSyn and OpenAck, in the read | the read's seat, a slot, the face's place |
-| `settle_class`, as the link is established | the read's seat, a slot, the face's place |
+| `send_keep_alive`'s `flush_open_batch`, in the read | the read's seat and a slot |
+| `reseed_tx_sn` at the handshake's OpenSyn and OpenAck, in the read | the read's seat and a slot |
 
-Read by a lockset run over SND-1 that wrote each taker's locks. A put holds the send lock and the
-place. The last three hold the place and not the send lock, so the conduit's own lock is what they
-and a sender share, and it stays until SND-2b runs them under the send lock.
+Read by a lockset run over SND-2a that wrote each taker's locks (`71bec553ec`). A put holds the send
+lock and the place; the read holds neither. So the conduit's own lock is all that a put and the
+read's KeepAlive share, and with the conduit under no lock of its own the check fails the put.
+`settle_class` reaches no conduit: the limits lie with the link.
 
+zenoh-pico's KeepAlive takes the transmit lock a put takes (`vendor/zenoh-pico/src/transport/common/tx.c`
+@ `z_result_t _z_transport_tx_send_t_msg(`). A read that took the send lock for it here would try it, as the read waits on no send
+(`Session::try_send_for_read`).
+
+## 9. The sends of a get: one buffer under one writer
+
+Instructions a message, package form, both sides of a get. wz is the count of `e8918acb25` (SND-2a),
+its inner shares of an answer, and the shares of zenoh-pico, split by the call tree of an
+earlier count, in which zenoh-pico's asking side reads the same. "Asked"
+is the `Request`, "reply" the `Response`, "final" the `ResponseFinal`. Pairs are wz / zenoh-pico.
+
+| part | wz | zenoh-pico | asked | reply | final |
+|---|---|---|---:|---:|---:|
+| the door: the face found, held, marked | `write_lane`, `RequestLeg::send_on`, `GetSend::send_to`; `Answer::send_to` | `_z_send_n_msg` and its peer lock | 392 / 150 | 129 / 127 | 43 / 127 |
+| drop or wait, the limits, the conduit's lock | `dispatch_network_message_in`, `TxRoute::push` | `_z_transport_tx_send_n_msg`, `_mutex_tx` | 231 / 218 | 231 / 211 | 231 / 214 |
+| the frame opened and numbered | `push_within` | `_z_transport_message_encode`, `__unsafe_z_prepare_wbuf`, `_finalize_wbuf` | 300 / 321 | 303 / 321 | 303 / 321 |
+| the record claimed | `RingLend::lend`, `wait_for_room_lent` | none | 176 / 0 | 176 / 0 | 176 / 0 |
+| the size counted first | none: `size_hint` measures nothing in these builds | none | 0 / 0 | 0 / 0 | 0 / 0 |
+| the message encoded | `store_tx`, `write_layout`; the reply's `ResponseWriter::new` | `_z_network_message_encode` | 944 / 998 | 1,215 / 1,335 | 247 / 153 |
+| the batch handed over | `send_batch`, `RingLend`, `hand_over` | `_z_link_send_wbuf` | 346 / 169 | 346 / 169 | 346 / 169 |
+| together | | | 2,389 / 1,856 | 2,400 / 2,163 | 1,346 / 984 |
+
+Of the claim 96 and of the handing over 241 are the link's (`LNK`). No encoder here is generated: the
+writers and `encode_zint_out` are written by hand.
+
+### What is done twice
+
+A message is walked once, as zenoh-pico's is. Its bytes are not laid once:
+
+- The place makes a `SliceTxBuf`, an `EncodeBuf` over it and a `TxSink` over that; the writer asks
+  that sink for the room, makes a `Layout` over the room and then gives the length back through the
+  three. Each writer of a message ends in that one call (`store_tx`), and `Layout` is already a
+  codec's sink. zenoh-pico hands one `_z_wbuf_t` from the frame's header to the last byte.
+- A VLE is encoded into an array of nine bytes and copied from it by a call of `memcpy`: 76 each, of
+  which the encoding is 25. A get's `Request` has seven with its frame's, its two answers ten.
+- The frame's header is laid in an array and copied.
+- A reply's responder is laid in an array, the array copied twice into the writer, and copied from
+  there into the record: 301, where zenoh-pico writes the id where it goes (`_z_response_encode`).
+
+### The structure
+
+`WireWrite::write_wire` takes the `Layout`. The place makes one over the record, the frame's header
+is laid in it, the message after it, and what is left of it is the length. A fragment's window is
+the sink of a layout in turn, which exists. A VLE is written where it goes while nine bytes are left.
+
+| deleted | api B | nostd B |
+|---|---:|---:|
+| `store_tx` | 517 | 517 |
+| `EncodeBuf`: `append`, `reserve`, `reserve_rest`, `len`, `truncate`, `again`; with it `SliceTxBuf` and `TxSink` on this path | 690 | 460 |
+| `PlaceState::batch_from` | 69 | 61 |
+| `IdentityBody` with `new`, and `ResponseWriter::new` with the two bodies it keeps | 641 | inlined |
+| together | 1,917 | 1,038 |
+
+What comes in is the identity laid in place, the layout's end at each of the place's writes, and the
+test of nine bytes.
+
+### SND-2c as built
+
+Deleted with the table's bodies: `CountTxBuf`, the encoders handed a buffer beside the ones handed a
+sink (`RequestWriter::encode_tx`, `ResponseWriter::encode_tx`, `store_push`, `encode_close_into`), the
+frame's header laid in an array (`frame_head`), and `as_encoder`. No type came in.
+
+| | nostd | api | pdef | RAM |
+|---|---:|---:|---:|---:|
+| SND-2a and SND-2c, `9bc8e731b7` against main `8b63f26613`, B | -3,296 | -5,360 | -5,136 | 0 |
+| SND-2a alone, against main `fa9e07fbbd`, B | -1,104 | -2,112 | -2,032 | 0 |
+
+The first part alone, a VLE written where it goes (`45464f6610`), counted: asking 12,162.6 to 11,957.1,
+answering 10,510.1 to 10,235.5, a put 2,061.0 as before. It is about 29 a VLE, where 34 was estimated.
+
+**The store apart stays** (`Layout::vle_apart`, 59 B). A message that fills its batch to the byte can
+have a VLE in the last eight bytes of it. Refused there, it would leave as two fragments and not one
+frame, so the wire would change. A layout in turn and a count have no window, and write every VLE so.
+
+### What held the end of the bytes, and what holds it now
+
+| the end | held before by | held now by |
+|---|---|---|
+| the link's record | `RingLend::lend` claims it and lends its bytes | the same; the layout is made over those bytes |
+| the batch | `SliceTxBuf::hold_to`, each `reserve` and `append` through `EncodeBuf`, and `batch_from` | `write_at`: the window ends where the batch does, and `over_slice` asks once whether the message fitted |
+| the turn to fragments | `BufferOverflow` out of the sink | `BufferOverflow` out of `over_slice`, read by `push_within` as before |
+| a refused message | the buffer truncated to where it began | nothing to take back: the batch's length moves only when the message was written |
+
+`a_batch_one_byte_short_of_its_message_does_not_hold_it` holds the batch's end to the byte, for a frame
+and for a message that joins one. With `over_slice` answering the bytes counted and not the bytes
+stored it fails.
+
+Counted at `fa4a429671`, SND-2a and SND-2c, package form, instructions an operation:
+
+| | before | at `fa4a429671` | zenoh-pico |
+|---|---:|---:|---:|
+| put | 2,061.0 | 2,035.2 | 2,071.8 |
+| get, asking | 11,957.1 | 11,818.0 | 10,394.6 |
+| get, answering | 10,235.5 | 9,820.9 | 8,859.0 |
+
+"Before" is `45464f6610`, the first part of SND-2c with SND-2a under it.
+
+Not in it: the claim and the handing over. What of them is the place's is about 80 and 105 a message
+and 570 B of api (`RingLend`, `claimed` and the calls of `PushIo` that read one record three ways).
+Until the link owes nothing after a call (`LNK` step 2) the claim has an answer to wait for, so it
+goes after that step. This lane holds it: the place's 185 of a message, after `LNK` step 2.
+
+## 10. Where the replacement ends
+
+Closed after SND-2c. The bodies the other steps name, with zenoh-pico's for the same work, nostd / api,
+whole symbols of the receipts of `3319245c77`:
+
+| step | bodies of wz | wz | zenoh-pico | what deleting gives |
+|---|---|---:|---:|---|
+| SND-4, the session's half of a put | `put_on_links` 627 / 1,163, `decide_put` 1,865 / 1,583, `put_on_dial` 1,963 / 0, `leg_outcome` 131 / 0, `put_on_faces` 0 / 2,543, `write_lane` 0 / 1,161, `LinkLeg::send_on` 0 / 624, `send_to_publish` 0 / 154 | 4,586 / 7,228 | 1,417 / 2,213 | probe `5dcf53aa2f`: -32 / +272 |
+| SND-5, a transport message | `send_lent_on` 1,040 / 700, `hand_close` 171, `send_keep_alive` 86, `write_close_on_this_link` 69, `send_control_lent` 67, `send_unframed` 0 / 63 | 1,433 / 1,156 | 807 / 823 | not measured; its four small bodies hold 307 / 370, and that only if their callers grow by nothing |
+| SND-6, the window | `batch_door` 1,460 / 2,360, `batch_link` 138 / 156, `drain_conduits` 53 / 110, `flush_conduit` 30 / 78, `flush_open_batch` 53 / 53, `begin_drain` 15 / 22, `set_window` 14 / 19 | 1,763 / 2,798 | 464 / 718 | probe `37d20ab57c`: +32 / -128 |
+
+The three together are at most -498 of api: SND-6 as measured, SND-5 unmeasured and its small bodies
+taken whole, SND-4 none. The bound set for going on was -1,500.
+
+What the probe of the whole list (`7dc36f4765`) took and no step landed, api, by symbol:
+
+| bytes | where | why it stays |
+|---:|---|---|
+| 1,221 | `put_on_links` 597, `put_on_faces` 445, `decide_put` 179, where the kept plan stands | without the plan a put costs 2,922.0 instructions |
+| 276 | `admit_chain`, `settle_blocking_expiry` | a chain that asks for its room, a session kept past a spent wait |
+| 177 | `chain_from` | each fragment waits within the message's wait: two tests of a slow link |
+
+What is left, and whose it is:
+
+| left | bytes or instructions | who |
+|---|---|---|
+| the write owed above the link, in `batch_door` and the window | 1,093 / 1,568 at the probe `8e5a71833f` | `LNK-2` |
+| the place's claim and handing over (`RingLend`, `claimed`, the calls of `PushIo`) | 185 instructions a message, 570 B of api | this lane, after `LNK-2` (register row `SND-2`) |
+| the five forms of one value between a row and the place (section 5) | no gain measured | no step |
