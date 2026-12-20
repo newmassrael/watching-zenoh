@@ -493,6 +493,9 @@ impl wz_session_core::entropy::EntropySource for ZephyrEntropy {
     }
 }
 
+/// The board's hook states no draws made at once, so its handles draw it one at a time.
+impl wz_session_core::entropy::EntropyHolding for ZephyrEntropy {}
+
 /// R2918 — the session core's [`EpochSource`](wz_session_core::epoch::EpochSource)
 /// on this profile: the board's `wzApplicationGetTimeSinceEpoch`, read once
 /// per call. A board answer of `nanos >= 1e9` is refused rather than

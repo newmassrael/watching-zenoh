@@ -4879,9 +4879,9 @@ impl<
         let took = link.lend(OnUnit::new(&mut |unit: &[u8]| {
             // Whether another record is taken is the session's sink's to say; whether the
             // datagram stays where it lies is the link's, read once for the datagram.
-            let mut sink =
-                wz_session_core::driver_loop::ReadSink::new(link.keeps_input(), &mut *on_event);
-            turn.datagram(unit, engine, actions, peer, &mut sink);
+            let datagram =
+                wz_session_core::drive::LentDatagram::bytes(unit).kept_by_link(link.keeps_input());
+            turn.datagram(datagram, engine, actions, peer, &mut *on_event);
             // The unit that established the lean transport is the last one of the universal
             // framing: the link reads the front of the next one after this returns.
             #[cfg(feature = "transport-lowlatency")]

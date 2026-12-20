@@ -32,5 +32,9 @@ path = "src/lib.rs"
 # `Table` and `Value` are the serde ones, and nothing is printed back.
 toml = { version = "0.9.6", default-features = false, features = ["parse", "serde", "std"] }
 
+[dev-dependencies]
+# The files of the checkout the tests read at run time, each named by its tree path.
+wz-codegen-build = { path = "../wz-codegen-build" }
+
 [lints]
 workspace = true

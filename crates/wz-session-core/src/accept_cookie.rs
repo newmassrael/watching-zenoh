@@ -24,9 +24,9 @@
 //!
 //! The payload is the acceptor's whole InitSyn-derived state, and that set was
 //! MEASURED rather than mirrored from upstream. `SessionLinkActions`'s
-//! `is_ack: false` arm populates exactly four slots, all pure functions of the
-//! InitSyn body: `inbound_peer_zid` and `remote_peer_zid` (both `body.zid`),
-//! `peer_whatami` (`body.whatami()`), and `inbound_peer_init_caps`
+//! `is_ack: false` arm populates exactly three slots, all pure functions of the
+//! InitSyn body: `remote_peer_zid` (`body.zid`), `peer_whatami`
+//! (`body.whatami()`), and `inbound_peer_init_caps`
 //! (`PeerInitCaps::from_init_body(body.sn_res, body.batch_size)`).
 //!
 //! ⚠ THE EXTENSION CHAIN IS NOT AMONG THEM, and checking that is what made
@@ -111,8 +111,7 @@ const COOKIE_FIXED_BYTES: usize = COOKIE_HEAD_BYTES + COOKIE_EXT_BYTES + COOKIE_
 /// nothing here that wz does not already hold in a `SessionLinkActions` slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptCookieState {
-    /// The peer's claimed zid (`body.zid`). Feeds both
-    /// `inbound_peer_zid` and `remote_peer_zid`, which take the same value.
+    /// The peer's claimed zid (`body.zid`), for `remote_peer_zid`.
     pub peer_zid: SessionZid,
     /// The peer's WhatAmI as the raw 2-bit wire form (`body.whatami()`).
     pub peer_whatami: u8,

@@ -1340,7 +1340,9 @@ mod tests {
     }
 
     /// A build without the capability refuses `zext/key-ids` with the policies of the member, by
-    /// name, and opens nothing on it.
+    /// name, and opens nothing on it. Which capability the refusal names is the session core's
+    /// reading: the key-wire forms, which read the member, where the build has none of them, and
+    /// the dictionary where it has the forms alone.
     #[cfg(all(wz_engine, not(feature = "shared-key-ids")))]
     #[test]
     fn the_members_key_ids_are_refused_without_the_capability() {
@@ -1350,7 +1352,11 @@ mod tests {
         .unwrap();
         let error = config.resolve_policies().unwrap_err().to_string();
         assert!(
-            error.contains("a build without the `shared-key-ids` capability"),
+            error.contains("which a build without the `key-wire-forms` capability does not read")
+                || error.contains(
+                    "`zext/key-ids/dictionary`, which a build without the `shared-key-ids` \
+                     capability does not read"
+                ),
             "{error}"
         );
     }

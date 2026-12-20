@@ -12,7 +12,9 @@
 //! the publisher's write filter's row keeps (`crate::publisher_record`), so a write lends them and
 //! copies none.
 
-use crate::encoding::{encoding_view, z_loaned_encoding_t};
+use wz_session_core::sample::EncodingRef;
+
+use crate::encoding::{read_encoding, z_loaned_encoding_t, SchemaRoom};
 use crate::publisher_record::{MetadataAt, MetadataChange, MetadataRoom};
 use crate::pubsub::{publisher_on, source_info_hint_of, z_loaned_publisher_t, z_source_info_t};
 use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
@@ -145,15 +147,17 @@ fn metadata_of(at: &MetadataAt) -> zext_publisher_metadata_t {
     }
 }
 
-/// The change `metadata` states: a member stated and null holds that member no more, and a source
-/// of an all-zero id is none, as a write's own is. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated`
-/// this library has no member for or a reserved byte set; `Z_EINVAL` for a length with no
-/// attachment; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a length no room holds.
+/// The change `metadata` states, its encoding `encoding` as read in one slice
+/// ([`read_encoding`]): a member stated and null holds that member no more, and a source of an
+/// all-zero id is none, as a write's own is. `ZEXT_ERR_UNSUPPORTED` for a bit of `stated` this
+/// library has no member for or a reserved byte set; `Z_EINVAL` for a length with no attachment;
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a length no room holds.
 ///
 /// # Safety
 /// Each stated member of `metadata` is null or readable, the attachment for its length, for `'a`.
 unsafe fn change_of<'a>(
     metadata: &zext_publisher_metadata_t,
+    encoding: Option<EncodingRef<'a>>,
 ) -> Result<MetadataChange<'a>, ZResult> {
     if metadata.reserved != 0 || metadata.stated & !METADATA_KNOWN != 0 {
         return Err(ZEXT_ERR_UNSUPPORTED);
@@ -176,9 +180,7 @@ unsafe fn change_of<'a>(
         }))
     };
     Ok(MetadataChange {
-        // SAFETY: the caller's: a live loan or null.
-        encoding: stated(ZEXT_METADATA_ENCODING)
-            .then(|| unsafe { encoding_view(metadata.encoding) }),
+        encoding: stated(ZEXT_METADATA_ENCODING).then_some(encoding),
         attachment,
         // SAFETY: the caller's: a readable source or null.
         source_info: stated(ZEXT_METADATA_SOURCE_INFO).then(|| unsafe {
@@ -216,13 +218,23 @@ pub unsafe extern "C" fn zext_publisher_set_metadata(
             Err(code) => return code,
         };
         // SAFETY: the caller's.
-        let change = unsafe { crate::sized_in::read_in(metadata) }.and_then(|metadata| {
-            // SAFETY: the caller's.
-            unsafe { change_of(&metadata) }.map(|change| (metadata.stated, change))
-        });
-        match change {
-            Ok((0, _)) => Z_OK,
-            Ok((_, change)) => handle
+        let metadata = match unsafe { crate::sized_in::read_in(metadata) } {
+            Ok(metadata) => metadata,
+            Err(code) => return code,
+        };
+        // The encoding stated, its schema copied into this frame where a marshal lends it in
+        // pieces, held for the change.
+        let mut room = SchemaRoom::uninit();
+        let encoding = if metadata.stated & ZEXT_METADATA_ENCODING == 0 {
+            None
+        } else {
+            // SAFETY: the caller's: a live loan or null.
+            unsafe { read_encoding(metadata.encoding, &mut room) }
+        };
+        // SAFETY: the caller's.
+        match unsafe { change_of(&metadata, encoding) } {
+            Ok(_) if metadata.stated == 0 => Z_OK,
+            Ok(change) => handle
                 .change_metadata(change)
                 .map_or_else(|code| code, |()| Z_OK),
             Err(code) => code,
@@ -342,8 +354,9 @@ mod tests {
             source_info: &source,
             ..zext_publisher_metadata_t::default()
         };
-        // SAFETY: every member is null or a live local of this frame.
-        let of = |metadata: &zext_publisher_metadata_t| unsafe { change_of(metadata) };
+        // SAFETY: every member is null or a live local of this frame; the encoding is null, read as
+        // none.
+        let of = |metadata: &zext_publisher_metadata_t| unsafe { change_of(metadata, None) };
         let read = of(&full).expect("nothing stated");
         assert!(read.encoding.is_none() && read.attachment.is_none());
         assert!(read.source_info.is_none());

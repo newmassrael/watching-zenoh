@@ -32,6 +32,11 @@ use crate::profile_table::{
     departure, held_count, joined, OriginalProfile, OwnValue, BUILD_PROFILES,
 };
 
+const _: () = assert!(
+    option_env!("WZ_POLICY_HELD_PAYLOAD_PIECES").is_none(),
+    "held-payload-pieces is retired: a session's own held pieces are always lent unflattened"
+);
+
 /// What `WZ_POLICY_DOMAINS` states: whether an allowance the build does not state keeps
 /// only the build default, else whether the target has no operating system or nothing in
 /// the build selects a policy after it (no `policy-selection`); `None` for a word
@@ -2169,50 +2174,6 @@ impl Default for ConsolidationTie {
     }
 }
 
-/// `held-payload-pieces`: How a payload the session lends out of several chunks of its own
-/// store (a reply its own cache answers a get of the session with) is handed to the
-/// program. `whole` lays it into one block held for the call, so it is one piece and the
-/// contiguous view answers for it, as zenoh-pico's payload is one slice. `fragments` lends
-/// it where it lies, a chain of its pieces read by the slice iterator and the reader, with
-/// no copy, and the contiguous view refuses it. An attachment and an encoding's schema lent
-/// in several pieces are laid whole under either value. The library is built with one
-/// value, which no session or document chooses.
-/// Upstream: Keeps no payload in several pieces of a store of its own: a payload a program
-/// is handed lies in the one slice it was decoded into
-/// (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeldPayloadPieces {
-    /// `whole`.
-    Whole,
-    /// `fragments`.
-    Fragments,
-}
-
-impl HeldPayloadPieces {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Whole => "whole",
-            Self::Fragments => "fragments",
-        }
-    }
-
-    const CHOICES: [&str; 2] = ["whole", "fragments"];
-    const ALL: [Self; 2] = [Self::Whole, Self::Fragments];
-
-    const fn stated() -> Option<Self> {
-        let stated = option_env!("WZ_POLICY_HELD_PAYLOAD_PIECES");
-        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Whole)
-    }
-}
-
-impl Default for HeldPayloadPieces {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 /// `router-declared-key`: The text under which a node that routes for others holds a
 /// declaration it received on a key not in canon form, and passes it on to its other links.
 /// `as-given` is zenoh's router: the declaration is held under the text as it came and
@@ -3473,8 +3434,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("held-replies-at-deadline", Original::Zenoh, "deliver"),
     ("consolidation-tie", Original::ZenohC, "last"),
     ("consolidation-tie", Original::Zenoh, "last"),
-    ("keyexpr-canonical-only", Original::ZenohC, "on"),
-    ("keyexpr-canonical-only", Original::Zenoh, "on"),
     ("redeclared-key-announce", Original::ZenohC, "once"),
     ("redeclared-key-announce", Original::Zenoh, "once"),
     ("reply-err-key", Original::ZenohC, "query-key"),
@@ -4013,10 +3972,6 @@ pub struct SessionPolicy {
     /// the later is kept (`zenoh/src/api/session.rs` @
     /// `>= reply.result.as_ref().unwrap().timestamp`).
     consolidation_tie: ConsolidationTieBound,
-    /// `held-payload-pieces`. Upstream: Keeps no payload in several pieces of a store of
-    /// its own: a payload a program is handed lies in the one slice it was decoded into
-    /// (`vendor/zenoh-pico/src/protocol/codec.c` @ `_z_bytes_alias_arc_slice(bs, arcs);`).
-    held_payload_pieces: HeldPayloadPiecesBound,
     /// `keyexpr-canonical-only`. Upstream: zenoh makes a key of text only where the text is
     /// in canon form, refusing any other where the key is made
     /// (`commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
@@ -4277,7 +4232,6 @@ impl SessionPolicy {
             declare_qos_ext: Bound::build_default(),
             held_replies_at_deadline: Bound::build_default(),
             consolidation_tie: Bound::build_default(),
-            held_payload_pieces: Bound::build_default(),
             keyexpr_canonical_only: Bound::build_default(),
             router_declared_key: Bound::build_default(),
             redeclared_key_announce: Bound::build_default(),
@@ -4369,7 +4323,6 @@ impl SessionPolicy {
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             consolidation_tie: Bound::inside(ConsolidationTie::of_original(original)),
-            keyexpr_canonical_only: Bound::inside(KeyexprCanonicalOnly::of_original(original)),
             redeclared_key_announce: Bound::inside(RedeclaredKeyAnnounce::of_original(original)),
             reply_err_key: Bound::inside(ReplyErrKey::of_original(original)),
             reply_err_qos: Bound::inside(ReplyErrQos::of_original(original)),
@@ -4527,11 +4480,6 @@ impl SessionPolicy {
             self,
             Self::select_consolidation_tie,
             ConsolidationTie::STATED,
-        )?;
-        pick.select(
-            self,
-            Self::select_keyexpr_canonical_only,
-            KeyexprCanonicalOnly::STATED,
         )?;
         pick.select(
             self,
@@ -5920,20 +5868,6 @@ impl SessionPolicy {
         value: ConsolidationTie,
     ) -> Result<(), OutsideDomain<ConsolidationTie>> {
         self.consolidation_tie = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `held-payload-pieces` as this snapshot holds it.
-    pub const fn held_payload_pieces(&self) -> HeldPayloadPieces {
-        self.held_payload_pieces.get()
-    }
-
-    /// Selects `held-payload-pieces`, when the build's domain holds `value`.
-    pub fn select_held_payload_pieces(
-        &mut self,
-        value: HeldPayloadPieces,
-    ) -> Result<(), OutsideDomain<HeldPayloadPieces>> {
-        self.held_payload_pieces = Bound::select(value)?;
         Ok(())
     }
 
@@ -16989,59 +16923,6 @@ impl PolicyField for ConsolidationTie {
     }
 }
 
-/// How `held-payload-pieces` is held: in no byte when its domain is one value.
-type HeldPayloadPiecesBound = Bound<HeldPayloadPieces, { HeldPayloadPieces::HELD }>;
-
-impl PolicyValue for HeldPayloadPieces {
-    const POLICY: &'static str = "held-payload-pieces";
-    const ALL: &'static [Self] = &[Self::Whole, Self::Fragments];
-    const IDS: &'static [&'static str] = &["whole", "fragments"];
-    const NAMES: &'static str = "held-payload-pieces\0whole\0fragments";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_HELD_PAYLOAD_PIECES_ALLOWS_WHOLE"),
-            option_env!("WZ_POLICY_HELD_PAYLOAD_PIECES_ALLOWS_FRAGMENTS"),
-        ],
-        Self::DEFAULT as usize,
-        BUILD_DEFAULTS_ONLY,
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(value) => value,
-        None => Self::Whole,
-    };
-    const SCOPE: Scope = Scope::Runtime;
-    const BINDING: Binding = Binding::Build;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::None;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-const _: () = assert!(
-    HeldPayloadPieces::stated().is_some(),
-    "a WZ_POLICY_* value is not one of its policy's choices"
-);
-
-const _: () = assert!(
-    default_is_allowed::<HeldPayloadPieces>(HeldPayloadPieces::DEFAULT as usize),
-    "the default of held-payload-pieces is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-impl PolicyField for HeldPayloadPieces {
-    const FIELD: FieldAt = FieldAt::Snapshot(SnapshotField::HeldPayloadPieces);
-
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_held_payload_pieces(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.held_payload_pieces.get()
-    }
-}
-
 /// `keyexpr-canonical-only` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyexprCanonicalOnly {
@@ -17075,7 +16956,7 @@ impl KeyexprCanonicalOnly {
 
     const fn stated() -> Option<bool> {
         let stated = option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY");
-        policy_bool(stated, false)
+        policy_bool(stated, true)
     }
 }
 
@@ -17113,21 +16994,10 @@ impl PolicyValue for KeyexprCanonicalOnly {
         ],
         Self::DEFAULT as usize,
         BUILD_DEFAULTS_ONLY,
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh-c"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(_) if !Self::STATED => Self::unstated(),
         Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        None => Self::On,
     };
     const SCOPE: Scope = Scope::Runtime;
     const BINDING: Binding = Binding::Build;
@@ -17137,59 +17007,6 @@ impl PolicyValue for KeyexprCanonicalOnly {
 
     fn index(self) -> usize {
         self as usize
-    }
-}
-
-impl KeyexprCanonicalOnly {
-    /// Whether the build's environment states `keyexpr-canonical-only` (`WZ_POLICY_KEYEXPR_CANONICAL_ONLY`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohC => Self::On,
-            Original::Zenoh => Self::On,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-            Original::Zenoh => option_env!("WZ_POLICY_KEYEXPR_CANONICAL_ONLY_ALLOWS_ON"),
-            _ => None,
-        };
-        stated.is_some()
-    }
-
-    /// The value the build runs where its environment states no value of the policy: the own
-    /// value of the original whose ABI it serves alone (`SERVED_ALONE`), where it states
-    /// nothing of that value's allowance, as a policy only the build decides is built at one
-    /// value; else the declared default.
-    const fn unstated() -> Self {
-        let Some(original) = SERVED_ALONE else {
-            return Self::Off;
-        };
-        let own = match original {
-            Original::ZenohC => Self::On,
-            Original::Zenoh => Self::On,
-            _ => Self::Off,
-        };
-        if Self::own_allowance_stated(original) {
-            Self::Off
-        } else {
-            own
-        }
     }
 }
 
@@ -20215,7 +20032,6 @@ pub enum SnapshotField {
     DeclareQosExt,
     HeldRepliesAtDeadline,
     ConsolidationTie,
-    HeldPayloadPieces,
     KeyexprCanonicalOnly,
     RouterDeclaredKey,
     RedeclaredKeyAnnounce,
@@ -20403,7 +20219,6 @@ impl SnapshotField {
             Self::DeclareQosExt => DeclareQosExt::NAMES,
             Self::HeldRepliesAtDeadline => HeldRepliesAtDeadline::NAMES,
             Self::ConsolidationTie => ConsolidationTie::NAMES,
-            Self::HeldPayloadPieces => HeldPayloadPieces::NAMES,
             Self::KeyexprCanonicalOnly => KeyexprCanonicalOnly::NAMES,
             Self::RouterDeclaredKey => RouterDeclaredKey::NAMES,
             Self::RedeclaredKeyAnnounce => RedeclaredKeyAnnounce::NAMES,
@@ -20599,7 +20414,6 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
     field_held!(DeclareQosExt, declare_qos_ext),
     field_held!(HeldRepliesAtDeadline, held_replies_at_deadline),
     field_held!(ConsolidationTie, consolidation_tie),
-    field_held!(HeldPayloadPieces, held_payload_pieces),
     field_held!(KeyexprCanonicalOnly, keyexpr_canonical_only),
     field_held!(RouterDeclaredKey, router_declared_key),
     field_held!(RedeclaredKeyAnnounce, redeclared_key_announce),
@@ -20643,7 +20457,7 @@ static HELD_AT: [HeldAt; POLICY_COUNT] = [
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 68 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 67 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -20790,7 +20604,6 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<DeclareQosExt>(),
     PolicyEntry::of::<HeldRepliesAtDeadline>(),
     PolicyEntry::of::<ConsolidationTie>(),
-    PolicyEntry::of::<HeldPayloadPieces>(),
     PolicyEntry::of::<KeyexprCanonicalOnly>(),
     PolicyEntry::of::<RouterDeclaredKey>(),
     PolicyEntry::of::<RedeclaredKeyAnnounce>(),
@@ -21337,7 +21150,7 @@ pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_EXTENDED]
 
 /// The value `zenoh-pico`'s own build gives each policy, and the place of this build's
 /// default among the policy's values.
-const OWN_ZENOH_PICO: [OwnValue; 125] = [
+const OWN_ZENOH_PICO: [OwnValue; 124] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -21810,13 +21623,8 @@ const OWN_ZENOH_PICO: [OwnValue; 125] = [
         <ConsolidationTie as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
-        "held-payload-pieces",
-        "whole",
-        <HeldPayloadPieces as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
         "keyexpr-canonical-only",
-        "off",
+        "on",
         <KeyexprCanonicalOnly as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
@@ -22089,7 +21897,7 @@ const PROFILE_OF_ZENOH_PICO: Profile = Profile {
 
 /// The value `zenoh-c`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH_C: [OwnValue; 125] = [
+const OWN_ZENOH_C: [OwnValue; 124] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -22560,11 +22368,6 @@ const OWN_ZENOH_C: [OwnValue; 125] = [
         "consolidation-tie",
         "last",
         <ConsolidationTie as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "held-payload-pieces",
-        "whole",
-        <HeldPayloadPieces as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "keyexpr-canonical-only",
@@ -22841,7 +22644,7 @@ const PROFILE_OF_ZENOH_C: Profile = Profile {
 
 /// The value `zenoh`'s own build gives each policy, and the place of this build's default
 /// among the policy's values.
-const OWN_ZENOH: [OwnValue; 125] = [
+const OWN_ZENOH: [OwnValue; 124] = [
     OwnValue::new(
         "multicast-loopback",
         "os-default",
@@ -23312,11 +23115,6 @@ const OWN_ZENOH: [OwnValue; 125] = [
         "consolidation-tie",
         "last",
         <ConsolidationTie as PolicyValue>::DEFAULT as usize,
-    ),
-    OwnValue::new(
-        "held-payload-pieces",
-        "whole",
-        <HeldPayloadPieces as PolicyValue>::DEFAULT as usize,
     ),
     OwnValue::new(
         "keyexpr-canonical-only",

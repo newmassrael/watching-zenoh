@@ -2708,10 +2708,25 @@ impl<P: Storage> EndpointTexts<P> {
         self.dial.len()
     }
 
+    /// Whether an endpoint the session dials names `locator`, each read as a locator: its text
+    /// before the configuration (`#...`), as upstream makes a locator of an endpoint
+    /// (`commons/zenoh-protocol/src/core/locator.rs` @ `impl From<EndPoint> for Locator {`).
+    pub fn dials_locator(&self, locator: &str) -> bool {
+        let locator = locator_of(locator);
+        (0..self.dials()).any(|row| locator_of(self.dial_text(row)) == locator)
+    }
+
     /// How many endpoints the session listens on.
     pub fn listens(&self) -> usize {
         self.listen.len()
     }
+}
+
+/// The locator an endpoint's text names: the text before its configuration (`#...`).
+fn locator_of(endpoint: &str) -> &str {
+    endpoint
+        .split_once('#')
+        .map_or(endpoint, |(locator, _)| locator)
 }
 
 /// Which endpoint a dial reaches: one of the session's own to dial, by its row; one of those it
@@ -6621,6 +6636,27 @@ mod tests {
             Err(EndpointTextRefused::Full)
         );
         assert_eq!(texts.dial_text(1), "udp/10.0.0.4:7447");
+    }
+
+    /// An endpoint the session dials names a locator by its text before the configuration, the
+    /// locator's own configuration aside too; one it does not dial, or dials on another port or
+    /// protocol, names none, and a session that dials nothing names none. Turned red by a compare
+    /// that reads the configuration, or one that reads past the last endpoint.
+    #[test]
+    fn an_endpoint_the_session_dials_names_its_locator_without_the_configuration() {
+        let mut texts = EndpointTexts::counted(2, 0);
+        assert!(!texts.dials_locator("tcp/10.0.0.1:7447"), "nothing dialled");
+        assert_eq!(texts.write_dial("tcp/10.0.0.1:7447#iface=lo"), Ok(0));
+        assert_eq!(texts.write_dial("udp/10.0.0.2:7447"), Ok(1));
+        assert!(texts.dials_locator("tcp/10.0.0.1:7447"));
+        assert!(texts.dials_locator("tcp/10.0.0.1:7447#iface=eth0"));
+        assert!(texts.dials_locator("udp/10.0.0.2:7447"));
+        assert!(
+            !texts.dials_locator("tcp/10.0.0.2:7447"),
+            "another protocol"
+        );
+        assert!(!texts.dials_locator("tcp/10.0.0.1:7448"), "another port");
+        assert!(!texts.dials_locator(""), "no locator");
     }
 
     /// The session's endpoints of a named dial: `endpoint` in the first row.

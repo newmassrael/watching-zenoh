@@ -754,8 +754,7 @@ impl wz_capi_port::SessionApi for RouterState {
 
     // A query by one leg of the node's own face, the liveliness tokens by another, on every link:
     // the node reads no set of links, which it refuses by name as the provided answer does, and no
-    // querier's filter, which leaves every link the get may use. A key the door read must be asked
-    // in its canon form is written first, and asked as its text.
+    // querier's filter, which leaves every link the get may use.
     fn issue_get(
         &self,
         order: &wz_capi_port::GetOrder<'_>,
@@ -763,17 +762,6 @@ impl wz_capi_port::SessionApi for RouterState {
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         wz_capi_port::LinksNotHonoured::unless_unrestricted(order.links)?;
-        if let Some(dialect) = order.canon {
-            return wz_capi_port::in_canon_form(order.keyexpr, dialect, |form| {
-                wz_capi_port::SessionApi::issue_get(
-                    self,
-                    &order.in_form(form, &WireKey::literal()),
-                    token,
-                    callback,
-                )
-            })
-            .unwrap_or(Err(Refusal::KeyTooLong));
-        }
         // A closed node asks nothing, as upstream's query on a session whose primitives are gone
         // fails (`zenoh/src/api/session.rs` @ `let primitives = state.primitives()?;`).
         if RouterState::is_closed(self) {

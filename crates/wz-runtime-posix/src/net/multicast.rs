@@ -11,7 +11,7 @@ use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use wz_runtime_coop::group_transport::GroupInterface;
 
-use super::{call_at, name_of, set_option, PosixNetError, PosixUdpSocket};
+use super::{bound_at, call_at, name_of, set_option, PosixNetError, PosixUdpSocket};
 #[cfg(feature = "host-multicast")]
 use super::{poll_writable, set_nonblocking};
 #[cfg(any(
@@ -253,7 +253,7 @@ impl PosixUdpSocket {
     /// (`IP_MULTICAST_IF`), the interface of an index (`IPV6_MULTICAST_IF`), or, for the routing's
     /// choice, the one the kernel picks, which needs no option.
     pub fn set_multicast_interface(&self, interface: GroupInterface) -> Result<(), PosixNetError> {
-        match (self.local, interface) {
+        match (bound_at(self.fd), interface) {
             (_, GroupInterface::Routing) => Ok(()),
             (SocketAddr::V4(_), GroupInterface::V4(address)) => {
                 let address = libc::in_addr {
@@ -276,7 +276,7 @@ impl PosixUdpSocket {
     /// The hop limit of the multicast datagrams this socket sends, in the option of its family:
     /// `IP_MULTICAST_TTL` or `IPV6_MULTICAST_HOPS` (the kernel's default is 1: one subnet).
     pub fn set_multicast_hops(&self, hops: u8) -> Result<(), PosixNetError> {
-        let (level, name) = match self.local {
+        let (level, name) = match bound_at(self.fd) {
             SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL),
             SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS),
         };
@@ -300,7 +300,7 @@ impl PosixUdpSocket {
     /// Whether this host's other members of a group observe what this socket sends:
     /// `IP_MULTICAST_LOOP` or `IPV6_MULTICAST_LOOP`, as the socket's family names it.
     pub(crate) fn set_multicast_loopback(&self, on: bool) -> Result<(), PosixNetError> {
-        let (level, name) = match self.local {
+        let (level, name) = match bound_at(self.fd) {
             SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP),
             SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP),
         };
@@ -332,7 +332,7 @@ impl PosixUdpSocket {
     /// not marked here (Neutrino), and nothing is set.
     #[cfg(feature = "host-multicast")]
     pub(crate) fn set_traffic_class(&self, class: u32) -> Result<bool, PosixNetError> {
-        let (level, name) = match self.local {
+        let (level, name) = match bound_at(self.fd) {
             SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_TOS),
             #[cfg(not(target_os = "nto"))]
             SocketAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_TCLASS),
@@ -360,7 +360,7 @@ impl PosixUdpSocket {
     /// Android to hand the socket only the datagrams of the groups it joined itself
     /// (`wz_dgram_dest::ask_destination`).
     pub(crate) fn receive_destination(&self) -> Result<(), PosixNetError> {
-        wz_dgram_dest::ask_destination(self.fd, self.local.is_ipv6())
+        wz_dgram_dest::ask_destination(self.fd, bound_at(self.fd).is_ipv6())
             .map(|_| ())
             .map_err(PosixNetError::MulticastOption)
     }

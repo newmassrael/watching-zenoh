@@ -564,6 +564,9 @@ pub const LINK_PEER_CARRIED: bool = true;
 /// open of this engine without opening it.
 pub use wz_runtime_coop::locator_text;
 pub use wz_runtime_coop::session_drive::{LinkProto, LocatorKind};
+/// The entropy source of the platform a session's links run on, which its stack states as a type
+/// ([`CoopLinks`]), and whose cell the session's image holds.
+pub use wz_runtime_coop::session_runtime::LinksEntropy;
 /// The clock a session of this engine runs on, which every timer of the session reads: an ABI
 /// opens the engine with its host's, or with one of its own (a time base the program supplies).
 pub use wz_runtime_coop::ClockSource;

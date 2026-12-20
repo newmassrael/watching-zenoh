@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A transport the program supplies, as every engine reads it: the program's calls
-//! ([`AppPort`]), the table of its links ([`AppLinkTable`]) behind the lock the ABI gives it
-//! ([`TableLock`]), and the calls the program makes into it.
+//! ([`AppPort`]), the table of its links ([`AppLinkTable`]) behind the platform's lock
+//! ([`wz_platform::sync::Lock`]), and the calls the program makes into it.
 //!
 //! The object is the same whichever engine runs the session, so a C ABI makes one, hands its
 //! program a handle to it, and gives it to the engine the build has: the tokio engine's links
@@ -17,8 +17,9 @@
 //! call that comes back into the transport (a `close` that reports the link closed, a `send` that
 //! hands bytes to another link) therefore finds the lock free. A call of the program's never waits
 //! on the session: it copies its bytes into the table, collects what the host must do, and does it
-//! after the lock is let go. The lock is the ABI's because only the ABI knows the platform: a
-//! host's mutex, or an image's critical section.
+//! after the lock is let go. The lock is the platform's, a host's mutex or an image's critical
+//! section, which every ABI's build picks by its features, so a crossing is a take of that lock
+//! and the table's method, with no call through a table of methods between.
 //!
 //! # The drive thread
 //!
@@ -38,10 +39,12 @@ use alloc::sync::Arc;
 
 use core::task::Waker;
 
+use wz_platform::sync::Lock;
+
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
-    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend,
+    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
 use crate::app_link_table::{KeptQueues, LentQueues};
@@ -88,52 +91,47 @@ impl Drop for LentRemainder<'_> {
 /// dropped, so a call that unwinds leaves no mark.
 struct CallMark<'t> {
     transport: &'t AppTransport,
-    before: usize,
+    /// The mark to put back; `None` once the call's answer put it back under the same hold.
+    before: Option<usize>,
 }
 
 impl Drop for CallMark<'_> {
     fn drop(&mut self) {
-        let before = self.before;
-        self.transport.with(|table| table.leave_call(before));
-    }
-}
-
-/// That a [`TableLock`] ran the call it was given: made by the call alone (the field is private
-/// to this module), so a lock can hand one back only by having run the call at least once.
-pub struct LockedCall(());
-
-/// A call a [`TableLock`] runs on the table. A trait of its own rather than a `FnMut`, whose
-/// table of methods carries a second body of every call for the `FnOnce` it also is.
-pub trait TableCall {
-    /// Make the call on `table`: the proof that it ran.
-    fn run(&mut self, table: &mut AppLinkTable) -> LockedCall;
-}
-
-/// The lock a transport's table is held under, which the ABI that makes the transport gives it.
-pub trait TableLock: Send + Sync {
-    /// Run `call` on the table with the lock held, and hand back what it returned: the proof
-    /// that it ran.
-    fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall;
-}
-
-/// The one call of [`AppTransport::with`] and where its answer goes.
-struct Once<F, R> {
-    f: Option<F>,
-    out: core::mem::MaybeUninit<R>,
-}
-
-impl<R, F: FnOnce(&mut AppLinkTable) -> R> TableCall for Once<F, R> {
-    fn run(&mut self, table: &mut AppLinkTable) -> LockedCall {
-        if let Some(f) = self.f.take() {
-            self.out.write(f(table));
+        if let Some(before) = self.before {
+            self.transport.with(|table| table.leave_call(before));
         }
-        LockedCall(())
     }
+}
+
+/// What one offer of bytes to the program came to ([`AppTransport::send_once`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sent {
+    /// The program took this many bytes.
+    Took(usize),
+    /// It took none now: it would block, the link is not up yet, or another call is out on it.
+    NotNow,
+    /// The calling thread may not call the program of a transport bound to another thread.
+    NotHere,
+    /// The link is closing or closed.
+    Closed,
+    /// The program's send failed; the link is closed.
+    Failed,
+}
+
+/// What an offer of a link's held bytes came to ([`AppTransport::offer_remainder`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offered {
+    /// The front run was offered: how many of its bytes the program took, and its length.
+    Run { taken: usize, len: usize },
+    /// Another writer is offering the link's bytes now, so they are still held.
+    Lent,
+    /// The link holds nothing for the program.
+    Empty,
 }
 
 /// A transport the program supplies: its port and the table of its links.
 pub struct AppTransport {
-    table: Box<dyn TableLock>,
+    table: Lock<AppLinkTable>,
     port: Box<dyn AppPort>,
     /// The ABI's word for the calling thread, never 0, which names the drive thread; `None` for a
     /// transport that is never bound.
@@ -141,10 +139,10 @@ pub struct AppTransport {
 }
 
 impl AppTransport {
-    /// A transport over `port`, whose table (empty) is held under `table`.
-    pub fn new(table: Box<dyn TableLock>, port: Box<dyn AppPort>) -> Self {
+    /// A transport over `port`, whose links are `table`'s, held under the platform's lock.
+    pub fn new(table: AppLinkTable, port: Box<dyn AppPort>) -> Self {
         Self {
-            table,
+            table: Lock::new(table),
             port,
             thread: None,
         }
@@ -186,7 +184,7 @@ impl AppTransport {
         let word = self.caller();
         let _mark = CallMark {
             transport: self,
-            before: self.with(|table| table.enter_call(word)),
+            before: Some(self.with(|table| table.enter_call(word))),
         };
         f(self.port.as_ref())
     }
@@ -255,16 +253,7 @@ impl AppTransport {
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
     pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        let mut once = Once {
-            f: Some(f),
-            out: core::mem::MaybeUninit::uninit(),
-        };
-        let LockedCall(()) = self.table.lock_with(&mut once);
-        // SAFETY: a `LockedCall` is made only by `Once::run` (its field is private to this
-        // module), so the lock that handed one back ran the call at least once. `f` starts `Some`
-        // and only the run takes it, so its first run wrote `out`; a later run finds `f` taken and
-        // writes nothing. `out` is therefore initialised here, and read once.
-        unsafe { once.out.assume_init() }
+        self.table.with(f)
     }
 
     /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
@@ -316,15 +305,21 @@ impl AppTransport {
 
     /// Offer `offer` the bytes `link` holds for the program, in place, with no lock held: the
     /// front run of its remainder, lent until `offer` answers how many of them the program took
-    /// (`AppLinkTable::lend_remainder`), which then leave it. Nothing is copied. `None` when
-    /// nothing is held, or another writer is offering it now; otherwise what was taken and the
-    /// length of the run offered, which a writer that was given all of it asks again for the rest.
-    pub fn offer_remainder(
-        &self,
-        link: LinkHandle,
-        offer: impl FnOnce(&[u8]) -> usize,
-    ) -> Option<(usize, usize)> {
-        let (base, len) = self.with(|table| table.lend_remainder(link))?;
+    /// (`AppLinkTable::lend_remainder`), which then leave it. Nothing is copied. What was taken
+    /// and the length of the run offered, which a writer that was given all of it asks again for
+    /// the rest; or, asked under the same hold, whether the bytes are lent to another writer now or
+    /// none are held, so a writer learns whether new bytes go behind held ones with no other look.
+    pub fn offer_remainder(&self, link: LinkHandle, offer: impl FnOnce(&[u8]) -> usize) -> Offered {
+        let lend = self.with(|table| {
+            table
+                .lend_remainder(link)
+                .ok_or_else(|| table.holds_remainder(link))
+        });
+        let (base, len) = match lend {
+            Ok(run) => run,
+            Err(true) => return Offered::Lent,
+            Err(false) => return Offered::Empty,
+        };
         let mut lent = LentRemainder {
             transport: self,
             link,
@@ -336,7 +331,61 @@ impl AppTransport {
         // (`AppLinkTable::lend_remainder`). The table outlives this call, which borrows `self`.
         let bytes = unsafe { core::slice::from_raw_parts(base.as_ptr(), len) };
         lent.taken = offer(bytes).min(len);
-        Some((lent.taken, len))
+        Offered::Run {
+            taken: lent.taken,
+            len,
+        }
+    }
+
+    /// Offer the program `bytes` on `link` once, as far as it takes them now, a send the table
+    /// answers a retry of made again. The gate, the mark of the call under way and the thread's
+    /// leave to call are one hold of the table, and the answer and the mark put back another, so a
+    /// send is two crossings. On a thread that may not call the program nothing of the link is
+    /// marked and the program is not called ([`Sent::NotHere`]).
+    pub fn send_once(&self, link: LinkHandle, bytes: &[u8]) -> Sent {
+        let word = self.caller();
+        let marks = self.thread.is_some();
+        loop {
+            let gate = self.with(|table| {
+                if !table.may_call(word) {
+                    return None;
+                }
+                let gate = table.begin_send(link, None);
+                let before = match gate {
+                    SendGate::Go(_) if marks => Some(table.enter_call(word)),
+                    _ => None,
+                };
+                Some((gate, before))
+            });
+            let (ticket, before) = match gate {
+                None => return Sent::NotHere,
+                Some((SendGate::Go(ticket), before)) => (ticket, before),
+                Some((SendGate::Closed, _)) => return Sent::Closed,
+                Some((SendGate::Blocked | SendGate::Opening | SendGate::Busy, _)) => {
+                    return Sent::NotNow
+                }
+            };
+            // Put back by the answer's hold, or by its drop where the program's send unwinds.
+            let mut mark = CallMark {
+                transport: self,
+                before,
+            };
+            let answer = self.port.send(link, bytes);
+            let (step, effects) = self.with(|table| {
+                if let Some(before) = mark.before.take() {
+                    table.leave_call(before);
+                }
+                table.send_answered(ticket, bytes.len(), answer)
+            });
+            self.perform(effects);
+            match step {
+                SendStep::Retry => {}
+                SendStep::Wrote(taken) => return Sent::Took(taken),
+                SendStep::Blocked => return Sent::NotNow,
+                SendStep::Closed => return Sent::Closed,
+                SendStep::Failed => return Sent::Failed,
+            }
+        }
     }
 
     /// How many links the transport holds.
@@ -542,14 +591,6 @@ mod tests {
     use alloc::vec::Vec;
     use std::sync::Mutex;
 
-    struct HostLock(Mutex<AppLinkTable>);
-
-    impl TableLock for HostLock {
-        fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-            call.run(&mut self.0.lock().unwrap())
-        }
-    }
-
     #[derive(Default)]
     struct Calls {
         opens: Mutex<Vec<LinkHandle>>,
@@ -580,10 +621,7 @@ mod tests {
 
     fn transport() -> (Arc<Calls>, AppTransport) {
         let calls = Arc::new(Calls::default());
-        let transport = AppTransport::new(
-            Box::new(HostLock(Mutex::new(AppLinkTable::new()))),
-            Box::new(Port(Arc::clone(&calls))),
-        );
+        let transport = AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&calls))));
         (calls, transport)
     }
 
@@ -1118,8 +1156,8 @@ mod tests {
             assert_eq!(bytes, b"abcdef");
             assert_eq!(
                 transport.offer_remainder(link, |_| 0),
-                None,
-                "a second writer is lent nothing while the run is out"
+                Offered::Lent,
+                "a second writer is lent nothing while the run is out, and told it is held"
             );
             // Appended around the lent run, which stays as it was.
             transport
@@ -1128,8 +1166,17 @@ mod tests {
             assert_eq!(bytes, b"abcdef");
             4
         });
-        assert_eq!(nested, Some((4, 6)));
+        assert_eq!(nested, Offered::Run { taken: 4, len: 6 });
         assert_eq!(offered(&transport, link).as_deref(), Some(&b"efgh"[..]));
+        assert_eq!(
+            transport.offer_remainder(link, <[u8]>::len),
+            Offered::Run { taken: 4, len: 4 }
+        );
+        assert_eq!(
+            transport.offer_remainder(link, |_| panic!("nothing is held to offer")),
+            Offered::Empty,
+            "a link that holds nothing offers nothing and says so"
+        );
     }
 
     /// A writer that unwinds out of its offer still gives the run back, with nothing taken: the
@@ -1188,27 +1235,116 @@ mod tests {
         assert_eq!(calls.drained.lock().unwrap().as_slice(), [link]);
         transport.received(link, b"e", None).unwrap();
     }
-    /// A lock that runs the call it is given twice still runs the caller's closure once, and the
-    /// answer is that run's.
-    #[test]
-    fn a_lock_that_runs_the_call_twice_runs_the_closure_once() {
-        struct Twice(Mutex<AppLinkTable>);
-        impl TableLock for Twice {
-            fn lock_with(&self, call: &mut dyn TableCall) -> LockedCall {
-                let mut table = self.0.lock().unwrap();
-                let LockedCall(()) = call.run(&mut table);
-                call.run(&mut table)
-            }
+
+    /// A program whose send answers what the test lines up, notes whether the calling thread was
+    /// marked inside a call into the program, and unwinds on `Failed` with `unwind` set.
+    #[derive(Default)]
+    struct Probe {
+        transport: std::sync::OnceLock<std::sync::Weak<AppTransport>>,
+        answers: Mutex<Vec<ProgramSend>>,
+        marked: Mutex<Vec<bool>>,
+        unwind: std::sync::atomic::AtomicBool,
+    }
+
+    struct ProbePort(Arc<Probe>);
+
+    impl AppPort for ProbePort {
+        fn open(&self, _link: LinkHandle, _kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+            ProgramOpen::Up
         }
-        let transport = AppTransport::new(
-            Box::new(Twice(Mutex::new(AppLinkTable::new()))),
-            Box::new(Port(Arc::new(Calls::default()))),
-        );
-        let mut runs = 0;
-        let answer = transport.with(|_| {
-            runs += 1;
-            7
+        fn send(&self, _link: LinkHandle, _bytes: &[u8]) -> ProgramSend {
+            let marked = self
+                .0
+                .transport
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .is_some_and(|transport| transport.in_program_call());
+            self.0.marked.lock().unwrap().push(marked);
+            if self.0.unwind.load(std::sync::atomic::Ordering::Relaxed) {
+                panic!("the program's send unwinds");
+            }
+            self.0.answers.lock().unwrap().remove(0)
+        }
+        fn close(&self, _link: LinkHandle) {}
+    }
+
+    /// A transport over a `Probe`, given the reader of the calling thread when `bindable`.
+    fn probed(bindable: bool) -> (Arc<Probe>, Arc<AppTransport>) {
+        let probe = Arc::new(Probe::default());
+        let made = AppTransport::new(AppLinkTable::new(), Box::new(ProbePort(Arc::clone(&probe))));
+        let transport = Arc::new(if bindable {
+            made.with_thread_reader(this_thread)
+        } else {
+            made
         });
-        assert_eq!((answer, runs), (7, 1));
+        let _ = probe.transport.set(Arc::downgrade(&transport));
+        (probe, transport)
+    }
+
+    /// One send is the gate and the program's call: what the program took, nothing now while it
+    /// would block (and the program not asked again while the link is blocked), nothing on a
+    /// thread that may not call it (the program not asked), and the end of a released link. On a
+    /// bound transport the program is called marked as inside a call and the mark is gone after,
+    /// whether the call returned or unwound; the CONTROL is a transport never bound, whose call
+    /// reads no mark. Turned red by a send that leaves the mark set, one that calls the program
+    /// unmarked or from a thread that may not, or one that asks a blocked link's program again.
+    #[test]
+    fn a_send_is_one_gate_and_one_marked_call_of_the_program() {
+        let (probe, plain) = probed(false);
+        let link = open(&plain);
+        probe.answers.lock().unwrap().push(ProgramSend::Wrote(2));
+        assert_eq!(plain.send_once(link, b"ab"), Sent::Took(2));
+        assert_eq!(
+            probe.marked.lock().unwrap().as_slice(),
+            [false],
+            "CONTROL: a transport never bound marks nothing"
+        );
+
+        let (probe, transport) = probed(true);
+        let word = transport.bind_drive().expect("binds");
+        let link = open(&transport);
+        probe.answers.lock().unwrap().push(ProgramSend::Wrote(3));
+        assert_eq!(transport.send_once(link, b"abcdef"), Sent::Took(3));
+        assert_eq!(probe.marked.lock().unwrap().as_slice(), [true]);
+        assert!(!transport.in_program_call(), "the mark goes with the call");
+
+        let elsewhere = std::thread::scope(|scope| {
+            scope
+                .spawn(|| transport.send_once(link, b"x"))
+                .join()
+                .expect("the other thread")
+        });
+        assert_eq!(elsewhere, Sent::NotHere);
+        assert_eq!(
+            probe.marked.lock().unwrap().len(),
+            1,
+            "the program is not asked"
+        );
+
+        probe.answers.lock().unwrap().push(ProgramSend::WouldBlock);
+        assert_eq!(transport.send_once(link, b"def"), Sent::NotNow);
+        assert_eq!(transport.send_once(link, b"def"), Sent::NotNow);
+        assert_eq!(
+            probe.marked.lock().unwrap().len(),
+            2,
+            "a blocked link's program is not asked again"
+        );
+        transport.event(link, ProgramEvent::Writable).unwrap();
+
+        probe
+            .unwind
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            transport.send_once(link, b"def")
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            !transport.in_program_call(),
+            "an unwound send leaves no mark"
+        );
+
+        transport.release(link);
+        assert_eq!(transport.send_once(link, b"def"), Sent::Closed);
+        transport.release_drive(word);
     }
 }

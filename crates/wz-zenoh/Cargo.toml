@@ -208,6 +208,9 @@ engine-coop = [
     # each link at its making (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`).
     "wz-capi-coop/stream-socket-buffers",
     "wz-runtime-posix/stream-socket-buffers",
+    # Upstream's `zenoh` always carries `tracing`, and its own test of regions counts the spans of
+    # its routing; a node's router and a session that is no node open the same ones.
+    "wz-capi-coop/tracing-spans",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",

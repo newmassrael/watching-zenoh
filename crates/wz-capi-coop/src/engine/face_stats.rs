@@ -99,6 +99,15 @@ impl FaceStats {
         }
     }
 
+    /// The session of the link of the place `at` ended at `now_ms`, its loss still to come: its
+    /// transport is open no more from here on, and the place holds it until [`Self::closed`], which
+    /// writes what the link counted last.
+    pub(super) fn ended(&mut self, at: usize, now_ms: u64) {
+        if let Some(&transport) = self.open.get(&at) {
+            self.registry.close_transport(transport, now_ms);
+        }
+    }
+
     /// The link of the place `at` was lost at `now_ms`, having counted `last` when it went:
     /// its transport keeps those counts, marked disconnected, until a read past the collection
     /// delay retires it. `None` keeps the counts the last read copied, for a link whose counts
@@ -235,6 +244,35 @@ mod tests {
         stats.opened(0, 5, register("11"));
         assert_eq!(opened_gauge(&stats.read([], 5)), "1");
     }
+
+    /// A place whose session ended is no open transport from then on, before its loss comes, and
+    /// the loss writes its last counts under the time the session ended. The CONTROL is a place
+    /// that holds no transport, whose end closes none. Turned red by an end that waits for the
+    /// loss, or that lets go of the transport the loss has counts for.
+    #[test]
+    fn a_place_whose_session_ended_is_closed_before_its_loss_brings_the_last_counts() {
+        let mut stats = FaceStats::new();
+        stats.opened(0, 0, register("11"));
+        stats.ended(1, 3);
+        assert_eq!(opened_gauge(&stats.read([], 3)), "1", "CONTROL");
+
+        stats.ended(0, 5);
+        assert_eq!(opened_gauge(&stats.read([], 5)), "0");
+
+        let mut last = TransportMetrics::default();
+        let slot = last.open_link(wz_session_core::stats_registry::LinkLabels::new(
+            "tcp/127.0.0.1:1",
+            "tcp/127.0.0.1:2",
+        ));
+        last.inc_bytes(wz_session_core::stats_registry::StatsDirection::Tx, slot, 7);
+        stats.closed(0, Some(last.clone()), 9);
+        let mut lost = StatsRegistry::new("", WhatAmI::Peer, "");
+        let transport = lost.open_unicast_transport("11", WhatAmI::Peer, None);
+        lost.set_transport_metrics(transport, last);
+        lost.close_transport(transport, 5);
+        assert_eq!(stats.read([], 9), lost);
+    }
+
     /// A group the session joined is one transport of the registry from the first read that
     /// finds its partitions, however many reads find them, and its end closes it with the
     /// partitions it last held; a join that ended before any read found it is registered to be

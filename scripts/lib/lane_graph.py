@@ -992,12 +992,14 @@ def feature_closure(tree, ws: Workspace, asks: dict[str, Ask]) -> set[str]:
     return set(feature_sets(tree, ws, asks))
 
 
-def feature_sets(tree, ws: Workspace, asks: dict[str, Ask]) -> dict[str, frozenset[str] | None]:
+def feature_sets(tree, ws: Workspace, asks: dict[str, Ask], models: dict[str, "FeatureModel | None"] | None = None
+                 ) -> dict[str, frozenset[str] | None]:
     """{package: every feature of it the build may turn on} of the packages `feature_closure`
-    names; None for a package asked for every one, or whose features this reader does not read."""
+    names; None for a package asked for every one, or whose features this reader does not read.
+    `models` keeps what each manifest says for the next call over the same tree and workspace."""
     root_manifest = f"{ws.root}/Cargo.toml" if ws.root else "Cargo.toml"
     workspace_text = tree.text(root_manifest) or ""
-    models: dict[str, FeatureModel | None] = {}
+    models = {} if models is None else models
 
     def model(key: str) -> FeatureModel | None:
         if key not in models:

@@ -228,9 +228,17 @@ Each step lands as soon as its tests are green, its measured deltas written in i
 
 - **OP-1** the link admission's rows a row of the image: `LinkBook<S>` over the sequence it is
   handed, the cooperative engine's a `LentSeq` over `ArenaPart::LinkAdmissionRows`.
-- **OP-2** the claims' places a row of the image: `ClaimRoom` over `ArenaPart::ClaimRoom`.
+- **OP-2** the claims' places a row of the image: `ClaimRoom` over `ArenaPart::FaceClaims`.
 - **OP-3** the entropy source's cell a row of the image: OI-7b's chain, cherry-picked from
-  `oi7b-1218` onto main (its Change-Ids kept).
+  `oi7b-1218` onto main (its Change-Ids kept; its register filing is this row). A stack of links
+  states its platform's source as a type (`LinksEntropy::Source`, `IpLinks::drawing`,
+  `AppLinks::drawing`), as it states its clock, and the open takes a value of it. The plan lays
+  the cell out as one row (`ArenaPart::EntropyCell`, `entropy_cell_bytes`) and the open makes it
+  there (`SessionEntropy::placed_by`, `placed_drawn_beside`), owned by the place: no take, no
+  refusal, no give. A source states how its handles hold it (`EntropyHolding`): one of no bytes
+  whose drop does nothing lies in no cell, as zenoh-pico's, and the plan lays no row; where reads
+  lead, a source drawn through a shared reference takes no lock. An open whose tables take their
+  memory on use keeps the heap cell.
 - **OP-4** the program links' wake at its offset in the links' place, its wakers counting the
   image.
 - **OP-5** the session's watches of its time base as nodes in its place: the time base's watch

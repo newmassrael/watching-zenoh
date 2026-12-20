@@ -335,8 +335,8 @@
     {
       "id": "sink",
       "where": {"file": "drive.rs"},
-      "callees": "driver_loop::EventSink>::(event|record|takes_another|holds_datagram)$",
-      "why": "the receive chain reports to its sink, and asks it whether it takes another unit of a datagram and whether its link keeps the datagram"
+      "callees": "driver_loop::EventSink>::(event|record|takes_another)$",
+      "why": "the receive chain reports to its sink, and asks it whether it takes another unit of a datagram"
     },
     {
       "id": "own-mapping",

@@ -235,7 +235,7 @@ fn a_peer_names_its_keys_whole_to_a_client_whose_interest_ended() {
 
 /// A router stands north of a peer: it is told a key expression just before its first use, with
 /// no Interest asked, and never one no message names. Turned red by a link to a node north of the
-/// session gated on what it asked (`stands_north_of`), or told every declaration as it is made.
+/// session gated on what it asked (`LinkEnds::stands_north`), or told every declaration as it is made.
 #[test]
 fn a_peer_tells_a_router_a_key_just_before_its_first_put_unasked() {
     each_seed(|seed| {

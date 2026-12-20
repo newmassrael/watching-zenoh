@@ -5332,3 +5332,350 @@ mod node_interest_timeout {
         });
     }
 }
+
+/// The node of a client of the world on `10.0.0.{last}`, the node `id`, dialling `router` and
+/// keeping south of itself what dials it in a role `modes` names (`gateway/south` with one
+/// subregion whose one filter is `modes`), with the endpoint it listens on.
+#[cfg(feature = "south-bound")]
+fn client_gateway(
+    sim: &Sim,
+    (last, id): (u8, u8),
+    router: &str,
+    modes: wz_codecs::whatami::WhatAmIMatcher,
+) -> (HandedSession, String) {
+    use wz_session_core::region_partition::{RegionFilter, SouthPartition, SouthSubregion};
+    let at = host(last);
+    let south = SouthPartition::Custom(vec![SouthSubregion {
+        filters: Some(vec![RegionFilter {
+            modes: Some(modes),
+            ..RegionFilter::default()
+        }]),
+    }]);
+    handed_hub(
+        sim,
+        sim.open_ip_on(
+            at,
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Client,
+                    zid: config_zid(id),
+                    node: Some(crate::NodeAsk {
+                        south: south.clone(),
+                        ..node_ask()
+                    }),
+                    ..config
+                })
+                .dial(vec![router.to_owned()])
+                .listen(vec![format!("tcp/{at}:0")]),
+        ),
+    )
+}
+
+/// The configuration of a peer of the world, the node `id`, dialling `node`.
+#[cfg(feature = "south-bound")]
+fn peer_dialling(id: u8, node: &str) -> crate::tests::Stated {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(id),
+            ..config
+        })
+        .dial(vec![node.to_owned()])
+}
+
+/// The roles a client gateway of upstream's test of its regions keeps south: clients and peers.
+#[cfg(feature = "south-bound")]
+fn clients_and_peers() -> wz_codecs::whatami::WhatAmIMatcher {
+    wz_codecs::whatami::WhatAmIMatcher::empty().client().peer()
+}
+
+/// A put crosses two client gateways of one router: peer P1 dials gateway G1, peer P2 dials G2,
+/// both gateways dial router R and keep clients and peers south of themselves, as upstream's
+/// scenario of one router over three client gateways does (`zenoh/tests/regions/scenario1.rs` @
+/// `let _z9100 = ztimeout!(Node::new(Client, "11aa9100")`). G2 declares P2's subscriber north to R,
+/// R routes P1's put, which G1 sends north as its client hat sends what its south sends, to G2,
+/// which hands it to P2. A client node takes the links its partition places south, as upstream's
+/// client takes any number of south-bound transports (`zenoh/src/net/runtime/mod.rs` @
+/// `bail!("Client runtimes only accept one north-bound transport");`). The CONTROL, run first
+/// under each seed, is two clients dialling R itself, which R brokers between. Turned red by a
+/// client node whose ports take no connection (`AddedFaces::hold_ports_while_handshaking`): no
+/// peer's link comes up.
+#[cfg(feature = "south-bound")]
+#[test]
+fn a_put_crosses_two_client_gateways_of_one_router() {
+    each_seed(|seed| {
+        {
+            let sim = Sim::new(seed);
+            let (r, r_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+            let c1 = client(&sim, 5, 0xc5, &r_at);
+            let c2 = client(&sim, 6, 0xc6, &r_at);
+            sim.turns_until("R to hold both clients", || r.faces_up() == 2);
+            let at_c2 = hearing(&c2, KEY);
+            sim.turns_to_rest();
+            put(&c1, KEY, b"one router");
+            sim.turns_to_rest();
+            assert_eq!(
+                heard(&at_c2),
+                [b"one router".to_vec()],
+                "CONTROL: C2 hears C1's put through R, once"
+            );
+        }
+        let sim = Sim::new(seed);
+        let (r, r_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let (g1, g1_at) = client_gateway(&sim, (3, 0xb3), &r_at, clients_and_peers());
+        let (g2, g2_at) = client_gateway(&sim, (4, 0xb4), &r_at, clients_and_peers());
+        sim.turns_until("R to hold both gateways", || r.faces_up() == 2);
+        let p1 = sim.open_handed(host(5), peer_dialling(0xc5, &g1_at));
+        let p2 = sim.open_handed(host(6), peer_dialling(0xc6, &g2_at));
+        sim.turns_until("each gateway to hold its peer", || {
+            g1.faces_up() == 2 && g2.faces_up() == 2
+        });
+        let at_p2 = hearing(&p2, KEY);
+        for _ in 0..3 {
+            sim.turns_to_rest();
+            sim.advance_ms(TREES_MS);
+        }
+        sim.turns_to_rest();
+        let held = (
+            g2.router_holds_remote_subscriber(KEY),
+            r.router_holds_remote_subscriber(KEY),
+        );
+        put(&p1, KEY, b"south to south");
+        sim.turns_to_rest();
+        assert_eq!(
+            (held, heard(&at_p2)),
+            ((Some(true), Some(true)), vec![b"south to south".to_vec()]),
+            "((G2 holds P2's subscriber, R holds it), what P2 heard)"
+        );
+    });
+}
+
+/// A client node takes one north-bound remote: a peer that its partition places north, past the
+/// router it dialled, is refused once its link is up and its session closed, as upstream's client
+/// runtime refuses it (`zenoh/src/net/runtime/mod.rs` @
+/// `bail!("Client runtimes only accept one north-bound transport");`); the node routes over R
+/// alone. The CONTROL, run first under each seed, is the same peer dialling a node that keeps
+/// peers south, which holds it. Turned red by a router role that holds every face whose link comes
+/// up, unasked (`RouterInbound::refuses_face` in `Session::hold_in_router`).
+#[cfg(feature = "south-bound")]
+#[test]
+fn a_client_node_refuses_a_second_north_bound_remote() {
+    use wz_codecs::whatami::WhatAmIMatcher;
+    each_seed(|seed| {
+        for (modes, south) in [
+            (clients_and_peers(), true),
+            (WhatAmIMatcher::empty().client(), false),
+        ] {
+            let sim = Sim::new(seed);
+            let (r, r_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+            let (g, g_at) = client_gateway(&sim, (3, 0xb3), &r_at, modes);
+            sim.turns_until("R to hold the gateway", || r.faces_up() == 1);
+            let config = peer_dialling(0xc5, &g_at);
+            let policy = crate::engine::resolve_policy(&config);
+            let p = sim
+                .open_ip_keyed(host(5), config, policy, crate::OpenKeyIds::none())
+                .ok()
+                .map(|engine| sim.hand(engine));
+            sim.turns_to_rest();
+            let peer_up = p.as_ref().map_or(0, |p| p.faces_up());
+            if south {
+                assert_eq!(
+                    (g.faces_up(), peer_up),
+                    (2, 1),
+                    "CONTROL: (the node's faces, the peer's) with the peer placed south"
+                );
+            } else {
+                assert_eq!(
+                    (g.faces_up(), peer_up),
+                    (1, 0),
+                    "(the node's faces, the peer's) with the peer placed north past R"
+                );
+            }
+        }
+    });
+}
+
+/// The spans of upstream's routing that a session that is no node opens round what its link
+/// declares, read by a subscriber of the test's as upstream's test of its regions reads them.
+#[cfg(all(feature = "tracing-spans", feature = "queryable"))]
+mod spans {
+    use super::*;
+    use std::cell::RefCell;
+    use tracing::field::{Field, Visit};
+    use tracing::span::{Attributes, Id, Record};
+    use tracing::{Event, Metadata, Subscriber};
+
+    /// The key the client's queryable is declared on.
+    const ASKED: &str = "demo/asked/**";
+
+    /// A span as the subscriber recorded it: its name and its fields as text.
+    type Told = (String, Vec<(String, String)>);
+
+    /// A subscriber that records every span it is asked to open and, for every event, the spans it
+    /// was made in on its thread.
+    #[derive(Clone, Default)]
+    struct Recorded(Arc<Mutex<Recording>>);
+
+    #[derive(Default)]
+    struct Recording {
+        spans: Vec<Told>,
+        events: Vec<Vec<Told>>,
+    }
+
+    std::thread_local! {
+        /// The spans entered on this thread, innermost last, by their place in `Recording::spans`.
+        static ENTERED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[derive(Default)]
+    struct Fields(Vec<(String, String)>);
+
+    impl Visit for Fields {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0.push((field.name().to_owned(), format!("{value:?}")));
+        }
+    }
+
+    impl Subscriber for Recorded {
+        fn enabled(&self, _metadata: &Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, span: &Attributes<'_>) -> Id {
+            let mut fields = Fields::default();
+            span.record(&mut fields);
+            let mut record = self.0.lock().unwrap();
+            record
+                .spans
+                .push((span.metadata().name().to_owned(), fields.0));
+            Id::from_u64(record.spans.len() as u64)
+        }
+
+        fn record(&self, _span: &Id, _values: &Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+
+        fn event(&self, _event: &Event<'_>) {
+            let mut record = self.0.lock().unwrap();
+            let within = ENTERED.with_borrow(|entered| {
+                entered
+                    .iter()
+                    .map(|at| record.spans[at - 1].clone())
+                    .collect()
+            });
+            record.events.push(within);
+        }
+
+        fn enter(&self, span: &Id) {
+            let at = usize::try_from(span.into_u64()).expect("a span's place");
+            ENTERED.with_borrow_mut(|entered| entered.push(at));
+        }
+
+        fn exit(&self, _span: &Id) {
+            ENTERED.with_borrow_mut(|entered| entered.pop());
+        }
+    }
+
+    impl Recorded {
+        /// How many events were made inside `demux` of the node `zid` and inside the span `kind`
+        /// of the north hat on `key`: the count upstream's test of its regions reads
+        /// (`zenoh/tests/regions/main.rs` @ `pub mod predicates_ext {`).
+        fn registered(&self, zid: &str, kind: &str, key: &str) -> usize {
+            let has = |within: &[Told], name: &str, fields: &[(&str, &str)]| {
+                within.iter().any(|(span, told)| {
+                    span == name
+                        && fields.iter().all(|(field, value)| {
+                            told.iter().any(|(f, v)| f == field && v == value)
+                        })
+                })
+            };
+            self.0
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .filter(|within| {
+                    has(within, "demux", &[("zid", zid)])
+                        && has(within, kind, &[("self", "north"), ("res", key)])
+                })
+                .count()
+        }
+    }
+
+    /// The environment variable that tells a re-executed test binary it is the child of
+    /// [`a_session_that_is_no_node_registers_what_its_link_declares_in_its_north_hat`].
+    const RECORDING_CHILD: &str = "WZ_COOP_ROUTING_SPANS_RECORDING_CHILD";
+
+    /// A peer that is no node registers the subscriber and the queryable a client declares to it
+    /// once each, inside `demux` of its own zid and the registration of the key in its north hat;
+    /// the client, told nothing, registers nothing. Upstream's test of its regions counts these
+    /// (`zenoh/tests/regions/main.rs` @ `pub mod predicates_ext {`). Turned red by a session that
+    /// installs no observer of the spans at its open (`Session::open_routing_spans`), and by a
+    /// Declare dispatched outside the session's `demux` (`routing_spans::demux` in
+    /// `Dispatch::dispatch_declare`).
+    ///
+    /// The recording runs in a child process that runs this test alone: whether a subscriber wants
+    /// a callsite is cached for the whole process, and another test's thread registering one of
+    /// these callsites before the recorder is installed would leave it unwanted, as the router
+    /// core's test of its spans says (`wz_router_core::routing_spans`).
+    #[test]
+    fn a_session_that_is_no_node_registers_what_its_link_declares_in_its_north_hat() {
+        if std::env::var_os(RECORDING_CHILD).is_none() {
+            let exe = std::env::current_exe().expect("this test binary's own path");
+            let out = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "--test-threads=1",
+                    "--nocapture",
+                    "tests::router_role::spans::a_session_that_is_no_node_registers_what_its_link_declares_in_its_north_hat",
+                ])
+                .env(RECORDING_CHILD, "1")
+                .output()
+                .expect("re-exec this test binary in child mode");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "the child that records the spans failed or ran no test ({}):\n{stdout}\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        let recorded = Recorded::default();
+        tracing::subscriber::set_global_default(recorded.clone())
+            .expect("the child's one subscriber");
+        each_seed(|seed| {
+            recorded.0.lock().unwrap().events.clear();
+            let sim = Sim::new(seed);
+            let (hub, hub_at) = hub(&sim);
+            let client = client(&sim, 5, 0xc5, &hub_at);
+            sim.turns_until("the hub to hold the client", || hub.faces_up() == 1);
+            let _heard = hearing(&client, KEY);
+            client
+                .declare_entity_on_wire(
+                    ASKED,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(client.holder(), |_query, _out| {}),
+                    ),
+                )
+                .expect("the engine has queryables in this build");
+            sim.turns_to_rest();
+            let (hub_zid, client_zid) = ("a1a1a1a1", "c5c5c5c5");
+            assert_eq!(
+                [
+                    recorded.registered(hub_zid, "register_subscriber", KEY),
+                    recorded.registered(hub_zid, "register_queryable", ASKED),
+                    recorded.registered(client_zid, "register_subscriber", KEY),
+                    recorded.registered(client_zid, "register_queryable", ASKED),
+                ],
+                [1, 1, 0, 0],
+                "(the hub's subscriber and queryable registrations, the client's)"
+            );
+        });
+    }
+}
