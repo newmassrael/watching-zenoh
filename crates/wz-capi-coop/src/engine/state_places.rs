@@ -447,8 +447,9 @@ impl<T> Drop for OwnVacant<T> {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    #[cfg(any(not(wz_on_use), feature = "queryable"))]
+    #[cfg(not(wz_on_use))]
     use crate::arena::{ArenaPlan, PlanShape};
+    #[cfg(any(not(wz_on_use), feature = "queryable"))]
     use wz_session_core::limits::SessionLimits;
 
     /// The table of the rooms' places placed over a region's places takes the sets asked, at most
