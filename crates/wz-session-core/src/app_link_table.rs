@@ -1677,9 +1677,6 @@ pub struct AppLinkTable {
     drive: usize,
     /// How many sessions bound `drive`: the binding goes with the last of them.
     drive_binders: usize,
-    /// The word of the thread inside a call into the program, 0 while none is under way. One word
-    /// suffices where it is read: on a bound transport only the drive thread calls the program.
-    calling: usize,
     /// What the program hands with every group datagram ([`Self::state_datagram_facts`]).
     facts: DatagramFacts,
     /// Group datagrams handed with a destination no open group link keeps, since this was last
@@ -1706,7 +1703,6 @@ impl AppLinkTable {
             accepted_order: 0,
             drive: 0,
             drive_binders: 0,
-            calling: 0,
             facts: DatagramFacts(0),
             for_no_link: 0,
             owed: Owed::NONE,
@@ -1717,23 +1713,6 @@ impl AppLinkTable {
     /// Whether a session bound the transport to a drive thread.
     pub fn is_bound(&self) -> bool {
         self.drive != 0
-    }
-
-    /// Mark the thread whose word is `word` as inside a call into the program: what the mark was
-    /// before, which [`Self::leave_call`] puts back.
-    pub fn enter_call(&mut self, word: usize) -> usize {
-        core::mem::replace(&mut self.calling, word)
-    }
-
-    /// The call [`Self::enter_call`] marked has returned: the mark is `before` again.
-    pub fn leave_call(&mut self, before: usize) {
-        self.calling = before;
-    }
-
-    /// Whether the thread whose word is `word` is inside a call into the program of a bound
-    /// transport.
-    pub fn in_call(&self, word: usize) -> bool {
-        self.is_bound() && word != 0 && self.calling == word
     }
 
     /// The program hands `facts` with every group datagram of this transport: from here a group

@@ -37,7 +37,7 @@ use alloc::boxed::Box;
 #[cfg(target_has_atomic = "ptr")]
 use alloc::sync::Arc;
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::task::Waker;
 
 use crate::atomic::AtomicU32;
@@ -78,16 +78,25 @@ pub trait AppPort: Send + Sync {
 /// The mark of a call into the program under way ([`AppTransport::call`]), put back as it was when
 /// dropped, so a call that unwinds leaves no mark.
 struct CallMark<'t> {
-    transport: &'t AppTransport,
-    /// The mark to put back; `None` once the call's answer put it back under the same hold.
-    before: Option<usize>,
+    calling: &'t AtomicUsize,
+    /// The mark to put back.
+    before: usize,
+}
+
+impl<'t> CallMark<'t> {
+    /// Mark the thread whose word is `word` as inside a call into the program until the mark
+    /// drops. A load and a store, not one swap: only the drive thread of a bound transport calls
+    /// the program, and the mark is read on a bound one alone, by the thread that set it.
+    fn of(calling: &'t AtomicUsize, word: usize) -> Self {
+        let before = calling.load(Ordering::Relaxed);
+        calling.store(word, Ordering::Relaxed);
+        Self { calling, before }
+    }
 }
 
 impl Drop for CallMark<'_> {
     fn drop(&mut self) {
-        if let Some(before) = self.before {
-            self.transport.with(|table| table.leave_call(before));
-        }
+        self.calling.store(self.before, Ordering::Relaxed);
     }
 }
 
@@ -124,6 +133,8 @@ pub struct AppTransport {
     /// Datagram sends not made since this was last taken, their thread not allowed to call the
     /// program: counted and taken with no hold of the table.
     sends_not_made: AtomicU32,
+    /// The word of the thread inside a call into the program, 0 for none ([`CallMark`]).
+    calling: AtomicUsize,
 }
 
 /// What a hold of the table took of what is due ([`AppTransport::take_due`]).
@@ -145,6 +156,7 @@ impl AppTransport {
             thread: None,
             calls_owed: AtomicBool::new(false),
             sends_not_made: AtomicU32::new(0),
+            calling: AtomicUsize::new(0),
         }
     }
 
@@ -181,11 +193,7 @@ impl AppTransport {
         if self.thread.is_none() {
             return f(self.port.as_ref());
         }
-        let word = self.caller();
-        let _mark = CallMark {
-            transport: self,
-            before: Some(self.with(|table| table.enter_call(word))),
-        };
+        let _mark = CallMark::of(&self.calling, self.caller());
         f(self.port.as_ref())
     }
 
@@ -196,7 +204,8 @@ impl AppTransport {
             return false;
         }
         let word = self.caller();
-        self.with(|table| table.in_call(word))
+        // The mark is read first, so a step outside every call takes no hold.
+        word != 0 && self.calling.load(Ordering::Relaxed) == word && self.with(|t| t.is_bound())
     }
 
     /// Whether a wait for a program event must be a look of no time: on a bound transport the
@@ -378,45 +387,30 @@ impl AppTransport {
     }
 
     /// Offer the program `bytes` on `link` once, as far as it takes them now, a send the table
-    /// answers a retry of made again. The gate, the mark of the call under way and the thread's
-    /// leave to call are one hold of the table, and the answer and the mark put back another, so a
-    /// send is two crossings. On a thread that may not call the program nothing of the link is
+    /// answers a retry of made again. The gate and the thread's leave to call are one hold of the
+    /// table, and the answer another, so a send is two crossings; the call under way is marked
+    /// between them with no hold. On a thread that may not call the program nothing of the link is
     /// marked and the program is not called ([`Sent::NotHere`]).
     pub fn send_once(&self, link: LinkHandle, bytes: &[u8]) -> Sent {
         let word = self.caller();
         let marks = self.thread.is_some();
         loop {
-            let gate = self.with(|table| {
-                if !table.may_call(word) {
-                    return None;
-                }
-                let gate = table.begin_send(link, None);
-                let before = match gate {
-                    SendGate::Go(_) if marks => Some(table.enter_call(word)),
-                    _ => None,
-                };
-                Some((gate, before))
-            });
-            let (ticket, before) = match gate {
+            let gate =
+                self.with(|table| table.may_call(word).then(|| table.begin_send(link, None)));
+            let ticket = match gate {
                 None => return Sent::NotHere,
-                Some((SendGate::Go(ticket), before)) => (ticket, before),
-                Some((SendGate::Closed, _)) => return Sent::Closed,
-                Some((SendGate::Blocked | SendGate::Opening | SendGate::Busy, _)) => {
+                Some(SendGate::Go(ticket)) => ticket,
+                Some(SendGate::Closed) => return Sent::Closed,
+                Some(SendGate::Blocked | SendGate::Opening | SendGate::Busy) => {
                     return Sent::NotNow
                 }
             };
-            // Put back by the answer's hold, or by its drop where the program's send unwinds.
-            let mut mark = CallMark {
-                transport: self,
-                before,
-            };
+            // Put back before the answer's hold, or by its drop where the program's send unwinds.
+            let mark = marks.then(|| CallMark::of(&self.calling, word));
             let answer = self.port.send(link, bytes);
-            let step = self.held_then_performed(|table| {
-                if let Some(before) = mark.before.take() {
-                    table.leave_call(before);
-                }
-                table.send_answered(ticket, bytes.len(), answer)
-            });
+            drop(mark);
+            let step =
+                self.held_then_performed(|table| table.send_answered(ticket, bytes.len(), answer));
             match step {
                 SendStep::Retry => {}
                 SendStep::Wrote(taken) => return Sent::Took(taken),
