@@ -2631,8 +2631,8 @@ mod batch_walk_tests {
         let row = d.peer_index_by_src(PEER).expect("the JOIN was admitted");
         let held = d.member_zid_at(row).flatten().expect("the row's member");
         assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].peer.as_slice(), held.as_slice());
-        assert_eq!(seen[0].peer.as_slice(), &[0x22, 0x23, 0x24]);
+        assert_eq!(seen[0].zid.as_slice(), held.as_slice());
+        assert_eq!(seen[0].zid.as_slice(), &[0x22, 0x23, 0x24]);
     }
 
     /// The node's own zid written with a trailing zero is its own still, and joins nobody. Turned
