@@ -1287,7 +1287,7 @@ mod tests {
     #[test]
     fn a_queue_of_two_seats_a_cell_holds_each_cells_arrival_and_departure() {
         let mut cells = [MaybeUninit::<Seat>::uninit(); SEATS_PER_CELL * 3];
-        assert_eq!(cells.len(), 6, "CONTROL: two seats for each of three cells");
+        assert_eq!(SEATS_PER_CELL, 2, "CONTROL: two seats for each cell");
         let plane = plane_in(&mut cells);
         let mut places = [
             (1_u8, Untold::new()),

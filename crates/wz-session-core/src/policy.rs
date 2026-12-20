@@ -108,21 +108,21 @@ pub struct QueryForm {
     /// Whether a Request carries its asker's target.
     pub target: RequestTarget,
     /// How a Request numbers its consolidation mode.
-    pub consolidation: ConsolidationNumbering,
+    pub numbering: ConsolidationNumbering,
 }
 
 impl QueryForm {
     /// The form of a session at the build's defaults, zenoh-pico's.
     pub const DEFAULT: Self = Self {
         target: <RequestTarget as crate::policy_binding::PolicyValue>::DEFAULT,
-        consolidation: <ConsolidationNumbering as crate::policy_binding::PolicyValue>::DEFAULT,
+        numbering: <ConsolidationNumbering as crate::policy_binding::PolicyValue>::DEFAULT,
     };
 
     /// The form `policy` states.
     pub const fn of(policy: &SessionPolicy) -> Self {
         Self {
             target: policy.request_target(),
-            consolidation: policy.consolidation_numbering(),
+            numbering: policy.consolidation_numbering(),
         }
     }
 
@@ -945,7 +945,7 @@ mod tests {
         let defaults = SessionPolicy::defaults();
         assert_eq!(QueryForm::of(&defaults).target, defaults.request_target());
         assert_eq!(
-            QueryForm::of(&defaults).consolidation,
+            QueryForm::of(&defaults).numbering,
             defaults.consolidation_numbering()
         );
         if !RequestTarget::STATED && !ConsolidationNumbering::STATED {
@@ -955,7 +955,7 @@ mod tests {
                 "zenoh-pico's omits it"
             );
             assert_eq!(
-                QueryForm::DEFAULT.consolidation,
+                QueryForm::DEFAULT.numbering,
                 ConsolidationNumbering::NoneAtZero,
                 "zenoh-pico's numbers none 0"
             );
@@ -973,7 +973,7 @@ mod tests {
                 .select_consolidation_numbering(ConsolidationNumbering::AutoAtZero)
                 .expect("inside the domain");
             assert_eq!(
-                QueryForm::of(&policy).consolidation,
+                QueryForm::of(&policy).numbering,
                 ConsolidationNumbering::AutoAtZero
             );
         }

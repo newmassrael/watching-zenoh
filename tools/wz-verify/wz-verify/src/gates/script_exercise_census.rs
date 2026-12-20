@@ -179,11 +179,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "runs whenever the differential test of the two forms runs in its lane",
     ),
     (
-        "scripts/pico-compare.sh",
-        "the host performance comparison with zenoh-pico; needs idle pinned CPUs on a build host, and the tools it runs (perf_matrix.py, nodrop.py, parity.py, batch_control.py, fanin.py) are reached by a Layer C0 selftest leg",
-        "run through bx on the performance host (docs/pico-perf-matrix.md)",
-    ),
-    (
         "scripts/postsubmit.sh",
         "runs every lane of a new tip of main as units of bx --checks ci, which no lane may call; its plan and tip record postsubmit.py is selftested in Layer C0",
         "run by the main session after a landing, in a checkout of its own",
@@ -219,14 +214,19 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand through bx when a size case's bytes are read by line",
     ),
     (
-        "scripts/size-verdict.sh",
-        "builds the judged images of a commit and of its merge base through bx, which no lane may call; size_verdict.py --selftest, a Layer C0 leg, runs it over a repository and a bx of its own, which builds nothing",
-        "run by an author on its tip and by the main session on a landing candidate",
-    ),
-    (
         "scripts/sweep-target.sh",
         "reaps the build artefacts no gate touches from a checkout's target directory",
         "run by hand, and by scripts/round-runner.sh between rounds",
+    ),
+    (
+        "scripts/toolchain/cc/install.sh",
+        "builds the pinned host C compiler from its sources into a bx tool entry; a lane takes the entry bx made and builds no compiler, and the manifest two installs are compared by, cc_manifest.py, has its selftest in Layer C0",
+        "run by bx as the cc tool's install (bx.toml), on each machine it places the tool on",
+    ),
+    (
+        "scripts/toolchain/cc/repro.sh",
+        "installs the pinned host C compiler under a directory of its own and writes that install's manifest, to compare two machines' builds; minutes of a compiler build a machine, and its reader cc_manifest.py has its selftest in Layer C0",
+        "run through bx as the cc-repro command (bx.toml) on two machines when the compiler's bytes are compared",
     ),
     (
         "scripts/preflight-shapes.sh",

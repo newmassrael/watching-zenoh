@@ -5372,6 +5372,10 @@ layer_c0_test_discipline() {
     _runci_leg size_image.selftest -- python3 scripts/lib/size_image.py --selftest
     _runci_leg ship_image.selftest -- python3 scripts/lib/ship_image.py --selftest
     _runci_leg landing_size.selftest -- python3 scripts/lib/landing_size.py --selftest
+    # Two installs of the pinned host C compiler, whose bytes a size reading's fingerprint holds, are
+    # compared by their manifests (scripts/lib/cc_manifest.py, docs/design/pinned-host-cc.md); the
+    # manifest, the digest and the comparison on synthetic trees.
+    _runci_leg cc_manifest.selftest -- python3 scripts/lib/cc_manifest.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
     # by reference to wz's build alone (scripts/lib/capi_library_build.py, the fixture
@@ -21093,6 +21097,9 @@ layer_e_ap_demo_round_trip() {
         # `listener_redial`, every fn of `pico_listener_redial_on_wz_capi.rs`: they cut, end and
         # fault the stream between a real zenoh-pico and the drop-in through a relay and time the
         # dial again, so they run one at a time in Layer S and not in this parallel sweep.
+        # `on_the_original`, the differentials that read a behaviour off each original and off wz in
+        # its place (`*_twice_and_diff.rs` whose fns end `_on_wz_and_on_the_original`): they link the
+        # zenoh-c ABI library (`wz_capi_c_cdylib`), which this job does not build; Layer C1cc runs them.
         # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
         # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
         # the tokio run is deleted, and the two forms read one verdict, the same demo against the
@@ -21110,7 +21117,8 @@ layer_e_ap_demo_round_trip() {
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
             --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin \
-            --skip the_default_library_exports_no_door --skip listener_redial 2>&1 | tee /dev/stderr)" || return 1
+            --skip the_default_library_exports_no_door --skip listener_redial \
+            --skip on_the_original 2>&1 | tee /dev/stderr)" || return 1
         coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
         if [[ "$coop_ran" != "$coop_legs" ]]; then
             echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"

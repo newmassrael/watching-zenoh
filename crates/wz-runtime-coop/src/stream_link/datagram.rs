@@ -61,11 +61,16 @@ pub struct DatagramPeer {
     pub(super) paced: super::paced::Paced,
 }
 
-/// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait.
+/// The tick a datagram link waits for a datagram ([`SERVICE_WAIT_MS`]), as its idle wait. A
+/// build whose tick is naught does not compile, so the arm that takes the least tick is never met.
 const TICK_MS: NonZeroU32 = match NonZeroU32::new(SERVICE_WAIT_MS as u32) {
     Some(tick) => tick,
-    None => panic!("the service tick is at least a millisecond"),
+    None => NonZeroU32::MIN,
 };
+const _: () = assert!(
+    SERVICE_WAIT_MS as u32 != 0,
+    "the service tick is at least a millisecond"
+);
 
 impl DatagramPeer {
     /// The part of a link whose replies go to `peer`, or, with none, to whoever first opens a

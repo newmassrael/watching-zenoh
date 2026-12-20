@@ -16,8 +16,10 @@
 //! and takes the key before the first `=`, and pico's byte scan, which needs the flag to stand
 //! alone between separators. Both live in `wz-session-core`'s `selector_params.rs`, each named in
 //! `OWNERS`. The population is every tracked `crates/**/*.rs` line holding an `_anyke` literal in
-//! code, outside test modules and comments; a literal outside the owners is a finding, and an owner
-//! that no longer holds its reader is a stale baseline and a finding too.
+//! code, outside test modules, files that exist only in a test build (an out-of-line module
+//! declared under a cfg that requires `test`, and what it declares) and comments; a literal
+//! outside the owners is a finding, and an owner that no longer holds its reader is a stale
+//! baseline and a finding too.
 //!
 //! # Differences from the script
 //!
@@ -34,6 +36,7 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
+use super::subsystem_spawn_gate::cfg_test_files;
 use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
 
@@ -137,6 +140,8 @@ fn findings(corpus: &Corpus) -> Vec<String> {
         })
         .map(|(path, _)| path)
         .collect();
+    let roots: Vec<&str> = tracked.iter().map(|path| path.as_str()).collect();
+    let test_only = cfg_test_files(corpus, &roots);
     for key in tracked {
         let Some(text) = strict_text(corpus, key) else {
             continue;
@@ -145,7 +150,11 @@ fn findings(corpus: &Corpus) -> Vec<String> {
             continue;
         }
         let lines = py::splitlines(&text);
-        let in_test = test_lines(key, &lines);
+        let in_test = if test_only.contains(key.as_str()) {
+            (1..=lines.len()).collect()
+        } else {
+            test_lines(key, &lines)
+        };
         let owner = OWNERS.iter().position(|(name, _)| *name == key.as_str());
         for (i, line) in lines.iter().enumerate() {
             let n = i + 1;
@@ -450,6 +459,39 @@ mod tests {
              `reply_acceptance::ReplyKeyExpr::from_parameters` (zenoh's rules) or \
              `wz-capi-pico`'s `parameters_has_anyke` (pico's), whichever implementation your \
              ABI mirrors.\n"
+        );
+    }
+
+    /// A file that exists only in a test build holds test code from its first line, however its
+    /// declaration is gated. Turned red by `findings` reading such a file by `test_lines` alone.
+    #[test]
+    fn anyke_reader_gate_passes_a_file_only_a_test_build_declares() {
+        let report = check_corpus(&corpus(&[
+            (
+                "crates/wz-x/src/lib.rs",
+                "#[cfg(all(\n    test,\n    feature = \"q\"\n))]\nmod door_tests;\nmod live;\n",
+            ),
+            (
+                "crates/wz-x/src/door_tests.rs",
+                "fn oracle(p: &[u8]) -> bool {\n    p == b\"_anyke\"\n}\n",
+            ),
+            ("crates/wz-x/src/live.rs", "fn f() {}\n"),
+        ]));
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        let refused = check_corpus(&corpus(&[
+            ("crates/wz-x/src/lib.rs", "mod live;\n"),
+            (
+                "crates/wz-x/src/live.rs",
+                "fn f(p: &[u8]) -> bool {\n    p == b\"_anyke\"\n}\n",
+            ),
+        ]));
+        assert_eq!(refused.code, 1);
+        assert!(
+            refused
+                .stderr
+                .contains("crates/wz-x/src/live.rs:2 holds an `_anyke` literal"),
+            "{}",
+            refused.stderr
         );
     }
 

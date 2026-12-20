@@ -29,14 +29,15 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wz_integration_tests::bounded::BoundedOutput as _;
+use wz_host_test_support::RefusingPort;
+use wz_integration_tests::bounded::{accept_before, BoundedOutput as _, CHILD_RUN_BOUND};
 use wz_integration_tests::common::{
     baked_library_dir, compile_zenoh_c_example, read_captured, wz_capi_c_cdylib,
     wz_capi_pico_cdylib, zenoh_c_oracle, zenoh_c_shared_library, zenoh_pico_include_dirs,
@@ -210,21 +211,26 @@ enum Timed {
 /// it is silenced, and stamps when the end `timed` closed its side.
 struct SilencingRelay {
     port: u16,
+    /// The relay's number, held for as long as the relay is: a redial past its one connection is
+    /// refused, not answered by whatever took a number let go.
+    _held: RefusingPort,
     silenced: Arc<AtomicBool>,
     closed_at: Arc<Mutex<Option<Instant>>>,
 }
 
 fn silencing_relay(upstream: u16, timed: Timed) -> SilencingRelay {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the relay");
-    let port = listener.local_addr().expect("the relay's address").port();
+    let held = wz_host_test_support::refusing_port();
+    let port = held.addr().port();
+    let listener = held.listen();
     let silenced = Arc::new(AtomicBool::new(false));
     let closed_at = Arc::new(Mutex::new(None));
     let (silence, closed) = (Arc::clone(&silenced), Arc::clone(&closed_at));
     std::thread::spawn(move || {
-        let Ok((dialler, _)) = listener.accept() else {
+        // The dialler is a program the test started, which can die before it dials.
+        let Some(dialler) = accept_before(&listener, Instant::now() + CHILD_RUN_BOUND) else {
             return;
         };
-        // One connection: a dialler that redials after letting go finds nothing to dial.
+        // One connection: a dialler that redials after letting go is refused.
         drop(listener);
         let Ok(router) = TcpStream::connect(("127.0.0.1", upstream)) else {
             return;
@@ -249,6 +255,7 @@ fn silencing_relay(upstream: u16, timed: Timed) -> SilencingRelay {
     });
     SilencingRelay {
         port,
+        _held: held,
         silenced,
         closed_at,
     }
