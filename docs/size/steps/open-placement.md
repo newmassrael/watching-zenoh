@@ -244,11 +244,12 @@ Each step lands as soon as its tests are green, its measured deltas written in i
   queues, which stay the last row), and the open lends it (`SessionLinks::lend_wake`) before
   the session's waits are taken, so the waits, the session's wake and every waiter park on it.
   The wake is a `Shared` placed there, holding a count of the image; its wakers are raw wakers
-  over it, each a count, the stack's waker a second table on the same pointer: a waker the
-  program keeps past the session keeps the image. A stack wake whose waker owns its target is
-  held as it is (`SessionWake::into_owning`), so the session's wake of it takes no `Counted`.
-  Links have no wake until the open lends one; an open whose tables take their memory on use
-  lends one of the heap. Left on the heap: the joined wake of a session over both stacks
+  over it, each a count, one table for the links' and the stack's, whose word is the same with
+  its low bit set: a waker the program keeps past the session keeps the image. A stack wake
+  whose waker owns its target is held as it is (`SessionWake::into_owning`), so the session's
+  wake of it takes no `Counted`. Links have no wake until the open lends one; a wake of the heap
+  is its own call (`SessionLinks::lend_heap_wake`), made only by an open whose tables take their
+  memory on use, so an image that lays the place out carries no heap path. Left on the heap: the joined wake of a session over both stacks
   (`ProgramSide`), and the counted wake of a system stack whose waker counts nothing.
 - **OP-5** the session's watches of its time base as nodes in its place: the time base's watch
   table and its growth go.
