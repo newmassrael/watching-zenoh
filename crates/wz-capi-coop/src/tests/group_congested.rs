@@ -27,7 +27,7 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::client_config;
-use super::group_stack::{member_config, Engine, Table, GROUP};
+use super::group_stack::{member_config, Engine, GROUP};
 use crate::tests::app_links;
 use crate::{CoopConfig, EngineHold};
 
@@ -104,7 +104,7 @@ fn open_filling_with(
         .expect("a build carrying admission-retry admits it on");
     let stack = Arc::new(Filling::default());
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(FillingPort(Arc::clone(&stack))),
     ));
     let mut config = member_config(1, GROUP).with(|config| CoopConfig {

@@ -28,7 +28,7 @@ use wz_session_core::sink::SampleRef;
 use super::group_said::subscribe;
 use super::group_stack::{
     member_config, open_member, open_member_under, profile, source, Engine, MemberStack, Network,
-    Table, GROUP,
+    GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -643,7 +643,7 @@ fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
     let config = member_config(1, GROUP);
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(BatchRefusedAtJoin(MemberStack {
             network: Arc::clone(&network),
             member: 1,
@@ -4993,7 +4993,7 @@ mod cut {
             let wire = Arc::new(Mutex::new(Vec::new()));
             let link = Arc::new(Mutex::new(None));
             let transport = Arc::new(AppTransport::new(
-                Box::new(Table(Mutex::new(AppLinkTable::new()))),
+                AppLinkTable::new(),
                 Box::new(Gated {
                     stack: MemberStack {
                         network: Arc::clone(network),
@@ -5746,7 +5746,7 @@ mod woken {
         config.idle_wait_ms = idle_wait_ms;
         let stack = Arc::new(Alone::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            AppLinkTable::new(),
             Box::new(AlonePort(Arc::clone(&stack))),
         ));
         let links = app_links(SessionTransport::new(
@@ -7799,7 +7799,7 @@ mod link_slots {
 
     /// The slot of the first group the session joins, row 0 of its list.
     const FIRST: u8 = wz_session_core::link_restriction::GROUP_SLOTS.start;
-    use super::{eventually, member_config, Engine, Table, GROUP};
+    use super::{eventually, member_config, Engine, GROUP};
     use crate::tests::app_links;
     use crate::EngineHold;
 
@@ -7873,7 +7873,7 @@ mod link_slots {
         config.groups.push(second);
         let sent = Arc::new(Sent::default());
         let transport = Arc::new(AppTransport::new(
-            Box::new(Table(Mutex::new(AppLinkTable::new()))),
+            AppLinkTable::new(),
             Box::new(GroupsPort(Arc::clone(&sent))),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));

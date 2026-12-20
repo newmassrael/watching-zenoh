@@ -1,0 +1,11 @@
+title = "one turn: lead_read, seat_wait and row_turn as one body of the pass"
+design = "docs/design/pass-cost.md"
+section = "3.4"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "coop-perpass-1219"
+# put/8 -3,300 Ir, recv/8 -1,900 Ir estimated (note 3.4); named exactly once one-drive has landed.
+estimate = [500, 4000]
+deletes = ["Session::lead_read's walk of its faces", "Session::step_once", "Session::walk_lent_legs's own walk", "Session::walk_read as a body apart", "Held::flush's settle", "AppWaits::wait's settle", "AppWaits::any_ready's settle"]
+after = ["PC-5", "one-drive"]

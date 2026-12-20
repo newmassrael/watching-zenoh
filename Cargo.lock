@@ -5539,6 +5539,7 @@ dependencies = [
  "wz-heap",
  "wz-host-sync",
  "wz-own",
+ "wz-platform",
  "wz-runtime-core",
  "wz-session-core",
  "wz-shm-host",
