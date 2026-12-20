@@ -25,7 +25,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
-use super::group_stack::{member_config, source, Table, Turns, WorldMember, GROUP};
+use super::group_stack::{member_config, source, Turns, WorldMember, GROUP};
 use super::{app_links, client_config, config_zid};
 use crate::{CoopConfig, EndpointAt, EndpointRefusal, EngineHold, OpenError, Refusal};
 
@@ -218,7 +218,7 @@ fn open_holding(
     key_ids: crate::OpenKeyIds,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let transport = Arc::new(AppTransport::new(
-        Box::new(Table(Mutex::new(AppLinkTable::new()))),
+        AppLinkTable::new(),
         Box::new(End(Arc::clone(program), side)),
     ));
     program

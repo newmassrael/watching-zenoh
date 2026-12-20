@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land steps 0, 1 and 5 of structural replacement PC (docs/design/pass-cost.md): an app-transport link's handle names its row, and the link table sits under the platform's lock with no table-call layer, so a send is two holds.
+'''
+changes = '''
+- PC-1: a handle's low 24 bits name its row's place and the high bits a count (never 0, never reused); closes, drains, wakes and accepted links are counted, so whether any are due needs no walk; Row::lent is gone; take_row looks at the lender's rows only.
+- PC-5a: AppTransport holds its table in wz_platform::sync::Lock; app-link depends on wz-platform.
+- PC-5b: a send is two holds (AppTransport::send_once); an offer says whether bytes stay held (Offered); each read takes its drained links in its own hold.
+- Deleted bodies: TableCall, TableLock, LockedCall, Once, PortLock, tokio's HostTableLock, the tests' own locks, holds_remainder, tell_drained, placed_mut, and the run-text line of the deleted lock.
+'''
+verification = '''
+- Lane: session-core app_transport 17 and app_link_table 90, runtime-coop app_link 63 (model) and 47, capi-coop room 1, app_listen 26, host_app 2, capi-pico listeners_over_the_programs_transport 1; clippy -D warnings in seven crate forms; static gates and size_register_gate --check rc 0.
+- C ABI: handles are u64 in every C test and example; small constants still name no link.
+- size-verdict at 730ddff102 against 13619cd1a8: nostd 0, pdef 0, api 0, ship -5,180 (text -3,040, rodata -2,140), RAM 0.
+- pico-opcount (pc6) of PC-1 against main: every count within 0.5 percent; this image does not drive app-link.
+- Rebased for the queue: origin/main merged; wake_offerable takes owed and passes it to self.wake (drained_done borrows link_owed), with a_wake_for_held_bytes_is_counted_where_it_is_made_due; runtime-coop's flush test reads Result<bool>. clippy --all-targets of session-core[app-link], capi-coop, capi-pico, runtime-coop[app-link] clean; runtime-coop app_link::tests 64/64.
+'''
+carry = '''
+- PC-2, PC-3 and PC-4 (one turn body and the pass-start settle) follow one-drive's landing.
+- app_transport_doors::a_datagram_pair_carries_a_put_and_a_get fails on main 13619cd1a8 too (z_open -89); the PC lane owns it next.
+'''
