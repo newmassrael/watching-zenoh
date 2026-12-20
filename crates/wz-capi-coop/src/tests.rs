@@ -3363,7 +3363,7 @@ fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
 /// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
 /// `told`), a put that names a held-back declaration (the told filter of
 /// `SessionTables::named_at`, which every link's put reads), or an entity told before its key
-/// (`EngineState::tell_named_key` in `name_key`).
+/// (`SessionTables::declare_own`).
 #[test]
 #[cfg(feature = "push")]
 fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
@@ -6509,7 +6509,7 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
             body.run();
             ended.store(true, Ordering::SeqCst);
         })
-        .ok_or(ReadTaskStartRefused::NoThread)
+        .map_err(|_| ReadTaskStartRefused::NoThread)
     });
     assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
     assert_eq!(asked, 2, "CONTROL: the start asked a second thread");

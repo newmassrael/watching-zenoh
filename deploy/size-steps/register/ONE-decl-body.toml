@@ -5,8 +5,8 @@ status = "not-started"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-ult-1218"
-# Steps 2 to 4; step 1 is ONE-decl-body-1.
+# Steps 3 and 4 and what step 2 left; steps 1 and 2 are ONE-decl-body-1 and ONE-decl-body-2.
 # Section 6's targets: 13,823 to 7,300 on nostd, the undeclaration 3,649 to 2,500.
 estimate = [2800, 7600]
-deletes = ["SessionTables::declare", "SessionTables::name_key", "SessionTables::declare_own", "SessionTables::admit_listener", "SessionTables::give_back", "session_tables::admit_key", "session_tables::number_and_hold", "session_tables::keyexpr_row_by_id", "Session::undeclare_entity_as", "SessionTables::let_go_of_keyexpr"]
-after = ["ONE-decl-layer-3", "ONE-decl-body-1"]
+deletes = ["SessionTables::declare", "SessionTables::declare_own", "session_tables::admit_key", "session_tables::keyexpr_row_by_id", "Session::undeclare_entity_as", "SessionTables::let_go_of_keyexpr"]
+after = ["ONE-decl-layer-3", "ONE-decl-body-1", "ONE-decl-body-2"]
