@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Every retry of a port is paced by one body, and the copies that counted the pace on their own are deleted.
+'''
+changes = '''
+wz-session-core, wz-capi-coop and wz-runtime-coop: the retry count of listen_retrying and the copies of the sleep and millisecond arithmetic are deleted for the bodies that stood beside them; a session's halves are zeroed before their fields are written; the keep-alive test lends its link a slot.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3, with item 3097 in it: nostd -640, pdef -944, api -1056, ship -1616, static RAM +0; past item 3097 alone: nostd -272, pdef -400, api -544, ship -776. Named tests: wz-capi-coop 92/92 and 99/99 in two forms, wz-session-core 258/259 and 279/280; the one red, a read that holds the wake, is the one item 3099 repairs. Clippy of the changed crates is clean
+'''
+carry = '''
+The tests were not run on a tree that holds item 3099 too. Instruction counts were not read for this step.
+'''
