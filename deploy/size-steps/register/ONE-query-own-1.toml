@@ -1,0 +1,14 @@
+title = "an own get is walked as a peer's query, the plane's list of it gone"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-shipped-1219"
+change = "I5ce71b8403a04ac8e6c152c0d1cfd4325c2a2e2c"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# The session's own get reached its queryables through a second list of calls (`Asked`, 808 bytes
+# moved by value twice a get) and a second reading of its options. It is pinned and called by the
+# one walk a peer's query takes. Moves only images built with `local-queryable` (the shipped form).
+estimate = [0, 600]
+deletes = ["QueryPlane::arrive_own", "QueryPlane::admit_call", "QueryPlane::take_asked", "QueryPlane::asking_locally", "OwnQuery::record", "ask_local_queryables_lent", "ask_own_queryables", "end_own_call"]

@@ -30,6 +30,8 @@ use crate::sample::{QosLevel, SourceInfo};
 use crate::wire_id::RequestId;
 
 use super::QueryableRef;
+#[cfg(all(feature = "query-get", feature = "carries-local-queryable"))]
+use crate::query_parts::QueryAsk;
 
 #[cfg(feature = "alloc")]
 use super::{
@@ -45,9 +47,10 @@ use crate::wireexpr_resolve::{
     resolve_wireexpr_in, resolve_wireexpr_into, KeyexprBuf, KeyexprPastBound,
 };
 
-/// A peer's query, read off its Request for a walk that hands it to each queryable it reaches, one
-/// at a time: what each is shown of it, held in the walk's frame, and the place in the table after
-/// the last queryable the walk reached.
+/// A peer's query read off its Request, or the session's own get read off what it asks
+/// (`QueryAsk::own_query`), for a walk that hands it to each queryable it reaches, one at a time:
+/// what each is shown of it, held in the walk's frame, and the place in the table after the last
+/// queryable the walk reached.
 pub struct PinnedQuery<'q> {
     pub(super) rid: RequestId,
     pub(super) target: Option<QueryTarget>,
@@ -78,6 +81,10 @@ pub struct PinnedQuery<'q> {
     /// The link of the face the query came over, which a queryable answers it through only when
     /// its links admit it ([`crate::link_restriction::RowLinks::admits`]).
     pub(super) face: crate::link_restriction::FaceLink,
+    /// Whether the session itself asks the query, which a queryable hears by its origin and
+    /// through no face.
+    #[cfg(feature = "carries-local-queryable")]
+    pub(super) own: bool,
     /// The place in the queryables' table the walk goes on from.
     pub(super) next: usize,
 }
@@ -98,10 +105,24 @@ impl PinnedQuery<'_> {
         self.next
     }
 
-    /// Whether the query reaches `row`, by the rule of every fan-out of a peer's query, through
-    /// the face it came over.
+    /// Whether the session itself asks the query: never in a build whose own gets ask none of its
+    /// queryables.
+    #[inline(always)]
+    fn is_own(&self) -> bool {
+        #[cfg(feature = "carries-local-queryable")]
+        {
+            self.own
+        }
+        #[cfg(not(feature = "carries-local-queryable"))]
+        {
+            false
+        }
+    }
+
+    /// Whether the query reaches `row`, by the rule of every fan-out of a query, through the face
+    /// it came over or as the session's own.
     pub(crate) fn reaches(&self, row: QueryableRef<'_>) -> bool {
-        let heard = crate::pubsub::HeardFrom::Peer(self.face);
+        let heard = crate::pubsub::HeardFrom::remote_through(!self.is_own(), self.face);
         row.reaches(self.keyexpr, self.facts, heard, self.target)
     }
 
@@ -121,6 +142,7 @@ impl PinnedQuery<'_> {
             encoding: self.encoding,
             attachment: self.attachment,
             source_info: self.source_info.as_ref(),
+            is_local: self.is_own(),
             requester: self.requester,
             #[cfg(feature = "alloc")]
             payload_shared: self.value,
@@ -303,6 +325,65 @@ impl QueryPeer {
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack,
             face: self.face,
+            #[cfg(feature = "carries-local-queryable")]
+            own: false,
+            next: 0,
+        })
+    }
+}
+
+#[cfg(all(
+    feature = "alloc",
+    feature = "query-get",
+    feature = "carries-local-queryable"
+))]
+impl QueryAsk<'_> {
+    /// The get `rid` of this query on `keyexpr`, as the walk of the session's own queryables hands
+    /// it: what a Query of the same options carries (`QueryParts::carried`), read where the options
+    /// and the key lie, with no body built and none read back. Refused as the wire refuses the
+    /// Query, so a get no link could carry asks none of them. `shared` is the value as a buffer of
+    /// shared memory a queryable may keep a share of; `joined` is the room of the parameters, which
+    /// lie apart only where the `_anyke` flag follows stated ones.
+    pub fn own_query<'q>(
+        &'q self,
+        rid: RequestId,
+        keyexpr: &'q str,
+        shared: Option<&'q crate::link::RxBytes>,
+        joined: &'q mut alloc::vec::Vec<u8>,
+    ) -> Result<PinnedQuery<'q>, sce_forge_runtime::codec::CodecError> {
+        let carried = self.parts.carried()?;
+        Ok(PinnedQuery {
+            rid,
+            target: self.parts.target,
+            qos: self.parts.qos,
+            requester: None,
+            keyexpr,
+            facts: KeyFacts::of(keyexpr),
+            parameters: carried.parameters.map(|(stated, flag)| {
+                if flag.is_empty() {
+                    stated
+                } else if stated.is_empty() {
+                    flag
+                } else {
+                    joined.extend_from_slice(stated);
+                    joined.extend_from_slice(flag);
+                    joined.as_slice()
+                }
+            }),
+            attachment: carried.attachment,
+            source_info: carried.source_info.cloned(),
+            payload: carried.value.map(|(_, payload)| payload),
+            encoding: carried
+                .value
+                .map(|(encoding, _)| (encoding.packed_id, encoding.schema)),
+            value: shared,
+            attachment_shared: None,
+            // The stack of the loopback leg: the node's own queryables are shown the query as it
+            // left the asker, and not the stack it leaves on a link with.
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.own_ts_stack.cloned(),
+            face: crate::link_restriction::FaceLink::UNNAMED,
+            own: true,
             next: 0,
         })
     }

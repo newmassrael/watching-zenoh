@@ -3311,38 +3311,6 @@ where
     )
 }
 
-/// `ask_local_queryables` for the session's own query read where its parts lie, as the record
-/// each matched row is handed (`query`, which `QueryOptionsOf::own_query` reads off the
-/// options): no Query is built for it and none read back. The record is the
-/// session's own, whatever it says of its origin. How many rows were asked.
-#[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-pub fn ask_local_queryables_lent<L: LocalQueryables, X>(
-    queryables: &mut L,
-    cx: &mut X,
-    target: Option<QueryTarget>,
-    reply_keys: crate::reply_acceptance::ReplyKeyDialect,
-    query: &crate::query_sink::QueryRef<'_>,
-    replies: &mut dyn StagesReplies,
-) -> usize
-where
-    L::Sink: QueryDelivered<X, L::RowId>,
-{
-    let query = crate::query_sink::QueryRef {
-        is_local: true,
-        requester: None,
-        ..*query
-    };
-    fire_record(
-        queryables,
-        cx,
-        HeardFrom::Session,
-        target,
-        reply_keys,
-        &query,
-        replies,
-    )
-}
-
 /// The dispatch of what this face's peer asks: a Request routed through the session's queryables,
 /// its replies staged and the Final it owes recorded beside them.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
@@ -3996,9 +3964,7 @@ where
 }
 
 /// The fan-out of a query already read into the record each matched queryable is handed
-/// (`query`): the one body every origin's query is fired through, whether its record was
-/// projected out of a Query ([`fire_query`]) or read off the session's own options
-/// ([`ask_local_queryables_lent`]).
+/// (`query`), which [`fire_query`] projects out of a Query.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 fn fire_record<L: LocalQueryables, X>(
     queryables: &mut L,
@@ -7165,6 +7131,7 @@ mod tests {
 
     /// What a queryable of the session is shown of a query, each slot owned.
     #[cfg(all(
+        feature = "carries-local-queryable",
         feature = "storage-profile",
         feature = "query-get",
         feature = "query-source-info",
@@ -7186,6 +7153,7 @@ mod tests {
     }
 
     #[cfg(all(
+        feature = "carries-local-queryable",
         feature = "storage-profile",
         feature = "query-get",
         feature = "query-source-info",
@@ -7213,14 +7181,15 @@ mod tests {
         }
     }
 
-    /// The session's own get read off its options (`QueryOptionsOf::own_query`) shows each of
+    /// The session's own get read off its options (`QueryAsk::own_query`) shows each of
     /// its queryables what the loopback body the wire builder makes of the same options shows it,
     /// slot for slot, and is refused where that body is: each slot alone, each empty slot, the
     /// flag after parameters and alone, a value of an encoding alone, a value of no bytes under the
-    /// zero encoding, and all of them at once. Turned red by a slot `OwnQuery::record` reads off
-    /// the options other than as `QueryParts::carried` reads it, or by `carried` refusing other
-    /// than the builder.
+    /// zero encoding, and all of them at once. Turned red by a slot `own_query` reads off the
+    /// options other than as `QueryParts::carried` reads it, by a record that tells a queryable the
+    /// query is a peer's, or by `carried` refusing other than the builder.
     #[cfg(all(
+        feature = "carries-local-queryable",
         feature = "storage-profile",
         feature = "query-get",
         feature = "query-source-info",
@@ -7267,8 +7236,10 @@ mod tests {
         ];
         for (at, opts) in carried.iter().enumerate() {
             let body = opts.loopback_query().expect("the builder carries it");
-            let ask = opts.ask();
-            let own = ask.own_query(7, "demo/a").expect("the options carry it");
+            let (ask, mut joined) = (opts.ask(), Vec::new());
+            let own = ask
+                .own_query(7, "demo/a", None, &mut joined)
+                .expect("the options carry it");
             let mut replies = KeptReplies::new();
             reg.local_query_with_value(
                 QueryEnvelope {
@@ -7282,18 +7253,12 @@ mod tests {
                 None,
                 &mut replies,
             );
-            let asked = ask_local_queryables_lent(
-                &mut reg,
-                &mut (),
-                opts.effective_target(),
-                ReplyKeyDialect::Zenoh,
-                &own.record(),
-                &mut replies,
-            );
-            assert_eq!(asked, 1, "case {at}");
-            let mut seen = seen.lock().unwrap();
-            let lent = seen.pop().expect("the lent record was shown");
-            let owned = seen.pop().expect("the body was shown");
+            let lent = Shown::of(&own.record());
+            let owned = seen
+                .lock()
+                .unwrap()
+                .pop()
+                .expect("the loopback body was shown");
             assert_eq!(lent, owned, "case {at}");
             assert!(lent.is_local, "case {at}");
         }
@@ -7307,7 +7272,9 @@ mod tests {
         ];
         for (at, opts) in refused.iter().enumerate() {
             assert!(opts.loopback_query().is_err(), "case {at}");
-            assert!(opts.ask().own_query(7, "demo/a").is_err(), "case {at}");
+            let (ask, mut joined) = (opts.ask(), Vec::new());
+            let own = ask.own_query(7, "demo/a", None, &mut joined);
+            assert!(own.is_err(), "case {at}");
         }
     }
 

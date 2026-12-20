@@ -423,8 +423,7 @@ unsafe fn declare_entity(
         }
     };
     let engine = crate::session::engine_held(handle);
-    // SAFETY: the caller's: the session was found open above, and its handle outlives the hold.
-    let then = background.then(|| unsafe { crate::session::session_let_go(zs) });
+    let then = background.then(|| EngineHold::into_let_go(engine.clone()));
     // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
     let order = unsafe { (facts.order)(callback, options, engine, then) };
     let keys = handle.ext.entity_keys();

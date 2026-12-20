@@ -918,7 +918,7 @@ where
 /// prepared as its hold lets go, so the next two bare puts take the session again. CONTROL: a put
 /// that brings its own facts takes the session at each put and is never sent as prepared. Turned
 /// red by a prepared put sent under a take (`Session::put_prepared`), by one kept past a hold that
-/// moved its way (`PreparedPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
+/// moved its way (`HeldPuts::forget_all`), or by one never kept (`Session::put_on_faces`,
 /// `Session::put_leg`).
 #[cfg(wz_prepared_puts)]
 #[test]
@@ -1103,7 +1103,7 @@ fn every_write_of_a_table_a_prepared_put_reads_makes_it_stale() {
 /// sent as prepared nor from the plan. A put decided under the same hold after the write does not
 /// compile: a decision reads only a take that has read and written nothing (`Fresh`). Turned red
 /// by a let-go of a hold that wrote that leaves the plan (`Declarations::publish_verdicts_at`'s
-/// `forget`) or the prepared put (`PreparedPuts::forget_all`).
+/// `forget`) or the prepared put (`HeldPuts::forget_all`).
 #[cfg(wz_prepared_puts)]
 #[test]
 fn a_write_in_a_hold_leaves_no_plan_for_the_put_after_it() {
@@ -2204,6 +2204,90 @@ mod searches {
     use super::super::sim::every_schedule;
     use super::*;
     use wz_host_sync::model::scope;
+    use wz_session_core::qos::CongestionControl;
+
+    /// Puts of one publisher on two threads while one of them has its prepared put forgotten and
+    /// kept again: whichever thread reads the slot and whichever writes it, each is alone there
+    /// under the puts' lock, so no put is sent from a slot half written, and every put reaches the
+    /// router once. The CONTROL is that among the schedules a put beside the other thread's was
+    /// sent as prepared and one took the session. Turned red by a read (`Session::prepared_of`) or
+    /// a keep (`Session::put_on_faces`) of a prepared put under no lock of theirs, at which the
+    /// slots name both threads (`HeldPuts`, in a build with the model checker).
+    #[test]
+    fn a_put_beside_one_that_keeps_its_slot_again_reads_no_slot_half_written() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Arc;
+
+        /// The puts of the two threads, which no more than each send as prepared.
+        const BESIDE: usize = 4;
+        let seen: Arc<[AtomicUsize; BESIDE + 1]> =
+            Arc::new(core::array::from_fn(|_| AtomicUsize::new(0)));
+        let counted = Arc::clone(&seen);
+        every_schedule(move |sim| {
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            // Blocking, so that a put that meets the other's send waits for it and is not dropped.
+            let params = PublishOptions::put()
+                .with_congestion_control(CongestionControl::Block)
+                .plain_put_params()
+                .expect("a plain put");
+            let (_hold, filter) = way_sent_by(sim, &engine, &router, "demo/x", params);
+            let bare_put = || {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::super::bare()),
+                    FilteredPut::Sent(Ok(0))
+                );
+            };
+            for _ in 0..3 {
+                bare_put();
+            }
+            assert!(
+                engine.prepared_stands(filter),
+                "CONTROL: a put is kept before the threads start"
+            );
+            let ready = prepared(&engine);
+            scope(|threads| {
+                let keeper = threads.spawn(|| {
+                    engine
+                        .declare_entity_on_wire(
+                            "other/s",
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::EntityOrder::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .map(|_| ())
+                        .expect("a session with rows left declares");
+                    bare_put();
+                    bare_put();
+                });
+                // A thread of its own, so that the keeper, which the join lets run first, is one
+                // preemption away from a put read beside its keep.
+                let beside = threads.spawn(|| {
+                    bare_put();
+                    bare_put();
+                });
+                keeper.join();
+                beside.join();
+            });
+            let sent = prepared(&engine) - ready;
+            counted[sent].fetch_add(1, Ordering::Relaxed);
+            sim.reads_until(&engine, "the router to receive every put", || {
+                router.seen(|s| s.pushes) == 3 + BESIDE
+            });
+        });
+        let met = |sent: usize| seen[sent].load(Ordering::Relaxed) > 0;
+        assert!(
+            (1..=BESIDE).any(met),
+            "CONTROL: a put of the two threads was sent as prepared"
+        );
+        assert!(
+            (0..BESIDE).any(met),
+            "CONTROL: one of them took the session"
+        );
+    }
 
     /// A put after another thread's hold that wrote: that hold forgot the prepared put as it let
     /// go, before it let the lock go, so the put, which reads the slot after, finds none and takes

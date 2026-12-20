@@ -327,12 +327,6 @@
       "why": "the writer of the one message or frame a lend puts into its slot or ring record (`TxRoute::send_lent_on`, `TxRoute::send_on_ring`, transport_tx.rs), through `&dyn LentWrite`: the closure of the send that lends, a handshake or close message's (send_control_lent) or a lean frame's (dispatch_network_message_in); a fragment is written by its link's send place into the place's own lend (`LinkLend`, transport_tx/link_place.rs). An image whose lends have one writer may call it directly, and then this site has no call by register"
     },
     {
-      "id": "lend-where-read",
-      "where": {"file": "network_message/pull.rs", "anchor": "cursor.read_frame(|reader| read(reader, hook))"},
-      "callees": "network_message::pull::lend_where_read::\\{closure#0\\}$",
-      "why": "the read of a record whose view is read where its frame lies (`pull::read_judged`, one body for every such kind, through `&mut dyn FnMut`): the closure `lend_where_read` writes for the kind it lends, a Declare, an Interest, a ResponseFinal or an Oam, which reads its view and hands it to the walk's consumer"
-    },
-    {
       "id": "record",
       "where": {"file": "driver_loop.rs"},
       "callees": "driver_loop::EventSink>::record$",

@@ -471,6 +471,8 @@ impl QueryPeer {
             #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
             ts_stack,
             face: self.face,
+            #[cfg(feature = "carries-local-queryable")]
+            own: false,
             next: 0,
         }))
     }

@@ -3500,8 +3500,8 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
 }
 
 /// A get its deadline ended is handed zenoh's timeout reply when it is told by reply, and nothing
-/// when it is told silently; neither is handed one while it stands, nor once its answer ended it.
-/// The row keeps how it is told. Turned red by `timeout_reply_of` reading anything but the row's
+/// when it is told silently; none is handed one once its answer ended it. The row keeps how it is
+/// told. Turned red by `TakenGet::timeout_reply` reading anything but the fate and the row's
 /// column, or by `begin_get` not writing it.
 #[test]
 fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() {
@@ -3529,25 +3529,31 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
             .map(|(_, row)| row.deadline_told()),
         Some(DeadlineTold::Silent)
     );
-    assert!(
-        tables.timeout_reply_of(replied.handle).is_none(),
-        "CONTROL: a get that stands is handed no timeout"
-    );
     assert_eq!(tables.settle_get(answered.handle), Some(LegEnded::Over));
     assert!(tables.time_out_get(replied.handle));
     assert!(tables.time_out_get(silent.handle));
-    let told = tables
-        .timeout_reply_of(replied.handle)
-        .expect("a get told by reply is handed the timeout");
-    assert_eq!(told.rid, replied.request());
-    assert_eq!(told.payload, b"Timeout");
-    assert!(
-        tables.timeout_reply_of(silent.handle).is_none(),
-        "a get told silently is handed none"
-    );
-    assert!(
-        tables.timeout_reply_of(answered.handle).is_none(),
-        "a get its answer ended is handed none"
+    let claim = tables.take_ended_gets().expect("the gets ended");
+    let (mut cursor, mut told) = (0, Vec::new());
+    while let Some(taken) = tables.take_get(
+        GetsPicked::Claim(claim),
+        &mut cursor,
+        crate::policy::HeldRepliesAtDeadline::Deliver,
+        &mut Ender::default(),
+    ) {
+        let reply = taken.timeout_reply();
+        if let Some(reply) = &reply {
+            assert_eq!(reply.payload, b"Timeout");
+        }
+        told.push((taken.handle, reply.map(|reply| reply.rid)));
+    }
+    assert_eq!(
+        told,
+        [
+            (replied.handle, Some(replied.request())),
+            (silent.handle, None),
+            (answered.handle, None),
+        ],
+        "a get told by reply is handed the timeout, one told silently or answered none"
     );
 }
 
@@ -3965,7 +3971,10 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
         &mut ender,
     ) {
         assert!(get.callback.is_some(), "no call runs");
-        assert!(get.timeout.is_none(), "a pick's take hands no timeout");
+        assert!(
+            get.timeout_reply().is_none(),
+            "a pick's take hands no timeout"
+        );
         assert!(get.call.is_none(), "and begins no call");
         #[cfg(feature = "storage-profile")]
         assert!(get.held.is_empty(), "nor lends what it held");
@@ -4367,7 +4376,10 @@ fn a_claims_take_hands_each_get_back_with_what_it_held_and_its_timeout() {
             );
         }
         let keys = lent_keys(&get.held);
-        let timeout = get.timeout.map(|reply| reply.payload == b"Timeout");
+        // What zenoh's reply of a timeout carries: the text, under `zenoh/string` with no schema.
+        let timeout = get
+            .timeout_reply()
+            .map(|reply| reply.payload == b"Timeout" && reply.encoding == Some((2, None)));
         taken.push((get.handle, get.end, get.told, keys, timeout, get.more));
         tables.give_held_back(get.held);
     }
@@ -4467,7 +4479,7 @@ fn a_claims_take_hands_through_a_call_of_its_own_where_one_runs() {
         taken.callback.is_none(),
         "a call runs, so the get leaves after its calls"
     );
-    assert!(taken.timeout.is_some(), "a get told by reply");
+    assert!(taken.timeout_reply().is_some(), "a get told by reply");
     assert!(!taken.more, "the claim's one get");
     // A build whose domain leaves `deliver` out lends nothing a timed out get held, so no row
     // stays lent past it: what follows reads lent rows.
@@ -4582,7 +4594,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
             "{at_deadline:?}: what is handed before the timeout"
         );
         assert!(
-            taken.timeout.is_some(),
+            taken.timeout_reply().is_some(),
             "{at_deadline:?}: the timeout is owed under either value"
         );
         assert!(taken.callback.is_some());

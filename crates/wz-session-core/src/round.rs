@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The calls the rows of a session's tables are made through, as an engine names them
-//! ([`RoundCalls`], [`PlaneCalls`]), and the drops under way of the rows the session took out of
+//! What a session's planes are made of, as an engine names it ([`RoundCalls`], [`PlaneCalls`]), and the drops under way of the rows the session took out of
 //! its tables ([`RowReleases`]). A callback of the program never runs under the session's lock
 //! (decision D8): a call is begun on its row's latch under the lock, the row kept where it lies
 //! until the call ends (`docs/c-abi-architecture.md`, P11), and is ended once, with no lock held,
@@ -11,7 +10,6 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::bounded::SeqsGrow;
-use crate::session_tables::Presence;
 
 /// What a declaration watch is told.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,28 +42,20 @@ pub struct DeclEvent<'a> {
     pub peer: Option<&'a [u8]>,
 }
 
-/// The calls of an engine's queryable rows, in the engine's own type, as the planes begin them,
-/// and the policy of storage its tables are of. A build that keeps no queryable has the call
-/// [`Infallible`](core::convert::Infallible), of which none is ever made. This crate's features
-/// are unified across the workspace and the engine's are not, so the kind follows the engine's
-/// build through these types and not a feature of this crate.
+/// The policy of storage an engine's planes are of. This crate's features are unified across the
+/// workspace and the engine's are not, so the policy follows the engine's build through this type
+/// and not a feature of this crate.
 pub trait RoundCalls: 'static {
-    /// A call of a queryable's callback, begun on its row under the session's lock and ended by
-    /// the engine, with no lock held, after the query was handed to it.
-    type Queryable;
     /// The policy of storage the planes' plain tables are of: the lent policy where the session's
     /// open lends or places their rows, and the on-use policy where each takes its rows at its
     /// first value ([`Taken::AtFirstUse`](crate::bounded::Taken::AtFirstUse)).
     type TablePolicy: SeqsGrow;
 }
 
-/// What the session's planes are made of in an engine's own types beyond the calls of its rows:
-/// whether the session's own queryables answer its gets, and the locks the planes keep their state
-/// and their queues under. The query plane ([`crate::query_plane`]) reads them.
+/// What the session's planes are made of in an engine's own types beyond their storage: the locks
+/// they keep their state and their queues under. The query plane ([`crate::query_plane`]) reads
+/// them.
 pub trait PlaneCalls: RoundCalls {
-    /// Whether the session's own queryables answer a get of the session on the thread that holds
-    /// the session's lock: the query plane notes the calls the get begins.
-    type LocalAnswers: Presence;
     /// The locks of the planes' state and of the queues every delivery looks at
     /// ([`Queued`](crate::plane_lock::Queued)).
     type Queues: crate::plane_lock::LockFamily;

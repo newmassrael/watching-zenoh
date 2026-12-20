@@ -4291,6 +4291,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = seed;
             crate::transport_tx::TransportTx::new(initial_frame_sn)
         };
+        // Zeroed first, so a field whose first value is zero bytes costs no store of its own: the
+        // compiler drops a store of what the memory already holds.
+        // SAFETY: `at` is valid for writes of a `SessionCore` and holds no live value.
+        unsafe { core::ptr::write_bytes(at, 0, 1) };
         write_fields!(
             at,
             SessionCore {
