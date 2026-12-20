@@ -7,7 +7,7 @@
 //!
 //! An advanced publisher's cache keeps whole samples (key, payload, encoding, attachment, time,
 //! source, kind) and answers zenoh's cache queries with them, on its own reply QoS. By default it
-//! keeps them in a queue of its own in the chunks of its session's cache memory, which every cache
+//! keeps them in a queue of its own in its session's cache memory, which every cache
 //! of the session takes from and in which a cache lets go of its own oldest samples alone. Lent
 //! bytes are the same queue in the program's own memory, sized for the publisher's own depth: no
 //! other cache takes them, and under
@@ -1065,7 +1065,7 @@ mod tests {
         ));
     }
 
-    /// The size the door answers is the cache's table of chunks for that many samples, one at
+    /// The size the door answers is the cache's arena for that many samples, one at
     /// least, written to `out`; a size past the address space is refused with `out` written 0,
     /// and a null `out` is refused. Turned red by a size other than the cache's own arithmetic,
     /// a history of no sample, or an overflow answered as a size of 0 with `Z_OK`.
