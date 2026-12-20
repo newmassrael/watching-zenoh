@@ -4068,6 +4068,7 @@ mod tests {
     #[cfg(all(feature = "transport-fragmentation", not(wz_place_keeps)))]
     #[test]
     fn each_fragment_of_a_send_that_ends_in_its_call_has_the_whole_wait() {
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
         let conf = TxQueueConf {
             max_wait_before_drop_fragments_us: 1_000_000,
             ..waits(1_000)
