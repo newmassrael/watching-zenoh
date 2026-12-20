@@ -5580,7 +5580,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
 
     /// Let go of the link: the link a dial made is let go of, the pump goes, and the face's send
     /// place is emptied, at once or by the send that holds it as it lets go (`Self::drop_link`).
-    /// What the row's close left of the link (`Session::close_row`), after its life was closed.
+    /// What the row's close left of the link (`Session::look`), after its life was closed.
     fn let_go(&self, read: &mut RowRead<L, C, Abi>, key: PlaceKey<'_>) {
         // A link that joined another row's face leaves its parts to their payment, once that face's
         // place was free after the link left the face (`Session::pay_joined`): owed still, or paid
@@ -7734,7 +7734,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// A read's look and a row's close (`Session::close_row`) lose a face's link by the one body every
+/// A read's look and a row's close (`Session::look`) lose a face's link by the one body every
 /// loss of a link runs (`FaceLinks::lose_face_link`).
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LoseIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
@@ -7864,7 +7864,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
 /// A row's close lets go of the dial under way of its face, or of the record's link, as a link
 /// put over them lets go of them; the row's parts follow once the look is done
-/// (`Session::close_row`).
+/// (`Session::look`).
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     LetGoIo<StateParts<L, C, Abi>> for DirectIo<'_, '_, L, C, Abi>
 {
@@ -8299,7 +8299,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // reads the open as its input (`Self::look_input`): the session it ends is ended as a
         // read's look ends it, a placing it owes is made by the read's next look, and the open is
         // over where it settled the face (`Self::look`).
-        let mut ended = !matches!(self.look(face, slot), Some(Looked::At { .. }));
+        let mut ended = !matches!(self.look(face, slot, false), Some(Looked::At { .. }));
         if !ended && (until == OpenUntil::DialBegun || !waits) {
             return Ok(());
         }
@@ -10924,60 +10924,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         match kept {
             // The slot a read holds across its wait is the dial role's, the one face's.
-            Some(held) => self.close_row(self.direct.dial(), &mut held.0),
+            Some(held) => {
+                self.look(self.direct.dial(), &mut held.0, true);
+            }
             None => self.let_go_links(),
         }
         Err(SessionClosed)
     }
 
-    /// Close the row of `face`, its read slot `slot` held by the caller in the reader's seat or
-    /// the session's drop: once the close drained the session's links (`EngineHalf::released`),
-    /// the face's life is looked at under the session's lock with [`LinkInput::Close`] and the
-    /// I/O of a read's look (`DirectIo`), so an established link is lost by the body a read's loss
-    /// runs and the record's link or dial is let go of; its place goes with it. Then whatever of
-    /// the row's link is left goes (`DirectFace::let_go`): what the life let go of, a group's, or
-    /// any where a step ended the session and no close drained it yet. A life closed already is
-    /// told nothing more, so a row closed by a read and again by the close ends once. Out of line
-    /// where the dial role's face is the only one: the close, the drop and a read's end each reach
-    /// it.
-    #[cfg_attr(not(any(feature = "listen", feature = "group")), inline(never))]
-    fn close_row(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
-        let mut held = self.lock_called();
-        let core = &mut held.0;
-        if core.engine.released {
-            #[cfg(wz_place_waits)]
-            let mut placing = None;
-            // A close asks no dial and no handshake and ends no session: nothing to read of it.
-            let _ = core.look(
-                face.at(),
-                LinkInput::Close,
-                0,
-                &mut DirectIo {
-                    engine: self,
-                    face,
-                    slot: &mut *slot,
-                    #[cfg(wz_place_waits)]
-                    placing: &mut placing,
-                },
-            );
-            FacePlaces::let_go_place(&mut core.faces, face.at());
-        }
-        // A link that joined another row's face goes once that face's send place was free after
-        // it left the face, which is never waited for (`Self::pay_joined`): tried again here where
-        // the row owes its parts still.
-        #[cfg(wz_joins_apart)]
-        if face.joined() {
-            face.drop_pump(slot);
-            face.site.facts().forget_link();
-            self.pay_joined(face, core);
-            return;
-        }
-        face.let_go(slot, PlaceKey::under(core));
-    }
-
     /// Close each row the session made, at the close, its caller in the reader's seat
     /// (`Self::let_go_link`, `Self::read_ends`) or the session's drop: each row's slot taken
-    /// again under the seat and the row closed (`Self::close_row`), a place a send holds emptied
+    /// again under the seat and the row closed (`Self::look`), a place a send holds emptied
     /// by that send as it lets go (`DirectFace::drop_link`). Where reads lead and follow each other, a row whose
     /// slot a read's step holds with the seat free is passed over: that read lets it go once its
     /// step is done (`Self::read_ends`). One body for the close and for the read a close from a
@@ -10993,7 +10950,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             #[cfg(not(wz_leaders))]
             let mut held = face.hold_slot();
-            self.close_row(face, &mut held.0);
+            self.look(face, &mut held.0, true);
         }
     }
 
@@ -12351,7 +12308,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.takes.face_turns.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            return Some(FaceStep::Looked(self.look(face, slot)?));
+            return Some(FaceStep::Looked(self.look(face, slot, false)?));
         }
         #[cfg(test)]
         self.takes.quiet_steps.fetch_add(1, Ordering::Relaxed);
@@ -12444,43 +12401,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the change. The look waits for no send: a let go or a placing of the link it makes takes the
     /// face's place by a try, and what the try finds held is left to the place
     /// (`Self::begin_handshake`, `Self::leave_placing`). What the look came to (`Looked`), or `None` once
-    /// the session closed. Out of line: each turn that looks, and the open, calls this one body
-    /// rather than a copy of it.
+    /// the session closed.
+    ///
+    /// `closes`: the row of `face` is closed instead, its read slot held by the caller in the
+    /// reader's seat or the session's drop, and `None` is answered. Once the close drained the
+    /// session's links (`EngineHalf::released`), the life is told [`LinkInput::Close`] by the same
+    /// body, so an established link is lost as a read's loss loses it and the record's link or dial
+    /// is let go of; its place goes with it. Then whatever of the row's link is left goes
+    /// (`DirectFace::let_go`): what the life let go of, a group's, or any where a step ended the
+    /// session and no close drained it yet. A life closed already is told nothing more, so a row
+    /// closed by a read and again by the close ends once.
+    ///
+    /// Out of line: each turn that looks, the open, and each caller that closes a row calls this
+    /// one body rather than a copy of it.
     #[inline(never)]
-    fn look(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) -> Option<Looked> {
+    fn look(
+        &self,
+        face: &DirectFace<L, C, Abi>,
+        slot: &mut RowRead<L, C, Abi>,
+        closes: bool,
+    ) -> Option<Looked> {
         #[cfg(wz_place_waits)]
         let mut placing = None;
-        let mut held = self.live()?;
+        let mut held = if closes {
+            LiveCore::of(self.lock_called())
+        } else {
+            self.live()?
+        };
         let core = &mut held.0;
-        // The read's last step of the link, made with nothing of the session held, may have
-        // ended its session: the face no longer stands from here on, though its link has its
-        // Close still to write. Read off the read's own handle on the link's actions, so the
-        // look lends nothing of the face's send place. A face whose link ends while links of
-        // other rows joined it goes on over them.
-        #[cfg(wz_face_joins)]
-        let carried = face.carry_over(slot);
-        let cause = end_cause_of(slot);
-        #[cfg(all(wz_face_joins, feature = "connectivity"))]
-        if carried {
-            core.own_link_left(face.at(), cause);
-        }
-        #[cfg(all(wz_face_joins, not(feature = "connectivity")))]
-        let _ = carried;
-        #[cfg(wz_face_joins)]
-        let established = stands_of(slot) || face.goes_on_joined(slot);
-        #[cfg(not(wz_face_joins))]
-        let established = stands_of(slot);
-        core.end_closed_facts(face.at(), established, cause, closed_whole_of(slot));
-        let now_us = core.now_us();
-        let input = self.look_input(
-            face,
-            core,
-            #[cfg(any(feature = "listen", wz_place_waits))]
-            slot,
-            now_us,
-            #[cfg(wz_place_waits)]
-            &mut placing,
-        );
+        // A close asks no dial, no handshake and no wait, so it reads no time and finds nothing.
+        let (input, now_us) = if closes {
+            (LinkInput::Close, 0)
+        } else {
+            self.look_input(
+                face,
+                core,
+                slot,
+                #[cfg(wz_place_waits)]
+                &mut placing,
+            )
+        };
         // The dial role's face, the one whose look the open waits on (`Self::open_links`).
         let dials = core::ptr::eq(face, self.direct.dial());
         // Whether the session ended at this look.
@@ -12497,20 +12457,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Whether the life settled with no link (`settled_without_link`).
         #[cfg(feature = "listen")]
         let mut settled = false;
-        #[cfg(test)]
-        core.engine.link_polls.set(core.engine.link_polls.get() + 1);
-        let looked = core.look(
-            face.at(),
-            input,
-            now_us,
-            &mut DirectIo {
-                engine: self,
-                face,
-                slot: &mut *slot,
-                #[cfg(wz_place_waits)]
-                placing: &mut placing,
-            },
-        );
+        // A row closed before the close drained the links tells its life nothing yet: the close
+        // after tells it.
+        let looked = if closes && !core.engine.released {
+            Ok(())
+        } else {
+            core.look(
+                face.at(),
+                input,
+                now_us,
+                &mut DirectIo {
+                    engine: self,
+                    face,
+                    slot: &mut *slot,
+                    #[cfg(wz_place_waits)]
+                    placing: &mut placing,
+                },
+            )
+        };
+        if closes {
+            if core.engine.released {
+                FacePlaces::let_go_place(&mut core.faces, face.at());
+            }
+            #[cfg(wz_place_waits)]
+            drop(placing);
+            #[cfg(wz_joins_apart)]
+            let joined = face.joined();
+            face.let_go(slot, PlaceKey::under(core));
+            // A link that joined another row's face goes once that face's send place was free
+            // after it left the face, which is never waited for: tried again here where the row
+            // owes its parts still.
+            #[cfg(wz_joins_apart)]
+            if joined {
+                self.pay_joined(face, core);
+            }
+            return None;
+        }
         // The face's place as the life's look left it, reached once for all the look
         // reads of it.
         let links = &mut core.engine.transport.links;
@@ -13970,7 +13952,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
     }
 
-    /// What a look at the life of `face` reads at `now_us`: the open, where the life was not
+    /// What a look at the life of `face` finds, and the reading of the session's clock it was found
+    /// at. First whether the link's session still stands, which the face stops standing by at once.
+    /// Then the input of the life: the open, where the life was not
     /// opened yet and is owed it (`UnicastLink::owes_open`), the dial role's while the session's
     /// open is not over, which is over before any look of a session that dials nothing, and that
     /// of a face given to an endpoint beside it (`Self::seat_besides`), a face attached or taken being
@@ -13988,10 +13972,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_place_waits)] face: &'p DirectFace<L, C, Abi>,
         #[cfg(not(wz_place_waits))] face: &DirectFace<L, C, Abi>,
         core: &mut EngineState<L, C, Abi>,
-        #[cfg(any(feature = "listen", wz_place_waits))] slot: &mut RowRead<L, C, Abi>,
-        now_us: u64,
+        slot: &mut RowRead<L, C, Abi>,
         #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
-    ) -> LinkInput {
+    ) -> (LinkInput, u64) {
+        // The read's last step of the link, made with nothing of the session held, may have
+        // ended its session: the face no longer stands from here on, though its link has its
+        // Close still to write. Read off the read's own handle on the link's actions, so the
+        // look lends nothing of the face's send place. A face whose link ends while links of
+        // other rows joined it goes on over them.
+        #[cfg(wz_face_joins)]
+        let carried = face.carry_over(slot);
+        let cause = end_cause_of(slot);
+        #[cfg(all(wz_face_joins, feature = "connectivity"))]
+        if carried {
+            core.own_link_left(face.at(), cause);
+        }
+        #[cfg(all(wz_face_joins, not(feature = "connectivity")))]
+        let _ = carried;
+        #[cfg(wz_face_joins)]
+        let established = stands_of(slot) || face.goes_on_joined(slot);
+        #[cfg(not(wz_face_joins))]
+        let established = stands_of(slot);
+        core.end_closed_facts(face.at(), established, cause, closed_whole_of(slot));
+        let now_us = core.now_us();
+        #[cfg(test)]
+        core.engine.link_polls.set(core.engine.link_polls.get() + 1);
         // First: a link taken off a port, or one whose placing was left to the place. A tell left
         // for a dial instead finds the record holding no link: the dial is made again below. A
         // link its dial made as it began is the dial's answer first (`LinkInput::DialMade`).
@@ -14010,13 +14015,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 _ => false,
             })
         {
-            return self.begin_handshake(
+            let input = self.begin_handshake(
                 face,
                 core,
                 slot,
                 #[cfg(wz_place_waits)]
                 placing,
             );
+            return (input, now_us);
         }
         let opens = !self.dial_opened.load(Ordering::Relaxed);
         if core
@@ -14024,13 +14030,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .get(face.at())
             .is_some_and(|place| place.life.owes_open(opens))
         {
-            return LinkInput::Open;
+            return (LinkInput::Open, now_us);
         }
         #[cfg(wz_place_waits)]
         if let Some(input) = self.dial_left(face, core) {
-            return input;
+            return (input, now_us);
         }
-        face.next_input(core, now_us)
+        (face.next_input(core, now_us), now_us)
     }
 
     /// The dial `face`'s life still owes, whose begin found the row's place for its link not free

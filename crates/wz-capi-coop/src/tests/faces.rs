@@ -766,6 +766,51 @@ fn a_read_between_the_drain_and_the_rows_close_ends_each_link_once_and_counts_no
     });
 }
 
+/// A read that ended the session closes the rows before any close drained the links: it lets go of
+/// what each row holds and tells no other life anything, and the close after it ends the life of
+/// the link that did not bring the end, a loss of no peer's. The client ends at the loss of the
+/// link it dialled, with the link of an attached face still up beside it. CONTROL: both faces
+/// were up, and the read's own loss is noted. Turned red by a row closed ahead of the drain that
+/// tells its life of the close (`Session::look` without its reading of `EngineHalf::released`),
+/// which ends the attached face's link in the read and notes it as lost.
+#[cfg(feature = "listen")]
+#[test]
+fn a_read_that_ends_the_session_leaves_the_other_links_life_to_the_close() {
+    use std::sync::atomic::Ordering::SeqCst;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let engine = sim.open(sim.config());
+        engine
+            .attach_face(&format!("udp/{SECOND_AT}"))
+            .expect("a free face is dialled");
+        sim.reads_until(&engine, "the attached face to come up", || {
+            engine.faces_up() == 2
+        });
+        let lost = engine.takes.links_lost_by_lives.load(SeqCst);
+        let noted = engine.takes.losses_noted.load(SeqCst);
+        first.send(Command::Close);
+        sim.reads_until(&engine, "the dialled link's end to end the session", || {
+            wz_capi_port::SessionDrive::is_closed(&*engine)
+        });
+        let counts = || {
+            (
+                engine.takes.links_lost_by_lives.load(SeqCst) - lost,
+                engine.takes.losses_noted.load(SeqCst) - noted,
+            )
+        };
+        assert_eq!(counts(), (1, 1), "seed {seed:#x}: the read's own loss");
+        wz_capi_port::SessionDrive::close(&*engine);
+        assert_eq!(
+            counts(),
+            (2, 1),
+            "seed {seed:#x}: the close ended the other, no loss"
+        );
+        assert_eq!(engine.links_held(), 0, "seed {seed:#x}: no link is held");
+    });
+}
+
 /// A close made while a reader sits in the reader's seat cannot close the rows there: the reader
 /// closes them as it stands up (`Session::hand_over_close`), before anything drops the session,
 /// by the one body the close's own pass runs. The reader's sitting is one turn of the test's own

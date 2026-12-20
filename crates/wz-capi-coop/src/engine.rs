@@ -7214,8 +7214,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// The hold `core`, a take of the session's lock its maker made itself, as an operation's
     /// hold: a step made under the session's lock (a group's, and a link's in the one-lock form)
-    /// hands the hold it is made under to the record or event it dispatches.
-    #[cfg(feature = "threads")]
+    /// hands the hold it is made under to the record or event it dispatches, and the close of a
+    /// row, whose session closed already, hands its own.
     fn of(core: CoreGuard<'a, L, C, Abi>) -> Self {
         Self {
             core: core::mem::ManuallyDrop::new(core),
@@ -7962,7 +7962,7 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// Apart from the session's being closed, which a step that loses the dial role's link says
     /// too, so the close that follows such a step still lets them go, and once. Set under the hold
     /// of the lock the close drains the links under, before it lets the lock go: what each row's
-    /// close reads to close the row's life (`Session::close_row`), so a read that closes a row
+    /// close reads to close the row's life (`Session::look`), so a read that closes a row
     /// before the close does finds it set, and a loss it reads is no loss of the peer's.
     released: bool,
     /// Whether a link of the session came up once. The transport of a session that is not a
@@ -13690,7 +13690,7 @@ trait Ending<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// says so (`TxQueueConf::tells_its_end`, built at the open in the session's dialect,
     /// [`WireDialect::tells_peers_of_a_close`], or told by its ABI beyond it). Each face's life
     /// is closed after, by the close of its row, once the session's lock is let go of
-    /// (`Session::close_row`).
+    /// (`Session::look`).
     fn end_links(&mut self)
     where
         C: Clone;
@@ -13800,7 +13800,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
 }
 
 /// How many places of `state`'s table of faces hold a link or a dial under way: none once the
-/// session's close let go of its faces (`Session::close_row`).
+/// session's close let go of its faces (`Session::look`).
 #[cfg(all(test, feature = "std"))]
 fn links_held<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     state: &EngineState<L, C, Abi>,
@@ -24429,7 +24429,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // seat, as it stands up (`direct`). The session was closed before its lock
         // was taken, and the close let go of the lock once it drained the links: a read in between
         // reads the session closed and its link's loss with it, and closes its rows as the close
-        // does (`Session::close_row`).
+        // does (`Session::look`).
         self.let_go_link();
         // A sink out for a call on another thread is let go of here after the call returns.
         #[cfg(any(
