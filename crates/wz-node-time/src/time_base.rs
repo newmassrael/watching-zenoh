@@ -1619,6 +1619,11 @@ mod tests {
         let hold = TimeBaseHold::new(Box::new(CountsDrops(drops.clone())));
         let room = hold.reserve(1, 0).expect("the heap gives the room");
         let mut roomed = room.sleep_until(1_000);
+        let (_wakes, waker) = wakes();
+        assert!(
+            poll(&mut roomed, &waker).is_pending(),
+            "the wait lies in the room's slot"
+        );
         let unroomed = time_of(&hold).sleep_until(1_000);
         drop(room);
         drop(hold);
@@ -1632,8 +1637,6 @@ mod tests {
             7,
             "the program's time, its hold standing"
         );
-        let (_wakes, waker) = wakes();
-        assert!(poll(&mut roomed, &waker).is_pending());
         drop(roomed);
         assert_eq!(
             drops.load(Ordering::SeqCst),
@@ -1784,17 +1787,20 @@ mod tests {
 
     /// A program's time that stands at five, its read holding memory of its own so a reading of it
     /// after it went reads freed memory, and that counts how often its read was let go of.
+    #[cfg(feature = "threads")]
     struct ReadsAndCounts {
         now: Arc<AtomicU64>,
         drops: Arc<AtomicUsize>,
     }
 
+    #[cfg(feature = "threads")]
     impl ProgramTime for ReadsAndCounts {
         fn now_ns(&self) -> u64 {
             self.now.load(Ordering::SeqCst)
         }
     }
 
+    #[cfg(feature = "threads")]
     impl Drop for ReadsAndCounts {
         fn drop(&mut self) {
             self.drops.fetch_add(1, Ordering::SeqCst);
