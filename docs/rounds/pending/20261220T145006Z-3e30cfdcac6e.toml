@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay the formal layer's red that the time base models brought: they landed with no recorded run, so the judge refused the manifest. The holding run's distinct states are recorded and each unit's memory is measured, so the layer judges them and its scheduler can place them.
+'''
+changes = '''
+- models.json: TimeBaseHolds.cfg records 19513 distinct states.
+- unit-memory.json: the six TimeBaseHolds units, at most 0.34 GB each.
+'''
+verification = '''
+- The pinned judge on each unit: the holding run holds with 19513 states; the five runs without a mechanism each violate their declared invariant (NoReleasedCall twice, EndedReadsTop, NewLeaseFromZero, NeverBack).
+- Each unit runs under one second; unit-memory.sh measured all six; static gates and wz-verify rc 0.
+'''
+carry = '''
+- None.
+'''
