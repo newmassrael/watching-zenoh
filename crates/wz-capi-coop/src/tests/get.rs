@@ -1014,6 +1014,104 @@ fn a_get_tells_one_timeout_where_a_node_tells_its_own_at_the_deadline() {
     });
 }
 
+/// The get of [`a_get_tells_one_timeout_where_a_node_tells_its_own_at_the_deadline`] where its
+/// deadline passes after the step that reads the telling read the clock: one frame carries the
+/// tellings of two queries, and the callback of the first moves the clock to the second's deadline.
+/// The CONTROL is the second get a microsecond before that instant, open and handed nothing, and
+/// the first's one reply, from whose callback the clock moved. Turned red by an error admitted by
+/// the step's own reading of the clock (`DirectSink::end_due_gets`): the get takes the node's
+/// timeout as a reply, then tells its own.
+#[test]
+fn a_get_tells_one_timeout_where_its_deadline_passes_within_the_step_that_reads_the_nodes() {
+    const TIMEOUT_MS: u32 = 300;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut opts = remote_get();
+        opts.timeout_ms = 60_000;
+        let inside: Inside = {
+            let clock = sim.clock();
+            Arc::new(move || {
+                clock.0.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let (issued, first) = ask_running(&engine, "demo/g/first", &opts, None, Some(inside));
+        assert_eq!(issued, Ok(1));
+        opts.timeout_ms = TIMEOUT_MS;
+        let asked = sim.clock().now_us();
+        let (issued, second) = ask(&engine, "demo/g/second", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let held = router.seen(|s| s.request_ids.clone());
+        let [.., one, two] = held[..] else {
+            panic!("the stand-in holds both queries: {held:?}");
+        };
+        sim.advance_us(asked + u64::from(TIMEOUT_MS) * 1_000 - 1 - sim.clock().now_us());
+        sim.rest(&engine);
+        assert!(
+            !ended(&second) && second.lock().unwrap().replies.is_empty(),
+            "CONTROL: open and handed nothing a microsecond before its deadline"
+        );
+        router.send(Command::TellTimeouts(one, two));
+        sim.rest(&engine);
+        sim.advance_ms(10);
+        sim.rest(&engine);
+        assert_eq!(
+            first.lock().unwrap().replies.len(),
+            1,
+            "CONTROL: the first get heard its node"
+        );
+        assert!(ended(&second), "the get outlived its deadline");
+        let replies = second.lock().unwrap().replies.clone();
+        assert_eq!(replies.len(), 1, "one timeout: {replies:?}");
+        assert_eq!(replies[0].0, ReplyKind::Err);
+        assert_eq!(replies[0].2, b"Timeout");
+    });
+}
+
+/// A burst of replies read in one frame reads the session's clock only as the reads that hand it
+/// out do: the deadline each reply is admitted by is read off the step's own reading. Turned red
+/// by a reply that reads the clock for itself (`DirectSink::end_due_gets`). The CONTROLs: every
+/// reply of the burst is handed out, and the burst holds more of them than its reads may read the
+/// clock.
+#[test]
+fn a_reply_reads_no_clock() {
+    const BURST: u8 = 32;
+    // A read's wait, its quiet pass and its look at the face's life.
+    const READINGS_A_READ: usize = 3;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let opts =
+            remote_get().with_consolidation(wz_session_core::query_mode::ConsolidationMode::None);
+        let (issued, leg) = ask(&engine, "demo/g/burst", &opts, None);
+        assert_eq!(issued, Ok(1));
+        sim.rest(&engine);
+        let rid = router
+            .seen(|s| s.request_ids.last().copied())
+            .expect("the stand-in holds the query");
+        let clock_before = engine.clock_reads();
+        router.send(Command::ReplyBatch(rid, "demo/g/burst", BURST));
+        let reads = sim.reads_until(&engine, "the burst", || {
+            leg.lock().unwrap().replies.len() >= usize::from(BURST)
+        });
+        assert_eq!(
+            leg.lock().unwrap().replies.len(),
+            usize::from(BURST),
+            "CONTROL: every reply of the burst was handed out once"
+        );
+        assert!(
+            reads * READINGS_A_READ < usize::from(BURST),
+            "CONTROL: {reads} reads for a burst of {BURST} replies"
+        );
+        let clocks = engine.clock_reads() - clock_before;
+        assert!(
+            clocks <= reads * READINGS_A_READ,
+            "{clocks} readings of the session's clock for {reads} reads of {BURST} replies"
+        );
+    });
+}
+
 /// A get's end at its deadline is called by the read whose look swept the deadline, once that look
 /// let the session's lock go: the timeout reply finds the session free. The CONTROL is the get
 /// halfway, open and handed nothing. Turned red by a sweep that calls the end under the session's

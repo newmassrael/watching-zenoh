@@ -550,6 +550,17 @@ enum Command {
     /// Final after it, as a node whose Final is still to come.
     #[cfg(feature = "query")]
     TellTimeout(wz_session_core::wire_id::RequestId),
+    /// [`Command::TellTimeout`] of request `.0` and then of `.1` in one batch window, so that one
+    /// frame carries both.
+    #[cfg(feature = "query")]
+    TellTimeouts(
+        wz_session_core::wire_id::RequestId,
+        wz_session_core::wire_id::RequestId,
+    ),
+    /// Reply `.2` times to request `.0` on the key `.1` in one batch window, so that one frame
+    /// carries the replies, with no Final after them.
+    #[cfg(feature = "query")]
+    ReplyBatch(wz_session_core::wire_id::RequestId, &'static str, u8),
     /// End the replies to request `.0`, asked or not.
     #[cfg(feature = "query")]
     EndReplies(wz_session_core::wire_id::RequestId),
@@ -2357,6 +2368,31 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::EndReplies(rid) => self
                 .actions
                 .send_response_final(rid, wz_session_core::sample::QosLevel::DEFAULT),
+            #[cfg(feature = "query")]
+            Command::TellTimeouts(first, second) => {
+                let _ = self.actions.batch_start();
+                self.apply(Command::TellTimeout(first));
+                self.apply(Command::TellTimeout(second));
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(feature = "query")]
+            Command::ReplyBatch(rid, key, count) => {
+                let _ = self.actions.batch_start();
+                for _ in 0..count {
+                    let reply = wz_session_core::response_build::build_response_reply(
+                        rid,
+                        wz_session_core::wire_key::WireKey::literal(key).expect("a literal key"),
+                        b"v",
+                    )
+                    .expect("a reply of a few bytes");
+                    let _ = self.actions.send_network_message(
+                        NetworkMessage::Response(Box::new(reply)),
+                        true,
+                        false,
+                    );
+                }
+                let _ = self.actions.batch_stop();
+            }
             #[cfg(feature = "query")]
             Command::TellTimeout(rid) => {
                 let err =

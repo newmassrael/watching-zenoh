@@ -787,6 +787,12 @@ struct DirectSink<
     /// Whether the unit being handed called the program, or staged a fragment, whose next may wait
     /// for a chain buffer: the take it came in then ends with it (`EventSink::runs_on`).
     loud: bool,
+    /// The step's reading of the clock, in the milliseconds of the session's epoch, made before
+    /// its input was read: what the gets past their deadline are ended at before a reply or a
+    /// Final is admitted (`Self::end_due_gets`). Zero, at which none is due, in a sink that is
+    /// handed neither.
+    #[cfg(feature = "query")]
+    read_ms: u64,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
     /// the hold of a Declare that called nothing is kept for the record after it
     /// (`Self::end_declare`).
@@ -822,6 +828,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         engine: &'a Session<L, C, Abi>,
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut LinkRecords<C, SinkOf<L>, Abi>,
+        #[cfg(feature = "query")] read_ms: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         #[cfg(wz_owes_answers)]
@@ -844,6 +851,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(wz_push_runs)]
             kept_left: super::push::repeats::KEPT_A_FRAME,
             loud: false,
+            #[cfg(feature = "query")]
+            read_ms,
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -880,6 +889,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         engine: &'a Session<L, C, Abi>,
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>,
+        #[cfg(feature = "query")] read_ms: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         Self {
@@ -903,6 +913,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(wz_push_runs)]
             kept_left: 0,
             loud: false,
+            #[cfg(feature = "query")]
+            read_ms,
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -1739,14 +1751,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 AfterRecord::NOTHING
             }
             // Read by the pending gets alone. A get past its deadline ends before either is
-            // admitted (`Session::time_out_due_gets`). A Response's get so ended is handed out
+            // admitted (`Self::end_due_gets`). A Response's get so ended is handed out
             // after the reply's call. The leg a ResponseFinal ends is the session's own ask and
             // stages nothing for the face's peer; the get it ends is read off this hold and handed
             // out once the hold is let go of, before the records that follow it.
             #[cfg(feature = "query")]
             RecordKind::Response | RecordKind::ResponseFinal => {
                 let mut held = held;
-                self.engine.time_out_due_gets(&mut held.0);
+                self.end_due_gets(&mut held.0, record);
                 let face = self.records.face;
                 #[cfg(wz_group_senders)]
                 let sender = self.sender();
@@ -1832,6 +1844,25 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(not(feature = "query"))]
             RecordKind::Response | RecordKind::ResponseFinal => AfterRecord::NOTHING,
         }
+    }
+
+    /// End the gets whose deadline passed, under the hold `session` that hands a get `record`, an
+    /// answer from another node, next. By the step's own reading of the clock, made before the
+    /// record was read, unless the record tells an error: a node tells a query's timeout once its
+    /// own deadline for the query passed, which comes no earlier than the get's
+    /// (`leg_deadline_us`) but may come after that reading, and admitted while the get still stood
+    /// it would reach the get as a reply ahead of the timeout the get's own sweep tells, two
+    /// timeouts for one get. So an error is admitted by the clock read now. What it ended the hold
+    /// reads with the rest it ended (`Session::ended_gets`).
+    #[cfg(feature = "query")]
+    #[inline(always)]
+    fn end_due_gets(&self, session: &mut EngineState<L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
+        let now_us = if record.tells_error() {
+            session.now_us()
+        } else {
+            session.engine.session_time.us_at_ms(self.read_ms)
+        };
+        session.time_out_gets(now_us);
     }
 
     /// A group member's Interest, answered on the group from the session's tables and handed to
@@ -11845,6 +11876,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owes_answers)]
             face,
             records,
+            #[cfg(feature = "query")]
+            now_ms,
             #[cfg(feature = "threads")]
             Some(core),
         );
@@ -12791,6 +12824,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_owes_answers)]
                 face,
                 records,
+                #[cfg(feature = "query")]
+                now_ms,
                 #[cfg(feature = "threads")]
                 held,
             )
@@ -12805,6 +12840,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(wz_owes_answers)]
                     face,
                     records,
+                    #[cfg(feature = "query")]
+                    now_ms,
                     held,
                 )
             },
@@ -12832,6 +12869,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'a self,
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut RowRecords<L, C, Abi>,
+        #[cfg(feature = "query")] read_ms: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Option<DirectSink<'a, L, C, Abi>> {
         match records {
@@ -12840,6 +12878,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(wz_owes_answers)]
                 face,
                 records,
+                #[cfg(feature = "query")]
+                read_ms,
                 #[cfg(feature = "threads")]
                 held,
             )),
@@ -12959,6 +12999,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(wz_owes_answers)]
                     face,
                     records,
+                    #[cfg(feature = "query")]
+                    0,
                     #[cfg(feature = "threads")]
                     None,
                 )
@@ -13126,6 +13168,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owes_answers)]
             face,
             records,
+            #[cfg(feature = "query")]
+            0,
             #[cfg(feature = "threads")]
             None,
         )
@@ -17343,6 +17387,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_owes_answers)]
             row,
             records,
+            #[cfg(feature = "query")]
+            0,
             Some(self.lock()),
         );
         sink.waits();

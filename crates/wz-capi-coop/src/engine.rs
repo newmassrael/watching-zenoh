@@ -18285,7 +18285,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and that telling, admitted while the get still stood, would reach the get as a reply ahead
     /// of the timeout its own sweep tells it, two timeouts for one get. What it ended the hold
     /// reads with the rest it ended (`Self::ended_gets`).
-    #[cfg(feature = "query")]
+    /// The router's deliveries to the session ask it; a face's read asks its own
+    /// (`DirectSink::end_due_gets`).
+    #[cfg(all(feature = "query", feature = "router"))]
     fn time_out_due_gets(&self, session: &mut EngineState<L, C, Abi>) {
         let now_us = session.now_us();
         session.time_out_gets(now_us);
