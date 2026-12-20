@@ -911,10 +911,7 @@ mod tests {
             let class = laid_as::<H>(&mut span, 12, 3, zeroed);
             assert_eq!((class.size(), class.capacity(), class.held()), (12, 3, 0));
             assert!(class.has_free());
-            let first = class
-                .place(ChunkId::linked(0).expect("a chunk"))
-                .expect("a chunk")
-                .as_ptr() as usize;
+            let first = class.place(ChunkId::FIRST).expect("a chunk").as_ptr() as usize;
             assert!(
                 first >= start + SharedChunks::<H>::RECORD + 3,
                 "past the links"
@@ -1093,10 +1090,7 @@ mod tests {
             assert_eq!((none.take(), none.take_place()), (None, None));
             assert!(!none.give(ChunkId::FIRST) && !none.give_place(place));
             assert_eq!(
-                (
-                    none.place(ChunkId::linked(0).expect("a chunk")),
-                    none.id_of(place)
-                ),
+                (none.place(ChunkId::FIRST), none.id_of(place)),
                 (None, None)
             );
             assert_eq!(

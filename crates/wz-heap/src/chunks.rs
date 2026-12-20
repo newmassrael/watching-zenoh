@@ -24,8 +24,8 @@
 //!
 //! # Free chunks
 //!
-//! The first [`LINK_BYTES`] of a free chunk link it to the next free chunk of its pool, so a take and a give are one step each and the free chunks
-//! need no list beside them. A free chunk's link is kept as the distance past the chunk after it,
+//! The first [`LINK_BYTES`] of a free chunk link it to the next free chunk of its pool, so a take
+//! and a give are one step each and the free chunks need no list beside them. A free chunk's link is kept as the distance past the chunk after it,
 //! so a link of zero names the next chunk and a span of zeros is already every chunk free in
 //! order: a table laid over zeroed memory ([`ChunkTable::lay`]) writes nothing into it, and one
 //! laid over memory of any bytes ([`ChunkTable::lay_dirty`]) writes one link in each chunk.
@@ -87,12 +87,15 @@ const fn past_of(at: u32, next: u32) -> u32 {
 
 /// A chunk of a pool, by its place among the pool's chunks, or of a table, by its place among all
 /// the table's chunks, the classes' in the order they are laid.
-// Kept as the place and one, so that a chunk or none is one word, whose zero is none: a holder's
-// empty list is zeroed memory, and reading a chunk off a link is a sum with no branch.
+// Kept as the place and one, so that a chunk or none is one word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ChunkId(NonZeroU32);
 
 impl ChunkId {
+    /// The first chunk of a pool or a table.
+    #[cfg(test)]
+    const FIRST: Self = Self(NonZeroU32::MIN);
+
     /// The chunk's place among its pool's chunks, or among all its table's.
     pub const fn index(self) -> usize {
         self.at() as usize
