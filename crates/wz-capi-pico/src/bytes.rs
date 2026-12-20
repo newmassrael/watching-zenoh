@@ -3374,9 +3374,10 @@ pub(crate) mod block_tests {
         (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Where a payload's bytes start.
+    /// Where a payload's bytes start, as the payload reaches them: past its payload too, to the
+    /// terminator a string's block holds.
     fn start_of(buf: &ByteBuf) -> *const u8 {
-        buf.as_slice().as_ptr()
+        buf.start.as_ptr().cast_const()
     }
 
     /// An empty payload holds no block, and neither does its clone.
