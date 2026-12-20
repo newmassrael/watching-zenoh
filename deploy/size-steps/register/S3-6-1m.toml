@@ -1,0 +1,13 @@
+title = "a put that is not plain left to its door"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-one-door-1220"
+change = "I376f556e2ecccef3780f46f32e7be333f957f345"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+deletes = ["Session::put_as_kept"]
+after = ["S3-6-1l"]
+# api alone was read at this step; the other images were read at the branch's end, with S3-6-1n's.
+measured = ["api=-384"]
