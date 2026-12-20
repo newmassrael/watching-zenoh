@@ -5894,7 +5894,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
     let own = tables.declare_keyexpr("demo/c").unwrap();
     let handed = KeyForm {
         prefix: Some(held.handle),
-        own: Some(OwnDeclaration::handed(own.handle)),
+        own: Some(OwnDeclaration::handed(own)),
         retraction: Retraction::ById,
     };
     let refused = tables
@@ -7026,7 +7026,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     let mut tables = of_build::<Calls>();
     // The caller's hold is the declaration's one count; it hands it to the subscriber's row.
     let own = tables.declare_keyexpr("demo/h").unwrap();
-    let form = KeyForm::default().owning(Some(OwnDeclaration::handed(own.handle)));
+    let form = KeyForm::default().owning(Some(OwnDeclaration::handed(own)));
     let sub = tables
         .declare_subscriber("demo/h/**", Locality::Any, form, 1)
         .unwrap();
@@ -7043,7 +7043,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     while tables.retain_keyexpr(full.handle) {}
     let handed_full = KeyForm {
         prefix: Some(full.handle),
-        own: Some(OwnDeclaration::handed(full.handle)),
+        own: Some(OwnDeclaration::handed(full)),
         retraction: Retraction::ById,
     };
     let token = tables
@@ -7060,7 +7060,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     let both = tables.declare_keyexpr("demo/q").unwrap();
     let form = KeyForm {
         prefix: Some(both.handle),
-        own: Some(OwnDeclaration::handed(both.handle)),
+        own: Some(OwnDeclaration::handed(both)),
         retraction: Retraction::ById,
     };
     let token = tables.declare_token("demo/q/x", form).unwrap();
@@ -7079,7 +7079,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
     let kept = tables.declare_keyexpr("demo/k").unwrap();
     let besides = KeyForm {
         prefix: Some(full.handle),
-        own: Some(OwnDeclaration::handed(kept.handle)),
+        own: Some(OwnDeclaration::handed(kept)),
         retraction: Retraction::ById,
     };
     let sub = tables
@@ -9007,7 +9007,7 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
             "demo/pub",
             false,
             Some(false),
-            Some(OwnDeclaration::handed(own.handle)),
+            Some(OwnDeclaration::handed(own)),
         )
         .unwrap();
     assert_eq!(holds(&tables, own.handle), Some(1), "the row's hold alone");
@@ -9033,7 +9033,7 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
             "demo/full",
             false,
             None,
-            Some(OwnDeclaration::handed(full.handle)),
+            Some(OwnDeclaration::handed(full)),
         )
         .expect("the handed hold is counted already");
     assert_eq!(holds(&tables, full.handle), Some(KeyexprHolds::MAX));
@@ -9050,7 +9050,7 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
             "demo/kept",
             false,
             None,
-            Some(OwnDeclaration::handed(kept.handle)),
+            Some(OwnDeclaration::handed(kept)),
         ),
         Err(RegisterError::TableFull)
     ));
@@ -16617,4 +16617,60 @@ fn a_queriers_facts_give_back_what_its_gets_ask() {
         None,
         "a packed id past the word's bits"
     );
+}
+
+/// One declaration looks for its key's declaration once, by the key, and for no row again: the
+/// entity's row is written of what that find answered and the peers are told it by what the
+/// declaration answers, as zenoh-pico finds a resource once on a declaration. A key declared for
+/// the first time asks besides whether another declaration holds the id it takes. Turned red by a
+/// second look at a row the declaration holds, in its key's admission (`admit_key`) or in its
+/// telling (`SessionTables::tell_keyexpr`).
+#[test]
+fn a_declaration_finds_the_declaration_of_its_key_once() {
+    use crate::slot_map::finds;
+
+    let mut tables = of_build::<Calls>();
+    let mut finds_of = |entity| {
+        let ask = Asked {
+            key: "demo/once",
+            stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+            links: None,
+        };
+        let (finds, made) = finds::of(|| declare_in(&mut tables, ask, entity));
+        let made = made.expect("declared");
+        (finds, made.made, made.entity.row)
+    };
+    let subscriber = |callback| Entity::Listener(ListenerAsk::subscriber(Locality::Any, callback));
+    let (first, made, row) = finds_of(subscriber(1));
+    assert!(made, "CONTROL: the first declares the key");
+    assert_eq!(first, 2, "the key, then the id it takes");
+    let held = [
+        ("a subscriber", subscriber(2)),
+        (
+            "a queryable",
+            Entity::Listener(ListenerAsk::queryable(Locality::Any, true, false, 3)),
+        ),
+        ("a token", Entity::Listener(ListenerAsk::token(()))),
+        (
+            "a liveliness subscriber",
+            Entity::Listener(ListenerAsk::liveliness_subscriber(false, 4)),
+        ),
+        (
+            "a publisher",
+            Entity::Filter(filter_to(
+                Locality::Any,
+                None,
+                false,
+                own_key::Asking::Always,
+            )),
+        ),
+    ];
+    for (kind, entity) in held {
+        let (finds, made, _) = finds_of(entity);
+        assert!(!made, "CONTROL: {kind} holds the key declared");
+        assert_eq!(finds, 1, "{kind}");
+    }
+    let (found, standing) = finds::of(|| tables.entity_of(row).is_some());
+    assert!(standing);
+    assert_ne!(found, 0, "CONTROL: a row found by its handle is counted");
 }

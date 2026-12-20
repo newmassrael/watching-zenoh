@@ -975,10 +975,11 @@ impl KeyForm {
         Self { own, ..self }
     }
 
-    /// The declaration whose hold the declaring caller hands the row ([`OwnDeclaration::handed`]),
-    /// `None` when it hands none.
-    fn handed(&self) -> Option<KeyexprHandle> {
-        self.own.filter(|own| own.handed).map(|own| own.handle)
+    /// The declaration whose hold the declaring caller hands the row ([`OwnDeclaration::handed`])
+    /// with where its row lies, `None` when it hands none.
+    fn handed(&self) -> Option<(KeyexprHandle, core::ptr::NonNull<KeyexprFacts>)> {
+        let own = self.own?;
+        Some((own.handle, own.handed?))
     }
 }
 
@@ -993,8 +994,10 @@ impl KeyForm {
 pub struct OwnDeclaration {
     /// The declaration.
     pub handle: KeyexprHandle,
-    /// Whether the caller hands the row the hold it took of it, which the row keeps as its own.
-    pub handed: bool,
+    /// Where its row lies ([`KeyDeclarationRow::held_at`]) when the caller hands the entity's row
+    /// the hold it took of it, which the entity's row keeps as its own: the declaration is found
+    /// once, by the take of that hold, and stands while it does. `None` when it hands none.
+    pub handed: Option<core::ptr::NonNull<KeyexprFacts>>,
 }
 
 impl OwnDeclaration {
@@ -1002,15 +1005,15 @@ impl OwnDeclaration {
     pub const fn held(handle: KeyexprHandle) -> Self {
         Self {
             handle,
-            handed: false,
+            handed: None,
         }
     }
 
-    /// `handle`, of which the caller hands the row the hold it took.
-    pub const fn handed(handle: KeyexprHandle) -> Self {
+    /// The declaration `declared` took a hold of, which the caller hands the row.
+    pub const fn handed(declared: KeyexprDeclared) -> Self {
         Self {
-            handle,
-            handed: true,
+            handle: declared.handle,
+            handed: Some(declared.at),
         }
     }
 }
@@ -4713,6 +4716,8 @@ pub(crate) fn keyexpr_row_by_id<Key, Len: crate::bounded::KeyLength, Rows: RowLa
     keyexprs: SlotsRef<'_, kind::Keyexpr, KeyDeclarationRow<Key, Len>, Rows>,
     id: ExprId,
 ) -> FoundKeyexpr<'_, Key, Len> {
+    #[cfg(test)]
+    crate::slot_map::finds::one();
     keyexprs.iter().find(|(_, row)| row.id() == id)
 }
 
@@ -4783,8 +4788,8 @@ type AdmittedKey<Key> = (
     Option<(KeyexprHandle, core::ptr::NonNull<KeyexprFacts>)>,
 );
 
-/// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, the
-/// declarations it names found once each, numbered from `ids` (`None` for a row nothing names on
+/// `text` kept as a row keeps it, named on the wire as `form` asks where it can be, each
+/// declaration it names found once, and one whose hold `form` hands not at all, numbered from `ids` (`None` for a row nothing names on
 /// the wire, which spends none of the bounded ids) and holding the one declaration its row holds
 /// ([`EntityKey::holds`]): the first refusal met, with nothing kept, held or numbered. Its caller
 /// took the row's slot first, so nothing refuses the row past this. A declaration no longer
@@ -4799,16 +4804,23 @@ fn admit_key<P: Storage>(
     text: &str,
     form: KeyForm,
 ) -> Result<AdmittedKey<P::Key>, RegisterError> {
+    // One whose hold is handed was declared of this entity's key, and that hold keeps its row where
+    // the caller read it.
+    let handed = form.handed();
     let prefix = form.prefix.and_then(|prefix| {
-        keyexprs
-            .get(prefix)
-            .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
-            .map(|row| (prefix, row))
+        handed.filter(|(own, _)| *own == prefix).or_else(|| {
+            keyexprs
+                .get(prefix)
+                .filter(|row| text.starts_with(KeyBacking::as_str(&row.key)))
+                .map(|row| (prefix, row.held_at()))
+        })
     });
     // The declaration of the entity's own key the form states.
-    let named = form.own.and_then(|own| match prefix {
-        Some((handle, _)) if handle == own.handle => prefix,
-        _ => Some((own.handle, keyexprs.get(own.handle)?)),
+    let named = handed.or_else(|| {
+        form.own.and_then(|own| match prefix {
+            Some((handle, _)) if handle == own.handle => prefix,
+            _ => Some((own.handle, keyexprs.get(own.handle)?.held_at())),
+        })
     });
     let key = KeyMaker::key(keys, text).map_err(unkept)?;
     let id = match ids.as_deref() {
@@ -4819,9 +4831,14 @@ fn admit_key<P: Storage>(
     // already. A row that named a declaration whose count is full while holding nothing would name
     // one its last counted holder's going retracts, so it is refused. A declaration that had gone
     // when it was found takes none, as one that went is held by nothing.
-    let held = named.or(prefix);
-    if let Some((handle, row)) = held.filter(|(handle, _)| Some(*handle) != form.handed()) {
-        if row.head.count().hold(handle) == Err(RowHoldRefused::Full) {
+    //
+    // SAFETY: the row stands in `keyexprs`, which stays borrowed here: found in it above, or held
+    // by the hold handed.
+    let held = named
+        .or(prefix)
+        .map(|(handle, at)| (handle, at, unsafe { at.as_ref() }));
+    if let Some((handle, _, facts)) = held.filter(|_| handed.is_none()) {
+        if facts.count().hold(handle) == Err(RowHoldRefused::Full) {
             return Err(RegisterError::KeyexprHoldsFull);
         }
     }
@@ -4837,8 +4854,8 @@ fn admit_key<P: Storage>(
     // One on a set names the key only on the links of its set, so the program, which may name the
     // key on any link, is lent the text alone.
     let lent = held
-        .filter(|(_, row)| row.links().admits(FaceLink::UNNAMED))
-        .map(|(handle, row)| (handle, row.held_at()));
+        .filter(|(_, _, facts)| facts.links().admits(FaceLink::UNNAMED))
+        .map(|(handle, at, _)| (handle, at));
     Ok((key, id, lent))
 }
 
@@ -5298,6 +5315,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let found = if apart || lookup.held_by_none() {
             None
         } else {
+            #[cfg(test)]
+            crate::slot_map::finds::one();
             self.keyexpr_rows()
                 .find(|(_, row)| lookup.holds(&row.key) && row.links() == links)
         };
@@ -5414,6 +5433,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     // table's lookup of its row again.
     #[inline(never)]
     pub fn tell_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
+        // None is held `Local` where each is told as it is declared.
+        if self.keyexpr_rules.made() == KeyexprStage::OnWire {
+            return None;
+        }
         let row = self.keyexpr(handle)?;
         if row.told() {
             return None;
@@ -6579,7 +6602,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let form = KeyForm {
             own: form
                 .own
-                .filter(|own| own.handed && Some(own.handle) == form.prefix),
+                .filter(|own| own.handed.is_some() && Some(own.handle) == form.prefix),
             ..form
         };
         let (key, id, lent) = admit_key::<P>(

@@ -561,8 +561,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         let links = links.unwrap_or(RowLinks::ANY);
-        // The entity's own declaration, whether its row is handed the hold taken of it, and whether
-        // it was made now.
+        // The entity's own declaration, with where its row lies where the hold is taken of it here,
+        // whether its row is handed that hold, and whether it was made now.
         let (mut made, mut taken) = (false, None);
         let (own, handed) = match (cut, *stated) {
             (
@@ -576,10 +576,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     .declare_own(prefix, links, usable, evicted)
                     .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
                 made = declared.new;
-                taken = Some(declared.handle);
+                taken = Some((declared.handle, declared.at));
                 let own = KeyexprRef {
                     id: declared.id,
-                    row: taken,
+                    row: Some(declared.handle),
                 };
                 (own, true)
             }
@@ -592,11 +592,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             (None, KeyStated::Given { own, hands, .. }) => (own, hands),
             (None, KeyStated::Own { .. }) => (KeyexprRef::default(), false),
         };
-        let own_row = taken.or_else(|| self.keyexpr_at(own));
+        let own_row = taken.or_else(|| {
+            let (handle, row) = self.keyexpr_row_at(own)?;
+            Some((handle, row.held_at()))
+        });
         // Found once where the caller's key names both by one.
         let named = stated.named(key);
         let given = match named == own {
-            true => own_row,
+            true => own_row.map(|(handle, _)| handle),
             false => self.keyexpr_at(named),
         };
         let (names_own, retracts) = match *stated {
@@ -608,8 +611,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             KeyStated::Given { retracts, .. } => (false, retracts),
         };
         let form = KeyForm {
-            prefix: if names_own { own_row } else { given },
-            own: own_row.map(|handle| OwnDeclaration { handle, handed }),
+            prefix: match names_own {
+                true => own_row.map(|(handle, _)| handle),
+                false => given,
+            },
+            own: own_row.map(|(handle, at)| OwnDeclaration {
+                handle,
+                handed: handed.then_some(at),
+            }),
             // Its id alone where the declaration states no key for it.
             retraction: if retracts { retract } else { Retraction::ById },
         };
@@ -703,7 +712,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 if id != 0 {
                     self.next_entity.give_back(id);
                 }
-                if let Some(own) = taken {
+                if let Some((own, _)) = taken {
                     let goes = if made {
                         KeyGoes::WithRow
                     } else {
@@ -716,9 +725,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // The caller's declaration and the entity's own, each moved to the wire with this first
         // entity; one made now goes whatever the session rules of a key declared alone.
-        let own_row = own_row.filter(|_| cut.is_some());
+        let own_row = own_row.filter(|_| cut.is_some()).map(|(handle, _)| handle);
         let own_told = own_row.and_then(|own| self.tell_keyexpr(own).or(made.then_some(own)));
-        let again = taken.filter(|_| own_told.is_none() && self.tells_again());
+        let again = own_row
+            .filter(|_| taken.is_some())
+            .filter(|_| own_told.is_none() && self.tells_again());
         let given_told = given.and_then(|given| self.tell_keyexpr(given));
         Ok(Made {
             entity,
