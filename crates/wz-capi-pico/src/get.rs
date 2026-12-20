@@ -421,6 +421,10 @@ impl ReplyMarshal {
                 Some(payload) => sample.write_cell_over(cell, payload),
                 None => sample.write_cell(cell),
             }
+            // The handle names the reply, of which the sample is the first field, so a reader of
+            // the reply's fields past the sample reads them through it ([`reply_part_holding`]);
+            // one made of the sample's borrow reaches the sample alone.
+            core::ptr::addr_of_mut!((*cell).handle).write(at.cast::<c_void>());
             UnsafeCell::raw_get(core::ptr::addr_of!((*at).err_cell))
                 .write(crate::abi::Cell::lending(at.cast_const()));
         }
