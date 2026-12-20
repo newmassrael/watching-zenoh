@@ -2799,7 +2799,8 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 /// at rest after a full stream sleeps. The CONTROLs are the write owed across the reads that
 /// gather such a wait, and the waits gathered after it. Turned red by a face's entry
 /// that asks for room whatever its link owes (`look_of` answering `OwesWrite` past the write),
-/// whose every wait the stream's room ends at once.
+/// whose every wait the stream's room ends at once. A link that keeps no rest owes none: its put is
+/// refused, and no wait after it asks for room.
 #[cfg(all(
     feature = "push",
     all(feature = "threads", any(feature = "listen", feature = "group"))
@@ -2815,21 +2816,25 @@ fn a_wait_for_room_is_not_asked_past_the_write_owed() {
         sim.rest(&engine);
         sim.withhold_room(STAND_IN_AT);
         // Express, so the put goes to the link at once rather than waiting in a batch.
-        engine
-            .publish_on_wire_all(
-                "demo/owed",
-                &WireKey::literal(),
-                b"w",
-                &PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_express(true),
-            )
-            .expect("a put the link takes to owe");
+        let put = engine.publish_on_wire_all(
+            "demo/owed",
+            &WireKey::literal(),
+            b"w",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_express(true),
+        );
+        assert_eq!(
+            (put.is_ok(), engine.owes_write()),
+            (cfg!(wz_runtime_link_owes), cfg!(wz_runtime_link_owes)),
+            "CONTROL: the link takes the put to owe where it keeps a rest"
+        );
         for _ in 0..READS {
             let _ = SessionDrive::read(&*engine, false);
         }
-        assert!(
+        assert_eq!(
             engine.owes_write(),
+            cfg!(wz_runtime_link_owes),
             "CONTROL: the stream took no byte of the put"
         );
         sim.give_room(STAND_IN_AT);
@@ -2860,9 +2865,11 @@ fn a_wait_for_room_is_not_asked_past_the_write_owed() {
 /// link owing nothing then, and the stream's room ends it at no time. The room is given inside the
 /// wait, so the clock stands still from the put to the write. CONTROL: the put's bytes owed as it
 /// returns. Turned red by a write left owed that wakes no reader (`FaceSite::tell_written`), whose
-/// rest goes out once the wait spent its bound.
+/// rest goes out once the wait spent its bound. A link that keeps no rest leaves a read none to
+/// write.
 #[cfg(all(
     feature = "push",
+    wz_runtime_link_owes,
     all(feature = "threads", any(feature = "listen", feature = "group"))
 ))]
 #[test]

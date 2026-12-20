@@ -456,6 +456,8 @@ pub struct SocketOps {
     peer_common_name: PeerCommonName,
     writes_now: bool,
     close_with_unread_resets: bool,
+    #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
+    takes_uncounted: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     // A datagram socket's.
@@ -643,6 +645,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             peer_common_name: stream_peer_common_name::<S>,
             writes_now: S::WRITES_NOW,
             close_with_unread_resets: S::CLOSE_WITH_UNREAD_RESETS,
+            #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
+            takes_uncounted: S::TAKES_UNCOUNTED,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: stream_room_wait::<S>,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -751,6 +755,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             peer_common_name: no_common_name,
             writes_now: false,
             close_with_unread_resets: false,
+            #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
+            takes_uncounted: false,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: no_wait,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -865,6 +871,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         writes_now: true,
         // A line has no connection to reset: what was written stays on it whatever is unread.
         close_with_unread_resets: false,
+        #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
+        takes_uncounted: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         room_wait: line_room_wait::<S>,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -1397,6 +1405,16 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     /// nothing.
     pub fn close_with_unread_resets(&self) -> bool {
         self.table().close_with_unread_resets
+    }
+
+    /// Whether a write that answers nothing taken may have begun its bytes
+    /// (`StreamSocket::TAKES_UNCOUNTED`): only a secure channel's does.
+    #[cfg(not(feature = "keeps-rest"))]
+    pub fn takes_uncounted(&self) -> bool {
+        #[cfg(feature = "secure-stream")]
+        return self.table().takes_uncounted;
+        #[cfg(not(feature = "secure-stream"))]
+        false
     }
 
     /// What another thread waits on for room on the stream.
