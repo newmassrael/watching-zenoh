@@ -9120,8 +9120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn claim_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>) -> bool {
         pass.now_us >= face.words.read.due.life_us()
-            || face.words.end.over()
-            || Self::placing_left(face)
+            || Self::look_unwaited(face)
             || self.step_owed(face, pass, self.step_due(face, pass))
     }
 
@@ -12189,8 +12188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // decides every pass after the open.
         let looks = moved
             || pass.now_us >= face.words.read.due.life_us()
-            || face.words.end.over()
-            || Self::placing_left(face)
+            || Self::look_unwaited(face)
             || !self.dial_opened.load(Ordering::Relaxed);
         if looks {
             #[cfg(test)]
@@ -12276,11 +12274,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let read = facts.read();
         pass.every
             || pass.ready.contains(face.words.row)
-            || facts.wait().is_none()
             || read.holds_input
-            || read.waits_for_buffer
-            || facts.owes_write()
+            || Self::step_unwaited(facts, read)
             || due
+    }
+
+    /// Whether a row of `facts`, `read` what they say its read told, is owed a step that no entry
+    /// of a wait brings: it gives none a wait could find, waits for another link's buffer, or owes
+    /// its stack a write. A wait that found nothing leaves such a row to the pass after it
+    /// (`Self::face_entries`).
+    #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+    #[inline(always)]
+    fn step_unwaited(
+        facts: &wz_runtime_coop::faces::SiteFacts,
+        read: wz_runtime_coop::faces::ReadFacts,
+    ) -> bool {
+        facts.wait().is_none() || read.waits_for_buffer || facts.owes_write()
+    }
+
+    /// Whether `face`'s row is owed a look that no entry of a wait and no time of its life bring:
+    /// its link's end is over, or the placing of its link was left to its place.
+    #[inline(always)]
+    fn look_unwaited(face: &DirectFace<L, C, Abi>) -> bool {
+        face.words.end.over() || Self::placing_left(face)
     }
 
     /// A look at the link's life under the session's lock: what the link brings, or the open where
@@ -12787,11 +12803,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 *due_us = (*due_us).min(self.row_due_us(face));
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                 {
-                    let facts = face.site.facts();
-                    *owes |= facts.read().waits_for_buffer
-                        || facts.owes_write()
-                        || face.words.end.over()
-                        || Self::placing_left(face);
+                    *owes |= !face.words.read.marks.rests()
+                        && (Self::look_unwaited(face)
+                            || Self::step_unwaited(face.site.facts(), face.site.facts().read()));
                 }
                 let entry = wz_runtime_coop::faces::row_wait(face, face.at());
                 #[cfg(any(feature = "listen", feature = "group"))]
@@ -16688,6 +16702,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut told = facts.read();
         told.waits_for_buffer = true;
         facts.tell(told);
+    }
+
+    /// Have the dial role's facts give no entry a wait could find, as a link that waits in a loop
+    /// of its own tells them.
+    #[cfg(all(test, feature = "threads", any(feature = "listen", feature = "group")))]
+    pub(crate) fn dial_gives_no_entry(&self) {
+        self.direct.dial().site.facts().tell_wait(None);
     }
 
     /// Ask the dial role's link to end, as a close of it does, and wake no read.

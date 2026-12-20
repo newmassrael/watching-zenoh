@@ -2490,17 +2490,18 @@ fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
     });
 }
 
-/// A link that waits for another link's receive buffer, and one asked to end, have their rows
-/// turned by the next step though its wait finds nothing: no input of the link's own ends that
-/// wait, so a step that ended there would leave the message, or the close, until other input came.
-/// CONTROL: before either is owed a step reaches no row. Turned red by a pass that ends at its wait
-/// with one of them owed (`Session::face_entries` leaving `ReadFacts::waits_for_buffer` or the
-/// link's end, `EndFlags::over`, out of what it owes).
+/// A link that waits for another link's receive buffer, one that gives the wait no entry, and one
+/// asked to end have their rows turned by the next step though its wait finds nothing: no input of
+/// the link's own ends that wait, so a step that ended there would leave the message, or the close,
+/// until other input came. CONTROL: before any is owed a step reaches no row. Turned red by a pass
+/// that ends at its wait with one of them owed (`Session::step_unwaited` without
+/// `ReadFacts::waits_for_buffer` or the entry that is none, `Session::look_unwaited` without
+/// `EndFlags::over`, or `Session::face_entries` reading either no more).
 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
 #[test]
-fn a_step_turns_the_row_of_a_link_that_waits_for_a_buffer_or_ends() {
+fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
     each_seed(|seed| {
-        for ends in [false, true] {
+        for owed in ["a buffer", "no entry", "the end"] {
             let sim = Sim::new(seed);
             let _router = sim.stand_in(CatchAll::None);
             let engine = sim.open(sim.config());
@@ -2512,14 +2513,14 @@ fn a_step_turns_the_row_of_a_link_that_waits_for_a_buffer_or_ends() {
                 engine.takes.face_passes.load(Ordering::SeqCst) - before
             };
             assert_eq!(walked(), 0, "CONTROL: a step of nothing (seed {seed:#x})");
-            if ends {
-                engine.end_dial_unwoken();
-            } else {
-                engine.dial_waits_for_buffer();
+            match owed {
+                "a buffer" => engine.dial_waits_for_buffer(),
+                "no entry" => engine.dial_gives_no_entry(),
+                _ => engine.end_dial_unwoken(),
             }
             assert!(
                 walked() > 0,
-                "the step turns the row, ends={ends} (seed {seed:#x})"
+                "the step turns the row owed {owed} (seed {seed:#x})"
             );
         }
     });
