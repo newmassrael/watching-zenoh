@@ -1039,7 +1039,7 @@ fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
 /// the link open, and a frame handed over once the link was retired, whose writer reads as gone.
 /// Handed straight to the seam every frame leaves by, so no window or gate of a send stands
 /// between. Turned red by a cause the emit does not count, or by a written frame counted.
-#[cfg(all(feature = "link-loss-count", feature = "codec-push"))]
+#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
 #[test]
 fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     let (actions, link) = bundle();
@@ -8597,6 +8597,49 @@ mod batch_budget {
     }
 }
 
+/// A frame of one byte handed to `link` by `route` as the build hands its frames over: as bytes
+/// where it hands them beside a ring's records (`wz_emits_bytes`), and written in the link's ring
+/// record otherwise, as every frame of such a build is (`TxRoute::send_lent_on`).
+#[cfg(all(
+    feature = "transport-keepalive",
+    any(
+        wz_emits_bytes,
+        all(
+            feature = "tx-lend-only",
+            feature = "session-unicast",
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        )
+    )
+))]
+fn hand_frame(
+    route: &crate::transport_tx::TxRoute<'_, PlainRuntime>,
+    link: &crate::transport_tx::LinkTx<PlainRuntime>,
+    class: Reliability,
+    priority: crate::qos::Priority,
+) {
+    #[cfg(wz_emits_bytes)]
+    route.emit(
+        link,
+        &[0x04],
+        None,
+        class,
+        priority,
+        crate::transport_tx::Handover::Queued,
+    );
+    #[cfg(not(wz_emits_bytes))]
+    {
+        let one = crate::transport_tx::lent_write(|room: &mut [u8]| {
+            let to = room
+                .first_mut()
+                .ok_or(sce_forge_runtime::codec::CodecError::BufferOverflow)?;
+            *to = 0x04;
+            Ok(1)
+        });
+        let _ = route.send_lent_on(link, class, priority, 1, &one);
+    }
+}
+
 /// A link's time stamps are words of their own, read under no lock: what a door writes is what the
 /// row reads, the deadlines read the stamps they compare only while their duty is armed, a tick
 /// ends once, and a reopen clears all three.
@@ -9751,6 +9794,9 @@ mod link_stamps {
         u64,
     ) {
         let (actions, link) = bundle();
+        // A build whose link writes every frame in its ring's record writes its KeepAlive there.
+        #[cfg(wz_ring_place)]
+        link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
         actions.enter_established();
         actions.link.arm_keepalive();
         assert_eq!(
@@ -10212,7 +10258,18 @@ mod link_stamps {
     /// feature has no other kind of link. Turned red by a hand-over that leaves the line unmarked
     /// (the mark compiled only with the feature), or by a deadline read from anything but the
     /// establishment and the tick.
-    #[cfg(feature = "transport-keepalive")]
+    #[cfg(all(
+        feature = "transport-keepalive",
+        any(
+            wz_emits_bytes,
+            all(
+                feature = "tx-lend-only",
+                feature = "session-unicast",
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            )
+        )
+    ))]
     #[test]
     fn every_frame_handed_to_a_link_that_writes_inline_marks_its_line() {
         use crate::qos::Priority;
@@ -10227,14 +10284,7 @@ mod link_stamps {
         ];
         for (n, (class, priority)) in frames.into_iter().enumerate() {
             actions.link.tx.transmitted.clear();
-            actions.tx.emit_on_link(
-                &actions.link.tx,
-                &[0x04],
-                None,
-                class,
-                priority,
-                crate::transport_tx::Handover::Queued,
-            );
+            super::hand_frame(&actions.route(), &actions.link.tx, class, priority);
             assert!(
                 actions.link.tx.transmitted.spoke(),
                 "frame {n} marks the line"
@@ -10253,15 +10303,23 @@ mod link_stamps {
     }
 
     /// A link with a writer queue that has written nothing yet, and a carriage of its own for
-    /// best-effort frames.
-    #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+    /// best-effort frames, handed each frame as bytes (`wz_emits_bytes`).
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
     #[derive(Default)]
     struct QueuedLink {
         /// How many writes the session handed the link.
         written: core::sync::atomic::AtomicUsize,
     }
 
-    #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
     impl crate::link::BoxedLinkDriver for QueuedLink {
         fn send_blocking(
             &self,
@@ -10295,7 +10353,11 @@ mod link_stamps {
     /// by its own writes: one judge at the end of the first tick sends one keepalive on the link
     /// and one on its companion. Turned red by a build with the feature that marks the line for a
     /// queued data frame or for a frame carried apart, or that sends no companion keepalive.
-    #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
     #[test]
     fn a_link_that_reports_its_writes_keeps_each_carriage_by_its_own_writes() {
         use crate::lease::KeepAliveCheckOutcome as K;
@@ -10382,6 +10444,9 @@ mod keep_alive_pace {
         u64,
     ) {
         let link = alloc::sync::Arc::new(super::CountingLink::default());
+        // A build whose link writes every frame in its ring's record writes its KeepAlive there.
+        #[cfg(wz_ring_place)]
+        link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
         let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
         let mut params = super::params();
         params
@@ -10426,13 +10491,11 @@ mod keep_alive_pace {
         if route.clock.is_some() {
             route.clock = Some(&clock);
         }
-        route.emit(
+        super::hand_frame(
+            &route,
             &actions.link.tx,
-            &[0x04],
-            None,
             crate::reliability::Reliability::Reliable,
             crate::qos::Priority::Control,
-            crate::transport_tx::Handover::Queued,
         );
     }
 
