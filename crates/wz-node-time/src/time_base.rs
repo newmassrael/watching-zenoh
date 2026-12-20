@@ -1863,6 +1863,56 @@ mod tests {
             assert!(runs > 1, "the search reached one schedule only");
         }
 
+        thread_local! {
+            /// The readings left of the calling thread's script (`Scripted`).
+            static SCRIPT: Cell<&'static [u64]> = const { Cell::new(&[]) };
+        }
+
+        /// A program whose reading on each thread is the next of that thread's script.
+        struct Scripted;
+
+        impl ProgramTime for Scripted {
+            fn now_ns(&self) -> u64 {
+                SCRIPT.with(|script| {
+                    let (now, rest) = script.get().split_first().expect("a reading of the script");
+                    script.set(rest);
+                    *now
+                })
+            }
+        }
+
+        /// A reading that lost the raise of the mark to another thread's lower reading still leaves
+        /// its own as the mark, so the thread's next reading, of a program gone back below both,
+        /// gives no less. Turned red by a lost raise that gives the program's time and leaves the
+        /// other's mark.
+        #[test]
+        fn a_reading_that_loses_the_raise_to_a_lower_one_still_raises_the_mark() {
+            let runs = check_with(Search::default(), || {
+                let base = Arc::new(TimeBase::new());
+                let lease = base.install(Program::of(Box::new(Scripted)));
+                let scripted = |script: &'static [u64]| {
+                    base.hold_again();
+                    let base = Arc::clone(&base);
+                    spawn_fn(move || {
+                        SCRIPT.with(|left| left.set(script));
+                        let mut last = 0;
+                        for _ in 0..script.len() {
+                            // SAFETY: the thread's own hold stands for the reading.
+                            let now = unsafe { base.now_ns(lease) };
+                            assert!(now >= last, "a reading went back from {last} to {now}");
+                            last = now;
+                        }
+                        base.let_go();
+                    })
+                    .expect("a thread of the model")
+                };
+                let readers = [scripted(&[9_000, 1_000]), scripted(&[3_000])];
+                readers.into_iter().for_each(wz_host_sync::Thread::join);
+                base.let_go();
+            });
+            assert!(runs > 1, "the search reached one schedule only");
+        }
+
         /// A reading of the first lease raises no mark of the next lease, whichever thread's hold
         /// is the last; once the next program is installed, a reading of the first lease made after
         /// its last hold's drop reads the end of it and not the next program. Turned red by a
