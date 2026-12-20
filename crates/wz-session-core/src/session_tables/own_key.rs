@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The key step of a declaration of the session's own, in one body of the tables: the declaration
-//! that names the entity's key found or made, judged, numbered and moved to the wire, as
-//! zenoh-pico's `_z_register_subscriber` declares its key before its row
+//! that names the entity's key found or made, judged, numbered and moved to the wire, then the
+//! entity's row, as zenoh-pico's `_z_register_subscriber` declares its key before its row
 //! (`vendor/zenoh-pico/src/net/primitives.c` @
 //! `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`). What the step answers
 //! is the rows the caller tells the peers, in the order they are told; what it refuses, and what
@@ -22,14 +22,13 @@ use crate::qos::QosLevels;
 use crate::registry_error::RegisterError;
 use crate::row_callback::ListenerKind;
 use crate::session_zid::SessionZid;
-use crate::wire_id::EntityId;
 
 #[cfg(doc)]
 use super::FilterFacts;
 use super::{
-    DeclaredEntity, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared, KeyexprGone,
-    KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, OwnDeclaration, Plane,
-    Retraction, RowCallbacks, SessionTables,
+    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
+    KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback,
+    OwnDeclaration, Plane, Retraction, RowCallbacks, RowFacts, SessionTables,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -228,48 +227,11 @@ pub struct OwnCut<'k> {
     pub named: Option<KeyexprRef>,
 }
 
-impl<'k> OwnCut<'k> {
-    /// The cut of `key` up to `own`, the caller holding `held`. Refused with
-    /// [`RegisterError::KeyexprTooLong`] for a key longer than `longest`, the session's bound,
-    /// before anything is declared, so that no declaration is sent for an entity the session
-    /// cannot keep.
-    #[inline]
-    pub fn of(
-        longest: Quota,
-        key: &'k str,
-        own: OwnPrefix,
-        held: Option<HeldDeclaration>,
-    ) -> Result<Self, RegisterError> {
-        measured(longest, key)?;
-        let (prefix, _) = own.split(key);
-        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
-        // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
-        // caller's key is the declaration already.
-        let named = if prefix.is_empty() {
-            Some(KeyexprRef::by_id(0))
-        } else {
-            held.filter(|held| held.prefix_len == prefix.len())
-                .map(|held| held.declaration)
-        };
-        Ok(Self { prefix, named })
-    }
-}
-
-/// `key` refused with [`RegisterError::KeyexprTooLong`] where it is longer than `longest`.
-#[inline]
-fn measured(longest: Quota, key: &str) -> Result<(), RegisterError> {
-    if longest.admits(key.len()) {
-        Ok(())
-    } else {
-        Err(RegisterError::KeyexprTooLong)
-    }
-}
-
 /// How a declaration's key is named, as its caller states it: by the caller's declaration, or by
 /// the entity's own, as zenoh-pico's declaration of an entity declares its key first
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`). The key is cut once, where
-/// its order is made ([`DeclareOrder::new`]).
+/// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`). The key is cut by
+/// [`KeyStated::cut`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStated {
     /// By the declaration the caller named it by, `named`, the id `0` for a key it names by its
@@ -310,76 +272,49 @@ impl KeyStated {
             Self::Own { .. } => KeyexprRef::default(),
         }
     }
-}
 
-/// A declaration of the session's own as its door orders it, handed whole to the tables' one
-/// declaration ([`SessionTables::declare`]): its key and how its caller states the key is named,
-/// and the links it is limited to.
-#[derive(Clone, Copy, Debug)]
-pub struct DeclareOrder<'k> {
-    /// The entity's key.
-    key: &'k str,
-    /// How the key is named.
-    stated: KeyStated,
-    /// The part of the key the entity's own declaration covers ([`OwnCut::of`]), `None` for a
-    /// key the caller named, whose declaration measured it; refused for a key longer than the
-    /// session holds. Made once by [`Self::new`] for every reader of the order (the door's
-    /// refusals, the key step): a cut made at each reader
-    /// is compiled into each.
-    cut: Result<Option<OwnCut<'k>>, RegisterError>,
-    /// The links the entity is limited to, which its own declaration is declared on.
-    pub links: RowLinks,
-    /// Whether the entity is limited to a set at all.
-    pub restricted: bool,
-}
-
-impl<'k> DeclareOrder<'k> {
-    /// The order of an entity on `key`, named as `stated` says, the session holding keys up to
-    /// `longest`; limited to a set where `restricted`, on every link until the take sets
-    /// [`Self::links`]. The key is cut here, once.
-    // Out of line: the engine's declaration and its canon form of the key make it.
-    #[inline(never)]
-    pub fn new(key: &'k str, stated: KeyStated, longest: Quota, restricted: bool) -> Self {
-        let cut = match stated {
-            KeyStated::Given { .. } => Ok(None),
-            KeyStated::Own { cut, held, .. } => OwnCut::of(longest, key, cut, held).map(Some),
+    /// The part of `key` the entity's own declaration covers, `None` for a key the caller named,
+    /// whose declaration measured it. Refused with [`RegisterError::KeyexprTooLong`] for a key
+    /// longer than `longest`, the session's bound, before anything is declared, so that no
+    /// declaration is sent for an entity the session cannot keep.
+    pub fn cut<'k>(
+        &self,
+        key: &'k str,
+        longest: Quota,
+    ) -> Result<Option<OwnCut<'k>>, RegisterError> {
+        let Self::Own { cut, held, .. } = *self else {
+            return Ok(None);
         };
-        Self {
-            key,
-            stated,
-            cut,
-            links: RowLinks::ANY,
-            restricted,
+        if !longest.admits(key.len()) {
+            return Err(RegisterError::KeyexprTooLong);
         }
+        let (prefix, _) = cut.split(key);
+        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
+        // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
+        // caller's key is the declaration already.
+        let named = if prefix.is_empty() {
+            Some(KeyexprRef::by_id(0))
+        } else {
+            held.filter(|held| held.prefix_len == prefix.len())
+                .map(|held| held.declaration)
+        };
+        Ok(Some(OwnCut { prefix, named }))
     }
 
-    /// The entity's key.
-    pub fn key(&self) -> &'k str {
-        self.key
-    }
-
-    /// `why`, a refusal before the key step, at the step the key step answers it at: a key the
-    /// entity's own declaration names past the session's bound first, at the key; a kind this
-    /// build keeps no row of at the entity; any other at the key where the step would declare
-    /// one, and at the entity where the key is the caller's or named already.
-    pub fn refused(&self, why: Unnamed) -> RefusedAt {
-        match self.cut {
+    /// `why`, a refusal of an entity on `key` before its key is declared, at the step the one
+    /// declaration answers it at: a key the entity's own declaration names past `longest`, the
+    /// session's bound, first, at the key; a kind this build keeps no row of at the entity; any
+    /// other at the key where the declaration would declare one, and at the entity where the key
+    /// is the caller's or named already.
+    // Out of line: a refusal alone reads it.
+    #[inline(never)]
+    pub fn refused(&self, key: &str, longest: Quota, why: Unnamed) -> RefusedAt {
+        match self.cut(key, longest) {
             Err(long) => RefusedAt::Key(Unnamed::Table(long)),
             Ok(Some(OwnCut { named: None, .. })) if !matches!(why, Unnamed::NotBuilt) => {
                 RefusedAt::Key(why)
             }
             Ok(_) => RefusedAt::Entity(why),
-        }
-    }
-
-    /// What the entity's retraction names beside its id, `retract` by its kind: its id alone
-    /// where the declaration states no key for it.
-    fn retraction(&self, retract: Retraction) -> Retraction {
-        match self.stated {
-            KeyStated::Given { retracts: true, .. } | KeyStated::Own { retracts: true, .. } => {
-                retract
-            }
-            _ => Retraction::ById,
         }
     }
 }
@@ -528,224 +463,176 @@ impl<C> RowAsk<'_, '_, C> {
     }
 }
 
-/// What the peers are told of a key step, in the order it is told, written where the caller keeps
-/// it ([`SessionTables::declare_own`], [`SessionTables::declare`]); the default is nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct KeyTold {
-    /// The retired declaration a full table evicted for room, whose retraction is told first.
-    pub evicted: Option<KeyexprGone>,
-    /// The own declaration held once more that the peers are told again, where the session's
-    /// `redeclared-key-announce` says `again`.
-    pub again: Option<KeyexprHandle>,
-    /// The rows the peers are told, in order: the own declaration made, then, once the entity's
-    /// row stands ([`SessionTables::declare`]), the caller's declaration and the own one each
-    /// moved to the wire with this first entity.
-    pub rows: [Option<KeyexprHandle>; 3],
-}
-
-/// What a key step took ([`SessionTables::name_key`]), written where the one declaration keeps it;
-/// the default is a step that took nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Step {
-    /// The entity's own declaration, `None` for a key the caller named.
-    own: Option<KeyexprRef>,
-    /// Whether the step took a hold of it, which the entity's row takes over.
-    handed: bool,
-    /// Whether the step made it new.
-    made: bool,
-    /// The id a numbered entity took, `0` for none.
-    entity: EntityId,
-}
-
 /// A declaration made ([`SessionTables::declare`]), answered by value: the entity's row, and what
-/// its key step took that the caller reads past the take.
+/// its caller tells of its key before it tells the entity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Made {
     /// The entity's row.
     pub entity: DeclaredEntity,
-    /// The entity's own declaration, `None` for a key the caller named.
-    pub own: Option<KeyexprRef>,
-    /// Whether the step made that declaration new.
+    /// Whether the entity's own declaration was made now.
     pub made: bool,
-    /// The id a numbered entity took, `0` for none.
-    pub id: EntityId,
+    /// The own declaration held once more that the peers are told again, where the session's
+    /// `redeclared-key-announce` says `again`.
+    pub again: Option<KeyexprHandle>,
+    /// The declarations of the key that go to the wire with the entity, in the order they are
+    /// told: the entity's own, then the one the caller named it by.
+    pub told: [Option<KeyexprHandle>; 2],
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// Declare `prefix` as the session's own on `links`, or hold the declaration of it the session
     /// made already once more, under an id `usable` admits: a full table makes room of a
-    /// declaration the session keeps for the peers until its close. What the peers are told of it is written to `told`, which the caller hands as
-    /// nothing told: the row told now, a new one the session tells as it is made, the row told
-    /// again, and the declaration evicted for room, whose retraction goes first; that one is
-    /// written there when the key is refused too.
-    // Out of line: the program's declaration of a key and every entity's key step are this body.
-    // What it tells is written where the caller keeps it, so no answer of it is moved out again.
+    /// declaration the session keeps for the peers until its close, written to `evicted`, whose
+    /// retraction is told before anything else of the declaration, refused or not.
+    // Out of line: the program's declaration of a key and every entity's are this body.
     #[inline(never)]
     pub fn declare_own(
         &mut self,
         prefix: &str,
         links: RowLinks,
         usable: impl KeyIdRule,
-        told: &mut KeyTold,
-    ) -> Result<KeyexprDeclared, Unnamed> {
-        let made = match self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)) {
+        evicted: &mut Option<KeyexprGone>,
+    ) -> Result<KeyexprDeclared, RegisterError> {
+        match self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)) {
             Err(RegisterError::TableFull) if super::RETIRES => {
-                told.evicted = self.evict_retired_keyexpr();
-                match told.evicted {
+                *evicted = self.evict_retired_keyexpr();
+                match evicted {
                     Some(_) => self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)),
                     None => Err(RegisterError::TableFull),
                 }
             }
             made => made,
-        };
-        let declared = made.map_err(Unnamed::Table)?;
-        let on_wire = self.keyexpr(declared.handle).is_some_and(|row| row.told());
-        told.rows[0] = (declared.new && on_wire).then_some(declared.handle);
-        told.again =
-            (!declared.new && on_wire && self.keyexpr_rules.again()).then_some(declared.handle);
-        Ok(declared)
-    }
-
-    /// The key step of `order` in zenoh-pico's order, written to `step`, which the caller hands as
-    /// a step that took nothing: a set the session honours none of refused by name, the key
-    /// admitted by the closed key gate in the role `gate` names, `None` for one it does not ask,
-    /// the entity's own declaration found or made
-    /// ([`Self::declare_own`], which writes `told`), and the entity's id where it is `numbered`
-    /// apart. Refused, what it took up to the refusal stays written to `step`, for the one
-    /// declaration to give back.
-    // Out of line: the one declaration's step and its row are two bodies, the step's read apart.
-    #[inline(never)]
-    fn name_key(
-        &mut self,
-        order: &DeclareOrder<'_>,
-        gate: Option<EntityKind>,
-        numbered: bool,
-        step: &mut Step,
-        usable: impl KeyIdRule,
-        told: &mut KeyTold,
-    ) -> Result<(), RefusedAt> {
-        let cut = order
-            .cut
-            .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
-        if let Some(OwnCut {
-            prefix,
-            named: held,
-        }) = cut
-        {
-            if order.restricted && !self.declare_rules.honours() {
-                return Err(match held {
-                    None => RefusedAt::Key(Unnamed::SetNotHonoured),
-                    Some(_) => RefusedAt::Entity(Unnamed::SetNotHonoured),
-                });
-            }
-            if let Some(kind) = gate {
-                self.admit_declared(order.key, kind)
-                    .map_err(|why| RefusedAt::Entity(Unnamed::Gate(why)))?;
-            }
-            let own = match held {
-                Some(held) => held,
-                None => {
-                    let made = self
-                        .declare_own(prefix, order.links, usable, told)
-                        .map_err(RefusedAt::Key)?;
-                    step.handed = true;
-                    step.made = made.new;
-                    KeyexprRef {
-                        id: made.id,
-                        row: Some(made.handle),
-                    }
-                }
-            };
-            step.own = Some(own);
-            // zenoh-pico takes a writer's id once its key is declared and before its filter is
-            // made, whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
-            // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
-            if numbered {
-                step.entity = self.take_entity_id().ok_or(RefusedAt::Id)?;
-            }
         }
-        Ok(())
     }
 
-    /// Declare the entity `order` names, whose row keeps what `row` asks, in one take: its key
-    /// step (`Self::name_key`), then its row, its key named and owned as the step left it and
-    /// retracted as its kind names. An entity's row callback is made of its order by `make` once,
-    /// where the row is written ([`Self::declare_listener_on`]). Made, the declarations its key is
-    /// named by are moved to the wire with it and written to `told`, which the caller hands as
-    /// nothing told ([`KeyTold::rows`]), nothing of it told yet: the caller tells the step's rows,
-    /// then the entity's, and takes the row back where a client's one link refuses one
-    /// ([`Going::Untold`](super::Going::Untold)). Refused at either, what the step took is given
-    /// back here, and nothing is left to retract but the declaration a full table evicted on the
-    /// way, which `told` names then too; an entity's order stays in the caller's place as the door
-    /// made it, for the caller to let go of where it holds no lock. A write filter asks the faces
-    /// its Interest as its rule says ([`Asking`]), whether a router is a peer read of `side` only
-    /// where the rule asks it; its row keeps the id each group is asked by, asked or not. `side`
-    /// says which entity an aggregate of its own stands for ([`DeclareSide::stands_on`]).
-    // Out of line, every kind's declaration this one body: what it takes is written where it
-    // keeps it, and what it answers is by value.
+    /// Declare the entity on `key`, its key named as `stated` says, whose row keeps what `entity`
+    /// asks, in one take, in zenoh-pico's order: a set the session honours none of refused by
+    /// name (`links`, `None` for every link), the key admitted by the closed key gate in the
+    /// entity's role, the entity's own declaration found or made under an id `usable` admits
+    /// ([`Self::declare_own`], which writes `evicted`), a write filter's entity numbered, and the
+    /// row, its key named and owned as the declaration left it and retracted as its kind names.
+    ///
+    /// A listener's ask leaves the caller's place, and its row's callback is made of it by `make`
+    /// once, into `left`, where a refusal leaves it for the caller to let go of where it holds no
+    /// lock. Made, the declarations its key is named by are moved to the wire with it and named in
+    /// the order they are told ([`Made::told`]), nothing of it told yet: the caller tells them,
+    /// then the entity, and takes the row back where a client's one link refuses one
+    /// ([`Going::Untold`](super::Going::Untold)). Refused, what it took is given back here: the
+    /// entity's id, and its hold of the own declaration, with its row where it was made now
+    /// ([`KeyGoes::WithRow`]); no peer was told any of it, so nothing is left to retract but
+    /// `evicted`.
+    ///
+    /// A write filter asks the faces its Interest as its rule says ([`Asking`]), whether a router
+    /// is a peer read of `side` only where the rule asks it; its row keeps the id each group is
+    /// asked by, asked or not. `side` says which entity an aggregate of its own stands for
+    /// ([`DeclareSide::stands_on`]).
+    // Out of line, every kind's declaration this one body.
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     pub fn declare<'k, C>(
         &mut self,
-        order: &DeclareOrder<'k>,
+        key: &'k str,
+        stated: &KeyStated,
+        links: Option<RowLinks>,
+        longest: Quota,
         entity: RowAsk<'k, '_, C>,
         make: impl FnOnce(C) -> ListenerCallback<F>,
         usable: impl KeyIdRule,
         side: &mut impl DeclareSide,
-        told: &mut KeyTold,
+        evicted: &mut Option<KeyexprGone>,
+        left: &mut Option<ListenerCallback<F>>,
     ) -> Result<Made, RefusedAt> {
-        let retract = entity.retract().map_err(|why| order.refused(why))?;
-        let mut step = Step::default();
-        let numbered = matches!(entity, RowAsk::WriteFilter { .. });
-        // An open gate admits every key, and the kind is read for a closed one alone.
-        let gate = if CLOSED_BUILT {
-            entity.gated_kind()
-        } else {
-            None
-        };
-        if let Err(at) = self.name_key(order, gate, numbered, &mut step, usable, told) {
-            self.give_back(&step);
-            return Err(at);
+        let refused = |why| stated.refused(key, longest, why);
+        let table = |why| RefusedAt::Entity(Unnamed::Table(why));
+        let retract = entity.retract().map_err(refused)?;
+        let cut = stated
+            .cut(key, longest)
+            .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
+        if cut.is_some() {
+            if links.is_some() && !self.declare_rules.honours() {
+                return Err(refused(Unnamed::SetNotHonoured));
+            }
+            // An open gate admits every key, and the kind is read for a closed one alone.
+            if CLOSED_BUILT {
+                if let Some(kind) = entity.gated_kind() {
+                    self.admit_declared(key, kind)
+                        .map_err(|why| RefusedAt::Entity(Unnamed::Gate(why)))?;
+                }
+            }
         }
-        // The caller's declaration and the entity's own, each found once and named by its row from
-        // here on: the own one at the row the step took its hold at, or with the caller's where
-        // the caller's key names both by one.
-        let named = order.stated.named(order.key);
-        let given = self.keyexpr_at(named);
-        let (own, handed) = match (step.own, order.stated) {
-            (Some(own), _) => (own, step.handed),
+        let links = links.unwrap_or(RowLinks::ANY);
+        // The entity's own declaration, whether its row is handed the hold taken of it, and whether
+        // it was made now.
+        let (mut made, mut taken) = (false, None);
+        let (own, handed) = match (cut, *stated) {
+            (
+                Some(OwnCut {
+                    prefix,
+                    named: None,
+                }),
+                _,
+            ) => {
+                let declared = self
+                    .declare_own(prefix, links, usable, evicted)
+                    .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
+                made = declared.new;
+                taken = Some(declared.handle);
+                let own = KeyexprRef {
+                    id: declared.id,
+                    row: taken,
+                };
+                (own, true)
+            }
+            (
+                Some(OwnCut {
+                    named: Some(named), ..
+                }),
+                _,
+            ) => (named, false),
             (None, KeyStated::Given { own, hands, .. }) => (own, hands),
             (None, KeyStated::Own { .. }) => (KeyexprRef::default(), false),
         };
-        let own = match own.row {
-            _ if own == named => given,
-            Some(row) if step.handed => Some(row),
-            _ => self.keyexpr_at(own),
+        let own_row = taken.or_else(|| self.keyexpr_at(own));
+        // Found once where the caller's key names both by one.
+        let named = stated.named(key);
+        let given = match named == own {
+            true => own_row,
+            false => self.keyexpr_at(named),
+        };
+        let (names_own, retracts) = match *stated {
+            KeyStated::Own {
+                announced,
+                retracts,
+                ..
+            } => (!announced, retracts),
+            KeyStated::Given { retracts, .. } => (false, retracts),
         };
         let form = KeyForm {
-            prefix: match order.stated {
-                KeyStated::Own {
-                    announced: false, ..
-                } => own,
-                _ => given,
-            },
-            own: own.map(|handle| OwnDeclaration { handle, handed }),
-            retraction: order.retraction(retract),
+            prefix: if names_own { own_row } else { given },
+            own: own_row.map(|handle| OwnDeclaration { handle, handed }),
+            // Its id alone where the declaration states no key for it.
+            retraction: if retracts { retract } else { Retraction::ById },
         };
+        let mut id = 0;
         let written = match entity {
-            // Taken out of the caller's place once the table admits the row, and left there when
-            // the table refuses it. A subscriber an aggregate includes is told to no peer.
-            RowAsk::Listener(place) => {
-                #[cfg(feature = "declaration-aggregation")]
-                if let Some(samples) = place
-                    .as_mut()
-                    .filter(|ask| ask.kind() == ListenerKind::Samples)
-                {
-                    if side.stands_on(order.key, Some(samples.origin())) {
-                        samples.make_untold();
-                    }
+            RowAsk::Listener(place) => match place.take() {
+                None => Err(RefusedAt::Entity(Unnamed::NotBuilt)),
+                Some(ask) => {
+                    let facts = RowFacts {
+                        links,
+                        // A subscriber an aggregate includes is told to no peer.
+                        #[cfg(feature = "declaration-aggregation")]
+                        untold: ask.facts.untold
+                            || (ask.facts.kind == ListenerKind::Samples
+                                && side.stands_on(key, Some(ask.facts.origin))),
+                        ..ask.facts
+                    };
+                    *left = Some(make(ask.callback));
+                    self.write_listener(key, form, &facts, left)
+                        .map(|declared| declared.entity_in(DeclaredTable::of_listener(facts.kind)))
+                        .map_err(table)
                 }
-                self.declare_listener_on(order.key, form, place, make, order.links)
-            }
+            },
             // A write filter counts the session's own entities only where the session delivers
             // to them, and asks nothing of the peers under `write-filter-scope = off`.
             RowAsk::WriteFilter {
@@ -758,7 +645,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 schema,
                 #[cfg(feature = "alloc")]
                 plain,
-            } => {
+            } => 'filter: {
+                // zenoh-pico takes a writer's id once its key is declared and before its filter is
+                // made, whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
+                // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
+                if cut.is_some() {
+                    match self.take_entity_id() {
+                        Some(taken) => id = taken,
+                        None => break 'filter Err(RefusedAt::Id),
+                    }
+                }
                 let rules = self.declare_rules;
                 let destination = QosLevels::of_bits(word).destination;
                 #[cfg(not(feature = "publish-statements"))]
@@ -768,27 +664,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 // a plain Put writes, and to no one node, as the plain way writes to every face.
                 let filter = FilterAsk {
                     plane,
-                    key: order.key,
+                    key,
                     count_local: destination.allows_local() && rules.counts_own(plane),
                     count_peers: destination.allows_remote(),
                     schema,
-                    entity: step.entity,
+                    entity: id,
                     word,
                     timeout_ms,
                     #[cfg(feature = "publish-statements")]
                     node,
                     #[cfg(feature = "alloc")]
-                    plain: step
-                        .own
-                        .filter(|own| plain && node.is_none() && own.id != 0),
+                    plain: (plain && node.is_none() && cut.is_some() && own.id != 0).then_some(own),
                 };
                 // A publisher's filter an aggregate includes asks nothing of its own where it would
                 // ask: the aggregate's filter asks for it, once for every publisher under it.
                 #[cfg(feature = "declaration-aggregation")]
                 let asks = match asks.asks(|| side.router_peer()) {
-                    true if matches!(plane, Plane::Subscribers)
-                        && side.stands_on(order.key, None) =>
-                    {
+                    true if matches!(plane, Plane::Subscribers) && side.stands_on(key, None) => {
                         Asking::Never
                     }
                     true => Asking::Always,
@@ -802,49 +694,38 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 } else {
                     super::FilterNumber::Names
                 };
-                self.put_entity_filter(filter, number, form, order.links)
+                self.put_entity_filter(filter, number, form, links)
+                    .map_err(table)
             }
         };
-        match written {
-            Ok(entity) => {
-                told.rows[1] = given.and_then(|given| self.tell_keyexpr(given));
-                // One told as the step made it is on the wire already.
-                told.rows[2] = step
-                    .own
-                    .and(own)
-                    .filter(|_| told.rows[0].is_none())
-                    .and_then(|own| self.tell_keyexpr(own));
-                Ok(Made {
-                    entity,
-                    own: step.own,
-                    made: step.made,
-                    id: step.entity,
-                })
+        let entity = match written {
+            Ok(entity) => entity,
+            Err(at) => {
+                if id != 0 {
+                    self.next_entity.give_back(id);
+                }
+                if let Some(own) = taken {
+                    let goes = if made {
+                        KeyGoes::WithRow
+                    } else {
+                        KeyGoes::AsRuled
+                    };
+                    self.let_go_of_keyexpr(own, goes);
+                }
+                return Err(at);
             }
-            Err(why) => {
-                self.give_back(&step);
-                Err(RefusedAt::Entity(Unnamed::Table(why)))
-            }
-        }
-    }
-
-    /// Give back what the key step `step` took, which no peer was told: the entity's id, and its
-    /// hold of the own declaration let go of, with its row where the step made it
-    /// ([`KeyGoes::WithRow`]) and as its holder's going does where it stood. Nothing is left to
-    /// retract: a declaration made now was told to no one, and one held again has another holder
-    /// or is retired once more.
-    // Out of line: a refused row and a refused step give back by this one body.
-    #[inline(never)]
-    fn give_back(&mut self, step: &Step) {
-        if step.entity != 0 {
-            self.next_entity.give_back(step.entity);
-        }
-        if let Some(own) = step.own.and_then(|own| own.row).filter(|_| step.handed) {
-            let goes = match step.made {
-                true => KeyGoes::WithRow,
-                false => KeyGoes::AsRuled,
-            };
-            self.let_go_of_keyexpr(own, goes);
-        }
+        };
+        // The caller's declaration and the entity's own, each moved to the wire with this first
+        // entity; one made now goes whatever the session rules of a key declared alone.
+        let own_row = own_row.filter(|_| cut.is_some());
+        let own_told = own_row.and_then(|own| self.tell_keyexpr(own).or(made.then_some(own)));
+        let again = taken.filter(|_| own_told.is_none() && self.tells_again());
+        let given_told = given.and_then(|given| self.tell_keyexpr(given));
+        Ok(Made {
+            entity,
+            made,
+            again,
+            told: [own_told, given_told],
+        })
     }
 }
