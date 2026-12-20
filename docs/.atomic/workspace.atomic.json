@@ -6867,6 +6867,21 @@
       "carry_forward_bullets": [
         "none"
       ]
+    },
+    "Round 6641": {
+      "decision_summary": "A test's reader of a publisher is built where a test reads it.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/publisher.rs: keeps_plain is built with tests of a build with `peer`, as its two readers are."
+      ],
+      "verification_bullets": [
+        "Clippy of wz-capi-c over all targets passes in the form app-transport, config-drive, os-host and session-step, which refused it, and in the default form."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
