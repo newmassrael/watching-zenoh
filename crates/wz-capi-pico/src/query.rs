@@ -3459,7 +3459,7 @@ mod kept_query_tests {
     fn a_clone_outlives_the_original_and_the_final_leaves_with_the_last() {
         let seen = Seen::default();
         let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
-        let mut asked: Vec<Box<Asking>> = Vec::new();
+        let mut asked: Vec<std::rc::Rc<Asking>> = Vec::new();
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
@@ -3494,8 +3494,8 @@ mod kept_query_tests {
 
             // The dialler asks once, under parameters that name the get.
             {
-                let asking = Box::new(Asking::default());
-                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+                let asking = std::rc::Rc::new(Asking::default());
+                let get_context = std::rc::Rc::as_ptr(&asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
                 asked.push(asking);
                 let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
@@ -3598,7 +3598,7 @@ mod kept_query_tests {
         use wz_session_core::policy::HeldRepliesAtDeadline;
         let seen = Seen::default();
         let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
-        let mut asked: Vec<Box<Asking>> = Vec::new();
+        let mut asked: Vec<std::rc::Rc<Asking>> = Vec::new();
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
@@ -3632,9 +3632,9 @@ mod kept_query_tests {
             world.turns_to_rest();
 
             // A latest get under parameters that name it, ended by its Final or by `timeout_ms`.
-            let ask = |asked: &mut Vec<Box<Asking>>, timeout_ms: u64| {
-                let asking = Box::new(Asking::default());
-                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+            let ask = |asked: &mut Vec<std::rc::Rc<Asking>>, timeout_ms: u64| {
+                let asking = std::rc::Rc::new(Asking::default());
+                let get_context = std::rc::Rc::as_ptr(&asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
                 asked.push(asking);
                 let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
@@ -3660,7 +3660,7 @@ mod kept_query_tests {
                 );
             };
             // The query kept, the get whose parameters it reads, after it was replied to.
-            let take_replied = |asked: &[Box<Asking>]| -> (z_owned_query_t, usize) {
+            let take_replied = |asked: &[std::rc::Rc<Asking>]| -> (z_owned_query_t, usize) {
                 let copy = seen
                     .kept
                     .lock()
@@ -3777,7 +3777,7 @@ mod kept_query_tests {
 
         let seen = Seen::default();
         let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
-        let mut asked: Vec<Box<Asking>> = Vec::new();
+        let mut asked: Vec<std::rc::Rc<Asking>> = Vec::new();
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
@@ -3827,8 +3827,8 @@ mod kept_query_tests {
             // The querier asks once, under parameters that name the get and with a token of its
             // own, which the program never cancels.
             {
-                let asking = Box::new(Asking::default());
-                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+                let asking = std::rc::Rc::new(Asking::default());
+                let get_context = std::rc::Rc::as_ptr(&asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
                 asked.push(asking);
                 let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
