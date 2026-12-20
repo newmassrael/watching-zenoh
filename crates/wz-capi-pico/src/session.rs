@@ -7444,11 +7444,10 @@ pub unsafe extern "C" fn zp_send_join(
             return Z_ERR_SESSION_CLOSED;
         };
         driven(handle, || {
-            // Either engine's groups, through the port; a session closed meanwhile is refused
-            // there.
+            // Either engine's groups, through the port's trait, named: the cooperative engine's own
+            // method of that name is its crate's alone. A session closed meanwhile is refused there.
             #[cfg(feature = "multicast-transport")]
-            if engine_ref(handle)
-                .send_join_on_groups()
+            if wz_capi_port::SessionApi::send_join_on_groups(engine_ref(handle))
                 .is_ok_and(|asked| asked != 0)
             {
                 return Z_OK;
