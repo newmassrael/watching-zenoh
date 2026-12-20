@@ -3,7 +3,8 @@
 Declaring an entity passes three bodies in wz, and each describes the row to the next: the C door,
 the engine's `Session::declare_row`, the tables' `SessionTables::declare`. zenoh-pico fills one row
 in one body per kind. This note reads both, measures each, names the bodies kept and deleted, and
-gives the targets. It follows `docs/size/steps/one-declaration-table.md`,
+gives the targets. Step 1 is done and section 5 states its measure; steps 2 to 4 are not started.
+It follows `docs/size/steps/one-declaration-table.md`,
 `docs/size/steps/one-decl-entry.md` and `docs/design/one-decl-layer.md`, whose findings it uses
 and does not repeat.
 
@@ -104,13 +105,13 @@ before the row.
 
 ## 3. wz, what is written more than once
 
-| what | written in |
-|---|---|
-| the settings of a publisher | the options, `QosLevels`, `PublisherBits`, `plain_levels`, `FilterFacts` |
-| what is declared | `EntityOrder`, `DeclareRequest` or `FilteredRequest`, `RowOrder`, `RowAsk`, `RowFacts` or `FilterAsk`, then the row |
-| how the key is named | `KeyStated`, `DeclareOrder`, `Step`, `KeyForm`, `OwnDeclaration`, `EntityKey`, then the row |
-| what was declared | `Made`, `DeclaredEntity`, `Declared`, `DeclaredFiltered`, `KeyTold`, though the row keeps it all |
-| the program's handle | `EntityHandle`, `PlainPublisher` in `PublisherHandle`, `QuerierHandle` |
+| what | written in, before step 1 | after step 1 |
+|---|---|---|
+| the settings of a publisher | the options, `QosLevels`, `PublisherBits`, `plain_levels`, `FilterFacts` | the options, `QosLevels`, `PublisherBits` (the row's word), `FilterFacts` (the row) |
+| what is declared | `EntityOrder`, `DeclareRequest` or `FilteredRequest`, `RowOrder`, `RowAsk`, `RowFacts` or `FilterAsk`, then the row | `RowAsk`, `RowFacts` or `FilterAsk`, then the row |
+| how the key is named | `KeyStated`, `DeclareOrder`, `Step`, `KeyForm`, `OwnDeclaration`, `EntityKey`, then the row | the same: step 2's |
+| what was declared | `Made`, `DeclaredEntity`, `Declared`, `DeclaredFiltered`, `KeyTold`, though the row keeps it all | `Made`, `DeclaredEntity`, `Declared`, `KeyTold`: step 2's |
+| the program's handle | `EntityHandle`, `PlainPublisher` in `PublisherHandle`, `QuerierHandle` | `EntityHandle` |
 
 ## 4. The bodies kept
 
@@ -136,6 +137,29 @@ filter's in the filters'. No column of one is kept in another or in an answer.
 | 3, the undeclaration | `undeclare_entity_as` 99, `release_keyexpr` of the engine 201 / 224, `let_go_of_keyexpr` 86 / 89, `tell_gone` 318 / 658, `tell_key_gone` 48 / 83; `RowGone`, `KeyexprGone`, `Undone` | 752 / 1,153 |
 | 4, the telling | the walk of `at_once::tell_rows` at a declaration: the row just written is told from where it stands; the replay keeps the walk | instructions alone |
 
+### 5.1 Step 1, measured
+
+The whole step, e5f68c8d78 against main 16efe94ab8 (`scripts/size-verdict.sh`):
+
+| image | flash | RAM |
+|---|---:|---:|
+| nostd | -1,392 | 0 |
+| pdef | -2,792 | 0 |
+| api | -2,160 | 0 |
+| ship | -2,256 | 0 |
+
+No image holds a body of row 1 but `door::declare_entity`, which stays as `door::declare`'s one way
+to a row, and `Session::declare_row` is 410 / 726 smaller, its answers
+and its requests gone. `EntityOrder` with `OrderKind` was a wrapper of `ListenerAsk` and a copy of
+it by kind; the door's ask is now the engine's. What grew, nostd / api:
+
+| body | bytes | why |
+|---|---:|---|
+| `door::declare_entity` (in `door::declare` on api) | +673 / +490 | moved: the prologue, the handle and the refusal of `z_declare_publisher` (503 smaller on nostd), `declare_publisher_into` and `declare_querier_into`, once for every kind |
+| `publisher_asks` | +382 / +389 | moved: the options read, from `PlainPublisher::declare` |
+| `querier_asks` | - / +443 | moved: the options read, from `declare_querier_into` (1,062) |
+| `declare_publisher_part` | - / +461 | spread: `door::declare_by` is compiled into it, into `door::declare` and into the advanced subscriber's entities. Step 2 pays it: the key step `declare_by` states (`KeyStated`) goes |
+
 ## 6. Targets
 
 Each target is an estimate, not a measurement. The bodies of section 1 but the key expression's
@@ -154,7 +178,11 @@ and the matching listener's doors:
 Instructions of a subscriber: the tables from 4,508 to 2,800 (one find of the key, one of the row,
 and the undeclaration's one of each), the messages made from 3,583 to 3,000 by step 4; the whole
 from 17,426 to about 15,100, still over zenoh-pico's 12,853. The four sends and the turn (7,346)
-are the link lane's.
+are the link lane's, and no target of this note counts them.
+
+The decoding of a peer's Declare (`lend_view::<DeclareView>`, 4,052 on nostd of e5f68c8d78) reads
+what a peer declared and is no body of a declaration made here. It is in no row above and no target
+counts it.
 
 **What the earlier steps say against this.** Moving the telling into the tables grew nostd by 480,
 and the duplicate lines inside the five bodies summed to 1,300 to 2,550, not 10,000

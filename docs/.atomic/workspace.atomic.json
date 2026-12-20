@@ -7206,6 +7206,44 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6661": {
+      "decision_summary": "A withdrawn run of lent rows keeps its session's storage hold until its last link's close is done, instead of moving such a link's row to the heap when the session goes: the hold lies in the run head where the lender count was, the run is named by a tag no other linked run has, and the hold is let go outside the table's lock (structural replacement TR, rows step). No allocation is made at a session's end.",
+      "changes_bullets": [
+        "session-core rows.rs and app_link_table: Lender is the run's tag; RunKeep (one word and the table's let_go) in the run head; withdraw marks the run and lends none of its rows again; free_if_done retires a withdrawn run at its last close_done; retired holds are taken under the table and dropped outside it.",
+        "Removed: Rows::moved and the move to the heap in withdraw, Link::let_go_of_storage, AppLinkTable.lenders, RowsLease's hold field.",
+        "runtime-coop app_link: KeepsStorage for KeptHold."
+      ],
+      "verification_bullets": [
+        "size-verdict against c83f2b1a01: nostd, pdef, api and ship flash, RAM and symbols +0; the run head stays 40 B, +8 B per table, +0 per session.",
+        "Tests pass: session-core app_ 105 (a_link_the_program_has_not_closed_outlives_its_sessions_storage, a_table_that_goes_gives_back_what_each_run_kept), runtime-coop app_link 46 and model searches 16, capi-pico settle and world 16, capi-coop host_app 3 and an_open_refused_at_its_zid 1, capi-c settle 3.",
+        "Mutants red: a run retired at once (9), free_if_done retiring nothing (8).",
+        "clippy rc 0 for session-core, runtime-coop, capi-coop; static gates 14 and wz-verify --check four rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The program transport table goes under the session's own hold; the runtime-tokio user of the table waits on the coordinator's ruling."
+      ]
+    },
+    "Round 6662": {
+      "decision_summary": "The session's drive-thread state and its drive-call doors are written against any(multi-thread, config-drive) instead of multi-thread alone, so the single-thread form can carry an application-driven step once config-drive stops pulling multi-thread in; until then every build is the same.",
+      "changes_bullets": [
+        "wz-capi-coop session.rs: drive_thread, its binding, idle_wait, OpenUntil and closing_handle under any(multi-thread, config-drive).",
+        "The single-thread zp_read, zp_spin_once, zp_send_keep_alive and zp_send_join pass through driven() in one place.",
+        "The two test modules name multi-thread in their cfg."
+      ],
+      "verification_bullets": [
+        "cargo check rc 0 for wz-capi-coop with multi-thread, app-transport, session-step, config-drive and for single-thread with app-transport.",
+        "No build changes: config-drive still enables multi-thread, so the widened cfg equals multi-thread."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The rest of the single-thread application-driven step (config-drive without multi-thread, session.h contract, refusal tests, measurement) lands as its own item."
+      ]
     }
   },
   "inventory_entries": {
