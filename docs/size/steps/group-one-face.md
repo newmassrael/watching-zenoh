@@ -1036,6 +1036,24 @@ is sized by it, as a link's is. A message its writer refuses is answered by the 
 `lend_declaration` -124 and its callers' closures -110, `RequestWriter::encoded_len` -109,
 `tell_group` -50, `LendTx`'s call -49, `issue_order` -30, the rest in the layout.
 
+### 2.14 G0-v: a member's reply sent straight through the face
+
+`GroupPush::answer` lent a closure a `MulticastReplySink` as a `&dyn ResponseSink`, and each of its
+callers made one call through it: a reply, a Final, or the release of a hold a group never raises
+(the sink takes the trait's `hold_replies` and `release_replies`, which do nothing). The trait names
+the two messages now, `reply` and `final_taken`, and the closures, the sink's table and the holds go.
+A reply's parts are lent to the group's writer, where the sink copied them into each reply it
+offered and into the Err in its place.
+
+`final_taken` is the one offer of a Final in either build: a build that keeps the answers it owes
+leaves one with no room in its query's row, and a build that keeps none drops and counts it as a
+reply, which is what the sink did there.
+
+`api` -833 on 2.13's tip: `MulticastReplySink::send_reply_parts` -489, `send_response_final` -81, the
+four closures and their tables' entries -324, `GroupPush::answer` -45, `MemberAnswer::entity` -10 and
+`reply_query` -96, against `reply` +342 and `final_taken` +80; the vtables -144.
+`StageReplies::offer` stays, +17: it is the group's one writer of every kind.
+
 ## 3. The withdrawn steps, judged again under G0
 
 - GKN-4 (the group's transmit state a `TxRoute` over a `LinkBody`): its five reasons (the
