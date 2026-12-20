@@ -847,7 +847,7 @@ struct Rows<E: SubscriberHost> {
     /// The place of the subscriber's part, whose sources' periodic jobs are stopped first, while
     /// the subscription's column holds the part ([`stop_source_jobs`]): an address, read as the
     /// part only while that column stands. None where the machine asks for no job of its own.
-    source_jobs: Option<usize>,
+    source_jobs: Option<PartAt>,
     subscriber: Option<EntityRow>,
     periodic: Option<TickerId>,
     #[cfg(feature = "advanced-retention")]
@@ -863,6 +863,16 @@ struct Rows<E: SubscriberHost> {
     #[cfg(feature = "link-history-gate")]
     face_watch: Option<u64>,
 }
+
+/// The place of a subscriber's part as its rows keep it ([`Rows::source_jobs`]).
+#[derive(Clone, Copy)]
+struct PartAt(NonNull<c_void>);
+
+// SAFETY: an address, read as the part only while the column that holds it stands, by whichever
+// thread retracts the rows.
+unsafe impl Send for PartAt {}
+// SAFETY: as for `Send`; reading the address reads nothing of the part.
+unsafe impl Sync for PartAt {}
 
 impl<E: SubscriberHost> Rows<E> {
     /// No row yet, on `engine`.
@@ -926,7 +936,7 @@ impl<E: SubscriberHost> Rows<E> {
         if let Some(part) = self.source_jobs.take() {
             // SAFETY: the part the subscription's column holds, which stands until its row is
             // retracted below.
-            stop_source_jobs(engine, unsafe { held::<E>(part as *mut c_void) });
+            stop_source_jobs(engine, unsafe { held::<E>(part.0.as_ptr()) });
         }
         if let Some(row) = self.subscriber.take() {
             // The listeners first, while the row stands to walk them: from another thread the
@@ -1454,7 +1464,9 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
             (Some(period), PeriodicJobs::AtDeclare) => {
                 rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
             }
-            (Some(_), PeriodicJobs::PerSource) => rows.source_jobs = Some(shared.place() as usize),
+            (Some(_), PeriodicJobs::PerSource) => {
+                rows.source_jobs = Some(PartAt(NonNull::from(shared).cast::<c_void>()));
+            }
             (None, _) => {}
         }
 
