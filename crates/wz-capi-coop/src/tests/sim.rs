@@ -1657,7 +1657,14 @@ pub(super) fn room_again(peer: SocketAddr) {
 /// What each stream of the host [`Sim::record_writes_from`] names carried away from it, as
 /// [`Sim::recorded_writes`] reads it, where no borrow of the simulation reaches: inside what a
 /// test set beside a wait (`Sim::beside_withheld_room`).
-#[cfg(all(feature = "listen", feature = "push"))]
+#[cfg(all(
+    wz_send_lock,
+    wz_in_place,
+    feature = "listen",
+    feature = "push",
+    feature = "queryable",
+    not(wz_runtime_link_owes)
+))]
 pub(super) fn recorded_beside() -> Vec<Vec<u8>> {
     WORLD
         .with(World::net)
@@ -1671,7 +1678,15 @@ pub(super) fn recorded_beside() -> Vec<Vec<u8>> {
 /// Lift the bound [`Sim::bound_streams`] put on this thread's world's streams, where no borrow of
 /// the simulation reaches: inside what a test set beside a wait (`Sim::beside_withheld_room`), as
 /// peers that read all they are sent from there on.
-#[cfg(all(feature = "push", feature = "listen", feature = "query"))]
+#[cfg(all(
+    wz_send_lock,
+    wz_in_place,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    not(wz_runtime_link_owes)
+))]
 pub(super) fn unbound_streams() {
     WORLD.with(World::net).state().window = None;
 }
