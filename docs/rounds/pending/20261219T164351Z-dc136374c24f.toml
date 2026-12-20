@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+What an open's locator asks for is judged once, by the reading of the open.
+'''
+changes = '''
+wz-capi-pico: place_session and the device-requirement doors no longer judge the group and the listening endpoint again; the reading hands both answers on.
+'''
+verification = '''
+This step alone, size-verdict: nostd -48, pdef -64, api -128, ship -16; against merge-base 0d886102a7 with the steps under it -48, -480, -432, -336; static RAM +0. 25 listening and 17 device-requirement tests pass, one of them new; clippy of three forms is clean.
+'''
+carry = '''
+The form with peer mode off was not run.
+'''
