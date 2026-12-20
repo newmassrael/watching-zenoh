@@ -3055,8 +3055,9 @@ pub struct Session<
     #[cfg(wz_leaders)]
     returned: leader_seat::ReturnedRows,
     /// Whether a turn of the session made beside the seat (`Session::serve_stepped`) found what
-    /// the entries of the reader's wait name moved, since the read that leads last asked: its next
-    /// wait puts them anew (`direct::ReaderOwn::kept_ms`).
+    /// the entries of the reader's wait name moved, or a step of a face took a new source off a
+    /// port's socket, since the read that leads last asked: its next wait puts them anew
+    /// (`direct::ReaderOwn::kept_ms`).
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     waits_moved: AtomicBool,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed

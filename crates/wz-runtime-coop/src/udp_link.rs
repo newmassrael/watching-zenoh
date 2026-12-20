@@ -856,6 +856,44 @@ pub(crate) fn kind_ends_fit(
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub const PORT_PEER_BACKLOG: usize = 64;
 
+/// How long, in milliseconds, a link's read pauses between taking the `InitSyn` of a new source
+/// off the socket it shares with its port and telling the port of it (`UdpPort::sort`): a span
+/// in which another thread's take of the port finds no source and its wait on the socket finds
+/// no datagram. None but where a test widens it ([`pause_new_source_sorts`]).
+#[cfg(all(
+    feature = "model",
+    feature = "udp-listen",
+    not(feature = "session-slot"),
+    any(unix, windows)
+))]
+static NEW_SOURCE_PAUSE_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// How many reads paused (`NEW_SOURCE_PAUSE_MS`) since the last call of
+/// [`pause_new_source_sorts`].
+#[cfg(all(
+    feature = "model",
+    feature = "udp-listen",
+    not(feature = "session-slot"),
+    any(unix, windows)
+))]
+static NEW_SOURCE_PAUSES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Have every link's read of the process pause `ms` milliseconds before it tells its port of a
+/// new source (`NEW_SOURCE_PAUSE_MS`), 0 for none: a door for a test of the reads of a session
+/// across that span, in a build a test turns `model` on in. Answers how many reads paused since
+/// the last call.
+#[cfg(all(
+    feature = "model",
+    feature = "udp-listen",
+    not(feature = "session-slot"),
+    any(unix, windows)
+))]
+#[doc(hidden)]
+pub fn pause_new_source_sorts(ms: u32) -> u32 {
+    NEW_SOURCE_PAUSE_MS.store(ms, Ordering::Relaxed);
+    NEW_SOURCE_PAUSES.swap(0, Ordering::Relaxed)
+}
+
 /// The one socket a `udp/` listener is bound to, shared by the link of every peer it took.
 ///
 /// UDP has no connections: every peer that opens a session sends its `InitSyn` to the one port,
@@ -1594,6 +1632,15 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
             return;
         }
         let mut woken = None;
+        // A test's widening of the span before the port is told (`pause_new_source_sorts`).
+        #[cfg(all(feature = "model", any(unix, windows)))]
+        if reader.is_some() && is_init_syn(rx.read(len)) {
+            let pause_ms = NEW_SOURCE_PAUSE_MS.load(Ordering::Relaxed);
+            if pause_ms != 0 {
+                NEW_SOURCE_PAUSES.fetch_add(1, Ordering::Relaxed);
+                wz_host_sync::sleep_ms(u64::from(pause_ms));
+            }
+        }
         let kept = self.with_book(|book| {
             let rows = &mut book.rows;
             if let Some(kept) = rows.queue_for(id, from, || rx.keep(len)) {
