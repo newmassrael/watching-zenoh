@@ -114,3 +114,43 @@ fn each_word_of_a_sessions_life_moves_one_way_from_its_open_to_its_close() {
         );
     });
 }
+
+/// A hold handed to a closure's let-go is one more count of the engine until the let-go runs
+/// after the closure's C drop, which gives it back; it keeps the engine past its other holders'
+/// going, closed as its last holder found it. The CONTROL is the count before the hand-out. Turned
+/// red by a hand-out that gives its count back, a let-go that takes another, or one that gives none
+/// back.
+#[test]
+fn a_hold_handed_to_a_let_go_counts_until_the_let_go_runs() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let weak = crate::EngineHold::weak(&engine);
+        assert_eq!(
+            crate::EngineHold::holders(&engine),
+            1,
+            "CONTROL: one holder"
+        );
+        let then = crate::EngineHold::into_let_go(engine.clone());
+        assert_eq!(
+            crate::EngineHold::holders(&engine),
+            2,
+            "seed {seed:#x}: the hand-out stays counted"
+        );
+        SessionDrive::close(&*engine);
+        drop(engine);
+        let standing = weak.hold();
+        assert!(
+            standing.as_ref().is_some_and(|engine| engine.is_closed()),
+            "seed {seed:#x}: the let-go keeps the closed engine"
+        );
+        drop(standing);
+        // SAFETY: the let-go handed out above, run once, with no C drop.
+        unsafe { wz_capi_port::let_go_c(core::ptr::null_mut(), None, Some(then)) };
+        assert!(
+            weak.hold().is_none(),
+            "seed {seed:#x}: the let-go gave the last count back"
+        );
+    });
+}
