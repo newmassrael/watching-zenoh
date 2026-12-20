@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that hung under load is fixed in the test. Its three threads waited on each other by the order the test gave them, and the product does not deadlock there.
+'''
+changes = '''
+- The helper that holds a face's send place takes it only once no replay is under way; six tests use it
+- engine/replay.rs says once whether a tell failed, with the same meaning, which clears a clippy finding in a build with no group
+'''
+verification = '''
+The lane reproduced the hang 3 times in 1367 runs of a form made to hit it, took every thread's stack, and saw none in 30318 runs with the new order; the six tests pass. Clippy of wz-capi-coop is green in three forms, one with no group, on main c83f2b1a01 merged with the queue. That a send holds its place for one write only was read in the code and not measured.
+'''
+carry = '''
+Two paced-fragment tests of wz-session-mcu are still red and are being worked on.
+'''
