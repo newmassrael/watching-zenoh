@@ -266,7 +266,7 @@ is no difference. Codes: `_Z_ERR_INVALID` = `Z_EINVAL` -75, `_Z_ERR_DID_NOT_READ
 | `z_bytes_take_from_loaned` | moves | moves | moves |
 | `z_bytes_to_slice` | a copy; -78 without room | a copy; -78 | a copy over the pieces |
 | `z_bytes_to_string` | OK and an empty string for 0 bytes | the same | the same |
-| `z_sample_payload`, `z_sample_attachment`, `z_query_payload`, `z_query_attachment`, `z_reply_err_payload` | the received slices (one) | one slice; a walked part laid whole first | one piece; a walked part as policy `held-payload-pieces` says |
+| `z_sample_payload`, `z_sample_attachment`, `z_query_payload`, `z_query_attachment`, `z_reply_err_payload` | the received slices (one) | one slice; a walked part laid whole first | one piece; a walked part as its pieces (PA-4e, `payload-arena.md` 5.4) |
 | `ze_deserializer_from_bytes` | a reader at 0 | a reader at 0 | a reader at 0 |
 | `ze_deserialize_slice`, `ze_deserialize_string`, `ze_deserializer_deserialize_slice`, `_string` | -119 for a cut length, -78 without room for its length, -76 for a short body, the reader past what it read | **-128 for both, the reader where it was** | zenoh-pico's (TB-1) |
 | `ze_deserializer_deserialize_sequence_length` | -119 for a cut or a too-large length | **-128** | -119 (TB-1) |
@@ -276,12 +276,10 @@ is no difference. Codes: `_Z_ERR_INVALID` = `Z_EINVAL` -75, `_Z_ERR_DID_NOT_READ
 | `z_bytes_reader_read` | the count read | the count read | over the pieces |
 | `zext_interface_bytes_view` | (wz's own door) | the one slice | -75 for more than one piece, as the contiguous view |
 
-**Named policy `held-payload-pieces`** (`deploy/Kconfig.policies`): a part the session lends
-from several chunks of its own store (the advanced subscriber's held samples, a reply its own
-cache answers) is `whole` (default, zenoh-pico's answer: one piece, laid by `copy_to` into a
-block held for the call, so the contiguous view answers as zenoh-pico's, whose held sample keeps
-its one received slice) or `fragments` (the lent chain where it lies, no copy, the contiguous
-view refused for it). Every other difference above goes, zenoh-pico's answer taken.
+**A part lent from the session's own store** (the advanced subscriber's held samples, a reply its
+own cache answers) is the lent chain where it lies, no copy, the contiguous view refused for it;
+the policy `held-payload-pieces` that once laid it whole is retired (`payload-arena.md` 5.4,
+PA-4e). Every other difference above goes, zenoh-pico's answer taken.
 
 ## 5. The steps
 
@@ -318,11 +316,9 @@ standing payload's bit moves to the one under `CHAIN`, so the two never read ali
 walks the pieces through one body, `ByteBuf::walk`: a table's, the lender's slices, or the one
 piece. A clone, an append and a kept part copy a lent chain whole by `copy_to`, and every value
 kept past its callback (a kept sample, a kept query, a reply's walked parts) lays its parts into
-one block through one body, `Block::laid`, over payloads. `held-payload-pieces` (section 4) is a
-build-bound policy of the runtime: `whole` lays a reply's walked payload into that block,
-`fragments` lends it as the lent chain, the marshal's payload view pointing at it
-(`SampleMarshal::view_payload`); an attachment and a schema lent walked are laid under both, as
-an encoding is read in one slice and an attachment is the sample's metadata. **Deletes**:
+one block through one body, `Block::laid`, over payloads. A reply's and a held
+sample's walked payload, attachment and schema are lent as the lent chain, the marshal's views
+pointing at them (PA-4e, `payload-arena.md` 5.4). **Deletes**:
 `Block::kept_parts`, `get::lend_whole`, `get::lend_copied`, `get::whole_parts`. Tests: each
 reader over a lent chain; both policy values over a walked reply, its kept copy among them.
 

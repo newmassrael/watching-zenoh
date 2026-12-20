@@ -54,5 +54,5 @@
 "z_string_copy_from_str 2 invalid-utf8" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_string_copy_from_str 2 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_string_copy_from_str 2 one-byte" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
-"z_string_copy_from_str 2 over-limit" = "exempt a copy past the largest payload block of the build's memory plan (HELD_LARGE_PAYLOAD_BLOCKS) is refused out of memory, where zenoh-pico's heap has no bound: the two memories differ in size, not in contract"
+"z_string_copy_from_str 2 over-limit" = "exempt a copy past the largest free block of the build's payload arena (HELD_PAYLOAD_BYTES) is refused out of memory, where zenoh-pico's heap has no bound: the two memories differ in size, not in contract"
 "z_string_copy_from_str 2 typical" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
