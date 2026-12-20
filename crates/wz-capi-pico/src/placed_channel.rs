@@ -2011,7 +2011,9 @@ mod tests {
 
         /// A reply channel placed in its own storage, with the callback the session would hold.
         struct Channel {
-            storage: Box<Storage>,
+            /// The storage, held by its place: a box moved into the value would end the
+            /// pointer the channel was placed at.
+            storage: *mut Storage,
             callback: z_owned_closure_reply_t,
             handle: zext_owned_channel_reply_t,
         }
@@ -2028,7 +2030,7 @@ mod tests {
             /// A channel of `options`, or the code its `new_in` answered, the storage then left
             /// as it was.
             fn of(options: &zext_channel_options_t) -> Result<Self, ZResult> {
-                let mut storage = Storage::boxed();
+                let storage = Box::into_raw(Storage::boxed());
                 // SAFETY: an all-zero closure is the null one.
                 let mut callback: z_owned_closure_reply_t = unsafe { core::mem::zeroed() };
                 let mut handle = zext_owned_channel_reply_t {
@@ -2040,12 +2042,14 @@ mod tests {
                     zext_channel_reply_new_in(
                         &mut callback,
                         &mut handle,
-                        storage.at(),
+                        storage.cast(),
                         4096,
                         options,
                     )
                 };
                 if placed != Z_OK {
+                    // SAFETY: the storage boxed above, read and let go of once.
+                    let storage = unsafe { Box::from_raw(storage) };
                     assert!(
                         storage.0.iter().all(|byte| *byte == 0xA5),
                         "a refused new_in writes nothing at the storage"
@@ -2126,7 +2130,7 @@ mod tests {
 
             fn held(&mut self) -> bool {
                 // SAFETY: the storage a channel was placed in.
-                unsafe { zext_channel_storage_held(self.storage.at()) }
+                unsafe { zext_channel_storage_held(self.storage.cast()) }
             }
         }
 
@@ -2135,6 +2139,8 @@ mod tests {
                 self.drop_handle();
                 self.drop_callback();
                 assert!(!self.held(), "the storage is the program's again");
+                // SAFETY: the storage boxed at the make, let go of once, by its last reader.
+                drop(unsafe { Box::from_raw(self.storage) });
             }
         }
 
@@ -2344,7 +2350,7 @@ mod tests {
             channel.put(b"2");
             // SAFETY: the storage a channel was placed in, still held by its callback.
             let len = unsafe {
-                (*channel.storage.at().cast::<super::super::Placed>())
+                (*channel.storage.cast::<super::super::Placed>())
                     .state
                     .lock()
                     .len
