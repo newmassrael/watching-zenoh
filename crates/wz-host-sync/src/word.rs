@@ -95,6 +95,54 @@ mod modelled {
             })
         }
 
+        /// Take a lock's word from `free` to `held`: whether it was free. A thread of a run takes
+        /// one that a thread outside the run holds once it is free, its wait for that no step of
+        /// the schedule. The taker is in the lock from here to its [`Self::leave_lock`], whether it
+        /// took it or goes on to wait for it.
+        pub(crate) fn take_lock(&self, free: u32, held: u32) -> bool {
+            if !model::enter_lock(self.location()) {
+                return self
+                    .compare_exchange(free, held, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok();
+            }
+            while self
+                .0
+                .compare_exchange(free, held, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                model::nap();
+            }
+            let _ = self.exchanged(free, held, Ordering::Acquire);
+            true
+        }
+
+        /// The calling thread takes the lock of this word, if it takes it, by an exchange of its
+        /// own, and is in it from here to its [`Self::leave_lock`].
+        pub(crate) fn enter_lock(&self) {
+            let _ = model::enter_lock(self.location());
+        }
+
+        /// The calling thread let go of the lock of this word, or gave up its take.
+        pub(crate) fn leave_lock(&self) {
+            model::leave_lock(self.location());
+        }
+
+        /// The exchange of a thread that waits for the lock of this word and marks it so, or takes
+        /// it. One of a thread outside a run that has the lock marks nothing and answers, a while
+        /// later, the word as it is then.
+        pub(crate) fn mark_lock(
+            &self,
+            current: u32,
+            new: u32,
+            success: Ordering,
+        ) -> Result<u32, u32> {
+            let exchange = || self.compare_exchange(current, new, success, Ordering::Relaxed);
+            model::mark_lock(self.location(), exchange).unwrap_or_else(|| {
+                model::nap();
+                Err(self.0.load(Ordering::Relaxed))
+            })
+        }
+
         /// The model's part of a read-modify-write that read `read` and wrote `written`.
         fn exchanged(&self, read: u32, written: u32, order: Ordering) -> u32 {
             model::word_exchanged(self.location(), read.into(), written.into(), order);

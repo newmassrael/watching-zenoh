@@ -22516,21 +22516,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        // The declaration the retraction names is the entity's own, where the key states none.
-        let own = match (retraction, wire.own_declared()) {
-            (Some(named), KeyexprRef { id: 0, .. }) => KeyexprRef::by_id(named.mapping_id),
-            (_, own) => own,
-        };
         // A kind this build keeps no row of leaves the place empty, which the tables refuse.
         let mut place = built_ask::<Abi>(order);
         self.declare_row(
             keyexpr,
-            KeyStated::Given {
-                named: wire.declared(),
-                own,
-                hands: wire.hands_own(),
-                retracts: retraction.is_some(),
-            },
+            KeyStated::on_callers(wire.declared(), retraction.is_some()),
             links,
             RowAsk::Listener(&mut place),
         )
@@ -22854,12 +22844,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (row, _) = self
             .declare_row(
                 keyexpr,
-                KeyStated::Given {
-                    named: wire.declared(),
-                    own: wire.own_declared(),
-                    hands: wire.hands_own(),
-                    retracts: false,
-                },
+                KeyStated::on_callers(wire.declared(), false),
                 links,
                 filter,
             )

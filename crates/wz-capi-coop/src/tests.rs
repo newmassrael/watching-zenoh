@@ -295,11 +295,12 @@ fn own_key(
     cut: wz_capi_port::OwnPrefix,
     held: Option<wz_capi_port::HeldDeclaration>,
 ) -> wz_session_core::session_tables::own_key::KeyStated {
-    wz_session_core::session_tables::own_key::KeyStated::Own {
+    wz_session_core::session_tables::own_key::KeyStated {
         cut,
         held,
         retracts: true,
         announced: true,
+        gated: true,
     }
 }
 
@@ -308,11 +309,12 @@ fn own_key(
 fn filter_key(
     held: Option<wz_capi_port::HeldDeclaration>,
 ) -> wz_session_core::session_tables::own_key::KeyStated {
-    wz_session_core::session_tables::own_key::KeyStated::Own {
+    wz_session_core::session_tables::own_key::KeyStated {
         cut: wz_capi_port::OwnPrefix::Whole,
         held,
         retracts: false,
         announced: false,
+        gated: true,
     }
 }
 
