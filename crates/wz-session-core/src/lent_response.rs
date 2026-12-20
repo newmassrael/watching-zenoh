@@ -1355,19 +1355,19 @@ mod tests {
 
     /// An Err under `reply-err-key` = `empty` names no key: the header carries `M` and not `N`,
     /// the id 0 follows the request id and nothing of the query's key does; the lent and the owned
-    /// paths write the same bytes, and what it saves is the key's length and its text. A Reply
-    /// keeps its key under either value, and one with no key is still refused. Turned red by
-    /// `ReplyParts::with_err_form` leaving the key, a writer that refuses an Err with none, or a
-    /// key written as an empty text.
+    /// paths write the same bytes, and what it saves is the key's length and its text. The QoS the
+    /// build sends an Err at follows the key: none for the query's, here the default, and under
+    /// `data-block` zenoh-pico's entry, the data priority blocking and not express
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_n_qos_t qos = _z_n_qos_make(false, true, Z_PRIORITY_DEFAULT);`). A Reply keeps its key
+    /// under either value, and one with no key is still refused. Turned red by
+    /// `ReplyParts::with_err_form` leaving the key or the query's QoS, a writer that refuses an Err
+    /// with none, or a key written as an empty text.
     #[cfg(feature = "query-reply-err")]
     #[test]
     fn an_err_under_the_empty_key_names_no_key() {
         use crate::policy::ErrForm;
         use crate::policy::{ReplyErrKey, ReplyErrQos};
-        let form = |key| ErrForm {
-            key,
-            qos: ReplyErrQos::Query,
-        };
         let key = "demo/err";
         let parts = ReplyParts {
             rid: 300,
@@ -1381,38 +1381,62 @@ mod tests {
                 payload: b"boom",
             },
         };
-        let keyed = parts.with_err_form(form(ReplyErrKey::QueryKey));
-        assert_eq!(keyed.keyexpr, key);
-        assert!(!keyed.is_keyless_err());
-        let keyless = parts.with_err_form(form(ReplyErrKey::Empty));
-        assert!(keyless.is_keyless_err());
-        let with_key = lent_bytes(keyed);
-        let without = lent_bytes(keyless);
-        assert_eq!(
-            without,
-            owned_bytes(&keyless),
-            "the owned path writes the same"
-        );
-        assert_eq!(
-            with_key[0],
-            0x1B | crate::wireexpr_build::MAPPING_FLAG | crate::wireexpr_build::NAMED_FLAG
-        );
-        assert_eq!(without[0], 0x1B | crate::wireexpr_build::MAPPING_FLAG);
-        assert_eq!(
-            &without[1..4],
-            &[0xAC, 0x02, 0x00],
-            "the request id, then the id 0"
-        );
-        assert_eq!(
-            with_key.len() - without.len(),
-            1 + key.len(),
-            "the key's length and its text"
-        );
-        assert_eq!(
-            with_key[5 + key.len()..],
-            without[4..],
-            "the Err after the key is the same"
-        );
+        for qos in [ReplyErrQos::DataBlock, ReplyErrQos::Query] {
+            let (more, entry): (u8, &[u8]) =
+                if crate::policy_binding::in_build(qos) == ReplyErrQos::DataBlock {
+                    (0x80, &[0x21, 0x0D])
+                } else {
+                    (0, &[])
+                };
+            let keyed = parts.with_err_form(ErrForm {
+                key: ReplyErrKey::QueryKey,
+                qos,
+            });
+            assert_eq!(keyed.keyexpr, key);
+            assert!(!keyed.is_keyless_err());
+            let keyless = parts.with_err_form(ErrForm {
+                key: ReplyErrKey::Empty,
+                qos,
+            });
+            assert!(keyless.is_keyless_err());
+            let with_key = lent_bytes(keyed);
+            let without = lent_bytes(keyless);
+            assert_eq!(
+                without,
+                owned_bytes(&keyless),
+                "the owned path writes the same"
+            );
+            assert_eq!(
+                with_key[0],
+                0x1B | crate::wireexpr_build::MAPPING_FLAG
+                    | crate::wireexpr_build::NAMED_FLAG
+                    | more
+            );
+            assert_eq!(
+                without[0],
+                0x1B | crate::wireexpr_build::MAPPING_FLAG | more
+            );
+            assert_eq!(
+                &without[1..4],
+                &[0xAC, 0x02, 0x00],
+                "the request id, then the id 0"
+            );
+            assert_eq!(
+                &without[4..4 + entry.len()],
+                entry,
+                "the QoS the Err goes at, {qos:?}"
+            );
+            assert_eq!(
+                with_key.len() - without.len(),
+                1 + key.len(),
+                "the key's length and its text"
+            );
+            assert_eq!(
+                with_key[5 + key.len()..],
+                without[4..],
+                "the Err after the key is the same"
+            );
+        }
         let reply = ReplyParts {
             kind: PartsKind::Reply {
                 body: PartsBody::Put(crate::byte_run::ReplyRun::of(b"ok")),
@@ -1423,7 +1447,15 @@ mod tests {
             },
             ..parts
         };
-        assert_eq!(reply.with_err_form(form(ReplyErrKey::Empty)).keyexpr, key);
+        assert_eq!(
+            reply
+                .with_err_form(ErrForm {
+                    key: ReplyErrKey::Empty,
+                    qos: ReplyErrQos::Query,
+                })
+                .keyexpr,
+            key
+        );
         assert!(
             ResponseWriter::new(ReplyParts {
                 keyexpr: "",
