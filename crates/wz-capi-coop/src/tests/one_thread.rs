@@ -746,7 +746,6 @@ mod group {
 
     use super::super::group_stack::{member_config, open_member, Network, GROUP};
     use super::{eventually, hearing, payload, put, OwnThread};
-    use crate::CoopConfig;
 
     /// Two members of one thread, each on a thread of its own, learn each other by their JOINs,
     /// which each one's reads beacon and take, and a put of the first crosses the group; the second,

@@ -5592,7 +5592,7 @@ mod tests {
 
     /// A supervisor over `links`, its ports kept in `ports`, made where the open makes one
     /// ([`LinkSupervisor::init_at`]) and handed to the test.
-    fn supervisor<
+    fn made_at_its_place<
         L: SessionLinks<N>,
         K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>,
         N: CountKind,
@@ -5637,7 +5637,7 @@ mod tests {
         /// The faces, each link's wire read off its row.
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
             Some(Self {
-                links: supervisor(
+                links: made_at_its_place(
                     links,
                     #[cfg(feature = "listen")]
                     ListenRows::default(),
@@ -14080,7 +14080,7 @@ mod tests {
             let laid = unsafe { Laid::over(&arena) };
             let ports = ListenRows::<Empty, Lent>::placed(&laid, At::START, 2);
             let mut links: LinkSupervisor<Ports, TestFace, OneTask, Lent> =
-                supervisor(Ports(Rc::new(Cell::new(0)), true), ports);
+                made_at_its_place(Ports(Rc::new(Cell::new(0)), true), ports);
             assert_eq!(
                 links.listen(at(), "", 0, None),
                 Ok(()),
