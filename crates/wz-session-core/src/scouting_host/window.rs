@@ -5,8 +5,8 @@
 //! sockets.
 //!
 //! The machine is the SCE document's (`sources/session/scouting.scxml`); its actions write plain
-//! values the window holds (`WindowActions`): the Scout `scout_emit` stages, and the counts
-//! of what each action did. Where the window keeps the Hellos it takes is not the window's: a host
+//! values the window holds (`WindowActions`): the counts of what each action did. `scout_emit`
+//! marks the Scout due, which the window writes from its parameters in the same call. Where the window keeps the Hellos it takes is not the window's: a host
 //! hands its record ([`HelloRecord`]) to each call that records, so the window holds no borrow of
 //! it, and its actions reach nothing. `record_hello_and_emit` marks the staged Hello taken (its
 //! count moves) and the window commits it to the record in the same call. The sockets and the
@@ -79,17 +79,16 @@ pub trait ScoutIo {
 /// arrives ends the wait at once.
 pub const IDLE_WAIT_MS: u32 = 2;
 
-/// The state the machine's actions write: the window's parameters, the Scout `scout_emit` staged
-/// for the host to send, and the count of each action. Plain values the window holds with its
-/// machine, read through it.
+/// The state the machine's actions write: the count of each action, beside the window's parameters.
+/// Plain values the window holds with its machine, read through it.
 struct WindowActions {
     params: ScoutParams,
-    scout: Option<ScoutFrame>,
     trace: ScoutTrace,
 }
 
 impl ScoutingActions for WindowActions {
-    // The window performs the machine's duties: `scout_emit` stages the datagram the host sends,
+    // The window performs the machine's duties: `scout_emit` marks the Scout due, which the window
+    // writes for the host to send in the same call ([`ScoutWindow::open`]),
     // and `record_hello_and_emit` marks the staged Hello taken, which the window records in the
     // same call ([`ScoutWindow::datagram`]). `emit_scout_timeout` and `diag_scout_tx_failed` are
     // notices that only count.
@@ -98,7 +97,6 @@ impl ScoutingActions for WindowActions {
 
     fn scout_emit(&mut self) {
         self.trace.scout_emit = self.trace.scout_emit.saturating_add(1);
-        self.scout = scout_frame(&self.params);
     }
 
     fn record_hello_and_emit(&mut self) {
@@ -151,7 +149,6 @@ impl ScoutWindow {
                 SCOUTING_SESSION_ID,
                 WindowActions {
                     params,
-                    scout: None,
                     trace: ScoutTrace::default(),
                 },
             )),
@@ -177,22 +174,45 @@ impl ScoutWindow {
         );
     }
 
+    /// Whether the window reads each datagram it does not take for its verdict
+    /// ([`Self::read_verdicts`]).
+    pub fn reads_verdicts(&self) -> bool {
+        #[cfg(feature = "scout-rx-verdicts")]
+        {
+            self.verdicts
+        }
+        #[cfg(not(feature = "scout-rx-verdicts"))]
+        {
+            false
+        }
+    }
+
+    /// When the window's budget ends, on the clock its Scout was sent by ([`Self::sent`]), in
+    /// milliseconds.
+    pub fn ends_ms(&self) -> u64 {
+        self.started_ms.saturating_add(self.params().timeout_ms)
+    }
+
     /// The window's parameters.
     pub fn params(&self) -> &ScoutParams {
         &self.machine.actions().params
     }
 
-    /// Open the window: start the machine and answer the Scout datagram it staged, which the host
-    /// sends on the group. `None` when nothing was staged (which does not happen); the host then
-    /// reports the send as failed, so the machine returns to `Idle`.
+    /// Open the window: start the machine and answer the Scout datagram it asks for, which the host
+    /// sends on the group. `None` where it asks for none or the Scout fits no frame (neither of
+    /// which happens); the host then reports the send as failed, so the machine returns to `Idle`.
     pub fn open(&mut self) -> Option<ScoutFrame> {
         self.machine
             .initialize()
             .unwrap_or_else(|never| match never {});
-        // Idle -> Sending: `scout_emit` fires on the entering transition and stages the datagram.
+        // Idle -> Sending: `scout_emit` fires on the entering transition and marks the Scout due.
+        let due = self.machine.actions().trace.scout_emit;
         self.machine
             .process_event(ScoutingEvent::SessionOpenRequested);
-        self.machine.actions().scout
+        let actions = self.machine.actions();
+        (actions.trace.scout_emit != due)
+            .then(|| scout_frame(&actions.params))
+            .flatten()
     }
 
     /// The Scout was sent, or was not, at `now_ms` of the host's clock, from which the budget
