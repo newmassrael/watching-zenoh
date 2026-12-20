@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The delivery tasks and paths of an open are made in their own places; the engine no longer builds them on the stack and moves them.
+'''
+changes = '''
+AskedTask, DispatchLanes and into_lanes, the engine's dispatch_lanes part, three vectors and CopiedLane::try_with_bounds, over and over_area are deleted. A refused open gives back every task it placed, in order.
+'''
+verification = '''
+The four gate images do not turn link-tasks on and are unchanged, RAM too. In a library of nearly the packaged features .text is 3,191 bytes less, the frame of engine_of goes from 9,400 to 328 bytes, and an open with three paths allocates 420,973 bytes in 55 calls, 437,797 in 66 before. 29 of the 30 forms of gate 1l passed before main was merged; the last, red on main then, passes on this commit.
+'''
+carry = '''
+Assemble takes the links and the limits in their places next, and the supervisor is made in its own.
+'''
