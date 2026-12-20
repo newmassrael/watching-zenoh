@@ -4677,8 +4677,15 @@ impl<
         if self.engine.is_in_final_state() {
             return Some(now_ms);
         }
-        let actions = self.actions().clone();
-        let due_ms = transport.due_ms(&mut self.engine, &actions, now_ms);
+        // A due held past this reading is the link's answer as it lies. Only one to be read anew
+        // asks the timers, which take the machine beside a handle of their own on its session.
+        let held_ms = wz_session_core::transport_timers::due_ms(self.actions(), now_ms);
+        let due_ms = if held_ms.is_some_and(|due_ms| due_ms <= now_ms) {
+            let actions = self.actions().clone();
+            transport.due_ms(&mut self.engine, &actions, now_ms)
+        } else {
+            held_ms
+        };
         #[cfg(feature = "dtls")]
         let due_ms = self.opening_due_ms(now_ms, due_ms);
         // The link's expiry is the session's deadline too, though no timer of its transport's.

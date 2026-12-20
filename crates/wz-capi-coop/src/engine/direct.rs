@@ -12238,8 +12238,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let facts = face.site.facts();
         let read = facts.read();
         pass.every
-            || facts.wait().is_none()
             || pass.ready.contains(face.words.row)
+            || facts.wait().is_none()
             || read.holds_input
             || read.waits_for_buffer
             || facts.owes_write()
@@ -12951,7 +12951,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Read after what was owed was sent: a send past its wait may have asked the session for
         // its close (`SessionLinkActions::settle_blocking_expiry`), which its service raises.
-        let input = if now_us >= face.words.read.due.pump_us() || pump.owes_out_of_band() {
+        let due = now_us >= face.words.read.due.pump_us();
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let due = due || now_us >= face.word_due_us(self.epoch_us);
+        let input = if due || pump.owes_out_of_band() {
             ReadInput::Due
         } else {
             ReadInput::Resume
@@ -13073,9 +13076,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
         let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
-        let due_ms = pump
-            .due_ms(now_ms)
-            .map_or(chains_ms, |due_ms| due_ms.min(chains_ms));
+        // A standing link's own due is its row's word, which each wait and each step reads beside
+        // the pump's (`Self::row_due_us`, `Self::step_owed`): the pump's holds what the word does
+        // not, the chains and what the link owes, and a peer certificate's end, which the session
+        // keeps. Any other link is due as its session says.
+        let in_word = cfg!(any(feature = "listen", feature = "group"))
+            && !cfg!(feature = "link-expiry")
+            && pump.is_established();
+        let due_ms = if in_word {
+            chains_ms
+        } else {
+            pump.due_ms(now_ms)
+                .map_or(chains_ms, |due_ms| due_ms.min(chains_ms))
+        };
         // Where a row's due word bounds the waits beside its pump, the instant the link's clock
         // reaches the due, on the epoch its milliseconds count from, as the word is read
         // (`DirectFace::word_due_us`): counted from the step's reading it would lie up to a
@@ -16771,34 +16784,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .min()
             .unwrap_or(NEVER);
         (waited, dues, entries)
-    }
-
-    /// The session's clock past its epoch now, in microseconds, and for each row whose link is
-    /// established the due its pump's entry holds beside the due its link's word holds, both on
-    /// the session's clock, read under the session's lock so no hold writes either meanwhile.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        feature = "push"
-    ))]
-    pub(crate) fn rows_pump_and_link_dues_us(&self) -> (u64, Vec<(u64, u64)>) {
-        let _core = self.lock();
-        let dues = self
-            .direct
-            .walked()
-            .filter(|face| face.site.facts().read().established)
-            .map(|face| {
-                (
-                    face.words.read.due.pump_us(),
-                    face.word_due_us(self.epoch_us),
-                )
-            })
-            .collect();
-        (self.due.clock.now_us().saturating_sub(self.epoch_us), dues)
     }
 
     /// The session's own due as one hold leaves it, from what it is read off (the bookkeeping's

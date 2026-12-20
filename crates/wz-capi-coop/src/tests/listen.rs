@@ -4873,42 +4873,39 @@ fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
     });
 }
 
-/// A step of an established face arms its pump at the instant its link's clock reaches the
-/// link's due, the instant the row's word holds: a wait the word ends finds the pump due, and
-/// turns the face for what came. The step's reading lies 437 us into a millisecond of the
-/// session's epoch (the CONTROL), where a due counted from the reading lies that much past the
-/// word's. Turned red by a pump's due counted from the step's reading (`Session::walk`'s
-/// `due_us` from `now_us` and the milliseconds left), which leaves each wait the word ends
-/// before it a turn that serves nothing. Run under each seed of `SEEDS`.
-#[cfg(feature = "push")]
+/// An established link's own work is done at the instant its row's word names, which the word alone
+/// holds: the wait sleeps until then and no longer, and the turn it ends serves the link. The
+/// listener's KeepAlive goes out at the word's due, on a clock moved off the instants its 10 s wait
+/// bound would end at (the CONTROL: nothing was due yet). Turned red by a wait that does not read
+/// the word (`Session::row_due_us`), which sleeps past the due, and by a step that does not
+/// (`Session::step_owed`, `Session::walk`), which serves nothing there. Run under each seed of
+/// `SEEDS`.
+// The seat's read of an established face, which no read makes where the team's threads own the
+// faces (`owners`).
+#[cfg(not(wz_owners))]
 #[test]
-fn a_faces_pump_is_due_where_its_links_word_is() {
+fn a_links_work_is_done_at_the_instant_its_rows_word_names() {
     const READS: usize = 64;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
-        put(&client, "demo/quiet/x", b"q");
-        let (since_us, _) = listener.rows_pump_and_link_dues_us();
-        sim.advance_us(1000 - since_us % 1000 + 437);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        sim.advance_us(437_000);
+        let (_, dues_us, _) = listener.rows_wait_and_link_dues_us();
+        let due_us = dues_us.iter().copied().fold(u64::MAX, u64::min);
+        let keep_alives = || listener.takes.keep_alives.load(Ordering::SeqCst);
+        let (clock, sent) = (sim.clock(), keep_alives());
+        assert!(clock.now_us() < due_us, "CONTROL: nothing due yet");
         let mut reads = 0;
-        while heard.load(Ordering::SeqCst) == 0 {
-            assert!(reads < READS, "CONTROL: the put heard");
-            listener.read_as_task().expect("the session is open");
+        while keep_alives() == sent {
+            assert!(reads < READS, "the link served at the word's due");
+            SessionDrive::read(&*listener, false).expect("the session is open");
             reads += 1;
         }
-        let (since_us, dues) = listener.rows_pump_and_link_dues_us();
         assert_eq!(
-            since_us % 1000,
-            437,
-            "CONTROL: the step read the clock inside a millisecond"
+            clock.now_us(),
+            due_us,
+            "the KeepAlive went out at the instant the word named"
         );
-        assert!(
-            dues.iter().any(|(_, word_us)| *word_us != u64::MAX),
-            "CONTROL: an established link's due, {dues:?}"
-        );
-        for (pump_us, word_us) in dues {
-            assert_eq!(pump_us, word_us, "the pump due where the link's word is");
-        }
     });
 }
 
