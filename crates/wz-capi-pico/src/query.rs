@@ -30,7 +30,7 @@
 //! does. Either engine keeps the query by the row it handed the callback and
 //! names the keep by a row of its own (`wz_capi_port::SessionApi::keep_query`), and the
 //! copy owns its key and parameters (in
-//! the process pools' payload blocks, or on the heap in a library without
+//! the process pools' payload arena, or on the heap in a library without
 //! them) and holds its session weakly, as pico's `_z_query_t` owns its key and
 //! parameters and holds a weak session, so a copy kept past its session holds
 //! none of the session's memory. The family
@@ -3249,8 +3249,8 @@ mod tests {
     }
 }
 
-/// What a kept copy reads lies in one block of the pools of payload blocks of the process pools, in
-/// a library that has them.
+/// What a kept copy reads lies in one block of the payload arena of the process pools, in a library
+/// that has them.
 #[cfg(test)]
 mod pooled_text_tests {
     use super::*;

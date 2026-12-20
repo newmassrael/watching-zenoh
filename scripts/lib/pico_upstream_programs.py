@@ -3480,9 +3480,10 @@ MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
 MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
 # The counts past the build's defaults, which are an MCU's, that zenoh-pico's own tests hold a host
 # session to: its client test's ten thousand gets waiting at once, and its multi publisher test's
-# eight hundred samples held at once, each in a small block beside the build's 256 for what else a
-# program holds (configs/profiles/host-peer-ext-admin.conf gives the source of each count).
-HOST_PROGRAM_LIMITS = {"MAX_PENDING_QUERIES": 10000, "HELD_SAMPLES": 800, "HELD_SMALL_PAYLOAD_BLOCKS": 1056}
+# eight hundred samples held at once, each in a block of the payload arena, which holds them beside
+# what else a program holds and twenty of the largest message its make switches build for
+# (configs/profiles/host-peer-ext-admin.conf gives the source of each count and the arena's bytes).
+HOST_PROGRAM_LIMITS = {"MAX_PENDING_QUERIES": 10000, "HELD_SAMPLES": 800, "HELD_PAYLOAD_BYTES": 6106304}
 # The profiles whose libraries zenoh-pico's programs run on: the release's two arms, every night,
 # and host-peer-all's two, which ci.yml's `pico-dll-windows` builds on every push
 # (`push_program_profiles`).
@@ -8864,7 +8865,7 @@ def selftest() -> int:
            and len(host_limit_findings("p", "CONFIG_WZ_LIMIT_HELD_SAMPLES=18\n")) == len(HOST_PROGRAM_LIMITS)
            and host_limit_findings("p", "CONFIG_WZ_LIMIT_MAX_PENDING_QUERIES=10000\n"
                                    "CONFIG_WZ_LIMIT_HELD_SAMPLES=900\n"
-                                   "CONFIG_WZ_LIMIT_HELD_SMALL_PAYLOAD_BLOCKS=1056\n") == [])
+                                   "CONFIG_WZ_LIMIT_HELD_PAYLOAD_BYTES=6106304\n") == [])
     kconfigs = {lim.get("kconfig") for lim in decl["limits"]}
     words = host_program_env()
     expect("the host counts are one word each, named as the build reads a declared limit",

@@ -2166,7 +2166,7 @@ mod tests {
 
     /// A serializer's state and a writer's lie in the words of the program's own struct, so a round
     /// of either, from its empty to its finish into a payload, asks the heap for nothing once the
-    /// pools of payload blocks are reserved: with every allocation refused it answers as it does
+    /// payload arena is reserved: with every allocation refused it answers as it does
     /// with a heap. Turned red by a state boxed on the heap, which the refused heap answers with
     /// `Z_ERR_SYSTEM_OUT_OF_MEMORY` and a null struct.
     #[test]

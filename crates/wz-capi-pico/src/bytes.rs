@@ -15,8 +15,8 @@
 //! borrowed shape a view string (from `z_keyexpr_as_view_string`) produces.
 //!
 //! The bytes a payload, a string or a slice holds lie in a block (`Block`): in a library with
-//! the process pools, a block of its own bytes from their payload arena (of the bytes of
-//! `HELD_SMALL_PAYLOAD_BLOCKS` and the two larger), so making or copying one allocates nothing
+//! the process pools, a block of its own bytes from their payload arena (of
+//! `HELD_PAYLOAD_BYTES` bytes), so making or copying one allocates nothing
 //! once the pools are reserved and is refused with `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when no free
 //! block of the arena holds it; in one without, the heap's.
 
@@ -124,8 +124,8 @@ impl Drop for Release {
 }
 
 /// No room for an owned value's bytes, or for its place: what a constructor or a copy of a payload,
-/// a string or a slice meets when the process pools' payload blocks, or the pool of its
-/// kind, has none free; the call answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and leaves its output null.
+/// a string or a slice meets when no free block of the process pools' payload arena holds it, or
+/// the pool of its kind has no slot free; the call answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and leaves its output null.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NoRoom;
 

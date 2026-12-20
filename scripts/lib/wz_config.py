@@ -699,6 +699,7 @@ def decl_shape(data: dict) -> dict:
         "limits": list(data["limit"]),
         "policies": list(data.get("policy", [])),
         "retired_policies": list(data.get("retired_policy", [])),
+        "retired_limits": list(data.get("retired_limit", [])),
         "profiles": list(data.get("profile", [])),
         "facts": list(data.get("protocol_fact", [])),
         "policy_images": list(data.get("policy_image", [])),
@@ -745,6 +746,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     policy_problems = validate_policies(data.get("policy", []), data["catalog_version"])
     out += policy_problems
     out += validate_retired_policies(data)
+    out += validate_retired_limits(data)
     out += validate_profiles(data.get("profile", []), data.get("policy", []))
     out += validate_facts(data.get("protocol_fact", []))
     out += validate_images(data)
@@ -3700,16 +3702,51 @@ def validate_retired_policies(data: dict) -> list[str]:
     return out
 
 
+RETIRED_LIMIT_KEYS = {"id", "kconfig", "reason"}
+
+
+def validate_retired_limits(data: dict) -> list[str]:
+    """The limits a build no longer takes (`[[retired_limit]]`), each by the id and the symbol it
+    had and the reason a build that still states it is told, refused by name where a build states
+    it as a retired policy is (`retired_assignments`, `rust_retired_limit_refusals`). A live
+    limit takes no retired id; the reason is a Rust string's text."""
+    out: list[str] = []
+    live = {lim.get("id") for lim in data.get("limit", [])}
+    seen: set[str] = set()
+    for row in data.get("retired_limit", []):
+        lid = row.get("id", "?")
+        where = f"retired limit `{lid}`"
+        keys = set(row)
+        if keys != RETIRED_LIMIT_KEYS:
+            out.append(f"{where}: its keys are {sorted(keys)}, not {sorted(RETIRED_LIMIT_KEYS)}")
+            continue
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(lid)):
+            out.append(f"{where}: an id is a Rust constant name, SCREAMING_SNAKE_CASE")
+            continue
+        if lid in live or lid in seen:
+            out.append(f"{where}: declared again, as a limit or a second retired row")
+        seen.add(lid)
+        if row["kconfig"] != f"WZ_LIMIT_{lid}":
+            out.append(f"{where}: its Kconfig symbol is `{row['kconfig']}`, not WZ_LIMIT_{lid}")
+        reason = row["reason"]
+        if not isinstance(reason, str) or not reason.strip() or any(c in reason for c in '"\\\n'):
+            out.append(f"{where}: its reason is one line of text with no `\"` or `\\`")
+    return out
+
+
 def retired_assignments(decl: dict, name: str, text: str) -> list[str]:
     """Each assignment of fragment `name` to a retired policy's symbol or one of its values' or
-    allowances' (`CONFIG_<SYMBOL>` or `CONFIG_<SYMBOL>_<WORD>`, set or `is not set`), refused by
-    the policy's name and its reason before Kconfig reads it as a symbol it does not have."""
+    allowances' (`CONFIG_<SYMBOL>` or `CONFIG_<SYMBOL>_<WORD>`, set or `is not set`), or to a
+    retired limit's symbol, refused by the row's name and its reason before Kconfig reads it as a
+    symbol it does not have."""
     out: list[str] = []
-    for row in decl.get("retired_policies", []):
-        symbol = rf"CONFIG_{row['kconfig']}(?:_[A-Z0-9_]+)?"
+    rows = [("policy", row, rf"CONFIG_{row['kconfig']}(?:_[A-Z0-9_]+)?")
+            for row in decl.get("retired_policies", [])]
+    rows += [("limit", row, rf"CONFIG_{row['kconfig']}") for row in decl.get("retired_limits", [])]
+    for what, row, symbol in rows:
         stated = re.compile(rf"^\s*(?:#\s*)?{symbol}(?:=|\s+is not set)", re.MULTILINE)
         if stated.search(text):
-            out.append(f"{name}: states the retired policy `{row['id']}`: {row['reason']}")
+            out.append(f"{name}: states the retired {what} `{row['id']}`: {row['reason']}")
     return out
 
 
@@ -6299,7 +6336,7 @@ def emit_rust_limits(decl: dict) -> str:
         "",
         "use super::limit;",
         "",
-    ]
+    ] + rust_retired_limit_refusals(decl)
     bare = no_os_defaults(decl["limits"])
     presets = limit_presets(decl["limits"])
     # The helper each limit's default is made with: a zenoh preset's value first, then the one for
@@ -8610,6 +8647,17 @@ def rust_retired_refusals(decl: dict) -> list[str]:
     and a build that set it would otherwise go on without what it asked for."""
     out: list[str] = []
     for row in decl.get("retired_policies", []):
+        out += rust_refusal(f'option_env!("{row["kconfig"]}").is_none()',
+                            f"{row['id']} is retired: {row['reason']}") + [""]
+    return out
+
+
+def rust_retired_limit_refusals(decl: dict) -> list[str]:
+    """The constant of each retired limit (`[[retired_limit]]`) that refuses a build whose
+    environment still states it, by its name and its reason: nothing reads the variable any more,
+    and a build that set it would otherwise go on with the memory it no longer sizes."""
+    out: list[str] = []
+    for row in decl.get("retired_limits", []):
         out += rust_refusal(f'option_env!("{row["kconfig"]}").is_none()',
                             f"{row['id']} is retired: {row['reason']}") + [""]
     return out
@@ -16925,6 +16973,29 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            all(f'option_env!("{row["kconfig"]}").is_none()' in emit_rust_policies(decl)
                and f"{row['id']} is retired: " in emit_rust_policies(decl)
                for row in decl["retired_policies"]))
+    # A retired limit is held as a retired policy is: its row to its three keys and its own symbol,
+    # its statement refused by name in a fragment and in the environment.
+    gone = {"id": "OLD_BLOCKS", "kconfig": "WZ_LIMIT_OLD_BLOCKS", "reason": "stated as NEW_BYTES"}
+    alive = {"limit": [{"id": "NEW_BYTES"}]}
+    expect("a retired limit's row of its three keys is no finding",
+           validate_retired_limits({**alive, "retired_limit": [gone]}) == [])
+    expect("a retired limit row that names a live limit, another symbol, a quote or another key is refused",
+           all(validate_retired_limits({**alive, "retired_limit": [row]}) for row in (
+               {**gone, "id": "NEW_BYTES", "kconfig": "WZ_LIMIT_NEW_BYTES"},
+               {**gone, "kconfig": "WZ_LIMIT_OTHER"},
+               {**gone, "reason": 'a "quoted" word'},
+               {**gone, "since": 2})))
+    expect("a retired limit row stated twice is refused",
+           validate_retired_limits({"retired_limit": [gone, gone]}) != [])
+    limited = {"retired_limits": [gone]}
+    expect("a fragment's assignment to a retired limit is refused by name, one it only starts not",
+           retired_assignments(limited, "p.conf", "CONFIG_WZ_LIMIT_OLD_BLOCKS=4\n")
+           == ["p.conf: states the retired limit `OLD_BLOCKS`: stated as NEW_BYTES"]
+           and retired_assignments(limited, "p.conf", "CONFIG_WZ_LIMIT_OLD_BLOCKS_MORE=4\n") == [])
+    expect("the environment's statement of each retired limit is refused in the generated module",
+           all(f'option_env!("{row["kconfig"]}").is_none()' in emit_rust_limits(decl)
+               and f"{row['id']} is retired: " in emit_rust_limits(decl)
+               for row in decl["retired_limits"]))
     print(f"  wz-config selftest: {ok}/{ok + bad} arm(s) pass")
     return 0 if bad == 0 else 1
 

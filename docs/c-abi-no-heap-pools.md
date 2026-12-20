@@ -639,13 +639,10 @@ suites (C1co, Layer Z) unchanged.
     publisher keeps its own. An encoding of no schema is its well-known constant and takes no slot,
     as zenoh-pico allocates only for a schema, and a kept sample, reply or query copies its schema
     into the payloads' area with its other bytes.
-    The bytes of payloads, strings and slices are blocks of three pools of fixed blocks beside them
-    (`HELD_SMALL_PAYLOAD_BLOCKS` of `PAYLOAD_SMALL_BLOCK_BYTES`, `HELD_MEDIUM_PAYLOAD_BLOCKS` of
-    `PAYLOAD_MEDIUM_BLOCK_BYTES`, `HELD_LARGE_PAYLOAD_BLOCKS` each holding the largest message a
-    session delivers; taken and given back by the same code as a kind's slot, a payload taking the
-    smallest pool whose blocks hold it and that has one free; `bytes.rs` `Block` with its count
-    in its head in place of `Arc<Backing>`; the buddy area of `HELD_PAYLOAD_BYTES` it replaced
-    split and joined its blocks in halves); every constructor and copy is fallible and answers
+    The bytes of payloads, strings and slices are blocks of one arena beside them, of
+    `HELD_PAYLOAD_BYTES` bytes, its allocator's control among them (a TLSF allocator, each payload a
+    block of its own bytes, refused only when no free block holds it; `bytes.rs` `Block` with its
+    count in its head in place of `Arc<Backing>`; docs/size/steps/payload-arena.md); every constructor and copy is fallible and answers
     `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with its output null, an alias's release run at once. A reply's and
     a query's payload and attachment are read where the view holds them, as a sample's were
     (the borrowed marshal), and copied only when kept past the callback. The doors' counts

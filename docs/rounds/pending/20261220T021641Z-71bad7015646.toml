@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Structural replacement PA, step 5 of 5: the payload memory is one count of bytes. HELD_PAYLOAD_BYTES replaces the five block limits, which the build now refuses by name; the default channel capacity leaves the program half the arena (owner's 12-19 rule restated without the retired large-block count).
+'''
+changes = '''
+- One limit HELD_PAYLOAD_BYTES; the five old limits are retired and refused by name; the config limits key refuses the three old held counts as unknown.
+- counts_t loses small/medium/large_payload_blocks; payload_bytes is the arena's size; KIND_PAYLOAD 24, KINDS 25 reported in bytes; kind_t gains largest_free_bytes under abi revision payload-arena-bytes (docs/abi/pending).
+- Default channel capacity is half the places the arena admits (at least 1): 15, host-peer family 21, 300,000-byte profiles 10; section 3.10 states why.
+- memory.h, config.h, perf_probe.c, cells.toml, profiles and generated limit files follow; register row and pending record PA-5.
+'''
+verification = '''
+- Lane: default form lib (process_pool, bytes, object_slot) 115; form F lib 122 with config_plan_door, object_pool_doors and the_share 1 each; object_pool_unread_limits 1; each_named_profile_has_its_default_capacity and the channel share test green; the whole zext.h compiles -Wall -Werror.
+- clippy -D warnings of wz-capi-pico default and form F on the tip merged with main; capi-coop and session-core check; static gates and wz_config --check/--selftest rc 0.
+- size-verdict against f02d751022 (with PA-4e/4f): nostd -328, pdef -1016, api -1112, ship -1516, RAM 0; PA-5 alone -312/-312/-296/-576.
+'''
+carry = '''
+- zext.h was not compiled with an object-pool config.h; the next header lane covers it.
+'''
