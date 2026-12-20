@@ -17,7 +17,6 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
 use core::task::Waker;
 
 use wz_capi_port::{

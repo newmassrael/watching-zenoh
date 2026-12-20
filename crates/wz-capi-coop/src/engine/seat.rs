@@ -76,9 +76,12 @@ pub(super) trait SeatMonitor {
 }
 
 /// Tell the readers that wait for the seat that the reason one of them waits for may have ended
-/// (the read task's run is over): each looks again at its own condition. Nothing is told where none
+/// (the seat is free, the read task's run is over): each looks again at its own condition. Nothing is told where none
 /// waits.
+// Out of line: a stand-up seldom finds a reader waiting, and every read stands up.
 #[cfg(feature = "threads")]
+#[cold]
+#[inline(never)]
 pub(super) fn tell_waiting<T, M: SeatMonitor>(seat: &ReaderSeat<T>, monitor: &M) {
     let held = monitor.hold();
     if seat.waiting() > 0 {
@@ -305,20 +308,9 @@ impl<T, M: SeatMonitor> Drop for Seated<'_, T, M> {
             // the reading of the closed word after it, finds what that one wrote.
             fence(Ordering::SeqCst);
             if self.seat.waiting() > 0 {
-                self.tell_waiting();
+                tell_waiting(self.seat, self.monitor);
             }
         }
-    }
-}
-
-#[cfg(feature = "threads")]
-impl<T, M: SeatMonitor> Seated<'_, T, M> {
-    /// Tell the readers that wait for the seat that it is free.
-    // Out of line: a stand-up seldom finds a reader waiting, and every read stands up.
-    #[cold]
-    #[inline(never)]
-    fn tell_waiting(&self) {
-        tell_waiting(self.seat, self.monitor);
     }
 }
 

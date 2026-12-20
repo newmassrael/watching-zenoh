@@ -11316,7 +11316,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // session's turn after the wait serves.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let due_us = self.due_left_us(faces_due_us, now_us);
-        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        #[cfg(all(
+            feature = "threads",
+            feature = "group",
+            not(feature = "multicast-beside-unicast")
+        ))]
         let left_us = due_us.min(most_us);
         let mut holds = None;
         let _waiting;
@@ -11405,10 +11409,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // ready, as a look of no time: a port is asked for a connection once a wait found it
         // ready, so steps that made no wait would ask it no more. Elsewhere a step reads every
         // link and group as it is.
+        // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a due
+        // of the rows does.
+        let stack_us = faces_stack_us.min(ports_stack_us);
+        // Whether the wait ends at the read's own bound, with nothing come due by then.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let left_us = left_us.min(session_us);
+        let (left_us, undue) = {
+            let (whole_us, due_us) = (session_us.min(most_us), due_us.min(stack_us));
+            (whole_us.min(due_us), whole_us < due_us)
+        };
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        let left_us = session_us;
+        let left_us = session_us.min(stack_us);
         #[cfg(not(feature = "listen"))]
         if left_us == 0 {
             return Some((None, false));
@@ -11416,7 +11427,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let bound = wait_bound(
             &mut own.room,
             lent,
-            left_us.min(faces_stack_us).min(ports_stack_us),
+            left_us,
             faces_look || session_look,
             None,
         );
@@ -11444,12 +11455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             #[cfg(feature = "listen")]
             let owes = owes || own.asks;
-            // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a
-            // due of the rows does.
-            let due_us = due_us.min(faces_stack_us).min(ports_stack_us);
-            let quiet =
-                !(owes || faces_look || session_look) && bound.is_some_and(|us| us < due_us);
-            Some((bound, quiet))
+            Some((bound, undue && !(owes || faces_look || session_look)))
         }
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         Some((bound, false))
