@@ -176,8 +176,8 @@ In `crates/wz-runtime-coop/src/app_link.rs`:
 
 The engine's own send paths (`CoopEngine::live_to_publish`, `send_through`, `live_on_link` in
 `crates/wz-capi-coop/src/engine.rs`) are unchanged: they write to the link as today, and the link
-decides whether the program is called now. The tokio engine's app link
-(`crates/wz-runtime-tokio/src/app_link.rs`) is unchanged: that engine refuses the mode (3).
+decides whether the program is called now. The tokio engine carries no
+program's transport, so it has no app link and refuses the mode (3).
 
 ### 5.4 Over the host's sockets
 
