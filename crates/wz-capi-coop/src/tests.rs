@@ -291,7 +291,7 @@ fn held_mapping(hold: &wz_capi_port::KeyHold) -> wz_session_core::wire_id::ExprI
 
 /// What the loan at `words` lends, read where the engine lent it
 /// ([`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)): the text, the id of the
-/// declaration it is lent with, read at the count it names (`0` for none), and how many bytes of
+/// declaration it is lent with, read at the row it names (`0` for none), and how many bytes of
 /// the key the declaration covers, read there too ([`Session::key_covers`]).
 // Every loan a test reads is of a record that test holds standing past the read.
 #[cfg(not(wz_on_use))]
@@ -301,13 +301,12 @@ fn lent_of(
     // SAFETY: the words are a standing record's loan, written as the record was made; a non-zero
     // count is the head of the declaration's row, which the record holds while it stands.
     unsafe {
-        let read = *words.as_ptr();
-        let count = read[2] as *const wz_session_core::session_tables::KeyexprCount;
-        let (id, covers) = if count.is_null() {
-            (0, 0)
-        } else {
-            ((*count).facts().id(), Engine::key_covers(&*count))
-        };
+        // The word read as the pointer it was written as, not as a number.
+        let row = words
+            .cast::<Option<core::ptr::NonNull<wz_session_core::session_tables::KeyexprFacts>>>()
+            .add(2)
+            .read();
+        let (id, covers) = row.map_or((0, 0), |at| (at.as_ref().id(), Engine::key_covers(at)));
         (
             wz_session_core::session_tables::KeyLoan::lent_text(words).to_owned(),
             id,
