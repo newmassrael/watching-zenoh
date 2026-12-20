@@ -27,7 +27,6 @@ use wz_session_core::WhatAmI;
 use super::client_config;
 use super::sim::{each_seed, SetClock, Sim, SimEngine};
 use super::CatchAll;
-use crate::arena::ArenaPlan;
 use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// The build's limits with `select` applied. Every build these tests run in lets a test lower a
@@ -246,7 +245,7 @@ fn the_plan_lends_each_declaration_table_its_limit() {
         l.select_max_liveliness_subscriptions(Quota::at_most(3))?;
         l.select_max_declared_keyexprs(Quota::at_most(6))
     });
-    let plan = ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
+    let plan = client_config().plan(&limits).expect("lays an arena out");
     let rows = crate::arena::entity_rows(&limits).expect("under the build's");
     let tables = crate::arena::table_rows(&limits).expect("under the build's");
     assert_eq!(rows.of_kind(EntityKind::Subscriber), 2);
@@ -1265,7 +1264,7 @@ fn a_key_past_the_key_arena_is_refused_and_a_key_given_back_is_taken_again() {
         // table, which keeps its key in one block.
         let room = 2 * block_bytes("demo/k/1".len()).expect("a short key");
         let limits = lowered(|l| l.select_key_arena_bytes(room));
-        ArenaPlan::of(&client_config(), &limits).expect("lays an arena out");
+        client_config().plan(&limits).expect("lays an arena out");
         assert_eq!(crate::arena::key_bytes(&limits), Ok(room));
         let router = sim.stand_in(CatchAll::None);
         let engine = open_under(&sim, limits);
@@ -1483,6 +1482,101 @@ fn a_retraction_a_link_refuses_ends_a_peers_link() {
         sim.reads_until(&engine, "the refusing link to end", || {
             engine.peer_identities().is_empty()
         });
+    });
+}
+
+/// A client's one link that refused a retraction left the view, as one that refused a get's leg
+/// did, so a declaration made before the link is gone is told to no link and stands for its next
+/// one, in every form of the session. The link's writer is lost (`Sim::lose_writes_to`): the
+/// first retraction's write is dropped, which closes the session's gate, and the second is
+/// refused at it. The CONTROL is the link in the view after the first. Turned red by a refused
+/// retraction that ends the link and leaves its face in the view (`at_once::tell` where each change
+/// is told as it is made): the declaration is sent on the ended link, whose refusal fails it whole.
+#[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+#[test]
+fn a_clients_declaration_after_a_refused_retraction_waits_for_the_next_link() {
+    use super::sim::STAND_IN_AT;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            whatami: WhatAmI::Client,
+            ..config
+        }));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+        let first = declare_subscriber(&engine, "demo/r/a", &dropped).expect("a row is free");
+        let second = declare_subscriber(&engine, "demo/r/b", &dropped).expect("a row is free");
+        sim.reads_until(&engine, "the router to see both subscribers", || {
+            router.seen(|s| s.declares) >= before + 2
+        });
+        sim.lose_writes_to(STAND_IN_AT);
+        engine.undeclare_entity(first);
+        assert_eq!(
+            engine.excluded_faces(),
+            0,
+            "CONTROL: the dropped retraction's link is in the view"
+        );
+        engine.undeclare_entity(second);
+        let third = declare_subscriber(&engine, "demo/r/c", &dropped);
+        assert!(third.is_ok(), "the declaration stands: {third:?}");
+        assert_eq!(
+            engine.excluded_faces(),
+            1,
+            "the link that refused the retraction left the view"
+        );
+    });
+}
+
+/// A client's one link that refused a declaration of its replay left the view, as one that refused
+/// a retraction did ([`a_clients_declaration_after_a_refused_retraction_waits_for_the_next_link`]),
+/// so a declaration made before the link is gone is told to no link and stands for its next one.
+/// The link's writer is lost (`Sim::lose_writes_to`) once the router opened it and before the
+/// session read that it did: the replay's first declaration is dropped, which closes the session's
+/// gate, and its second is refused at it. The CONTROL is the link not up when its writer is lost.
+/// Turned red by a refused replay that ends the link and leaves its face in the view
+/// (`at_once::transfer` where each change is told as it is made).
+#[cfg(all(feature = "query", feature = "declaration-refusal-excludes"))]
+#[test]
+fn a_clients_declaration_after_a_refused_replay_waits_for_the_next_link() {
+    use super::sim::STAND_IN_AT;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config().with(|config| CoopConfig {
+            whatami: WhatAmI::Client,
+            redial_ms: core::num::NonZeroU64::new(50),
+            open_timeout_ms: 300,
+            ..config
+        }));
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let before = router.seen(|s| s.declares);
+        for key in ["demo/r/a", "demo/r/b"] {
+            declare_subscriber(&engine, key, &dropped).expect("a row is free");
+        }
+        sim.reads_until(&engine, "the router to see both subscribers", || {
+            router.seen(|s| s.declares) >= before + 2
+        });
+        engine
+            .set_replay_pacing(None)
+            .expect("every build tells a replay in one turn");
+        router.send(super::Command::Close);
+        drop(router);
+        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+        let next = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 10, "the router to open the next link", || {
+            next.establishes_unread()
+        });
+        assert_eq!(engine.faces_up(), 0, "CONTROL: the session has not read it");
+        sim.lose_writes_to(STAND_IN_AT);
+        sim.reads_until(&engine, "the link to come up", || engine.faces_up() == 1);
+        let third = declare_subscriber(&engine, "demo/r/c", &dropped);
+        assert!(third.is_ok(), "the declaration stands: {third:?}");
+        assert_eq!(
+            engine.excluded_faces(),
+            1,
+            "the link that refused the replay left the view"
+        );
     });
 }
 

@@ -203,7 +203,7 @@ fn config() -> CoopConfig {
             .expect("the build admits its own value"),
         max_faces: admitted_faces(&SessionLimits::defaults())
             .expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits: SessionLimits::defaults(),

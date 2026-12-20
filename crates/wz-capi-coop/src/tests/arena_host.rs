@@ -18,7 +18,7 @@ use crate::arena::{ArenaPlan, ArenaRefused};
 use crate::CoopConfig;
 
 /// The arena an open of `config` over the host's links reserves, with no place of the ABI's.
-fn host_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
+fn host_plan(config: &crate::tests::Stated) -> Result<ArenaPlan, ArenaRefused> {
     plan_over::<HostLinks, host::Clock>(config)
 }
 
@@ -747,7 +747,7 @@ mod resident {
 /// constant than the stack's.
 #[test]
 fn a_shape_over_links_of_datagrams_alone_opens_no_stream() {
-    use crate::arena::{links_open_streams, PlanShape};
+    use crate::arena::links_open_streams;
 
     type Datagrams = <wz_runtime_coop::ip_stack::IpLinks<
         host::UdpSocket,
@@ -768,7 +768,7 @@ fn a_shape_over_links_of_datagrams_alone_opens_no_stream() {
             ..config
         })
         .dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
-    let shape = PlanShape::of(&tcp);
+    let shape = tcp.shape();
     assert!(shape.streams, "CONTROL: the config names a stream");
     assert_eq!(shape.over::<HostLinks>(), shape, "CONTROL");
     assert_eq!(shape.over::<Datagrams>(), shape.datagrams_only());

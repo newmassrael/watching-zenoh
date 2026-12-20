@@ -787,6 +787,7 @@ pub(crate) mod tests {
         feature = "app-transport",
         feature = "session-step",
         feature = "config-drive",
+        feature = "multi-thread",
         feature = "connectivity",
         feature = "time-base"
     ))]

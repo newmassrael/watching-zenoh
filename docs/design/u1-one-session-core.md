@@ -1996,7 +1996,6 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `place_of` | `engine/replay.rs` | session: app | `Replays` |
 | `held_place` | `engine/replay.rs` | session: app | `Replays` |
 | `refused_at_write` | `engine/replay.rs` | engine: transport; session: replay_pacing, faces | `Replays` |
-| `excluded_at_write` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |
 | `exclude_refused_now` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |
 | `replay_totals` | `engine/replay.rs` | engine: sequence_len, transport; session: faces | `Replays` |
 | `excluded_faces` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |

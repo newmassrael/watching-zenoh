@@ -1141,10 +1141,6 @@ pub struct SessionState {
     /// What the session applies itself above its links, as its open was told
     /// ([`OpenStance::session_defaults`]).
     session_defaults: crate::session_defaults::SessionDefaults,
-    /// The time base the session's clock reads, held for as long as the session runs
-    /// ([`OpenStance::time_base`]).
-    #[cfg(feature = "time-base")]
-    _time_base: Option<wz_runtime_tokio::time_base::TimeBaseHold>,
 }
 
 impl SessionState {
@@ -4933,11 +4929,15 @@ pub fn open_blocking(
         limits: session_limits,
     };
     // The session's clock, which every face, its drive loop and its lease read: the program's time
-    // base when the defaults name one, held by the session's state for as long as it runs, and the
+    // base when the defaults name one, held by the session's registry for as long as it is, and the
     // system's otherwise.
     #[cfg(feature = "time-base")]
     let clock = match &time_base {
-        Some(time_base) => TokioTime::on_time_base(time_base.time()),
+        // SAFETY: every copy of the clock lies in the session's registry, which holds the time base
+        // as its last field (`SessionResources::time_base`, handed it below), in what the registry
+        // makes, or in a task of the drive thread, which the close joins while the session's state
+        // holds the registry (`SessionState::close`): each reading is made under that hold.
+        Some(time_base) => TokioTime::on_time_base(unsafe { time_base.time() }),
         None => TokioTime::new(),
     };
     #[cfg(not(feature = "time-base"))]
@@ -5049,6 +5049,8 @@ pub fn open_blocking(
                 #[cfg(feature = "shared-key-ids")]
                 key_ids,
                 pending_gets,
+                #[cfg(feature = "time-base")]
+                time_base,
             },
         )
         .map_err(|_| OpenError::DriveFailed)?,
@@ -5206,8 +5208,6 @@ pub fn open_blocking(
                 abi_extension: wz_platform::os::OnceLock::new(),
                 read_gate,
                 session_defaults,
-                #[cfg(feature = "time-base")]
-                _time_base: time_base,
             })
         }
         // Open failed (bind / link / handshake error), and the drive role said why. Join the

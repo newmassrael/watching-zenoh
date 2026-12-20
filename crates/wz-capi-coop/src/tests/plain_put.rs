@@ -2276,9 +2276,12 @@ mod searches {
                 .plain_put_params()
                 .expect("a plain put");
             let (_hold, filter) = way_sent_by(sim, &engine, &router, "demo/x", params);
+            // Riding as its publisher was declared, as a door's bare put rides by its row's facts.
+            let levels = wz_session_core::publish_options::QosLevels::of_plain(&params);
             let bare_put = || {
+                let facts = crate::tests::facts_of(levels);
                 assert_eq!(
-                    engine.publish_filtered(filter, b"v", super::super::bare()),
+                    engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Bare(facts)),
                     FilteredPut::Sent(Ok(0))
                 );
             };

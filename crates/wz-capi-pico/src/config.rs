@@ -928,7 +928,7 @@ pub(crate) struct ConfigState {
     #[cfg(feature = "entropy-source")]
     pub(crate) entropy: Option<crate::entropy::EntropyHold>,
     /// How the session opened from this config is driven (`zext_config_set_drive`).
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     pub(crate) drive: crate::drive_mode::Drive,
     /// The sets of links the entities of the closed key set name by number
     /// (`zext_config_set_link_sets`), borrowed from the program; they replace the sets the
@@ -1047,7 +1047,7 @@ impl ConfigState {
             addr_of_mut!((*at).time_base).write(None);
             #[cfg(feature = "entropy-source")]
             addr_of_mut!((*at).entropy).write(None);
-            #[cfg(feature = "multi-thread")]
+            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             addr_of_mut!((*at).drive).write(Default::default());
             #[cfg(feature = "entity-link-table")]
             addr_of_mut!((*at).link_sets).write(crate::link_table::LinkSets::EMPTY);
@@ -1076,7 +1076,7 @@ impl ConfigState {
             time_base,
             #[cfg(feature = "entropy-source")]
             entropy,
-            #[cfg(feature = "multi-thread")]
+            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             drive,
             #[cfg(feature = "entity-link-table")]
             link_sets,
@@ -1101,7 +1101,7 @@ impl ConfigState {
         addr_of_mut!((*at).time_base).write(time_base.clone());
         #[cfg(feature = "entropy-source")]
         addr_of_mut!((*at).entropy).write(entropy.clone());
-        #[cfg(feature = "multi-thread")]
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
         addr_of_mut!((*at).drive).write(*drive);
         #[cfg(feature = "entity-link-table")]
         addr_of_mut!((*at).link_sets).write(link_sets.clone());
