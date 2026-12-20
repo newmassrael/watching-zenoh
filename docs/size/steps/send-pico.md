@@ -218,7 +218,7 @@ put deleted. So the plan stays, and the list is cut in two:
 | step | deletes | keeps, and why |
 |---|---|---|
 | SND-2a | a get's own walk of the faces (the put's `write_lane` is the one), `TxRoute::write` apart from the push, the flush of a frame the place sends itself, the second claim of a chain's first fragment, the drain of an express message in a build of one conduit | the conduit's lock and the plan |
-| SND-2b | the conduit's lock and its sender flag | not built: without the lock 0 / -128, before what the read needs to take the send lock |
+| SND-2b | the conduit's lock and its sender flag | closed, not built: without the lock 0 / -128, before what the read needs to take the send lock |
 
 The plan is read under the send lock alone where the faces share one. The lock of its own
 (`prepared_lock`) is in the form of a place a face, which has no lock its puts share.
@@ -253,3 +253,69 @@ zenoh-pico's KeepAlive takes the transmit lock a put takes (`vendor/zenoh-pico/s
 @ `z_result_t _z_transport_tx_send_t_msg(`). A read that took the send lock for it here would try it, as the read waits on no send
 (`Session::try_send_for_read`).
 
+## 9. The sends of a get: one buffer under one writer
+
+Instructions a message, package form, both sides of a get. wz is the count of `e8918acb25` (SND-2a),
+its inner shares of an answer, and the shares of zenoh-pico, split by the call tree of an
+earlier count, in which zenoh-pico's asking side reads the same. "Asked"
+is the `Request`, "reply" the `Response`, "final" the `ResponseFinal`. Pairs are wz / zenoh-pico.
+
+| part | wz | zenoh-pico | asked | reply | final |
+|---|---|---|---:|---:|---:|
+| the door: the face found, held, marked | `write_lane`, `RequestLeg::send_on`, `GetSend::send_to`; `Answer::send_to` | `_z_send_n_msg` and its peer lock | 392 / 150 | 129 / 127 | 43 / 127 |
+| drop or wait, the limits, the conduit's lock | `dispatch_network_message_in`, `TxRoute::push` | `_z_transport_tx_send_n_msg`, `_mutex_tx` | 231 / 218 | 231 / 211 | 231 / 214 |
+| the frame opened and numbered | `push_within` | `_z_transport_message_encode`, `__unsafe_z_prepare_wbuf`, `_finalize_wbuf` | 300 / 321 | 303 / 321 | 303 / 321 |
+| the record claimed | `RingLend::lend`, `wait_for_room_lent` | none | 176 / 0 | 176 / 0 | 176 / 0 |
+| the size counted first | none: `size_hint` measures nothing in these builds | none | 0 / 0 | 0 / 0 | 0 / 0 |
+| the message encoded | `store_tx`, `write_layout`; the reply's `ResponseWriter::new` | `_z_network_message_encode` | 944 / 998 | 1,215 / 1,335 | 247 / 153 |
+| the batch handed over | `send_batch`, `RingLend`, `hand_over` | `_z_link_send_wbuf` | 346 / 169 | 346 / 169 | 346 / 169 |
+| together | | | 2,389 / 1,856 | 2,400 / 2,163 | 1,346 / 984 |
+
+Of the claim 96 and of the handing over 241 are the link's (`LNK`). No encoder here is generated: the
+writers and `encode_zint_out` are written by hand.
+
+### What is done twice
+
+A message is walked once, as zenoh-pico's is. Its bytes are not laid once:
+
+- The place makes a `SliceTxBuf`, an `EncodeBuf` over it and a `TxSink` over that; the writer asks
+  that sink for the room, makes a `Layout` over the room and then gives the length back through the
+  three. Each writer of a message ends in that one call (`store_tx`), and `Layout` is already a
+  codec's sink. zenoh-pico hands one `_z_wbuf_t` from the frame's header to the last byte.
+- A VLE is encoded into an array of nine bytes and copied from it by a call of `memcpy`: 76 each, of
+  which the encoding is 25. A get's `Request` has seven with its frame's, its two answers ten.
+- The frame's header is laid in an array and copied.
+- A reply's responder is laid in an array, the array copied twice into the writer, and copied from
+  there into the record: 301, where zenoh-pico writes the id where it goes (`_z_response_encode`).
+
+### The structure
+
+`WireWrite::write_wire` takes the `Layout`. The place makes one over the record, the frame's header
+is laid in it, the message after it, and what is left of it is the length. A fragment's window is
+the sink of a layout in turn, which exists. A VLE is written where it goes while nine bytes are left.
+
+| deleted | api B | nostd B |
+|---|---:|---:|
+| `store_tx` | 517 | 517 |
+| `EncodeBuf`: `append`, `reserve`, `reserve_rest`, `len`, `truncate`, `again`; with it `SliceTxBuf` and `TxSink` on this path | 690 | 460 |
+| `PlaceState::batch_from` | 69 | 61 |
+| `IdentityBody` with `new`, and `ResponseWriter::new` with the two bodies it keeps | 641 | inlined |
+| together | 1,917 | 1,038 |
+
+What comes in is the identity laid in place, the layout's end at each of the place's writes, and the
+test of nine bytes: about 320 / 290 B. Estimated, and to be held by one probe, `probe/one-buffer`:
+
+| | deleted | comes in | net |
+|---|---:|---:|---:|
+| api / nostd, B | 1,917 / 1,038 | 320 / 290 | -1,600 / -750 |
+| asking, instructions | 698 | 336 | -360 |
+| answering, instructions | 1,344 | 547 | -800 |
+| a put | | | not above 2,061; about -50 |
+
+The estimate of a VLE in place is 42. If it stays at 76 the two sides are about -120 and -460. The
+probe is dropped where neither side falls by 300 and api falls by less than 1,000 B.
+
+Not in it: the claim and the handing over. What of them is the place's is about 80 and 105 a message
+and 570 B of api (`RingLend`, `claimed` and the calls of `PushIo` that read one record three ways).
+Until the link owes nothing after a call (`LNK` step 2) the claim has an answer to wait for, so it
+goes after that step.
