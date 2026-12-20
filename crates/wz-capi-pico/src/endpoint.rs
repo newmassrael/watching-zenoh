@@ -3,8 +3,9 @@
 //
 //! This ABI's judgement of an endpoint's text, `<protocol>/<address>[?metadata][#config]`, before a
 //! session of the cooperative engine dials or listens on it: by the one reading the engine reads
-//! the text by (`wz_capi_coop::locator_text::endpoint_extent`), which the engine is handed the text
-//! as far as, so the door and the engine cannot read an endpoint apart.
+//! the text by (`wz_capi_coop::locator_text::endpoint_extent`) and the one text it keeps of it
+//! (`wz_capi_coop::open_source::row_text`), so the door and the engine cannot read an endpoint
+//! apart.
 
 use wz_session_core::caps::MAX_LOCATOR_LEN;
 use wz_session_core::endpoint::{read_endpoint, Scheme};
@@ -79,8 +80,10 @@ pub(crate) fn checked(endpoint: &str, side: Side) -> Result<(), crate::result::Z
     let judged = view.scheme.pico_config_keys().is_some();
     if judged {
         match wz_capi_coop::locator_text::endpoint_extent(endpoint) {
-            Some(handed) if !unread => {
-                if handed.len() > MAX_LOCATOR_LEN {
+            Some(read) if !unread => {
+                let fits = wz_capi_coop::open_source::row_text_of(endpoint, read)
+                    .is_some_and(|handed| handed.as_str().len() <= MAX_LOCATOR_LEN);
+                if !fits {
                     return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
                 }
             }
@@ -478,6 +481,28 @@ mod tests {
         );
         assert_eq!(
             checked_endpoint(&format!("{at_bound}?a=1")),
+            Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+        );
+    }
+
+    /// A `tls/` endpoint's material is no part of the text the bound holds: one whose paths are
+    /// each as long as the bound is taken, on either side, and one whose locator is past it is
+    /// refused however short its material is. Turned red by a bound read on the text with its
+    /// material, or not read on a text that has some.
+    #[cfg(feature = "link-tls")]
+    #[test]
+    fn the_material_of_a_tls_text_is_no_part_of_what_the_bound_holds() {
+        let path = "d".repeat(MAX_LOCATOR_LEN);
+        let long = format!(
+            "tls/127.0.0.1:9000#root_ca_certificate={path};enable_mtls=1;\
+             connect_private_key={path};connect_certificate={path};verify_name_on_connect=0"
+        );
+        for side in [Side::Dial, Side::Peer, Side::Listen { port_zero: false }] {
+            assert_eq!(checked(&long, side), Ok(()), "{side:?}");
+        }
+        let host = "h".repeat(MAX_LOCATOR_LEN);
+        assert_eq!(
+            checked_endpoint(&format!("tls/{host}:9000#enable_mtls=1")),
             Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
         );
     }

@@ -14364,17 +14364,17 @@ layer_c1co_pico_client_dials_a_listener() {
     # session that carries a put each way, by the inline keys and by the path keys whose files the
     # library's host layer reads; a dial that trusts another certificate, or names an empty roots
     # file or none, or roots that hold no certificate, does not open; the server's name is checked
-    # unless a key turns it off; a locator's own keys make its dial and its listen; a locator that
-    # names a host is resolved and checked against that name; and two locators of one address, or
+    # unless a key turns it off; a locator's own keys make its dial and its listen, by paths of any
+    # length; a locator that names a host is resolved and checked against that name; and two locators of one address, or
     # that differ only in their config, each take their own keys. `tls-mbedtls` is the cooperative
     # engine's secure channel (Mbed TLS built from the pinned submodules); with the link left out of
-    # the stack the listener itself is refused and all thirteen tests fail.
+    # the stack the listener itself is refused and every test of the file fails.
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_leg tls-os-host -- _runci_guarded_test "C1co tls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}"
-    # The same thirteen over the other secure channel the cooperative engine takes on a host, rustls
+    # The same tests over the other secure channel the cooperative engine takes on a host, rustls
     # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
     # of its config's trusts the public authorities, as zenoh's tls/ link does, and none of them
     # vouches for the tests' certificates, so the refusals hold as they do over Mbed TLS.
