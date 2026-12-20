@@ -207,7 +207,7 @@ fn an_on_use_session_tells_a_subscribers_key_before_it() {
                 "lab/sub",
                 WireKey::aliased(crate::tests::held_mapping(&key), None).at_row(key.row()),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -223,7 +223,7 @@ fn an_on_use_session_tells_a_subscribers_key_before_it() {
                     "lab/alive",
                     WireKey::aliased(crate::tests::held_mapping(&alive), None).at_row(alive.row()),
                     None,
-                    wz_capi_port::EntityOrder::token(),
+                    wz_capi_port::ListenerAsk::token(()),
                 )
                 .expect("the engine has liveliness");
         }

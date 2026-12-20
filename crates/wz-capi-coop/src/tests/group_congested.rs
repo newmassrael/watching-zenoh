@@ -499,7 +499,7 @@ fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
         "demo/group/told",
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(
+        wz_capi_port::ListenerAsk::subscriber(
             Locality::Any,
             wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
         ),

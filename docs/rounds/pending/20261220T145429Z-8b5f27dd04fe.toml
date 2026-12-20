@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An entity is declared by one body behind its door: the order types beside the request are deleted.
+'''
+changes = '''
+EntityOrder and OrderKind are deleted with the bodies that copied one into the other, and the request a door makes reaches the engine as it is. Step DT-6 is folded into this replacement.
+'''
+verification = '''
+nostd -1,392, pdef -2,792, api -2,160 and ship -2,256 bytes of flash, RAM unchanged. The counts of a put, a get and a received declaration stay as on main. Clippy of the coop engine, the core and both C APIs is clean, and the fuzz target of the engine compiles. The thirty forms of gate 1l compile at the tip.
+'''
+carry = '''
+Step 2 deletes the bodies around SessionTables::declare.
+'''

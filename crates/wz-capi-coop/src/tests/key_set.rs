@@ -6,10 +6,15 @@
 //! asked of once the open has installed it, a closed session holding none admits no key, and an
 //! open one admits every key whatever it holds. The keys are synthetic.
 
-use wz_capi_port::Refusal;
+use wz_capi_port::{DeclareRefusal, OwnPrefix, Refusal, SubscriberSink};
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
 use wz_session_core::key_gate::Refusal as KeyRefusal;
+use wz_session_core::link_restriction::EntityLinks;
+use wz_session_core::locality::Locality;
 use wz_session_core::policy::{KeySet, SessionPolicy};
+use wz_session_core::session_tables::own_key::{Asking, RowAsk};
+use wz_session_core::session_tables::{ListenerAsk, Plane};
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine};
 use crate::EngineHold;
@@ -75,9 +80,38 @@ fn opened(
         .expect("the session opens")
 }
 
-/// What the session's gate answers a local declaration of `kind` on `key`.
+/// What the session answers a local declaration of `kind` on `key`, which its gate is asked of.
 fn asked(engine: &SimEngine, key: &str, kind: EntityKind) -> Result<(), Refusal> {
-    wz_capi_port::SessionApi::admit_declared(engine, key, kind)
+    let every = EntityLinks::ANY;
+    let declared = if kind == EntityKind::Subscriber {
+        let sink = SubscriberSink::shared(|_: &SampleRef<'_>| {});
+        let mut order = Some(ListenerAsk::subscriber(Locality::Any, sink));
+        let ask = RowAsk::Listener(&mut order);
+        engine.declare_row(key, super::own_key(OwnPrefix::Whole, None), every, ask)
+    } else {
+        let plane = if kind == EntityKind::Querier {
+            Plane::Queryables {
+                complete_required: false,
+            }
+        } else {
+            Plane::Subscribers
+        };
+        let ask = RowAsk::WriteFilter {
+            plane,
+            word: super::levels_to(Locality::Remote).to_bits(),
+            timeout_ms: 0,
+            node: None,
+            aggregate: true,
+            asks: Asking::Always,
+            schema: None,
+            plain: false,
+        };
+        engine.declare_row(key, super::filter_key(None), every, ask)
+    };
+    declared.map(|_| ()).map_err(|refused| match refused {
+        DeclareRefusal::Key(refusal) | DeclareRefusal::Entity(refusal) => refusal,
+        DeclareRefusal::Id => Refusal::NoEntityId,
+    })
 }
 
 /// A closed session that holds a catalogue admits a declaration in a role the catalogue declares
@@ -118,6 +152,7 @@ fn a_closed_session_with_no_catalogue_admits_nothing_and_an_open_one_everything(
     );
     let open = opened(&sim, KeySet::Open, Some(CATALOGUE));
     assert_eq!(asked(&open, "lab/ks/out", EntityKind::Subscriber), Ok(()));
+    #[cfg(feature = "query")]
     assert_eq!(asked(&open, "lab/ks/pub", EntityKind::Querier), Ok(()));
 }
 

@@ -223,8 +223,7 @@ impl<'k> Reach<'k> {
     }
 
     /// This reach of a write of an entity whose write filter's row is addressed to `node`
-    /// (`wz_capi_port::SessionApi::address_write_filter`): narrowed as [`Self::of_publish`] narrows a write
-    /// addressed to it, unless the write names a node of its own, which it goes to instead. As it
+    /// from its declaration: narrowed as [`Self::of_publish`] narrows a write addressed to it, unless the write names a node of its own, which it goes to instead. As it
     /// is for a row addressed to no node, and in a build that sends no addressed write, whose rows
     /// are addressed to none.
     #[cfg(feature = "push")]

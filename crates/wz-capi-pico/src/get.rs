@@ -1481,7 +1481,7 @@ macro_rules! or_answer {
 /// once nothing is left to refuse the get but its engine, which lets the hold go with the get's
 /// callback, so the session's close waits for the closure to finish and be dropped. A querier's
 /// get is asked under the querier's key, query and encoding, as the owner the querier's release
-/// ends it by, and refused as pico refuses it ([`crate::querier::QuerierHandle::asked`]).
+/// ends it by, and refused as pico refuses it ([`crate::write_filter::FilterHandle::asked`]).
 ///
 /// There is no pico behaviour to mirror for a null callback (pico dereferences it and crashes); the
 /// standard is this function's own consume-on-every-path contract, as zenoh-pico drops the moved
@@ -1625,20 +1625,21 @@ pub(crate) unsafe fn order_get(
             let handle = or_answer!(unsafe { crate::querier::querier_of(querier) });
             held = or_answer!(handle.asked());
             engine = &held;
-            keyexpr = handle.keyexpr();
+            let querier = handle.entity();
+            keyexpr = querier.asked_key();
             // SAFETY: the querier stands for the call, on the session `engine` holds.
-            wire = unsafe { handle.wire(engine) };
+            wire = unsafe { querier.wire(engine) };
             // The engine's row of the get holds the closure, whatever the querier does.
             then = None;
-            owner = Some(handle.owner());
-            filter = Some(handle.filter_id());
+            owner = Some(querier.owner());
+            filter = Some(querier.id());
             // The links its gets go out on are its filter's row's, which the engine reads by
             // `filter`: the get itself states none.
             links = EntityLinks::ANY;
-            handle.ask_into(engine, &mut query);
+            querier.ask_into(engine, &mut query);
             // A get's own encoding wins; without one the value is sent with the encoding the
             // querier was declared with.
-            fallback = handle.encoding(engine);
+            fallback = querier.asked_encoding(engine);
         }
     }
     let callback = reply_callback(closure, then);

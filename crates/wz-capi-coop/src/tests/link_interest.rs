@@ -106,7 +106,7 @@ fn a_client_dials_the_listener(
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if sample.keyexpr == FILTER_KEY {
@@ -204,7 +204,7 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
                     "demo/listener/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,
@@ -268,7 +268,7 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
                         "demo/listener/**",
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::queryable(
+                        wz_capi_port::ListenerAsk::queryable(
                             Locality::Any,
                             false,
                             false,
@@ -395,7 +395,7 @@ fn a_listener_that_answers_no_interest_leaves_a_clients_tokens_interest_unanswer
                         FILTER_KEY,
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::token(),
+                        wz_capi_port::ListenerAsk::token(()),
                     )
                     .expect("the listener declares its token");
             });
@@ -444,7 +444,7 @@ fn subscribe_from(listener: &HandedSession, key: &str, origin: Locality) -> Enti
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 origin,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -750,7 +750,7 @@ fn hold_token(session: &HandedSession, key: &str) -> EntityRow {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::token(),
+            wz_capi_port::ListenerAsk::token(()),
         )
         .expect("the session declares the token")
         .id
@@ -855,7 +855,7 @@ fn hold_queryable(session: &HandedSession, key: &str) -> EntityRow {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,

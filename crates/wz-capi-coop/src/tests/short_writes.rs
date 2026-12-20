@@ -34,7 +34,7 @@ use std::net::{IpAddr, Ipv4Addr};
 #[cfg(all(feature = "listen", feature = "connectivity"))]
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{BatchStep, EntityOrder, SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{BatchStep, ListenerAsk, SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limits::SessionLimits;
 #[cfg(all(feature = "listen", feature = "connectivity"))]
@@ -346,21 +346,21 @@ impl Told {
     ];
 
     /// The order of an entity of this kind, its callback answering nothing.
-    fn order(self) -> EntityOrder {
+    fn order(self) -> ListenerAsk<wz_capi_port::OrderCallback> {
         match self {
-            Self::Subscriber => EntityOrder::subscriber(
+            Self::Subscriber => ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
             #[cfg(feature = "queryable")]
-            Self::Queryable => EntityOrder::queryable(
+            Self::Queryable => ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
                 wz_capi_port::QueryableSink::shared(|_query, _row, _queryable| {}),
             ),
             #[cfg(feature = "liveliness")]
-            Self::Token => EntityOrder::token(),
+            Self::Token => ListenerAsk::token(()),
         }
     }
 
@@ -1423,7 +1423,7 @@ impl Reading {
                 KEY,
                 WireKey::literal(),
                 None,
-                EntityOrder::subscriber(
+                ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.payload.to_vec());

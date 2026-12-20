@@ -233,7 +233,7 @@ fn no_callback_runs_during_the_open() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);

@@ -715,8 +715,15 @@ pub(crate) type Reply = <Callbacks as wz_session_core::callbacks::AbiCallbacks>:
 ))]
 pub(crate) type DeclWatch = <Callbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
 
-/// An order of an entity of the session's engine, its callbacks of the session's set.
-pub(crate) type Order = wz_capi_port::EntityOrder<Callbacks>;
+/// The callback of the program's an entity's row keeps, by the entity's kind.
+pub(crate) type RowCallback = wz_capi_coop::BuiltCallback<Callbacks>;
+
+/// An order of an entity of the session's engine whose row keeps a callback.
+pub(crate) type Order = wz_session_core::session_tables::ListenerAsk<RowCallback>;
+
+/// What the session's one declaration is asked of an entity past its key.
+pub(crate) type RowAsk<'k, 's> =
+    wz_session_core::session_tables::own_key::RowAsk<'k, 's, RowCallback>;
 
 /// The clock a cooperative session runs on: the program's time base where the build takes one,
 /// which may also be the host's (`crate::time_base::SessionClock`), else the host's.
@@ -1020,6 +1027,7 @@ impl Told {
     pub(crate) const fn of_keyed(keyed: crate::door::KeyedKind) -> Self {
         match keyed {
             crate::door::KeyedKind::LivelinessSubscriber => Self::Interest,
+            crate::door::KeyedKind::Publisher | crate::door::KeyedKind::Querier => Self::Filter,
             _ => Self::Declaration,
         }
     }
@@ -7612,10 +7620,10 @@ pub unsafe extern "C" fn z_publisher_keyexpr(
 ) -> *const crate::abi::z_loaned_keyexpr_t {
     crate::ffi::guard_val(|| {
         // SAFETY: the caller's: a null or live loaned publisher.
-        match unsafe { crate::pubsub::publisher_on(publisher) } {
-            Ok(on) => on.loaned_keyexpr(),
-            Err(_) => core::ptr::null(),
-        }
+        unsafe { crate::write_filter::filtered_at(publisher.cast()) }.map_or(
+            core::ptr::null(),
+            crate::write_filter::FilterHandle::loaned_keyexpr,
+        )
     })
 }
 
@@ -7630,9 +7638,8 @@ pub unsafe extern "C" fn z_publisher_id(
 ) -> crate::entity::z_entity_global_id_t {
     // SAFETY: the caller's: a null or live loaned publisher.
     entity_id_of(
-        unsafe { crate::pubsub::publisher_on(publisher) }
-            .ok()
-            .map(|on| on.global_id()),
+        unsafe { crate::write_filter::filtered_at(publisher.cast()) }
+            .and_then(crate::write_filter::FilterHandle::global_id),
     )
 }
 
@@ -7647,9 +7654,9 @@ pub unsafe extern "C" fn z_querier_keyexpr(
 ) -> *const crate::abi::z_loaned_keyexpr_t {
     crate::ffi::guard_val(|| {
         // SAFETY: the caller's: a null or live loaned querier.
-        unsafe { crate::querier::querier_at(querier.cast()) }.map_or(
+        unsafe { crate::write_filter::filtered_at(querier.cast()) }.map_or(
             core::ptr::null(),
-            crate::querier::QuerierHandle::loaned_keyexpr,
+            crate::write_filter::FilterHandle::loaned_keyexpr,
         )
     })
 }
@@ -7665,7 +7672,8 @@ pub unsafe extern "C" fn z_querier_id(
 ) -> crate::entity::z_entity_global_id_t {
     // SAFETY: the caller's: a null or live loaned querier.
     entity_id_of(
-        unsafe { crate::querier::querier_at(querier.cast()) }.and_then(|handle| handle.global_id()),
+        unsafe { crate::write_filter::filtered_at(querier.cast()) }
+            .and_then(crate::write_filter::FilterHandle::global_id),
     )
 }
 

@@ -496,7 +496,7 @@ struct FilterEntry {
     /// filter's entity is published on: shared with each write, which reads it past the lock.
     keyexpr: Arc<str>,
     /// The declaration a write of the filter's entity names the whole key by, `0` for the literal:
-    /// the entity's own, as the declaring ABI made it (`wz_capi_port::SessionApi::declare_filtered`).
+    /// the entity's own, as the declaring ABI made it.
     mapping_id: ExprId,
     /// How the peer is asked, or `None` to ask nothing: zenoh-pico sends no
     /// Interest at all from a peer with no router among its peers
@@ -6318,16 +6318,6 @@ impl SharedSession {
     /// apart from one of the same key on other links or on none
     /// ([`SessionTables::declare_keyexpr_on`]), so its id reaches no peer outside the set, and a
     /// face that comes up later is told it only if its slot is named ([`Self::face_up`]).
-    /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
-    /// (`SessionTables::admit_declared`), before anything of it is declared or told.
-    pub fn admit_declared(
-        &self,
-        keyexpr: &str,
-        kind: wz_session_core::key_gate::EntityKind,
-    ) -> Result<(), wz_session_core::key_gate::Refusal> {
-        self.lock().tables.admit_declared(keyexpr, kind)
-    }
-
     pub fn acquire_keyexpr_on(&self, keyexpr: String, links: LinkRestriction) -> Option<KeyHold> {
         let mut guard = self.lock();
         let declared = guard
@@ -9436,7 +9426,7 @@ impl SharedSession {
             wire,
             links,
             retraction,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 allowed_origin,
                 wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     callback(sample)
@@ -9470,7 +9460,7 @@ impl SharedSession {
             WireKey::literal(),
             links,
             None,
-            wz_capi_port::EntityOrder::token(),
+            wz_capi_port::ListenerAsk::token(()),
         )
         .map(|declared| {
             declared
@@ -9497,7 +9487,7 @@ impl SharedSession {
             WireKey::literal(),
             links,
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(
+            wz_capi_port::ListenerAsk::liveliness_subscriber(
                 history,
                 wz_capi_port::LivelinessSink::shared(call),
             ),
@@ -9766,7 +9756,7 @@ mod matching_aggregate_tests {
                 "wz/decl/port",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     wz_session_core::locality::Locality::Any,
                     wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
                 ),
@@ -9888,7 +9878,7 @@ mod matching_aggregate_tests {
                 // SAFETY: the hold was taken of `shared`, which stands for the read.
                 WireKey::aliased_tail(unsafe { hold.mapping_id() }, 0).at_row(Some(row)),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -9943,7 +9933,7 @@ mod matching_aggregate_tests {
                 "wz/full/x",
                 WireKey::aliased_tail(id, "/x".len()),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
                 ),
@@ -10133,7 +10123,7 @@ mod matching_aggregate_tests {
                 "wz/ids/past",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -11701,7 +11691,7 @@ mod matching_aggregate_tests {
             WireKey::literal(),
             LinkRestriction::Any,
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
+            wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
         )
         .expect("declares");
         let token = shared
@@ -13986,7 +13976,7 @@ mod face_up_order_tests {
             WireKey::literal(),
             LinkRestriction::only([listener_slot(1)]).expect("one slot"),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
         );
         assert!(
             limited.is_ok(),
@@ -14625,7 +14615,7 @@ mod sink_release_tests {
             "wz/release/port",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 wz_session_core::locality::Locality::Any,
                 sink_dropping(&flag),
             ),
@@ -14662,7 +14652,7 @@ mod sink_release_tests {
             "wz/release/detached",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 wz_session_core::locality::Locality::Any,
                 sink_dropping(&flag),
             ),
@@ -14684,7 +14674,7 @@ mod sink_release_tests {
     /// retracts by the id from a list of another kind.
     #[test]
     fn the_ports_one_undeclare_takes_the_entity_of_the_kind_its_id_names() {
-        use wz_capi_port::EntityOrder;
+        use wz_capi_port::ListenerAsk;
 
         let shared = session(0x14);
         let flag = Arc::new(AtomicBool::new(false));
@@ -14693,7 +14683,7 @@ mod sink_release_tests {
             "wz/one/sub",
             WireKey::literal(),
             None,
-            EntityOrder::subscriber(Locality::Any, sink_dropping(&flag)),
+            ListenerAsk::subscriber(Locality::Any, sink_dropping(&flag)),
         )
         .expect("an open session declares")
         .id;
@@ -14704,7 +14694,7 @@ mod sink_release_tests {
                 "wz/one/token",
                 WireKey::literal(),
                 None,
-                EntityOrder::token(),
+                ListenerAsk::token(()),
             )
             .expect("an open session declares")
             .id;
@@ -14727,7 +14717,7 @@ mod sink_release_tests {
                 "wz/one/qbl",
                 WireKey::literal(),
                 None,
-                EntityOrder::queryable(
+                ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -14794,7 +14784,7 @@ mod sink_release_tests {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &held;
@@ -14857,7 +14847,7 @@ mod sink_release_tests {
             "wz/inside/qbl",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -14934,7 +14924,7 @@ mod sink_release_tests {
             "wz/across/other",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = weak.upgrade() {
@@ -15641,21 +15631,21 @@ mod send_deferral_tests {
         feature = "queryable",
         feature = "liveliness"
     ))]
-    fn order_of(kind: usize) -> wz_capi_port::EntityOrder {
-        use wz_capi_port::{EntityOrder, LivelinessSink, QueryableSink, SubscriberSink};
+    fn order_of(kind: usize) -> wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback> {
+        use wz_capi_port::{ListenerAsk, LivelinessSink, QueryableSink, SubscriberSink};
         match kind {
-            0 => EntityOrder::subscriber(
+            0 => ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
             ),
-            1 => EntityOrder::queryable(
+            1 => ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
                 QueryableSink::shared(|_, _, _queryable| {}),
             ),
-            2 => EntityOrder::token(),
-            _ => EntityOrder::liveliness_subscriber(
+            2 => ListenerAsk::token(()),
+            _ => ListenerAsk::liveliness_subscriber(
                 false,
                 LivelinessSink::shared(|_sample: LivelinessSample<'_>| {}),
             ),
@@ -16115,7 +16105,7 @@ mod plane_half_tests {
             "wz/plane/qbl",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
