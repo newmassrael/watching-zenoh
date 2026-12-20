@@ -8,7 +8,7 @@ families = ["multicast"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "group-session-note-1220"
 # The send half of step 2 of ONE-group. Judged with the replacement, at ONE-group.
-# Measured at bb1e00ce7f over 07d0b7c3b7; nostd has no group, its 16 B are the link's
+# Measured at 8dfa04444e over 07d0b7c3b7; nostd has no group, its 16 B are the link's
 # dispatch_network_message_in alone. ship is not measured. The bodies of GroupTxCore and its driver were 2,722 B
 # of the api: the JOIN's encoding is written into join_at_once and the link's record has a placing of
 # its own, 1,038.
