@@ -8150,6 +8150,41 @@
       "carry_forward_bullets": [
         "Defect fix judged on correctness; image bytes not measured in this round."
       ]
+    },
+    "Round 6719": {
+      "decision_summary": "Register the two .data targets of the host image that no replacement names yet, and write the reading they rest on.\n- Read the host shared library's .data class symbol by symbol at 081f9042d0 (docs/size/steps/host-data.md); the pointer tables and the process owners table already belong to replacement RL, so no row repeats them.\n- WSI-1: the Windows port's posted::BUCKETS (posted.rs:147), 2,048 B of static RAM in the ship image; its ultimate form reaches the slot from whatever holds the socket, with no process index.\n- PS-1: the process statics RL-6 does not name (snapshot::PROCESS 88 B, the TLS arena 32 B, the two MADE lists 64 B), after RL.\n- Neither is started: the owner's instruction is structural replacement first; both rows are owner unassigned for the coordinator.",
+      "changes_bullets": [
+        "docs/size/steps/host-data.md: the .data class of the host shared library read by symbol, RL's table items with their bytes, how the upstream pico 1.10.2 does each job, bytes per pointer by image (ELF, PE, 32-bit static), and the lane each file belongs to.",
+        "deploy/size-steps/register/WSI-1.toml and PS-1.toml: two new rows, cases empty, owner unassigned.",
+        "deploy/size_register.toml: one document row for the note."
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/size_register_gate.py --check: rc 0.",
+        "nondefault_legs.py forms --judge --range origin/main..HEAD: rc 0, the change asks for no form (no Rust source).",
+        "pre-commit hooks: home-path scan, commit format, validate-workspace passed.",
+        "Documentation and register rows only; no code changed, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "WSI-1 and PS-1 wait for an owner; the coordinator assigns them after the receive and session-open stack replacements land."
+      ]
+    },
+    "Round 6720": {
+      "decision_summary": "A blocked send waits a bounded time and the link bundle's one-owner steps land, so a stalled link no longer holds a session's other sends.",
+      "changes_bullets": [
+        "put-one-lock b049131ccd merged with main and with queued item 34437175804f: the bounded wait, the link bundle steps, try_conduit compiled only where a taker is, the size register names put-locks.md, and the session-core feature model names tx-conduit-lock."
+      ],
+      "verification_bullets": [
+        "forms 30/30 pass on f20a1acaea; on the merge cargo check --all-features --all-targets passes and the full coop lib run is 2220 passed, 15 failed, all 15 known, 0 new."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Measured against 081f9042d0 before the merge: nostd -1,008, pdef -1,664, api -1,552, ship -1,928 bytes; RAM +0 in all four."
+      ]
     }
   },
   "inventory_entries": {
