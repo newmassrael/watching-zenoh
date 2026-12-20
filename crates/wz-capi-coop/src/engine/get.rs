@@ -206,21 +206,25 @@ pub(crate) fn hand_ended<Abi: EngineCallbacks>(taken: &TakenGet<Abi>) {
 /// its key, whose widths the build's configuration sets.
 pub type GetRowReading = (u32, u8, usize);
 
-/// The feature columns of a get's row in this build: the session's tables' own and the column hold
-/// `advanced` adds to the callback's.
-const fn row_form() -> u8 {
-    wz_session_core::session_tables::GET_ROW_FEATURES | (cfg!(feature = "advanced") as u8) << 4
+/// The feature columns of a get's row in this build: the session's tables' own, the column hold
+/// `advanced` adds to the callback's, and whether the ABI's callback holds the program's function
+/// told the get's end beside its closure (`tells_end`), which its ABI's own feature builds.
+const fn row_form(tells_end: bool) -> u8 {
+    wz_session_core::session_tables::GET_ROW_FEATURES
+        | (cfg!(feature = "advanced") as u8) << 4
+        | (tells_end as u8) << 5
 }
 
 /// Whether a get's row for `Abi` takes no more bytes than `before` read of it in this build's form,
 /// so a get's RAM does not grow as its holders fold into one row. A form `before` holds no reading
-/// of is not judged.
+/// of is not judged. `tells_end` says whether the ABI's callback holds a function told the get's
+/// end, a column of the form only the ABI knows.
 ///
 /// The row is judged whole, against the reading with this build's legs and key put back, in whole
 /// units of the row's alignment: a column narrower than the reading's (the count of Finals a build
 /// without `get-legs-by-face` keeps, four bytes where the reading's legs took eight) leaves the
 /// padding beside it in the row, which is the row's bytes in either form and no growth of it.
-pub const fn get_row_fits<Abi: EngineCallbacks>(before: &[GetRowReading]) -> bool {
+pub const fn get_row_fits<Abi: EngineCallbacks>(tells_end: bool, before: &[GetRowReading]) -> bool {
     let row = size_of::<CoopGet<Abi>>();
     let configured = size_of::<<super::CoopRows<Abi> as RowCallbacks>::GetLegs>()
         .saturating_add(size_of::<Option<<crate::RowPolicy as Storage>::Key>>());
@@ -233,7 +237,7 @@ pub const fn get_row_fits<Abi: EngineCallbacks>(before: &[GetRowReading]) -> boo
             Some(bound) => bound,
             None => usize::MAX,
         };
-        if *bits == usize::BITS && *form == row_form() && row > bound {
+        if *bits == usize::BITS && *form == row_form(tells_end) && row > bound {
             return false;
         }
         rest = after;
@@ -248,7 +252,7 @@ pub const fn get_row_fits<Abi: EngineCallbacks>(before: &[GetRowReading]) -> boo
 const BEFORE_FOLD: [GetRowReading; 2] = [(64, 0b10, 176), (32, 0b10, 128)];
 
 const _: () = assert!(
-    get_row_fits::<wz_capi_port::PortCallbacks>(&BEFORE_FOLD),
+    get_row_fits::<wz_capi_port::PortCallbacks>(false, &BEFORE_FOLD),
     "a get's one row takes more bytes than the records of the get it folds"
 );
 
@@ -475,10 +479,19 @@ mod tests {
         let configured = size_of::<<crate::engine::CoopRows<Port> as RowCallbacks>::GetLegs>()
             + size_of::<Option<<crate::RowPolicy as Storage>::Key>>();
         let was = row - configured;
-        let reading = |was: usize| -> [GetRowReading; 1] { [(usize::BITS, row_form(), was)] };
-        assert!(get_row_fits::<Port>(&reading(was)));
-        assert!(get_row_fits::<Port>(&reading(was - 1)));
-        assert!(!get_row_fits::<Port>(&reading(was - align)));
-        assert!(get_row_fits::<Port>(&[(usize::BITS, row_form() ^ 1, 0)]));
+        let reading = |was: usize| -> [GetRowReading; 1] { [(usize::BITS, row_form(false), was)] };
+        assert!(get_row_fits::<Port>(false, &reading(was)));
+        assert!(get_row_fits::<Port>(false, &reading(was - 1)));
+        assert!(!get_row_fits::<Port>(false, &reading(was - align)));
+        assert!(get_row_fits::<Port>(
+            false,
+            &[(usize::BITS, row_form(false) ^ 1, 0)]
+        ));
+        // A row whose callback is told its get's end is held to a reading of that form alone.
+        assert!(get_row_fits::<Port>(true, &reading(0)));
+        assert!(!get_row_fits::<Port>(
+            true,
+            &[(usize::BITS, row_form(true), 0)]
+        ));
     }
 }
