@@ -1,7 +1,7 @@
 # The send as zenoh-pico's: one lock, one frame, one write
 
-Status: design, 2026-12-20, lane `fold-codec`, structural replacement `SND`. Nothing of it is built.
-It waits for the coordinator's answers to section 7.
+Status: approved, 2026-12-20, lane `fold-codec`, structural replacement `SND`. SND-1 is built and
+measured. The probes of the other steps are in section 8, which replaces the order of section 6.
 
 It stands on the link replacement `LNK` (`links-pico.md`, approved): a link's `write` answers how
 much it took, owes nothing after a call, reads no clock and takes no lock, and the sender writes a
@@ -155,7 +155,7 @@ does not show its body leaving the image is not built.
 | step | what changes | deletes | its probe |
 |---|---|---|---|
 | SND-1 | the frame is written in the link's record, reached by the link's `lend_in`, and handed on by `send_batch` | `RingLend` (`lend`, `hand_on`, `count`), `LentFrame`, `RingFrame`, `emit`, `emit_on_link`, `Handover`, `batch_slots`, `PlaceIo::offer_lent`, `offer`, `release`, `wait_room`, `PushIo::claim`, `reserve`, `holds_claim`, `unlent`, `reopened`: 883 / 1,574 B by symbol | `probe/put-record` |
-| SND-2 | one encode. A frame is opened if the batch is empty, the message written, and past the room the batch leaves and the message is written again, or goes as a chain when it was alone | the second encode of `push_within`, `push_whole`, the room asked twice there, `offer_held`, `room_behind_held`, `admit_chain` | `probe/put-one-encode` |
+| SND-2 | one encode. A frame is opened if the batch is empty, the message written, and past the room the batch leaves and the message is written again, or goes as a chain when it was alone | the second encode of `push_within`, the room asked twice there (`push_whole` is in neither image), `offer_held`, `room_behind_held`, `admit_chain` | `probe/put-one-encode` |
 | SND-3 | one dispatch. The conduit's number and batch are reached under the lock the sender holds | `put_by`, `asked_pass`, the stages and answers of section 3, the conduit's lock and `SenderInside` | `probe/put-one-dispatch` |
 | SND-4 | the row's `SendAs` and head go to the place as they are | `PutFacts`, `Decided`, `Publication`, `PushParts`, `PlainPutParams` on this path, the second and third question whether a put is dropped | `probe/put-row-form` |
 | SND-5 | a transport message is written by `send_lent_on` alone | `send_unframed`, `hand_close`'s and `write_close_on_this_link`'s own path, `send_control_lent` as a layer | `probe/put-one-control` |
@@ -178,18 +178,47 @@ other). Added red before their step: a message past the batch leaves the batch f
 once more under the next number; a chain ended short is followed by a frame the peer takes; a Close
 in an open window leaves after what the window holds.
 
-## 7. What the coordinator decides before code
+## 7. What was decided
 
-1. **The ring of a build that names `reader-never-waits`.** `LNK` keeps it there (its section 6, 2), so
-   SND-1 and SND-3 take `RingLend` and the stages out of the images while the source still holds them
-   for the package profile. One body in the source needs that profile to leave the capability:
-   `face-send-places`, which now implies it, would stand alone, and the 4,170 B of section 3.1 go.
-   Recommended, if the package can do without a read that never waits. If it cannot, the two forms
-   stay and the images alone gain.
-2. **The send lock of api.** It is one for the session, as zenoh-pico's, so in api a link that is
-   blocked holds every other link's send up to the bound today (clause 5 of the contract). The
-   condition of section 3.1 holds only where each face has its own lock. Recommended: api keeps the one
-   lock, as the reference does, and the condition is the package form's.
-3. **A droppable message.** zenoh-pico drops it only where the lock is held, and then blocks on a full
-   socket. wz drops it after `wait_before_drop` too. Recommended: kept, as one wait before the frame
-   is numbered, in `send_batch`'s loop.
+1. **`reader-never-waits` stays a capability.** In that form too the bodies that write a frame
+   (`TxRoute::write`, `chain_from`, `send_batch`) are one; only where the rest of a frame waits
+   differs, in the one session module `LNK` leaves.
+2. **The send lock of api is one for the session**, as zenoh-pico's `_mutex_tx` (clause 5 of
+   `docs/design/reader-stops-for-room.md`, section 7). That a blocked link stops no other link's send
+   is a condition of the form whose places each hold a lock.
+3. **A droppable message** waits `wait_before_drop` once, before its number is taken, in
+   `send_batch` (clause 4 there).
+
+## 8. What the probes measured
+
+Flash, nostd / api, each against the tree it stands on; RAM 0 in all. A step is built where its probe
+reaches half of its target.
+
+| step | probe | measured | target | |
+|---|---|---:|---:|---|
+| SND-1 | `4d300d6620` | -768 / -1,461 | -900 / -1,600 | built |
+| SND-2 | `2e75fa9957`, nothing kept for later | -128 / -464 | -700 / -1,400 | not built |
+| SND-2 | `169e051315`, the one encode alone | +48 / +176 | | not built |
+| SND-3 | `1f19b3a0b3`, the conduit's lock gone | -160 / -384 | -1,076 / -1,963 | not built |
+| SND-4 | `5dcf53aa2f` | -32 / +272 | -2,357 / -4,037 | not built |
+| SND-5 | `10b0284896` | no measurement | -593 / -350 | |
+| SND-6 | `37d20ab57c` | +32 / -128 | -407 / -752 | not built; the window's bytes leave with `LNK`'s owed write |
+
+Taken one at a time, a step deletes a body whose callers keep their own ways to it, and the compiler
+places its code in them. So the rest is one list, the bodies of the send that have no counterpart in
+section 1, deleted in one probe and cut into steps only after that probe is read (register row
+`SND-2`).
+
+What SND-1 leaves in: the ring's lender behind `PushIo`, as a build whose link lends slots shares the
+place with it; and, in api, the place's calls through that trait.
+
+### Who reaches a conduit, and the lock each holds
+
+| who | holds |
+|---|---|
+| `put_by`, `send_get_parts`, `send_declare_entity_in`, `dispatch_written`, the batch's step and stop, `tell_link_end` | the send place |
+| `send_keep_alive` and the `flush_open_batch` before it, in the read | none on the tree SND-1 stands on |
+| `reseed_tx_sn` at the handshake's OpenSyn, in the read | none on the tree SND-1 stands on |
+
+The conduit's own lock stays until the last two are read under the send lock by a lockset run.
+

@@ -1,0 +1,12 @@
+title = "a put written under one lock by one body a job, its other ways deleted at once"
+design = "docs/size/steps/send-pico.md"
+section = "8"
+status = "not-started"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "fold-codec"
+# Estimated: section 6's targets less SND-1's. Steps taken one at a time each measured under half
+# of theirs (section 8), so one probe that deletes the whole list decides this row.
+estimate = [5100, 8500]
+deletes = ["RingLend::lend", "TransportTx::emit_on_link", "SessionLinkActions::put_by", "SessionLinkActions::asked_pass", "SessionLinkActions::write_close_on_this_link", "SessionLinkActions::send_control_lent", "engine::batch_link", "BatchSteps", "SenderInside"]
+after = ["SND-1"]

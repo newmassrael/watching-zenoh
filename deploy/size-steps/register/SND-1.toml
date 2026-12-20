@@ -1,12 +1,16 @@
-title = "a put written as one frame under one lock into the link's record, by one body a job"
+title = "a put's frame written in one claimed record of the link"
 design = "docs/size/steps/send-pico.md"
 section = "6"
-status = "not-started"
+status = "branch"
+branch = "send-record-1220"
+change = "I482f683f473570550ee43b56818a12ef397b711c"
 families = ["transport", "publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "fold-codec"
-# Estimated: the targets of the design's section 6 against the symbols after LNK-1, which its first
-# step waits for (nostd 12,468 to 6,435, api 18,571 to 8,469). No step of it has a probe yet.
-estimate = [6000, 10100]
-deletes = ["RingLend::lend", "RingLend::count", "TransportTx::emit_on_link", "PlaceState::offer_held", "PlaceState::room_behind_held", "SessionLinkActions::put_by", "SessionLinkActions::asked_pass", "SessionLinkActions::write_close_on_this_link", "SessionLinkActions::send_control_lent", "engine::batch_link", "BatchSteps", "SenderInside"]
-after = []
+# Estimated: section 6's target of this step. Measured with scripts/size-verdict.sh at the probe
+# 4d300d6620 against its base 63b9ee7880: nostd -768, api -1461, RAM 0. A put's instructions in one
+# paired run of host-peer-admin: 2,157.9 to 2,082.5 (zenoh-pico 2,072.7); a put in a window was not
+# counted.
+estimate = [900, 1600]
+deletes = ["RingLend::count", "PlaceState::offer_held", "PlaceState::room_behind_held"]
+after = ["LNK-1"]
