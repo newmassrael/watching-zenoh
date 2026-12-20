@@ -318,7 +318,7 @@ W2 makes wz's read the same shape, in two parts, each a step that deletes what i
   `begin_wait`, `take_set`, `faces_turned`, `Turned`, `OnKept`), `Session::pass_on_kept`,
   `Session::step_kept`, `Session::goes_on`, `Session::end_at_bound`, `Session::settle_kept`, the gather
   under the session's lock in `Session::link_wait` (`hold_ports_while_handshaking` as a read,
-  `dues`, `counts_moved`), and `Session::unlent_due_us`'s walk.
+  `dues`, `counts_moved`), and `Session::rows_due_us`'s walk.
 - **(b) The read with no look.** Each input the look reads is told where it happens: a placing left
   to a place by the row's own entry, which the place's tell wakes (`DirectFace::left` read by the
   row's turn, not a look); the open by the open, as it opens each row; the dial's answer by its row's
@@ -358,7 +358,7 @@ The walk over the record's places stays for (a)2, which builds the wait from the
   the seat's half with nothing held, and takes the lock only where the session's own entry is due or
   its wait found a session entry. Deletes `KeptWaits` and what judges it (`OnKept`, `Turned`,
   `Session::pass_on_kept`, `step_kept`, `goes_on`, `end_at_bound`, `settle_kept`), the gather
-  under the lock in `Session::link_wait`, and `Session::unlent_due_us`'s walk.
+  under the lock in `Session::link_wait`, and `Session::rows_due_us`'s walk.
 
 No wake is lost once the wait is built with no lock (a)2, by the sleep and wake rule: every writer of
 a row's entry wakes or tells the read after its write, and the read reads the entries once more

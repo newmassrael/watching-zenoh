@@ -1,7 +1,7 @@
 # one-read: one turn and one read, as zenoh-pico's read task and its call chain
 
-Kind: structural replacement `one-read`, five steps (section 6). Made: step 1 and the seat of
-step 2 (2a, 3.6). Step 3 was built and taken back (section 1).
+Kind: structural replacement `one-read`, five steps (section 6). Made: step 1, the seat of
+step 2 (2a, 3.6) and the step that finds nothing (2b-1, 3.7). Step 3 was built and taken back (section 1).
 Lane: `one-drive-1220`. Register row: `deploy/size-steps/register/one-read.toml`. It follows
 `docs/design/one-drive.md`, whose section 2 reads zenoh-pico's read line by line, and takes over
 what that note's steps 3 and 4 leave and the rows PC-2, PC-3 and PC-4 of
@@ -206,9 +206,9 @@ the due word.
 
 | taken by | a put | becomes |
 |---|---:|---|
-| `step_reported`, the links up and the due of the report (`live`) | 8 | gone, step 2b: both are read off the rows the wait walks |
+| `step_reported`, the links up and the due of the report (`live`) | 8 | gone, step 2b-1: read off the rows and the words the last hold left |
 | the sole read's mark taken and let go of around `Session::step_once`'s read (`lock_called`) | 8 | gone, step 2a |
-| `Session::step_once`, the dials asked (`live`) | 4 | in the one hold, step 2b |
+| `Session::step_once`, the dials asked (`live`) | 4 | gone, step 2b-1, where no row is dialling; in the one hold, step 2b-2 |
 | `ReaderSeat::sit` (`lock_called`) | 4 | gone, step 2a |
 | the stand-up in `Session::lead_read` (`lock_called`) | 4 | gone, step 2a |
 | `Session::seat_wait`, where its entries are put anew (`live`) | 4 | in the one hold, step 2b; none where the entries are kept |
@@ -217,8 +217,8 @@ the due word.
 So 12 go into the one hold and 24 are gone, 16 of them with 2a. The figures count every call of the
 two sessions a put reaches, the other session's among them; only the rows' order and what becomes
 of each is read off them. Beside them the reader's word is asked under a lock by
-`read_task_is_running` (4), which a bit of the run's own word answers from 2b on, and a row's read
-slot is tried (`try_lock`, 4), which from 2b on is the seat's where the session has one reader and
+`read_task_is_running` (4), which a bit of the run's own word answers from 2b-1 on, and a row's read
+slot is tried (`try_lock`, 4), which from 2a on is the seat's where the session has one reader and
 stays where reads lead and follow each other. The 3 of
 `RowRx::serve` guard the requests staged on a link's session from outside its drive, a close asked or
 a congestion that ended it (`OutOfBand::take`, session core): each service takes the lock to find
@@ -232,11 +232,12 @@ A step that did not wait reads it once and one that waited twice, from step 2 on
 
 Step 1 of section 6, over the transport lane's `AppWaits::wait_ready`. A wait that found nothing,
 with nothing owed when it was gathered and nothing come due since, ends the read there
-(`Session::pump_wait`). What is owed and no entry of a wait brings is read as the wait gathers its
-rows (`Session::face_entries`, `owes`): a link not established, one that waits for another link's
-buffer, one that owes its stack a write, and `Session::look_unwaited` (an end that is over, a placing
-left to its place). Whether the wait ended for nothing is its bound against the dues it gathered, so
-the read makes no second reading of the clock to know it.
+(`Session::pump_wait`). What is owed and no entry of a wait brings is read off the entry each row
+gives as the wait gathers it (`Session::face_entries`, `owes`): none from a row that does not rest,
+its link not established or waiting for another link's buffer; one waited on for its room, its link
+owing its stack a write; and `Session::look_unwaited` (an end that is over, a placing left to its
+place). Whether the wait ended for nothing is the read's own bound against the dues it gathered, one
+comparison, so the read makes no second reading of the clock to know it.
 
 | body | what became of it |
 |---|---|
@@ -276,7 +277,7 @@ What guards the data at each lock that went:
 | what the reader owns (`ReaderOwn`), from one sitter to the next | that pair: each sitter's reach is ordered after the one before it |
 | a waiter that looks as the sitter leaves | a fence on each side, between the word and the count of those who wait: one of the two finds the other |
 | a close that looks as the sitter leaves | a fence on each side, between the word and the closed word: the links are let go of by one of the two |
-| a row's read slot asked from outside a read (`Session::unlent_due_us`) | the seat: a due word to be read anew is read in it, and where a reader sits there it reads it |
+| a row's read slot asked from outside a read (`Session::rows_due_us`) | the seat: a due word to be read anew is read in it, and where a reader sits there it reads it |
 
 The two fences are searched by the host's model checker, each turned red by leaving one out
 (`a_stand_up_beside_a_waiter_loses_no_wake`, `a_close_beside_a_stand_up_lets_the_links_go_by_one_of_them`).
@@ -287,6 +288,40 @@ each. In the api `seat_wait` is +147 and the told wait +85, which step 1's readi
 and the stand-up's tell are, paid by the close -167, the sit -38, the run's closure -23 and the open
 -13. No image of the four carries `concurrent-reads`, whose form holds `pump` beside `lead_read` as a
 session there may have either policy: what that costs it is not measured here.
+
+### 3.7 The step that finds nothing
+
+Step 2b-1, over 3.5 and 3.6: such a step takes the session not once and reads the clock once, as a
+spin of zenoh-pico's executor that finds no task due does. A step that waited reads the clock twice.
+
+| deleted | what did its work |
+|---|---|
+| `Session::next_due_ms_with` and its hold | `Session::report_read`: the rows' dues, the session's due word and the count of links its last hold left (`SessionDue`) |
+| the clock readings of the report, the pass and the session's turn | one argument, the read's last reading, handed up and down |
+| `Timing::left_us` and `wait_until` where a hold writes the session's due | `Session::due_left_us`, for the wait and the report |
+| the hold of `Session::ask_dials_at_step` | the rows' marks: the session is held for a row neither at rest nor established |
+| the reader's lock in `Session::read_task_is_running` | a bit of `Session::reader_run`, as zenoh-pico's `_started` (`runtime/background_executor.c:284`) |
+| `Seated::tell_waiting` | `seat::tell_waiting`, the one body for a stand-up and a run over |
+| the closed word read again by the pass that goes on, and by its idle end | the wait's own reading, and the read's end |
+
+What guards the data at each lock that went:
+
+| the lock guarded | guarded now by |
+|---|---|
+| the session's due and its links up, read by the report | two words the hold that moved them wrote before it let go, releasing; the report's reading acquires. A hold between the two words is a change the next report tells |
+| a row's dues, its facts and its marks | words of the row itself, written by its reader in the seat |
+| the read task's being | one word, written under the reader's lock alone: the start before a thread is made, the stop as it ends the run |
+| a task that ended unstopped | the closed word: the library's thread ends so only on a closed session |
+
+A session that joins groups holds itself once for its report, for the input and the life of its
+groups, and turns their rows after an idle wait (3.5). The due of a report counts from the step's last
+reading of the clock, so a callback that ran long after it shows in the due as time to go.
+
+Measured over main `8b63f26613` with steps 1 and 2a, flash: nostd -272, pdef -32, api -64, ship
+-100; RAM +0 in each.
+
+2b-2 is the rest of step 2: the slot of a row in a session with one reader, the one hold of a step
+that finds input, and the refusal by name.
 
 ## 4. The bodies that stay, one for each of zenoh-pico's
 
@@ -330,8 +365,9 @@ No type, wrapper or place is added. The one function added answers for a method 
    nothing ends at the wait; a port is asked only when found ready. Moves the program's form alone.
    The file is the transport lane's (`app_link.rs`), so the step is asked of it or made with it.
 2. **One reader, one mark.** In two. 2a, made: a session's sole read runs `pump` in every form and
-   the seat is one word (3.6). 2b: one hold of the session at most and one clock reading, two in a
-   step that waited, handed down as an argument; the report is written as the step ends. A read that
+   the seat is one word (3.6). 2b, in two: 2b-1, made, takes the session out of a step that finds
+   nothing and hands its one clock reading down (3.7); 2b-2 leaves one hold of the session at most in
+   a step that finds input. A read that
    finds the session read already is refused by the seat and says so: `Session::sit_to_read` answers
    it as a step that went well, so a program that loops on that answer makes empty steps for as long
    as the other reads. Under `concurrent-reads` a step with a bound waits for the leader and then
@@ -355,8 +391,7 @@ the base of step 1 here. `run_rx` and the walks beside `walk_beside` then have o
 pump's loop.
 
 The code starts too over OP-4 (one waker word a link), which moves `lend_wake`, `lend_heap_wake` and
-`beside_waited`, and over the fix of `report_read` and `next_due_ms_with`, whose due becomes part
-of step 2's one due.
+`beside_waited`.
 
 ## 7. Risks
 
