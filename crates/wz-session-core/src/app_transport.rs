@@ -48,10 +48,12 @@ use crate::app_link_table::{
     LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, RunKeep};
+use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, ReadyRows, ReadyWord, RunKeep};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
+#[cfg(target_has_atomic = "ptr")]
+use core::ptr::NonNull;
 
 /// The program's side of a transport: what the session calls. Each call is made with no lock of
 /// the transport held, from a thread of the session's: the drive thread alone while the transport
@@ -483,6 +485,38 @@ pub struct SessionTransport {
 pub struct RowsLease {
     transport: Arc<AppTransport>,
     lender: Lender,
+    /// The word the rows are marked in as their links have something come, in the head of the
+    /// rows' run: it stays there until the run retires, which it does only after this lease's
+    /// drop withdrew it, and the table it lies in is the transport's, which this lease holds.
+    ready: NonNull<ReadyWord>,
+}
+
+// SAFETY: the lease reaches the ready word alone beside its transport, and the word is atomic, so
+// any thread may take it or mark it; the rest is the transport's, which is shared across threads.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Send for RowsLease {}
+// SAFETY: as above: every reach of the word through `&RowsLease` is an atomic one.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Sync for RowsLease {}
+
+#[cfg(target_has_atomic = "ptr")]
+impl RowsLease {
+    /// The rows of the session's links that had something come since the last take, cleared,
+    /// taken before the step reads them. A read that leaves something in its row marks the row
+    /// again; a row the step takes and does not read is the step's to mark again
+    /// ([`Self::ready_again`]).
+    pub fn take_ready(&self) -> ReadyRows {
+        // SAFETY: the word stands while the lease does (`Self::ready`).
+        ReadyRows::of_bits(unsafe { self.ready.as_ref() }.take())
+    }
+
+    /// Mark `rows` again: rows a step took and did not read, so the next step reads them.
+    pub fn ready_again(&self, rows: ReadyRows) {
+        if !rows.is_empty() {
+            // SAFETY: as in `Self::take_ready`.
+            unsafe { self.ready.as_ref() }.mark(rows.bits());
+        }
+    }
 }
 
 #[cfg(target_has_atomic = "ptr")]
@@ -536,13 +570,15 @@ impl SessionTransport {
         }
         // A keep the table does not take goes back as `hold` drops, after the lock.
         let mut hold = Some(hold);
-        let lender = self
-            .transport
-            .with(|table| table.lend_rows(queues, || hold.take().and_then(RunKeep::of)))?;
+        let (lender, ready) = self.transport.with(|table| {
+            let lender = table.lend_rows(queues, || hold.take().and_then(RunKeep::of))?;
+            Some((lender, table.ready_word(lender)?))
+        })?;
         self.rows = Some(lender);
         Some(RowsLease {
             transport: Arc::clone(&self.transport),
             lender,
+            ready,
         })
     }
 
@@ -886,6 +922,45 @@ mod tests {
         assert!(session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
             .is_some());
+    }
+
+    /// A lease takes the rows of its session's links that had something come, cleared, and marks
+    /// again the rows its step took and did not read; marking none changes nothing. Turned red by
+    /// a lease whose word is not its run's (`SessionTransport::lend_rows`), or a mark again that
+    /// is lost (`RowsLease::ready_again`).
+    #[test]
+    fn a_lease_takes_its_rows_and_marks_again_those_left_unread() {
+        let queue = Quota::at_most(64);
+        let (_storage, queues) = TestSpan::lend(2, 0, queue);
+        let (_calls, transport) = transport();
+        let mut session = SessionTransport {
+            transport: Arc::new(transport),
+            queue,
+            rows: None,
+        };
+        // SAFETY: the test holds the storage past the lease.
+        let lease = session
+            .lend_rows(unsafe { queues.kept_by(()) })
+            .expect("two rows lent");
+        let first = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a lent row");
+        let second = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447")
+            .expect("a lent row");
+        let _ = lease.take_ready();
+        session.transport.received(first, b"abc", None).unwrap();
+        let ready = lease.take_ready();
+        assert!(ready.holds(first) && !ready.holds(second), "{ready:?}");
+        assert_eq!(lease.take_ready(), ReadyRows::NONE, "the take cleared it");
+        lease.ready_again(ReadyRows::NONE);
+        assert_eq!(lease.take_ready(), ReadyRows::NONE);
+        lease.ready_again(ready);
+        assert_eq!(
+            lease.take_ready(),
+            ready,
+            "the rows left unread are taken again"
+        );
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never

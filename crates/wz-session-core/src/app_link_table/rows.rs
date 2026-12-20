@@ -25,6 +25,7 @@ use core::ptr::NonNull;
 use core::num::NonZeroU8;
 
 use super::{KeepsStorage, Lender, Link, LinkHandle, LinkQueueMemory, Row};
+use crate::atomic::{AtomicU32, Ordering};
 
 /// The bits of a handle below the count of links ever named: the place of its row.
 const PLACE_BITS: u32 = 24;
@@ -66,6 +67,80 @@ impl Place {
     }
 }
 
+/// The bit of a ready word that stands for every row of its run: a row past the word's other bits
+/// marks it, so a row of a run longer than the word is never passed over, only looked at with all.
+pub(super) const EVERY_ROW: u32 = 1 << 31;
+
+/// The bit of the row of `handle` in its run's ready word: every row's for a row of the heap,
+/// which no run marks.
+pub(super) fn bit_of(handle: LinkHandle) -> u32 {
+    match Place::of(handle) {
+        (HEAP_TAG, _) => EVERY_ROW,
+        (_, index) => ready_bit(index),
+    }
+}
+
+/// The bit of the row at `index` of its run in the run's ready word ([`ReadyWord`]).
+fn ready_bit(index: usize) -> u32 {
+    match u32::try_from(index) {
+        Ok(index) if index < 31 => 1 << index,
+        _ => EVERY_ROW,
+    }
+}
+
+/// The rows of one run whose link had something come since its lender last took them: input,
+/// room, a link accepted, the answer to an open or the end. A program's call sets a row's bit
+/// after it wrote what came in the row (`Release`), and the lender takes the word before it reads
+/// the rows (`Acquire`), so a row it finds marked shows it what came.
+pub(crate) struct ReadyWord(AtomicU32);
+
+impl ReadyWord {
+    pub(super) const fn new() -> Self {
+        Self(AtomicU32::new(0))
+    }
+
+    /// Mark `bits`, after what they stand for is written.
+    pub(crate) fn mark(&self, bits: u32) {
+        self.0.fetch_or(bits, Ordering::Release);
+    }
+
+    /// The bits marked since the last take, cleared, before the rows they stand for are read.
+    pub(crate) fn take(&self) -> u32 {
+        self.0.swap(0, Ordering::Acquire)
+    }
+}
+
+/// Where a row's coming is marked: its run's word and the row's bit there. A row of the heap has
+/// no word: the links of a session that lent no rows are read as every one marked.
+#[derive(Clone, Copy)]
+pub(super) struct Mark {
+    word: Option<NonNull<ReadyWord>>,
+    bit: u32,
+}
+
+impl Mark {
+    /// The mark of no row: a row of the heap.
+    pub(super) const NONE: Self = Self { word: None, bit: 0 };
+
+    /// The row of `handle` in the run whose word is `word`.
+    pub(super) fn of(word: Option<NonNull<ReadyWord>>, handle: LinkHandle) -> Self {
+        Self {
+            word,
+            bit: ready_bit(Place::of(handle).1),
+        }
+    }
+
+    /// Mark the row, after what came is written in it.
+    pub(super) fn set(self) {
+        if let Some(word) = self.word {
+            // SAFETY: a mark is made of a linked run under the table's lock and used within the
+            // call that made it, while the run stays linked; the word is atomic, so a reach of it
+            // beside the table's is sound.
+            unsafe { word.as_ref() }.mark(self.bit);
+        }
+    }
+}
+
 /// What a run's storage stands by ([`KeepsStorage`]), its type let go of: the word it was handed
 /// over as, kept in the run's head, and the body that gives it back, which the table keeps once
 /// for every run, as one engine lends them all.
@@ -101,6 +176,9 @@ pub(super) struct Run {
     /// Whether its lender withdrew it: no link takes a row of it again, and it retires once its
     /// last link is done.
     withdrawn: bool,
+    /// The rows of the run whose link had something come since its lender last took them. It lies
+    /// in the head's bytes the fields above leave over, so it takes no memory of its own.
+    ready: ReadyWord,
     /// The run lent before this one, which the table reaches through this one; on a retired run,
     /// the one retired before it.
     next: Option<NonNull<Run>>,
@@ -125,6 +203,17 @@ impl Run {
         unsafe { run.cast::<u8>().add(Self::ROWS_AT).cast::<Row>() }
     }
 
+    /// The ready word in `run`'s head, reached with no reference to the head: the table writes the
+    /// head's other fields under its lock while a lender reads the word with none.
+    ///
+    /// # Safety
+    /// `run` is the head of a run linked into a table.
+    unsafe fn ready_word(run: NonNull<Run>) -> NonNull<ReadyWord> {
+        // SAFETY: a field of the head `run` points to, as this function states; no reference to
+        // the head is made.
+        unsafe { NonNull::new_unchecked(core::ptr::addr_of_mut!((*run.as_ptr()).ready)) }
+    }
+
     /// The rows of `run`.
     ///
     /// # Safety
@@ -146,6 +235,8 @@ struct Walk {
     left: usize,
     /// The run the walk is in next.
     next: Option<NonNull<Run>>,
+    /// The run of the rows it hands out now, `None` while it is in the heap's.
+    run: Option<NonNull<Run>>,
 }
 
 impl Walk {
@@ -161,6 +252,7 @@ impl Walk {
             self.at = rows.as_ptr();
             self.left = usize::from(head.len);
             self.next = head.next;
+            self.run = Some(run);
         }
         let row = NonNull::new(self.at);
         self.at = self.at.wrapping_add(1);
@@ -247,6 +339,7 @@ impl Rows {
             at: heap,
             left: self.heap.len(),
             next: self.lent,
+            run: None,
         }
     }
 
@@ -269,34 +362,86 @@ impl Rows {
         })
     }
 
+    /// [`Self::iter_mut`], each row with the word of its run (`None` for the heap's), whose bit
+    /// of the row's [`Mark`] its handle names.
+    pub(super) fn iter_marked_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (&mut Row, Option<NonNull<ReadyWord>>)> {
+        let heap = self.heap.as_mut_ptr();
+        let mut walk = self.walk(heap);
+        core::iter::from_fn(move || {
+            let row = walk.step()?;
+            // SAFETY: the walk is in a linked run's rows (`Walk::step`).
+            let word = walk.run.map(|run| unsafe { Run::ready_word(run) });
+            // SAFETY: as `Self::iter_mut` states.
+            Some((unsafe { &mut *row.as_ptr() }, word))
+        })
+    }
+
     /// The row of `handle`; none for 0, which names no link. Out of line, as [`Self::find_mut`]
     /// is: nearly every call of the table begins with one of the two.
     #[inline(never)]
     pub(super) fn find(&self, handle: LinkHandle) -> Option<&Row> {
-        let row = self.reach(self.heap.as_ptr().cast_mut(), handle)?;
+        let (row, _) = self.reach(self.heap.as_ptr().cast_mut(), handle)?;
         // SAFETY: as `Self::iter` states.
         Some(unsafe { row.as_ref() })
     }
 
     #[inline(never)]
     pub(super) fn find_mut(&mut self, handle: LinkHandle) -> Option<&mut Row> {
+        self.find_marked(handle).map(|(row, _)| row)
+    }
+
+    /// [`Self::find_mut`] with where the row's coming is marked ([`Mark`]), found by the one
+    /// reach.
+    pub(super) fn find_marked(&mut self, handle: LinkHandle) -> Option<(&mut Row, Mark)> {
         let heap = self.heap.as_mut_ptr();
-        let mut row = self.reach(heap, handle)?;
+        let (mut row, run) = self.reach(heap, handle)?;
+        // SAFETY: the run the row was reached in is linked.
+        let mark = Mark::of(run.map(|run| unsafe { Run::ready_word(run) }), handle);
         // SAFETY: as `Self::iter_mut` states; the row is handed out once, for as long as `&mut self`
         // is borrowed.
-        Some(unsafe { row.as_mut() })
+        Some((unsafe { row.as_mut() }, mark))
+    }
+
+    /// Where the coming of the link of `handle` is marked, whether or not its row holds it now:
+    /// [`Mark::NONE`] for a row of the heap and for a run no longer linked.
+    pub(super) fn mark_of(&self, handle: LinkHandle) -> Mark {
+        let (tag, _) = Place::of(handle);
+        let run = Self::runs(self.lent).find(|run| {
+            // SAFETY: a linked run's head, written by `Rows::lend`, its storage kept until the
+            // run retires.
+            tag != HEAP_TAG && u32::from(unsafe { run.as_ref() }.tag) == tag
+        });
+        // SAFETY: a linked run's head.
+        run.map_or(Mark::NONE, |run| {
+            Mark::of(Some(unsafe { Run::ready_word(run) }), handle)
+        })
+    }
+
+    /// The ready word of `lender`'s run, while it is linked: it stays where it is until the run
+    /// retires, which it does only after its lender withdrew it.
+    pub(super) fn ready_of(&self, lender: Lender) -> Option<NonNull<ReadyWord>> {
+        // SAFETY: a linked run's head.
+        self.run_of(lender)
+            .map(|run| unsafe { Run::ready_word(run) })
     }
 
     /// The row of `handle`, the heap's rows from `heap`: the row at the place the handle names
     /// where it holds the handle. A row never moves, and a run's tag is no other linked run's, so
     /// nothing else is looked at. None for 0.
-    fn reach(&self, heap: *mut Row, handle: LinkHandle) -> Option<NonNull<Row>> {
+    /// The run it lies in comes with it, `None` for the heap's.
+    fn reach(
+        &self,
+        heap: *mut Row,
+        handle: LinkHandle,
+    ) -> Option<(NonNull<Row>, Option<NonNull<Run>>)> {
         if handle == 0 {
             return None;
         }
         let (tag, index) = Place::of(handle);
-        let (rows, len) = if tag == HEAP_TAG {
-            (heap, self.heap.len())
+        let (rows, len, run) = if tag == HEAP_TAG {
+            (heap, self.heap.len(), None)
         } else {
             let run = Self::runs(self.lent).find(|run| {
                 // SAFETY: a linked run's head, written by `Rows::lend`, its storage kept until the
@@ -304,7 +449,13 @@ impl Rows {
                 u32::from(unsafe { run.as_ref() }.tag) == tag
             })?;
             // SAFETY: as above; the run's storage reaches its rows.
-            unsafe { (Run::rows(run).as_ptr(), usize::from(run.as_ref().len)) }
+            unsafe {
+                (
+                    Run::rows(run).as_ptr(),
+                    usize::from(run.as_ref().len),
+                    Some(run),
+                )
+            }
         };
         if index >= len {
             return None;
@@ -312,7 +463,7 @@ impl Rows {
         // SAFETY: `index` is below the rows of the storage, which lie from `rows` on.
         let row = NonNull::new(unsafe { rows.add(index) })?;
         // SAFETY: as `Self::iter` states: the row is written.
-        (unsafe { row.as_ref() }.handle == handle).then_some(row)
+        (unsafe { row.as_ref() }.handle == handle).then_some((row, run))
     }
 
     /// The run `lender` lent, while it is linked.
@@ -431,6 +582,7 @@ impl Rows {
                 len,
                 tag: tag.get(),
                 withdrawn: false,
+                ready: ReadyWord::new(),
                 next: self.lent,
                 memory,
                 keep,

@@ -57,7 +57,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, LinkHandle, LinkInterest, OpenProgress,
-    StreamRead, DATAGRAM_MAX,
+    ReadyRows, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
@@ -1500,6 +1500,18 @@ impl StreamSocket for AppStreamSocket {
 /// open and has not reported up.
 pub struct AppDial<N: CountKind = OneTask, P: PlacedSockets = AppSockets>(PendingAppLink<N, P>);
 
+impl<N: CountKind, P: PlacedSockets> AppDial<N, P> {
+    /// Whether the program answered the dial since its session took `ready`
+    /// ([`AppLinks::take_ready`]): up, refused or closed, each marks the link's row, so its step
+    /// asks the dial then and passes it over otherwise. A dial already answered is in none.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        self.0
+            .asked
+            .as_ref()
+            .is_some_and(|(held, _)| ready.holds(held.handle))
+    }
+}
+
 /// A link of [`AppLinks`] as its session's pump reads it: a reference that counts nothing on the
 /// link its session's sink owns, the type of a host's links that hold their sockets in the place
 /// `P` ([`IpPump`]), so a session over either stack, or both, reads and sends through one type.
@@ -1625,7 +1637,20 @@ pub struct AppDatagramSocket {
     reads_sources: bool,
 }
 
+impl AppStreamSocket {
+    /// Whether the link is among `ready`, the rows its session took ([`AppLinks::take_ready`]):
+    /// its step reads it then, and passes it over otherwise.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        ready.holds(self.held.handle)
+    }
+}
+
 impl AppDatagramSocket {
+    /// Whether the link is among `ready`, as [`AppStreamSocket::ready_in`] tells of a stream.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        ready.holds(self.held.handle)
+    }
+
     /// Take the next datagram into `buf`: its length and source, told cut where it was longer than
     /// `buf`.
     fn take(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
@@ -2056,6 +2081,25 @@ impl AppLinks {
 }
 
 impl<N: CountKind, P, E> AppLinks<N, P, E> {
+    /// The faces whose link had something come since the session last took them: input, room, a
+    /// link accepted, the answer to an open or the end, each told by the row of its link
+    /// ([`AppStreamSocket::ready_in`]). Every face where the session lent the transport no rows,
+    /// whose links no word marks. Taken before the step reads its links; what comes with time alone
+    /// is not in it.
+    pub fn take_ready(&self) -> ReadyRows {
+        self.rows
+            .as_ref()
+            .map_or(ReadyRows::ALL, RowsLease::take_ready)
+    }
+
+    /// Mark `ready` again: faces the step took ([`Self::take_ready`]) and did not read, so its
+    /// next step reads them.
+    pub fn ready_again(&self, ready: ReadyRows) {
+        if let Some(lease) = &self.rows {
+            lease.ready_again(ready);
+        }
+    }
+
     /// The same links, for sessions that count the handles on a link as `M` does: asked before a
     /// session is opened over them, which is when it lends them its cells.
     pub fn counted_by<M: CountKind>(self) -> AppLinks<M, P, E> {
@@ -2451,6 +2495,14 @@ pub struct AppListener<N: CountKind, P> {
     place: LinkPlace<N>,
     /// The place each accepted link holds its socket in, as its links' do.
     sockets: PhantomData<fn() -> P>,
+}
+
+impl<N: CountKind, P> AppListener<N, P> {
+    /// Whether the port is among `ready`, the rows its session took ([`AppLinks::take_ready`]):
+    /// a link the program accepted on it, its open's answer or its end came, so its step asks it.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        ready.holds(self.port.held.handle)
+    }
 }
 
 impl<N: CountKind, P: PlacedSockets> LinkListener<BodyOf<N, P>, N> for AppListener<N, P>
