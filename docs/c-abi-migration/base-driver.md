@@ -281,8 +281,8 @@ the zenoh-pico preset, on in the host profiles).
 
 The choice is made where the dial's plan is made: `LinkPlan::new` (always inlined into
 `dial::begin`, generic over the stack) picks `read_dial_host` or `read_dial_address` from
-`SessionLinks::RESOLVES` and the plan carries it, so `dial_step` stays one body generic over
-nothing and a build links the readers of its stacks alone. `read_dial_target` keeps its form for
+`SessionLinks::RESOLVES` and the plan carries it, so `dial::begin_planned` is generic over the
+stack's two calls alone and a build links the readers of its stacks alone. `read_dial_target` keeps its form for
 the config door (`device_requires.rs`), which reads a text as the open's dial does in either form.
 
 Bodies that go in the case: `locator_text::ipv6_groups` (470), `locator_text::socket_addr_v4`

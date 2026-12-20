@@ -1358,76 +1358,6 @@ impl QueryAsk<'_> {
     }
 }
 
-/// The session's own get as each of its own queryables is shown it, read where the options and the
-/// key lie: what a Query of the same options carries ([`crate::query_parts::QueryParts::carried`]),
-/// so a queryable of the session is shown what `QueryOptionsOf::loopback_query`'s body would
-/// show it, with no body built and none read back.
-#[cfg(all(feature = "query-get", feature = "storage-profile"))]
-pub struct OwnQuery<'a> {
-    keyexpr: &'a str,
-    carried: crate::query_parts::CarriedQuery<'a>,
-    /// The parameters in one piece: copied only where the flag follows stated ones.
-    parameters: Option<Cow<'a, [u8]>>,
-    rid: crate::wire_id::RequestId,
-    qos: QosLevel,
-    /// The stack of the loopback leg ([`QueryAsk::own_ts_stack`]): the node's own queryables are
-    /// shown the query as it left the asker, and not the stack it leaves on a link with.
-    #[cfg(feature = "pubsub-ts-stack")]
-    ts_stack: Option<&'a crate::ts_stack::TsStack>,
-}
-
-#[cfg(all(feature = "query-get", feature = "storage-profile"))]
-impl<'a> QueryAsk<'a> {
-    /// The get `rid` of this query on `keyexpr`, as the session's own queryables are shown it.
-    /// Refused as the wire refuses the Query, so a get no link could carry asks none of them.
-    pub fn own_query(
-        &self,
-        rid: crate::wire_id::RequestId,
-        keyexpr: &'a str,
-    ) -> Result<OwnQuery<'a>, sce_forge_runtime::codec::CodecError> {
-        let carried = self.parts.carried()?;
-        let parameters = carried.parameters.map(|(stated, flag)| {
-            if flag.is_empty() {
-                Cow::Borrowed(stated)
-            } else if stated.is_empty() {
-                Cow::Borrowed(flag)
-            } else {
-                Cow::Owned([stated, flag].concat())
-            }
-        });
-        Ok(OwnQuery {
-            keyexpr,
-            carried,
-            parameters,
-            rid,
-            qos: self.parts.qos,
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: self.own_ts_stack,
-        })
-    }
-}
-
-#[cfg(all(feature = "query-get", feature = "storage-profile"))]
-impl OwnQuery<'_> {
-    /// The record each of the session's own queryables is handed.
-    pub fn record(&self) -> crate::query_sink::QueryRef<'_> {
-        let carried = &self.carried;
-        crate::query_sink::QueryRef {
-            parameters: self.parameters.as_deref(),
-            payload: carried.value.map(|(_, payload)| payload),
-            encoding: carried
-                .value
-                .map(|(encoding, _)| (encoding.packed_id, encoding.schema)),
-            attachment: carried.attachment,
-            source_info: carried.source_info,
-            is_local: true,
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: self.ts_stack,
-            ..crate::query_sink::QueryRef::new(self.rid, self.keyexpr, self.qos)
-        }
-    }
-}
-
 #[cfg(all(test, feature = "query-get"))]
 mod tests {
     use super::*;
@@ -2001,7 +1931,11 @@ mod tests {
 
     /// The session's own queryables are shown the stack the query has for its loopback leg, and
     /// not the one it leaves on a link with; a query that is not instrumented shows them none.
-    #[cfg(all(feature = "pubsub-ts-stack", feature = "storage-profile"))]
+    #[cfg(all(
+        feature = "pubsub-ts-stack",
+        feature = "storage-profile",
+        feature = "carries-local-queryable"
+    ))]
     #[test]
     fn the_own_queryables_are_shown_the_stack_of_the_loopback_leg() {
         use crate::ts_stack::{point, TsStack};
@@ -2009,9 +1943,9 @@ mod tests {
         let mut wire = TsStack::new(point::SEND | point::ROUTE);
         assert!(wire.record(point::ROUTE, alloc::vec![1], false));
         let opts = QueryOptions::get().with_ts_stack(Some(local.clone()), Some(wire.clone()));
-        let own = opts
-            .ask()
-            .own_query(7, "demo/a")
+        let (ask, mut joined) = (opts.ask(), Vec::new());
+        let own = ask
+            .own_query(7, "demo/a", None, &mut joined)
             .expect("the options carry it");
         assert_eq!(own.record().ts_stack, Some(&local));
         assert_eq!(
@@ -2020,9 +1954,9 @@ mod tests {
             "CONTROL: the leg on a link leaves with the wire stack"
         );
         let plain = QueryOptions::get();
-        let own = plain
-            .ask()
-            .own_query(7, "demo/a")
+        let (ask, mut joined) = (plain.ask(), Vec::new());
+        let own = ask
+            .own_query(7, "demo/a", None, &mut joined)
             .expect("the options carry it");
         assert_eq!(own.record().ts_stack, None);
     }

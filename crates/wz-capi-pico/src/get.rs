@@ -1625,8 +1625,7 @@ pub(crate) unsafe fn order_get(
             } else {
                 WireKey::literal()
             };
-            // SAFETY: `zs` was read open above, and its handle is not let go of within the call.
-            then = Some(unsafe { crate::session::session_let_go(on.zs) });
+            then = Some(EngineHold::into_let_go(engine.clone()));
         }
         Err(querier) => {
             // SAFETY: the caller's: a live loaned querier or null.

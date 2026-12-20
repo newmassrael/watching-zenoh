@@ -1130,10 +1130,6 @@ pub(crate) struct AdvSubState {
     /// R311y559 — as `AdvPubState`, for `ze_advanced_subscriber_keyexpr`: a borrow of the key the
     /// subscriber keeps, which no copy of this state's doubles.
     loaned_keyexpr: crate::abi::z_loaned_keyexpr_t,
-    /// The count of the session the subscriber was declared on, which a background detection
-    /// holds open as a background subscriber's closure does; read only while the session is open.
-    /// `None` for a state made with no session (a face-less test subscriber).
-    session: Option<crate::ffi::CountIn>,
     /// The `entity-key-declaration` of the session the subscriber was declared on, which a
     /// detection of late publishers declares its liveliness subscriber by: held in no byte where
     /// the build's domain of the policy is one value.
@@ -1146,18 +1142,18 @@ pub(crate) struct AdvSubState {
 pub(crate) type AdvSubPlace = crate::object_slot::Answering<AdvSubState, AdvSubKept>;
 
 /// The C sample closure an advanced subscriber's host calls where its place keeps it, and for a
-/// background subscriber a hold on its session's count, so the session's close waits for the
-/// closure as pico's does (`_z_sync_group_wait`). Let go of in that order, when the host lets go
-/// of the sample callback ([`let_go_adv_sample`]).
+/// background subscriber a hold of its session's engine, which stands until the closure goes, as
+/// zenoh-pico's session stands while a callback holds it. Let go of in that order, when the host
+/// lets go of the sample callback ([`let_go_adv_sample`]).
 pub(crate) struct SampleKept {
     closure: CClosure,
-    // Held for its drop, which lets the session's count go after the closure; never read.
-    _session: Option<crate::ffi::HeldIn>,
+    // Held for its drop, which lets the session's engine go after the closure; never read.
+    _session: Option<EngineHold>,
 }
 
 impl SampleKept {
     /// `closure`, kept with `session`, the hold of a background subscriber's session.
-    fn new(closure: CClosure, session: Option<crate::ffi::HeldIn>) -> Self {
+    fn new(closure: CClosure, session: Option<EngineHold>) -> Self {
         Self {
             closure,
             _session: session,
@@ -1712,7 +1708,6 @@ unsafe fn declare_subscriber_state(
         crate::object_slot::Kind::AdvancedSubscriber,
     )
     .ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
-    let session = crate::session::session_count(zs);
     let entity_keys = handle.ext.entity_keys();
     let write_state = |at: NonNull<AdvSubState>| {
         // SAFETY: the place `write_at` hands is valid for writes of the state and holds none.
@@ -1720,13 +1715,12 @@ unsafe fn declare_subscriber_state(
             at.as_ptr().write(AdvSubState {
                 subscriber: core::mem::MaybeUninit::uninit(),
                 loaned_keyexpr: crate::abi::z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
-                session: Some(session),
                 entity_keys,
             })
         }
     };
     let write_kept = |at: NonNull<AdvSubKept>| {
-        let sample = SampleKept::new(closure, background.then(|| session.hold()));
+        let sample = SampleKept::new(closure, background.then(|| engine.clone()));
         // SAFETY: as above.
         unsafe { AdvSubKept::write_in(at, sample) };
     };
@@ -2355,8 +2349,8 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
 /// What both detection doors declare, the form as data: a liveliness subscriber on the
 /// publisher-detection key of `subscriber`'s key, made as the plain liveliness subscriber is. `out`
 /// is the handle the owned form writes; the background form has none, so it refuses a closed
-/// session (the count it keeps is read only while the session is open), its closure holds the
-/// session's count open until the row lets go of it. No place of the session's is taken for it.
+/// session, and its closure holds the session's engine until the row lets go of it. No place of
+/// the session's is taken for it.
 /// Consumes the moved closure on every path.
 ///
 /// R2959 — upstream builds this listener with the plain `z_liveliness_declare_subscriber`
@@ -2401,13 +2395,10 @@ unsafe fn detect_publishers_on(
             return Z_ERR_GENERIC;
         };
         let history = !options.is_null() && (*options).history;
-        // SAFETY: the count kept in the state is its session's, read only for the background
-        // form, whose session was found open above.
+        // The background form's closure holds the session's engine until the row lets it go.
         let session = match out {
             Some(_) => None,
-            None => state
-                .session
-                .map(|count| unsafe { crate::session::session_hold_let_go(count) }),
+            None => Some(EngineHold::into_let_go(engine.clone())),
         };
         // Its closure lies in its row, as a session's own liveliness subscriber's does, and its
         // handle is that one's ([`crate::entity_handle::EntityHandle`]); a background one keeps

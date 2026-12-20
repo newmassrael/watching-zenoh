@@ -1,0 +1,13 @@
+title = "one read, step 2b: the session's due read as it stands, no cache beside the let-go"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "branch"
+branch = "one-drive-2b"
+change = "I163ad70d103695a5a8edaae262cf8c396e7b30d5"
+families = ["read-turn", "peers", "lease", "multicast", "rest"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1219"
+estimate = [100, 250]
+# Step 2b: the due a let-go writes and the timers a wait reads come from the session, not a cache.
+deletes = ["due_left", "LeftDue", "Timing::left_dues", "Timing::quiet_dues"]
+after = ["one-drive-2a"]

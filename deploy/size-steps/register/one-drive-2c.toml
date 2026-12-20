@@ -1,0 +1,9 @@
+title = "one read, step 2c: the one reader's faces turned by the claimed faces' loop"
+design = "docs/design/one-drive.md"
+section = "5"
+status = "withdrawn"
+reason = "the one reader claims and gives back each message's face: a get's asking side took 18738.5 to 19073.8 instructions, its answering side 15468.0 to 15811.1, a declaration's receive 4647 to 4688, for 48 B of the image ship (2026-12-20)"
+families = ["read-turn"]
+cases = ["*"]
+owner = "one-drive-1219"
+after = ["one-drive-2b"]

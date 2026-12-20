@@ -5087,7 +5087,10 @@ fn admit_key<'a, P: Storage>(
     // on.
     let named = form
         .own
-        .and_then(|own| Some(found(own.handle, keyexprs.get(own.handle)?)))
+        .and_then(|own| match prefix {
+            Some(prefix) if prefix.handle == own.handle => Some(prefix),
+            _ => Some(found(own.handle, keyexprs.get(own.handle)?)),
+        })
         .or_else(|| match form.retraction {
             Retraction::Named(named) if named.mapping_id != 0 => {
                 keyexpr_row_by_id(keyexprs, named.mapping_id)
@@ -5761,12 +5764,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             self.keyexpr_rows()
                 .find(|(_, row)| lookup.holds(&row.key) && row.links() == links)
-                .map(|(handle, row)| (handle, row.stage))
         };
-        // A retired declaration of the key is the peers' still, under its id: held again, it is
-        // told nothing.
-        if let Some((handle, KeyexprStage::Retired)) = found.filter(|_| RETIRES) {
-            if let Some(row) = self.keyexpr_mut(handle) {
+        match found {
+            // A retired declaration of the key is the peers' still, under its id: held again, it
+            // is told nothing.
+            Some((handle, row)) if RETIRES && row.stage == KeyexprStage::Retired => {
+                let row = self.keyexpr_mut(handle).ok_or(RegisterError::TableFull)?;
                 row.stage = KeyexprStage::OnWire;
                 row.head.count().first_hold(handle);
                 return Ok(KeyexprDeclared {
@@ -5776,22 +5779,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     count: core::ptr::from_ref(row.head.count()) as usize,
                 });
             }
-        }
-        let found = found.and_then(|(handle, _)| {
-            let row = self.keyexpr(handle)?;
-            Some((handle, row, row.head.count().hold(handle)))
-        });
-        match found {
-            Some((handle, row, Ok(()))) => {
-                return Ok(KeyexprDeclared {
-                    handle,
-                    id: row.id(),
-                    new: false,
-                    count: core::ptr::from_ref(row.head.count()) as usize,
-                })
-            }
-            Some((_, _, Err(RowHoldRefused::Full))) => return Err(RegisterError::TableFull),
-            Some((_, _, Err(RowHoldRefused::Released))) | None => {}
+            Some((handle, row)) => match row.head.count().hold(handle) {
+                Ok(()) => {
+                    return Ok(KeyexprDeclared {
+                        handle,
+                        id: row.id(),
+                        new: false,
+                        count: core::ptr::from_ref(row.head.count()) as usize,
+                    })
+                }
+                Err(RowHoldRefused::Full) => return Err(RegisterError::TableFull),
+                Err(RowHoldRefused::Released) => {}
+            },
+            None => {}
         }
         self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full())?;
         // A key longer than its row can state is refused as one longer than a row keeps.
@@ -5872,20 +5872,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.keyexpr_rules.close_begun = begun;
     }
 
-    /// Move the declaration `declared` names from `Local` to `OnWire`, as the first entity named
-    /// on it does: its row, for the caller to tell the peers before the entity; `None` for one
-    /// told already, and for none.
+    /// Move the declaration in row `handle` from `Local` to `OnWire`, as the first entity named on
+    /// it does: that row, for the caller to tell the peers before the entity; `None` for one told
+    /// already, and for a row that stands no more.
     // Out of line: the declaration moves two keys to the wire, and inlined each move laid out the
     // table's lookup of its row again.
     #[inline(never)]
-    pub fn tell_keyexpr(&mut self, declared: KeyexprRef) -> Option<KeyexprHandle> {
-        let (handle, stage) = self
-            .keyexpr_row_at(declared)
-            .map(|(handle, row)| (handle, row.stage))?;
-        if stage != KeyexprStage::Local {
+    pub fn tell_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
+        let row = self.keyexpr_mut(handle)?;
+        if row.stage != KeyexprStage::Local {
             return None;
         }
-        self.keyexpr_mut(handle)?.stage = KeyexprStage::OnWire;
+        row.stage = KeyexprStage::OnWire;
         Some(handle)
     }
 
@@ -6021,15 +6019,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let declared = kept.key();
         key.starts_with(declared)
             .then_some((kept.id(), declared.len()))
-    }
-
-    /// The declaration of an entity's own key its holder names (`own`, at the row it names), as
-    /// the entity's form states it ([`KeyForm::owning`]): `handed` when the holder hands the
-    /// entity's row the hold it took of it. `None` for the id `0` and for a declaration no longer
-    /// standing.
-    pub fn own_at(&self, own: KeyexprRef, handed: bool) -> Option<OwnDeclaration> {
-        self.keyexpr_at(own)
-            .map(|handle| OwnDeclaration { handle, handed })
     }
 
     /// The declaration the wire names by `id`: a search of the declarations, which a holder that
@@ -6503,7 +6492,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// The entity whose row's own words ([`KeyLoan`]) lie at `words`, read back from their address:
     /// the row is the one the one table of entities keeps at the place over that address (the
-    /// table's base and stride, or its chunk's, [`SlotsRef::handle_over`]), named as its declaration
+    /// table's base and stride, or its chunk's, [`SlotsRef::row_over`]), named as its declaration
     /// named it, by its kind's table. `None` for words of no standing row, and for an address in a
     /// row that is not its words'.
     pub fn entity_of_key_loan(
@@ -6530,10 +6519,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> Option<(SubscriberHandle, &Subscriber<F, P>)> {
-        let handle = self
+        let (handle, found) = self
             .subscribers()
-            .handle_over(words.as_ptr().cast_const().cast())?;
-        let found = self.subscriber(handle)?;
+            .row_over(words.as_ptr().cast_const().cast())?;
         (found.loan.words() == words).then_some((handle, found))
     }
 
@@ -6543,9 +6531,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> Option<(WriteFilterHandle, &WriteFilterRow<P::Key>)> {
-        let filters = self.kept_write_filters()?;
-        let handle = filters.handle_over(words.as_ptr().cast_const().cast())?;
-        let found = filters.get(handle)?;
+        let (handle, found) = self
+            .kept_write_filters()?
+            .row_over(words.as_ptr().cast_const().cast())?;
         (found.key_loan() == words).then_some((handle, found))
     }
 
@@ -8196,17 +8184,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row.until = EndedGets::number(ending);
         self.ending = EndedGets::with_one(ending);
         true
-    }
-
-    /// What the get `handle` names is handed for the deadline that ended it, after what it held and
-    /// before its end: zenoh's timeout reply for a get told by reply, none for one told silently
-    /// ([`crate::reply_sink::DeadlineTold`]), nor for a get its deadline did not end or a handle
-    /// that names no get.
-    pub fn timeout_reply_of(
-        &self,
-        handle: PendingGetHandle,
-    ) -> Option<crate::reply_sink::ReplyRef<'static>> {
-        self.kept_pending_get(handle)?.timeout_reply(handle)
     }
 
     /// Take the gets that ended since the last claim, for the caller to hand out once it lets go of

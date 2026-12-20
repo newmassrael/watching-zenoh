@@ -26,9 +26,9 @@ use crate::wire_id::EntityId;
 #[cfg(doc)]
 use super::EntityAsk;
 use super::{
-    DeclaredEntity, FilterAsk, InterestName, KeyGoes, KeyIdRule, KeyexprDeclared, KeyexprGone,
-    KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback, Plane, Retraction,
-    RowCallbacks, SessionTables,
+    DeclaredEntity, FilterAsk, InterestName, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
+    KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback,
+    OwnDeclaration, Plane, Retraction, RowCallbacks, SessionTables,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -403,20 +403,6 @@ impl<'k> DeclareOrder<'k> {
         }
     }
 
-    /// The declaration the entity's row names its key by, and the one it owns with whether it
-    /// takes the step's hold of it: the step's own declaration where it names the key, unless the
-    /// entity is announced on the caller's key, which it then owns all the same.
-    fn row_keys(&self, named: &Step) -> (KeyexprRef, (KeyexprRef, bool)) {
-        match self.stated {
-            KeyStated::Given { .. } => (self.given, (self.given_own, self.given_hands)),
-            KeyStated::Own { announced, .. } => {
-                let own = named.own.unwrap_or_default();
-                let declared = if announced { self.given } else { own };
-                (declared, (own, named.handed))
-            }
-        }
-    }
-
     /// How a write filter's Interest names its key: by the entity's own declaration where that
     /// names the key on the wire, with the rest past it, the whole key where it covers none;
     /// as `name` says otherwise.
@@ -738,10 +724,29 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.give_back(&step);
             return Err(at);
         }
-        let (declared, (own, handed)) = order.row_keys(&step);
-        let form = self
-            .key_form_at(declared, order.retraction(retract, step.own))
-            .owning(self.own_at(own, handed));
+        // The caller's declaration and the entity's own, each found once and named by its row from
+        // here on: the own one at the row the step took its hold at, or with the caller's where
+        // the caller's key names both by one.
+        let given = self.keyexpr_at(order.given);
+        let (own, handed) = match step.own {
+            Some(own) => (own, step.handed),
+            None => (order.given_own, order.given_hands),
+        };
+        let own = match own.row {
+            _ if own == order.given => given,
+            Some(row) if step.handed => Some(row),
+            _ => self.keyexpr_at(own),
+        };
+        let form = KeyForm {
+            prefix: match order.stated {
+                KeyStated::Own {
+                    announced: false, ..
+                } => own,
+                _ => given,
+            },
+            own: own.map(|handle| OwnDeclaration { handle, handed }),
+            retraction: order.retraction(retract, step.own),
+        };
         let written = match entity {
             // Taken out of the caller's place once the table admits the row, and left there when
             // the table refuses it. A subscriber an aggregate includes is told to no peer.
@@ -808,8 +813,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         match written {
             Ok(entity) => {
-                told.rows[1] = self.tell_keyexpr(order.given);
-                told.rows[2] = step.own.and_then(|own| self.tell_keyexpr(own));
+                told.rows[1] = given.and_then(|given| self.tell_keyexpr(given));
+                // One told as the step made it is on the wire already.
+                told.rows[2] = step
+                    .own
+                    .and(own)
+                    .filter(|_| told.rows[0].is_none())
+                    .and_then(|own| self.tell_keyexpr(own));
                 Ok(Made {
                     entity,
                     own: step.own,

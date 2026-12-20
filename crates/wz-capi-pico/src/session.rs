@@ -1070,112 +1070,11 @@ pub(crate) unsafe fn declaration_prologue<'a, 'k>(
     Ok((handle, key))
 }
 
-/// The place a session's handle lies in, and what stays in it once the handle is let go of: a span
-/// of the session's arena on the cooperative engine, the session's object slot on the tokio engine.
-pub(crate) type SessionPlace = crate::session_place::HeldPlace<PicoSessionHandle, SessionTail>;
-
-/// What stays in the place of a session's handle after the handle is let go of, until the last
-/// closure the session answers for (each get it issued) is let go of too: the count of those
-/// closures, which a closure let go of after the handle (a close or a drop made from inside its own
-/// callback) still tells, and on the cooperative engine a hold on the
-/// session's engine, whose arena the place lies in. Whichever of the handle and those closures goes
-/// last gives the place back (`give_back_session_place`), so no closure takes memory of its own.
-pub(crate) struct SessionTail {
-    open: crate::ffi::OpenClosures,
-    arena: core::mem::ManuallyDrop<EngineHold>,
-}
-
-impl SessionTail {
-    /// What stays beside a handle of the cooperative engine in its place, made at `at`: no
-    /// closure counted yet, and `arena`, the hold on the engine whose arena the place lies in. The
-    /// count's lock is made where it stays, as a kernel's is.
-    ///
-    /// # Safety
-    /// `at` is valid for writes of a `Self`, aligned for it and holds none, and the tail is not
-    /// moved from it.
-    unsafe fn write_at(at: core::ptr::NonNull<Self>, arena: EngineHold) {
-        let at = at.as_ptr();
-        // SAFETY: the caller's: each field is written once through a pointer to it.
-        unsafe {
-            crate::ffi::OpenClosures::init_at(core::ptr::NonNull::new_unchecked(
-                core::ptr::addr_of_mut!((*at).open),
-            ));
-            core::ptr::addr_of_mut!((*at).arena).write(core::mem::ManuallyDrop::new(arena));
-        }
-    }
-}
-
-/// The count of the session `zs` names, to count in what keeps its place: a closure, or a
-/// background entity's place, either of which keeps the place of the session's handle standing
-/// until it is let go of.
-///
-/// # Safety
-/// `zs` names a session a door read open, whose handle is not let go of before what is counted
-/// is.
-pub(crate) unsafe fn session_count(zs: *const z_loaned_session_t) -> crate::ffi::CountIn {
-    // SAFETY: the caller's: the session's place stands, as its handle is held.
-    unsafe { count_at(core::ptr::NonNull::new_unchecked((*zs)._val)) }
-}
-
-/// The count of the session whose place is `place`.
-///
-/// # Safety
-/// `place` is the place of a session's handle (`_val`), which stands.
-unsafe fn count_at(place: core::ptr::NonNull<c_void>) -> crate::ffi::CountIn {
-    // SAFETY: the caller's: `place` holds a `SessionPlace`, which stands.
-    let tail = unsafe { SessionPlace::beside(place.cast::<SessionPlace>().as_ptr()) };
-    // SAFETY: the count lies in `place`, which goes back only through
-    // `give_back_session_place`, called by whichever of the handle's release and the last hold
-    // counted goes last.
-    unsafe { crate::ffi::CountIn::new(&tail.open, place, give_back_session_place) }
-}
-
-/// A hold of the session `zs` names, as an engine's row keeps it with a background subscriber's
-/// closure and lets it go after the closure's C drop: the session's close waits for it, as pico's
-/// waits for the callbacks in flight (`_z_sync_group_wait`), and the row keeps one pointer for it.
-///
-/// # Safety
-/// As [`session_count`].
-pub(crate) unsafe fn session_let_go(zs: *const z_loaned_session_t) -> wz_capi_port::LetGo {
-    // SAFETY: the caller's.
-    unsafe { session_hold_let_go(session_count(zs)) }
-}
-
-/// As [`session_let_go`], for the session whose count is `count`.
-///
-/// # Safety
-/// `count` is a session's count ([`session_count`]), whose handle is not let go of before the
-/// hold is.
-pub(crate) unsafe fn session_hold_let_go(count: crate::ffi::CountIn) -> wz_capi_port::LetGo {
-    let place = count.hold().into_place();
-    // SAFETY: `let_go_session_hold` takes back the one hold parted above, once.
-    unsafe { wz_capi_port::LetGo::new(let_go_session_hold, place.as_ptr()) }
-}
-
-/// Let go of a hold of a session's count that [`session_hold_let_go`] parted from its value.
-///
-/// # Safety
-/// `place` is the place of the session that hold was counted in, called once for it.
-unsafe fn let_go_session_hold(place: *mut c_void) {
-    // SAFETY: the caller's: the hold keeps the place standing until it is let go of, here.
-    drop(unsafe { crate::ffi::HeldIn::adopt(count_at(core::ptr::NonNull::new_unchecked(place))) });
-}
-
-/// Give back the place of a session's handle once neither the handle nor a closure counted in the
-/// session is left: let go of what stays beside the handle, and with it the hold on the engine,
-/// which may be the session's last and give back the arena the place lies in.
-///
-/// # Safety
-/// `place` is a [`SessionPlace`] whose handle was taken out and in which no closure is counted;
-/// called once.
-unsafe fn give_back_session_place(place: core::ptr::NonNull<c_void>) {
-    let place = place.cast::<SessionPlace>().as_ptr();
-    // The count of open closures owns nothing; the hold on the engine is what is let go of.
-    // SAFETY: the caller's: nothing reads what lies beside the handle again, and it is read out
-    // once, here, while the hold it carries keeps the place standing.
-    let SessionTail { open: _, arena } = unsafe { core::ptr::read(SessionPlace::beside(place)) };
-    drop(core::mem::ManuallyDrop::into_inner(arena));
-}
+/// The place a session's handle lies in: a span of the session's arena, lent while the engine
+/// stands. A closure the session answers for after the handle is let go of (a get's, a background
+/// entity's) holds the engine itself (`wz_capi_coop::EngineHold::into_let_go`), as zenoh-pico's
+/// callbacks in flight hold the session's count, so nothing stays in the place but the handle.
+pub(crate) type SessionPlace = crate::session_place::HeldPlace<PicoSessionHandle>;
 
 const _: () = assert!(
     SessionPlace::LAYOUT.align() <= wz_session_core::bounded::ARENA_ALIGN,
@@ -1191,25 +1090,21 @@ unsafe fn held_at<'a>(val: *mut c_void) -> Option<&'a PicoSessionHandle> {
     SessionPlace::held(val as *const SessionPlace)
 }
 
-/// Let go of the handle at `val`, which closes its session. The handle is dropped where it lies,
-/// its place vacant to every reader from before, and the place goes back with the last of the
-/// handle and the closures counted in the session ([`SessionTail`]). A place already vacant (a copy dropped twice while
-/// the place stands) lets go of nothing.
+/// Let go of the handle at `val`, which closes its session. The place is vacant to every reader
+/// from before, and goes back with the engine's last holder, which may be the handle's own. A
+/// place already vacant (a copy dropped twice while the place stands) lets go of nothing.
 ///
 /// # Safety
 /// `val` is the `_val` of an owned session [`z_open`] made, given up by its owner, and the
 /// session's memory still stands.
 unsafe fn release_handle(val: *mut c_void) {
-    let place = val as *mut SessionPlace;
-    // What stays beside the handle holds the engine, so the place outlasts the handle's own hold.
-    if !SessionPlace::let_go(place) {
+    let Some(handle) = held_at(val) else {
         return;
-    }
-    // The place stands until it is given back, which only this retire or the last closure counted
-    // in the session does.
-    if SessionPlace::beside(place).open.retire() {
-        give_back_session_place(core::ptr::NonNull::new_unchecked(val));
-    }
+    };
+    // The handle is dropped where it lies, in the engine's arena, so the engine is held past it.
+    let engine = engine_held(handle).clone();
+    SessionPlace::let_go(val as *mut SessionPlace);
+    drop(engine);
 }
 
 crate::abi::impl_type_facts!(
@@ -1507,6 +1402,11 @@ pub(crate) fn names_no_link(cfg: &ConfigState, open: &OpenConfig<'_>) -> bool {
 pub(crate) struct OpenReading<'cfg> {
     /// The locators and the role, as the open reads them ([`open_config`]).
     pub(crate) open: OpenConfig<'cfg>,
+    /// The locator of the group the session joins as its one transport ([`opened_group`]).
+    pub(crate) group: Option<&'cfg str>,
+    /// Whether the open listens on the listen locator ([`judged_endpoints`]): it joins the group
+    /// the locator names or takes the unicast one, and passes over none.
+    pub(crate) listening: bool,
     /// How the open goes on past an endpoint it could not open ([`open_persistence`]).
     pub(crate) persistence: OpenPersistence,
     /// The id the session opens on ([`session_zid`]).
@@ -1852,10 +1752,13 @@ pub(crate) fn read_open<'cfg>(
     // of these keys.
     let persistence =
         open_persistence(cfg, open.dial_whatami, &policy).map_err(OpenRefused::Persistence)?;
-    let passed_over = judged_endpoints(&open, &persistence, group, policy.listen_port_zero())
-        .map_err(OpenRefused::Endpoint)?;
+    let (listening, passed_over) =
+        judged_endpoints(&open, &persistence, group, policy.listen_port_zero())
+            .map_err(OpenRefused::Endpoint)?;
     Ok(OpenReading {
         open,
+        group,
+        listening,
         persistence,
         zid,
         scouts,
@@ -2234,6 +2137,7 @@ pub(crate) fn dialled_endpoints<'a>(
 /// The locator an open listens on of `listen`: a group it joins, and a unicast locator unless
 /// pico's open passes it over, which an open that is not told to fail on it does
 /// ([`judged_endpoints`]), a port of 0 taken under `listen-port-zero` on (`port_zero`).
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 pub(crate) fn listened_endpoint(listen: Option<&str>, port_zero: bool) -> Option<&str> {
     listen.filter(|endpoint| {
         is_listened_group(endpoint)
@@ -2266,15 +2170,17 @@ pub(crate) fn listened_endpoint(listen: Option<&str>, port_zero: bool) -> Option
 ///
 /// Where the open goes on, what it answers is the code pico's walk keeps of the last connect locator
 /// it passed over, for an open whose transport is dialled ([`walk_answer`]): none where the session
-/// opens on a group or a listener, whose open is answered by that transport.
+/// opens on a group or a listener, whose open is answered by that transport. Beside it is whether
+/// the open listens on the listen locator: the group it joins there, or the unicast locator it
+/// does not pass over.
 fn judged_endpoints(
     open: &OpenConfig<'_>,
     persistence: &OpenPersistence,
     group: Option<&str>,
     port_zero: bool,
-) -> Result<Option<ZResult>, ZResult> {
+) -> Result<(bool, Option<ZResult>), ZResult> {
     if group.is_some() && group == open.listen {
-        return Ok(None);
+        return Ok((true, None));
     }
     let checked = open
         .listen
@@ -2286,7 +2192,7 @@ fn judged_endpoints(
     };
     // A group the first connect locator opened is the session's one transport.
     if group.is_some() {
-        return Ok(None);
+        return Ok((listening, None));
     }
     // The connect locators the open refuses as it reads them, in the order pico's walks them: the
     // codes of the first and of the last, and whether any is left to dial.
@@ -2312,7 +2218,7 @@ fn judged_endpoints(
     if open.listen.is_some() && !listening && open.connect.is_empty() {
         return Err(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
     }
-    Ok(last.filter(|_| !listening))
+    Ok((listening, last.filter(|_| !listening)))
 }
 
 /// The code an open answers when the dials of its connect locators failed with `code`: pico's
@@ -2485,6 +2391,7 @@ mod open_persistence_tests {
             opened_group(open.listen, open.connect, &policy),
             policy.listen_port_zero(),
         )
+        .map(|(_, passed)| passed)
     }
 
     /// A timeout is a 32-bit integer, a sign before it or not, and at least `-1`; none stated is
@@ -2840,7 +2747,7 @@ mod open_persistence_tests {
             let policy = super::resolve_open(&cfg, &mut stated).expect("the build takes it");
             judged_endpoints(&open, &EXITING, None, policy.listen_port_zero())
         };
-        assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok(None));
+        assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok((true, None)));
         assert_eq!(
             judged_on("tcp/127.0.0.1:+0"),
             Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
@@ -2903,6 +2810,41 @@ mod open_persistence_tests {
         assert_eq!(PASSING.must_succeed(true, true), (false, false));
         assert_eq!(PASSING.must_succeed(true, false), (false, true));
         assert_eq!(EXITING.must_succeed(true, true), (true, true));
+    }
+
+    /// The open listens on the locator its reading takes and on none it passes over, and the reading
+    /// is the one place that is judged: what it answers is what the session binds. Turned red by a
+    /// reading that answers a stated locator as listened on, or none where it takes one.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg(feature = "link-tcp")]
+    fn the_reading_answers_whether_the_open_listens_on_its_locator() {
+        let listened = |entries: &[(u8, &str)]| {
+            let cfg = config(entries);
+            let mut stated = crate::config_limits::Stated::OPENING;
+            super::read_open(&cfg, &mut stated)
+                .map(|reading| (reading.group.is_some(), reading.listening))
+        };
+        assert_eq!(
+            listened(&[(Z_CONFIG_LISTEN_KEY, ALSO_GOOD)]),
+            Ok((false, true))
+        );
+        // The flag an open passes a listen locator over by is a key of the unstable API.
+        #[cfg(feature = "unstable-api")]
+        assert_eq!(
+            listened(&[
+                (Z_CONFIG_LISTEN_KEY, UNKNOWN),
+                (crate::config::Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, "false"),
+                (Z_CONFIG_CONNECT_KEY, GOOD),
+            ]),
+            Ok((false, false)),
+            "passed over"
+        );
+        assert_eq!(
+            listened(&[(Z_CONFIG_CONNECT_KEY, GOOD)]),
+            Ok((false, false)),
+            "none stated"
+        );
     }
 
     /// Without the peer role a second listen locator is never read; with it, a key of the listen
@@ -3298,7 +3240,6 @@ mod read_open_tests {
     #[test]
     fn a_session_whose_policy_takes_any_interface_joins_the_group_it_listens_on() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
-        use crate::session::{listened_endpoint, opened_group};
         use wz_session_core::policy::MulticastLinkRequiresIface as Requires;
         use wz_session_core::policy_binding::PolicyValue;
 
@@ -3311,10 +3252,8 @@ mod read_open_tests {
         cfg.insert(Z_CONFIG_LISTEN_KEY, GROUP);
         let open = |cfg: &ConfigState| {
             let mut stated = Stated::OPENING;
-            read_open(cfg, &mut stated).map(|reading| {
-                let open = reading.open;
-                opened_group(open.listen, open.connect, &reading.policy) == Some(GROUP)
-            })
+            read_open(cfg, &mut stated)
+                .map(|reading| reading.group == Some(GROUP) && reading.listening)
         };
         assert_eq!(open(&cfg), Err(OpenRefused::UnpinnedGroup), "CONTROL");
         cfg.policies
@@ -3324,7 +3263,6 @@ mod read_open_tests {
         assert_eq!(open(&cfg), Ok(true));
         #[cfg(not(feature = "multicast-transport"))]
         assert_eq!(open(&cfg), Err(OpenRefused::Group));
-        assert_eq!(listened_endpoint(Some(GROUP), false), Some(GROUP));
     }
 }
 
@@ -5339,6 +5277,8 @@ unsafe fn place_session(
     let mut stated = crate::config_limits::Stated::OPENING;
     let OpenReading {
         open,
+        group,
+        listening,
         persistence,
         zid,
         scouts,
@@ -5417,15 +5357,11 @@ unsafe fn place_session(
     let policy = snapshots.policy();
     // The endpoints as the reading read them, where the config holds them, which stands until
     // the engine has written their texts into its rows (`unicast_endpoints` below).
-    let (connect, listen) = (open.connect, open.listen);
-    // A build without `peer` is a client build: `read_open` refused it a listen locator, so it has
-    // none here and links no reading of one.
-    let listen = listen.filter(|_| cfg!(feature = "peer"));
-    // The locator pico opens its one transport on, when it names a group, is joined as that
-    // transport, and a connect locator beside a listened group opens nothing (pico adds a peer to
-    // a unicast transport only). A build without the multicast transport was refused one by the
-    // open's reading (`read_open`).
-    let group = opened_group(listen, connect, &policy);
+    let connect = open.connect;
+    // The one the open listens on, as the reading judged it: a unicast locator pico's reading
+    // refuses is passed over, as pico's open goes on past a locator it cannot open. A build without
+    // `peer` is a client build: `read_open` refused it a listen locator, so it has none here.
+    let listen = open.listen.filter(|_| cfg!(feature = "peer") && listening);
     #[cfg(feature = "entity-link-table")]
     let entity_sets = crate::link_table::EntitySets::of_config(
         cfg,
@@ -5441,9 +5377,9 @@ unsafe fn place_session(
         )?)),
         None => None,
     };
-    // A unicast locator pico's reading refuses is passed over, as pico's open goes on past a
-    // locator it cannot open; `read_open` refused the config where the open fails on it.
-    let listen = listened_endpoint(listen, policy.listen_port_zero());
+    // The group the reading found is joined as the session's one transport, and a connect locator
+    // beside it opens nothing (pico adds a peer to a unicast transport only). A build without the
+    // multicast transport was refused one by the reading.
     let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
@@ -5844,37 +5780,33 @@ unsafe fn place_session(
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
     let zid = drive.zid();
-    // The handle is made where it lies, in the place the session lent, and what stays beside it
-    // from the engine the handle holds: neither is ever a value in this frame.
+    // The handle is made where it lies, in the place the session lent: never a value in this
+    // frame.
     // SAFETY: the session lent the place, of `SessionPlace::LAYOUT` and aligned as a span starts,
     // once, to this handle alone, and it stands while the session's places do, so while the engine
-    // the tail beside it holds does; the handle and the tail are made there, and stay.
+    // the handle holds does; the handle is made there, and stays.
     let filled = unsafe {
-        SessionPlace::fill_in(
-            place,
-            |at| {
-                PicoSessionHandle::make_in(
-                    at,
-                    drive,
-                    crate::session_ext::ExtParts {
-                        mode: dial_whatami,
-                        zid: &zid,
-                        policy,
-                        limits,
-                        #[cfg(feature = "entity-link-table")]
-                        entity_sets,
-                        #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
-                        e2e,
-                        #[cfg(feature = "admin-space")]
-                        transport,
-                    },
-                    #[cfg(feature = "multi-thread")]
-                    drive_thread,
-                    passed_over,
-                )
-            },
-            |handle, tail| SessionTail::write_at(tail, engine_held(handle).clone()),
-        )
+        SessionPlace::fill_in(place, |at| {
+            PicoSessionHandle::make_in(
+                at,
+                drive,
+                crate::session_ext::ExtParts {
+                    mode: dial_whatami,
+                    zid: &zid,
+                    policy,
+                    limits,
+                    #[cfg(feature = "entity-link-table")]
+                    entity_sets,
+                    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+                    e2e,
+                    #[cfg(feature = "admin-space")]
+                    transport,
+                },
+                #[cfg(feature = "multi-thread")]
+                drive_thread,
+                passed_over,
+            )
+        })
     };
     // A heap with no room for the session's own state is pico's out of memory, and an engine
     // that would not tell the connectivity plane its faces is refused at the session's door: the
@@ -8940,51 +8872,6 @@ mod session_place_tests {
         }
     }
 
-    /// A closure counted in a session outlives the session's drop: the place of its handle, and the
-    /// engine whose arena it lies in, stand until the closure is let go of, whose drop then gives
-    /// them back. Turned red by a count kept in the handle, which goes with the drop.
-    #[cfg(feature = "query")]
-    #[test]
-    fn a_closure_counted_in_a_session_keeps_its_place_past_the_drop() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        unsafe extern "C" fn counted_drop(context: *mut c_void) {
-            // SAFETY: the test hands the address of its own counter, which outlives the closure.
-            unsafe { (*context.cast::<AtomicUsize>()).fetch_add(1, Ordering::SeqCst) };
-        }
-
-        let dropped = AtomicUsize::new(0);
-        // SAFETY: every pointer is to a live owned value of this frame.
-        unsafe {
-            let mut session = listening_on_loopback();
-            // A holder of the test's own, through which it reads how many the engine has.
-            let engine = engine_held(
-                session_handle(z_session_loan(&session)).expect("an open session has its handle"),
-            )
-            .clone();
-            let mut closure = crate::ffi::CClosure::<Option<unsafe extern "C" fn()>>::uncounted(
-                core::ptr::from_ref(&dropped).cast_mut().cast(),
-                None,
-                Some(counted_drop),
-            );
-            closure.count_in(session_count(z_session_loan(&session)));
-            z_session_drop(z_session_move(&mut session));
-            assert!(
-                crate::session::EngineHold::holders(&engine) > 1,
-                "the closure keeps the session's place, which holds the engine"
-            );
-            assert_eq!(dropped.load(Ordering::SeqCst), 0);
-            drop(closure);
-            assert_eq!(dropped.load(Ordering::SeqCst), 1);
-            assert_eq!(
-                crate::session::EngineHold::holders(&engine),
-                1,
-                "the last closure gave the place back"
-            );
-            drop(engine);
-        }
-    }
-
     /// A get's callback made of its closure holds the session it was asked under past the
     /// session's drop: the closure's C drop runs with the session's place still standing, and the
     /// hold let go of after it gives the place back. Turned red by a hold let go of before the
@@ -9026,8 +8913,10 @@ mod session_place_tests {
                 None,
                 Some(seen_drop),
             );
-            let callback =
-                crate::get::reply_callback(closure, Some(session_let_go(z_session_loan(&session))));
+            let callback = crate::get::reply_callback(
+                closure,
+                Some(EngineHold::into_let_go(seen.engine.clone())),
+            );
             z_session_drop(z_session_move(&mut session));
             assert!(
                 crate::session::EngineHold::holders(&seen.engine) > 1,
@@ -9421,14 +9310,14 @@ mod session_holder_tests {
         }
     }
 
-    /// A closure counted in a session keeps the place of the session's handle, and the engine
-    /// whose arena the place lies in, past the handle's drop, which closes the session: the place
-    /// goes back, and the engine with it, when the closure is let go of. The CONTROL is the engine
-    /// standing while the handle does. Turned red by a drop that gives the place back while a
-    /// closure is counted in it, or a place that keeps the engine past its last closure.
+    /// A closure's hold of its session keeps the engine, and the place of the session's handle in
+    /// its arena, past the handle's drop, which closes the session: the engine goes, and the place
+    /// with it, when the closure's let-go runs. The CONTROL is the engine standing while the handle
+    /// does. Turned red by a drop that gives the engine back while a closure holds it, or a let-go
+    /// that keeps the engine past it.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
-    fn a_closure_counted_in_a_session_keeps_its_place_and_engine_until_let_go_of() {
+    fn a_closures_hold_of_its_session_keeps_the_engine_until_let_go_of() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame until its drop below, and the hold
         // is counted in it while its place stands.
@@ -9436,7 +9325,10 @@ mod session_holder_tests {
             let engine = EngineHold::weak(engine_held(
                 session_handle(z_session_loan(&session)).expect("an open session"),
             ));
-            let held = session_count(z_session_loan(&session)).hold();
+            let then = EngineHold::into_let_go(
+                engine_held(session_handle(z_session_loan(&session)).expect("an open session"))
+                    .clone(),
+            );
             assert!(
                 engine.hold().is_some(),
                 "CONTROL: the engine stands while its handle does"
@@ -9445,25 +9337,108 @@ mod session_holder_tests {
             let kept = engine.hold();
             assert!(
                 kept.as_ref().is_some_and(|kept| kept.is_closed()),
-                "the counted closure keeps the engine past the handle's drop, which closed it"
+                "the closure's hold keeps the engine past the handle's drop, which closed it"
             );
             drop(kept);
-            drop(held);
+            wz_capi_port::let_go_c(core::ptr::null_mut(), None, Some(then));
             assert!(
                 engine.hold().is_none(),
-                "the last closure let go of gives the place back, and the engine with it"
+                "the let-go gives the engine back, and the place with it"
+            );
+        }
+    }
+
+    /// A session dropped from inside one of its own closures' callbacks is closed there and stands
+    /// until that closure's hold goes after the callback, which ends the engine. Turned red by a
+    /// drop that ends the engine under the callback, or a hold let go of before it.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    #[test]
+    fn a_session_dropped_inside_its_closures_callback_stands_until_the_closures_hold_goes() {
+        struct Seen {
+            session: z_owned_session_t,
+            engine: EngineWeak,
+            closed_and_standing: bool,
+        }
+
+        unsafe extern "C" fn drop_the_session(context: *mut c_void) {
+            // SAFETY: the test hands its own record, which outlives the closure.
+            let seen = unsafe { &mut *context.cast::<Seen>() };
+            // SAFETY: the record owns the live session, given up by this call.
+            unsafe { z_session_drop(z_session_move(&mut seen.session)) };
+            seen.closed_and_standing = seen.engine.hold().is_some_and(|kept| kept.is_closed());
+        }
+
+        let session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame until the callback drops it, and the
+        // closure's hold is let go of once, after that callback.
+        unsafe {
+            let held = engine_held(
+                session_handle(z_session_loan(&session)).expect("an open session has its handle"),
+            );
+            let engine = EngineHold::weak(held);
+            let then = EngineHold::into_let_go(held.clone());
+            let mut seen = Seen {
+                session,
+                engine,
+                closed_and_standing: false,
+            };
+            wz_capi_port::let_go_c(
+                core::ptr::from_mut(&mut seen).cast(),
+                Some(drop_the_session),
+                Some(then),
+            );
+            assert!(
+                seen.closed_and_standing,
+                "the drop inside the callback closed the session and left its engine standing"
+            );
+            assert!(
+                seen.engine.hold().is_none(),
+                "the closure's hold, the last, ended the engine after the callback"
+            );
+        }
+    }
+
+    /// A copy of the owned session dropped again while a closure still holds the session lets go of
+    /// nothing, and the closure's hold, the last, ends the engine. The CONTROL is the engine
+    /// standing, closed, after both drops. Turned red by a second drop that gives back a count it
+    /// does not hold, or a let-go that leaves the engine standing.
+    #[cfg(all(feature = "peer", feature = "link-tcp"))]
+    #[test]
+    fn a_second_drop_lets_go_of_nothing_and_the_last_hold_ends_the_engine() {
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame until its drops below; its copy is
+        // dropped while the closure's hold keeps the session's memory standing.
+        unsafe {
+            let held = engine_held(
+                session_handle(z_session_loan(&session)).expect("an open session has its handle"),
+            );
+            let engine = EngineHold::weak(held);
+            let then = EngineHold::into_let_go(held.clone());
+            let mut copy = z_owned_session_t {
+                _val: session._val,
+                _cnt: session._cnt,
+            };
+            z_session_drop(z_session_move(&mut session));
+            z_session_drop(z_session_move(&mut copy));
+            assert!(
+                engine.hold().is_some_and(|kept| kept.is_closed()),
+                "CONTROL: the closure's hold keeps the closed engine past both drops"
+            );
+            wz_capi_port::let_go_c(core::ptr::null_mut(), None, Some(then));
+            assert!(
+                engine.hold().is_none(),
+                "the last hold let go of ended the engine"
             );
         }
     }
 
     /// The bytes each holder of a session takes in this build, printed, and the place of the
-    /// handle holding the handle, what stays beside it and the word that says whether the handle
-    /// stands, and nothing else: at most one word of the place's alignment more than those. Turned
-    /// red by a holder of the session's state added to the place beside the handle and its tail.
+    /// handle holding the handle and the word that says whether the handle stands, and nothing
+    /// else: at most one word of the place's alignment more than the handle. Turned red by a
+    /// holder of the session's state added to the place beside the handle.
     #[test]
-    fn the_place_of_a_session_holds_its_handle_its_tail_and_one_word() {
+    fn the_place_of_a_session_holds_its_handle_and_one_word() {
         let handle = core::mem::size_of::<PicoSessionHandle>();
-        let tail = core::mem::size_of::<SessionTail>();
         let place = SessionPlace::LAYOUT;
         for (name, bytes) in [
             ("handle", handle),
@@ -9471,19 +9446,18 @@ mod session_holder_tests {
                 "handle state",
                 core::mem::size_of::<crate::session_ext::PicoSessionExt>(),
             ),
-            ("tail", tail),
             ("place", place.size()),
             ("engine", core::mem::size_of::<Engine>()),
         ] {
             std::eprintln!("session holder {name}: {bytes} bytes");
         }
         assert!(
-            place.size() > handle + tail,
-            "the place holds the handle, the tail and the word beside them"
+            place.size() > handle,
+            "the place holds the handle and the word beside it"
         );
         assert!(
-            place.size() <= handle + tail + place.align(),
-            "the place holds nothing past one word of its alignment besides the handle and the tail"
+            place.size() <= handle + place.align(),
+            "the place holds nothing past one word of its alignment besides the handle"
         );
     }
 }

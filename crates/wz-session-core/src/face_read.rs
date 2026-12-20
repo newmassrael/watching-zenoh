@@ -9,7 +9,7 @@
 //! waits on the rows themselves.
 //!
 //! - The face's dues, its life's and its pump's, are entries of the session's timers
-//!   (`crate::session_timers::RowTimers`), which a read waits for through their one bound.
+//!   (`crate::session_timers::RowTimers`), which a read's wait reads off each row it walks.
 //! - [`FaceMarks`]: what a walk of many rows reads to pass a row over: whether the row holds a
 //!   face or a group's session ([`RowKind`]), and whether the face rests. A table of one face, the
 //!   dial role's, has nothing to pass over and keeps none.

@@ -796,13 +796,6 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
     /// How many more pushes are guaranteed to succeed.
     fn free_slots(&self) -> usize;
 
-    /// The sequence as a lent table, where the policy's sequence is one ([`LentSeq`], of the
-    /// lent policy), so a body compiled once for every row type can grow it by
-    /// the rows' stride. `None` for a sequence that grows by its own type.
-    fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
-        None
-    }
-
     /// The place of the sequence as a column of the on-use policy (`FirstUse`), where the
     /// policy's sequence is one, so a body compiled once for every row type can grow it by its
     /// rows' size. `None` for a sequence that grows by its own type.
@@ -1340,6 +1333,12 @@ impl Storage for Region {
 pub struct SetHandle(Option<NonNull<u8>>);
 
 impl SetHandle {
+    /// The handle to the memory that starts at `base`, for columns laid from it apart from any
+    /// set's description.
+    pub(crate) const fn over(base: NonNull<u8>) -> Self {
+        Self(Some(base))
+    }
+
     /// The first byte of the memory the set's rows lie in, or none for a set lent nothing.
     pub fn get(self) -> Option<NonNull<u8>> {
         self.0
@@ -2224,11 +2223,6 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
         P: SeqsGrow,
     {
         P::grow(&mut self.inner).make_room()
-    }
-
-    /// The policy's sequence as a lent table, where it is one ([`SeqBacking::as_lent`]).
-    pub(crate) fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
-        self.inner.as_lent()
     }
 
     /// The place of the policy's sequence as a column of the on-use policy, where it is one
@@ -3879,44 +3873,6 @@ unsafe fn write_seq(base: NonNull<u8>, seq: usize, rows: NonNull<u8>, room: u32)
     }
 }
 
-/// Put one row after the last of the lent table at `seq`, whose rows lie `stride` bytes apart:
-/// `write` writes it at its place, which the length counts already. `false`, and `write` not
-/// called, when the table holds every row it was lent. One body for every row type, for a table
-/// that grows where only its rows' stride is known (a slot map's free slots).
-///
-/// # Safety
-/// `seq` points at a live [`LentSeq`] of rows of some `T` whose size is `stride`, reached by
-/// nothing else during the call, and `write` writes a whole `T` at the place it is handed and does
-/// not unwind.
-pub(crate) unsafe fn push_erased(
-    seq: NonNull<LentSeq<u8>>,
-    stride: usize,
-    write: unsafe fn(NonNull<u8>),
-) -> bool {
-    // SAFETY: the caller's contract, which is `take_row_erased`'s with the write it asks for.
-    match unsafe { take_row_erased(seq, stride) } {
-        Some(at) => {
-            // SAFETY: a row the table was lent and holds no value in, now counted, written once.
-            unsafe { write(at) };
-            true
-        }
-        None => false,
-    }
-}
-
-/// The first row of the lent table at `seq`, whatever its row type: aligned and non-null even for
-/// a table lent none, whose length of zero keeps every read away from it. What a body compiled once
-/// for every row type finds a row by, with the rows' stride.
-///
-/// # Safety
-/// `seq` points at a live [`LentSeq`] of rows of some type.
-pub(crate) unsafe fn first_erased(seq: NonNull<LentSeq<u8>>) -> NonNull<u8> {
-    // SAFETY: the caller's contract. `LentSeq` is `repr(C)`, so its first row's place lies at the
-    // same offset whatever its row type, and it is read through the raw pointer, so no reference to
-    // a table of another row type is made.
-    unsafe { (*seq.as_ptr()).base }.decode()
-}
-
 /// The lent table at `seq` as the bodies every column shares take it ([`take_row_at`] and the
 /// rest): its first row, the place a table lent none reads (`BiasedBase`) for one, whose room of
 /// zero keeps every body from it, and the place of its length.
@@ -4320,10 +4276,6 @@ impl<T> SeqBacking<T> for LentSeq<T> {
     // `len` never passes `room`, so the counts below are exact.
     fn free_slots(&self) -> usize {
         self.room().wrapping_sub(self.len())
-    }
-
-    fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
-        Some(self)
     }
 
     fn pop(&mut self) -> Option<T> {
@@ -7261,20 +7213,16 @@ mod tests {
         holds::<Wide>();
     }
 
-    /// A table lent rows reads back the very row it was lent, through its own read and through
-    /// the read of a body compiled once for every row type: the bias is put back where it was
+    /// A table lent rows reads back the very row it was lent: the bias is put back where it was
     /// taken off. Turned red by an encode and a decode that do not undo each other.
     #[test]
     fn a_lent_table_reads_back_the_row_it_was_lent() {
         let mut rows = [core::mem::MaybeUninit::<u64>::uninit(); 4];
         let base = NonNull::from(&mut rows).cast::<u64>();
         // SAFETY: the four rows are aligned for `u64`, hold no value, and outlive the table.
-        let mut seq = unsafe { LentSeq::lent(base, 4) };
+        let seq = unsafe { LentSeq::lent(base, 4) };
         assert_eq!(seq.rows(), base);
         assert!(seq.base.is_lent());
-        // SAFETY: `seq` is a live lent table, reached by this read alone.
-        let erased = unsafe { first_erased(NonNull::from(&mut seq).cast()) };
-        assert_eq!(erased, base.cast::<u8>());
         assert!(!BiasedBase::NONE.is_lent());
         assert_eq!(BiasedBase::NONE.decode().as_ptr() as usize, ROW_BIAS);
         assert_eq!(BiasedBase::encode(base).decode(), base.cast::<u8>());
