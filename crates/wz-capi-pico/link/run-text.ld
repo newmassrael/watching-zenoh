@@ -768,7 +768,6 @@ SECTIONS
     *(.text._RNvX*NtCs*_17wz_cdylib_runtime6c_heapNtB*_5CHeapNtNtNtCs*_4core5alloc6global11GlobalAlloc7dealloc .text.unlikely._RNvX*NtCs*_17wz_cdylib_runtime6c_heapNtB*_5CHeapNtNtNtCs*_4core5alloc6global11GlobalAlloc7dealloc)
     *(.text._RNvX*NtCs*_12wz_capi_coop6engineINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_12Declarations*E19publish_verdicts_at* .text.unlikely._RNvX*NtCs*_12wz_capi_coop6engineINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_12Declarations*E19publish_verdicts_at*)
     *(.text._RNvX*NtCs*_15wz_runtime_coop4keptINtB*_6Shared*ENtNtCs*_4core5clone5Clone5clone* .text.unlikely._RNvX*NtCs*_15wz_runtime_coop4keptINtB*_6Shared*ENtNtCs*_4core5clone5Clone5clone*)
-    *(.text._RNvX*NtNtCs*_12wz_capi_coop6engine6replayINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_7Replays*E20tell_groups_declared* .text.unlikely._RNvX*NtNtCs*_12wz_capi_coop6engine6replayINtNtCs*_15wz_session_core13session_state12SessionState*EINtB*_7Replays*E20tell_groups_declared*)
     *(.text._RNvX*NtCs*_15wz_runtime_coop12either_linksINtB*_11EitherLinks*EINtNtB*_13session_drive12SessionLinks*E5waits* .text.unlikely._RNvX*NtCs*_15wz_runtime_coop12either_linksINtB*_11EitherLinks*EINtNtB*_13session_drive12SessionLinks*E5waits*)
     *(.text.z_closure_hello .text.unlikely.z_closure_hello)
     *(.text.z_closure_matching_status .text.unlikely.z_closure_matching_status)

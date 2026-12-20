@@ -188,6 +188,7 @@
 "class tls-mbedtls" = "wire"
 "class tls-rustls" = "wire"
 "class told-link-facts" = "none"
+"class tracing-spans" = "none"
 "class transmit-hold" = "lock"
 "class transport-closed-whole" = "none"
 "class transport-compression" = "wire"

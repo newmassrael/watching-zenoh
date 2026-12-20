@@ -762,7 +762,7 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
 /// on the announcement and shuts on the retraction. The CONTROL is the filter before any
 /// declaration. Turned red by a retraction the groups are not told (`Replays::retract`'s groups),
 /// which leaves the filter open, or by an announcement they are not told
-/// (`Replays::tell_groups_declared`), which never opens it.
+/// (`Replays::announce`), which never opens it.
 #[cfg(feature = "threads")]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]

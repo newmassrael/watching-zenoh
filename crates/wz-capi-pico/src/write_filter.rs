@@ -391,8 +391,8 @@ impl WriteFilter {
     /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
     /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
     /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, the row's
-    /// facts) goes the plain way the row keeps from the declaration, or the general way by those
-    /// facts where it is not plain on the node.
+    /// facts) goes the plain way the row keeps from the declaration, and is answered `NotPlain`,
+    /// nothing sent, where it is not plain on the node.
     pub(crate) fn publish(
         &self,
         engine: &EngineHold,
@@ -412,23 +412,6 @@ impl WriteFilter {
     ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
         row_read();
         engine.filter_key_loan(self.id)
-    }
-
-    /// The words the ABI keeps its facts of the entity in, where the filter's record on `engine`
-    /// keeps them; `None` once the filter is gone or its session closed.
-    // Read by the querier's id door, which a build has with queries and the unstable API, and by
-    // the tests of a peer's lent keys, which reach a router over TCP.
-    #[cfg(any(
-        all(feature = "query", feature = "unstable-api"),
-        all(test, feature = "peer", feature = "link-tcp")
-    ))]
-    pub(crate) fn facts(
-        &self,
-        engine: &EngineHold,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        row_read();
-        engine.filter_facts(self.id)
     }
 
     /// The schema the entity was declared with, where the filter's record on `engine` keeps it
@@ -625,12 +608,13 @@ mod tests {
             assert_eq!(crate::keyexpr::keyexpr_str(lent), Some("demo/filtered"));
             assert_eq!((*lent)._start, keyexpr.as_ptr(), "the record's text");
         }
-        let facts = filter
-            .facts(pico.engine)
-            .expect("the filter's row keeps facts");
-        // SAFETY: as the loan's: written at the declaration.
-        let [eid] = unsafe { facts.as_ptr().read() };
-        assert_eq!(eid, declared.entity, "the row keeps the entity's id");
+        // SAFETY: the loan is the filter's row's, which stands until the retract.
+        let facts = unsafe { wz_session_core::session_tables::FilterFacts::beside_loan(loan) };
+        assert_eq!(
+            facts.entity(),
+            declared.entity,
+            "the row keeps the entity's id"
+        );
         assert!(
             filter.active(pico.engine),
             "nothing matches on a session with no peer"

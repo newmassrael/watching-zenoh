@@ -214,20 +214,13 @@ impl Orphan {
     }
 }
 
-/// The places of an ABI that keeps none of its own: no row, no field, no code.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NoPlaces;
-
-impl AbiPlaces for NoPlaces {
+/// An ABI that keeps no place of its own: no row, no field, no code.
+impl AbiPlaces for () {
     const ROWS: &'static [PlaceRow] = &[];
 
-    fn laid(_laid: &Laid, _at: At, _rows: &KindRows) -> Self {
-        Self
-    }
+    fn laid(_laid: &Laid, _at: At, _rows: &KindRows) -> Self {}
 
-    fn counted(_rows: &KindRows) -> Self {
-        Self
-    }
+    fn counted(_rows: &KindRows) -> Self {}
 }
 
 #[cfg(test)]
@@ -252,7 +245,7 @@ mod tests {
             unsafe { Orphan::new(core::ptr::NonNull::from(&retired).cast(), count_retired) };
         orphan.retire();
         assert_eq!(retired.get(), 1);
-        assert!(NoPlaces.take_orphan(()).is_none());
+        assert!(().take_orphan(()).is_none());
     }
 
     /// A row for the session holds one place, and a row of a kind as many as the session keeps rows
@@ -376,8 +369,6 @@ mod tests {
     /// stated for it, which a session's plan would lay out for every ABI over the port's set.
     #[test]
     fn an_abi_of_no_places_states_no_row() {
-        assert!(NoPlaces::ROWS.is_empty());
-        assert_eq!(core::mem::size_of::<NoPlaces>(), 0);
-        assert_eq!(NoPlaces::counted(&KindRows::NONE), NoPlaces);
+        assert!(<() as AbiPlaces>::ROWS.is_empty());
     }
 }

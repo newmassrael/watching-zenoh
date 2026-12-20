@@ -195,7 +195,7 @@ std::thread_local! {
 impl GrownRow {
     /// `count` rows at their first generation, marked `mark`, each linked before the next and the
     /// last before `next`: the first of them, or `None`, nothing taken, when there is no room for
-    /// them all ([`RowPlaces::take`]). Never given back, as no row of the table is.
+    /// them all ([`GrownPlaces::take`]). Never given back, as no row of the table is.
     fn linked(
         locked: &Locked,
         count: usize,
@@ -203,8 +203,8 @@ impl GrownRow {
         next: Option<&'static GrownRow>,
     ) -> Option<&'static Self> {
         let mut first = next;
-        for place in RowPlaces::take(locked, count)? {
-            // SAFETY: a place `RowPlaces` lends is aligned for a `GrownRow`, lent once and never
+        for place in GrownPlaces::take(locked, count)? {
+            // SAFETY: a place `GrownPlaces` lends is aligned for a `GrownRow`, lent once and never
             // given back; it is written once here, so the row it lends stands for as long as the
             // process.
             let row = unsafe {
@@ -222,11 +222,11 @@ impl GrownRow {
 
 /// The places of the rows a table grows by, lent once each: one run of them, or two where a run of
 /// fresh pages starts past what was left of the last one.
-struct RowPlaces {
+struct GrownPlaces {
     runs: [(NonNull<GrownRow>, usize); 2],
 }
 
-impl Iterator for RowPlaces {
+impl Iterator for GrownPlaces {
     type Item = NonNull<GrownRow>;
 
     fn next(&mut self) -> Option<NonNull<GrownRow>> {
@@ -242,7 +242,7 @@ impl Iterator for RowPlaces {
 
 /// The heap: the rows of a claim or a count in one block of the global allocator.
 #[cfg(not(feature = "host-pages"))]
-impl RowPlaces {
+impl GrownPlaces {
     /// `count` places in one block of the heap; `None`, nothing taken, for none, or when the heap
     /// has no room for the block.
     fn take(_locked: &Locked, count: usize) -> Option<Self> {
@@ -287,7 +287,7 @@ const _: () = assert!(core::mem::align_of::<GrownRow>() <= wz_host_sync::pages::
 /// the program still holds once its last session closed. The places are carved from what is left
 /// of the last run, and a run of fresh pages is mapped for those it lacks.
 #[cfg(feature = "host-pages")]
-impl RowPlaces {
+impl GrownPlaces {
     /// `count` places, what is left of the last run first; `None`, nothing taken and nothing
     /// carved, when the system maps no pages for those it lacks.
     fn take(locked: &Locked, count: usize) -> Option<Self> {
@@ -1039,9 +1039,9 @@ mod tests {
     /// On a host whose rows come from its pages, a heap table grows with nothing of the allocator:
     /// two hundred opens at once, past what one page holds, each on a row of its own, and a second
     /// table held to as many, its rows carved past them. The CONTROL is a value boxed under the
-    /// same count, which the count sees. Turned red by a row taken of the allocator (`RowPlaces`
+    /// same count, which the count sees. Turned red by a row taken of the allocator (`GrownPlaces`
     /// of the heap built beside `host-pages`), or a carve that lends a place twice (`rest` left
-    /// where it was in `RowPlaces::take`).
+    /// where it was in `GrownPlaces::take`).
     #[cfg(feature = "host-pages")]
     #[test]
     fn a_heap_table_on_the_hosts_pages_grows_with_nothing_of_the_allocator() {

@@ -918,7 +918,7 @@ pub(crate) struct ConfigState {
     /// The groups the session joins beside what the keys open, in the order the program added
     /// them (`zext_config_group`), which the open composes with the document's.
     #[cfg(feature = "session-groups")]
-    pub(crate) groups: crate::session_groups::GroupRows,
+    pub(crate) groups: crate::session_groups::StatedGroups,
     /// The time base the program supplies (`zext_config_set_time_base`), which the session opened
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]

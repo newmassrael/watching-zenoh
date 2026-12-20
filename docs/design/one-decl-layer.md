@@ -109,3 +109,27 @@ Tests: `a_declaration_held_back_names_no_key_until_its_first_entity_tells_it` an
 `declare` in `crates/wz-session-core/src/session_tables/tests.rs`, which read what is told, held
 and given back, and `a_paged_table_reads_and_changes_rows_across_its_pages` in
 `crates/wz-session-core/src/slot_map/tests.rs`.
+
+## 7. Step 3: what a row tells is read of the row
+
+A value that follows from another the row keeps is kept once and read where it is told.
+
+| value | kept beside | read now |
+|---|---|---|
+| what a declaration tells a face | a reader of its own in the walk of a face's replay (`next_declared`) and one for a declaration told as it is made | one reader, `SessionTables::declared_as` |
+| the name of a write filter's Interest (`InterestName`, `KeptName`, `HeldInterest`) | the key declaration the row holds and the key | `SessionTables::filter_interest`, by the declaration as it stands |
+| a write filter's entity id in the port (`SessionApi::filter_facts`) | the facts' words beside the key's loan | `FilterFacts::beside_loan` |
+| the key an entity's retraction names (`RetractionKey` in `Retraction`, `RetractAs`) | the declaration of the entity's own key the row holds | `retraction_names`, by that declaration as it stands |
+
+A door that names a declaration for the retraction states it as the entity's own
+(`Session::declare_entity_on_links`), so the row's one hold is what the retraction is named by, and
+the search of the key expressions' rows by the id it named is gone with it.
+
+A row of a kind the build declares to no peer tells a face nothing, so the walk passes over it: the
+face is settled by the walk's end and owes no retraction of it.
+
+Tests: `a_kind_the_build_declares_to_no_peer_is_passed_over` in
+`crates/wz-session-core/src/session_tables/told/tests.rs`, and
+`a_retraction_names_what_its_declaration_stated`,
+`a_named_retraction_without_its_declaration_names_the_key_whole` and
+`an_entitys_retraction_is_read_off_its_kind` in `crates/wz-session-core/src/session_tables/tests.rs`.
