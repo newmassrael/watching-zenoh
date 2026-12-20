@@ -84,7 +84,7 @@ fn the_handshake_carries_the_key_only_where_its_end_holds_more_links() {
 #[test]
 fn sessions_of_the_widest_zids_that_each_hold_more_links_reach_each_other() {
     use std::net::{IpAddr, Ipv4Addr};
-    use wz_session_core::session_zid::WireZid;
+    use wz_session_core::session_zid::SessionZid;
     use wz_session_core::WhatAmI;
 
     use super::sim::{each_seed, Sim, SESSION_HOST};
@@ -96,7 +96,7 @@ fn sessions_of_the_widest_zids_that_each_hold_more_links_reach_each_other() {
             holding(2)
                 .with(|config| CoopConfig {
                     whatami: WhatAmI::Peer,
-                    zid: Some(WireZid::from_array([0xa1; 16])),
+                    zid: Some(SessionZid::from_array([0xa1; 16])),
                     ..config
                 })
                 .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
@@ -110,7 +110,7 @@ fn sessions_of_the_widest_zids_that_each_hold_more_links_reach_each_other() {
                 IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
                 holding(2)
                     .with(|config| CoopConfig {
-                        zid: Some(WireZid::from_array([0xc1; 16])),
+                        zid: Some(SessionZid::from_array([0xc1; 16])),
                         ..config
                     })
                     .dial(vec![endpoint]),

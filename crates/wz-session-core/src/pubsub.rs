@@ -2105,8 +2105,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
 
         // R231 — self-echo dedup. When this dispatch is on the
         // wire-arrival path (is_remote=true) AND the decoded sample
-        // carries a source_info matching this session's own zid
-        // prefix (equal length AND equal bytes), the sample is a
+        // carries a source_info naming this session's own zid, the sample is a
         // mesh / router echo of a publish we just issued; firing it
         // here would double-invoke any Locality::Any subscriber that
         // already fired on the loopback path. Suppress all callbacks
@@ -2117,13 +2116,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // empty (sentinel / malformed record), or when is_remote is
         // false (loopback is the authoritative source — no dedup
         // needed and applying it here would silently suppress
-        // legitimate fires). Length equality is required so a
-        // 4-byte own_zid does not falsely match an 8-byte peer zid
-        // that happens to share the first 4 bytes.
+        // legitimate fires). The two are compared as zids: a longer
+        // peer zid that shares own_zid's first bytes is another node, and
+        // trailing zero bytes are no part of either.
         if is_remote {
             if let (Some(own), Some(info)) = (self.own_zid(), sample.source_info.as_ref()) {
                 let prefix = info.zid_prefix();
-                if !prefix.is_empty() && prefix == own {
+                if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
                     return None;
                 }
             }
@@ -9813,14 +9812,17 @@ mod tests {
         let own = vec![0x01, 0x02, 0x03, 0x04];
         assert!(registry.set_own_zid(own.clone()));
 
-        let push = push_put_literal_with_source_info("demo/temp", &own);
-        registry.dispatch(&NetworkMessage::Push(Box::new(push)), Reliability::Reliable);
-
-        assert_eq!(
-            counter.load(Ordering::SeqCst),
-            0,
-            "wire-arrived self-echo (source_info.zid == own_zid) must not fire local subscribers"
-        );
+        // Trailing zeros are no part of a zid, so a source that writes ours with one is ours still.
+        let padded = [0x01, 0x02, 0x03, 0x04, 0x00];
+        for source in [own.as_slice(), &padded] {
+            let push = push_put_literal_with_source_info("demo/temp", source);
+            registry.dispatch(&NetworkMessage::Push(Box::new(push)), Reliability::Reliable);
+            assert_eq!(
+                counter.load(Ordering::SeqCst),
+                0,
+                "wire-arrived self-echo (source_info.zid == own_zid) must not fire local subscribers"
+            );
+        }
     }
 
     /// transport-shm — an SHM Put whose descriptor cannot be resolved (here: no

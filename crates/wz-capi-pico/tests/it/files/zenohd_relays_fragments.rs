@@ -327,6 +327,7 @@ unsafe fn state_reliable_gap_reconnect(_: &mut z_owned_config_t, gap: &CStr) {
 
 #[test]
 fn two_clients_through_zenohd_are_handed_every_put_of_every_size() {
+    let _program = crate::programs::admit();
     exchange(None);
 }
 
@@ -335,15 +336,14 @@ fn two_clients_through_zenohd_are_handed_every_put_of_every_size() {
 /// reads as settled: the number zenohd's sender spends past each fragment chain is no jump.
 #[cfg(feature = "config-policy")]
 #[test]
-fn two_clients_through_zenohd_that_end_a_link_at_a_reliable_gap_are_handed_every_put_of_every_size()
-{
+fn two_clients_through_zenohd_that_end_a_link_at_a_reliable_gap_are_handed_every_put() {
+    let _program = crate::programs::admit();
     exchange(Some(c"until-declarations-synced"));
 }
 
 /// Two clients of a zenohd, `reliable-gap-reconnect` stated as `gap` where one is, each handed
 /// every put of the other, whole and in order.
 fn exchange(gap: Option<&CStr>) {
-    let _program = crate::programs::admit();
     let port = free_port();
     let _router = router(port);
     // SAFETY: every handle is made here and let go of once at the end.

@@ -110,6 +110,9 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     pub(in crate::engine) tables: RuntimeTables,
     /// The clock the runtime runs over.
     pub(in crate::engine) clock: &'a C,
+    /// The handles the session's links may hold at once, which the stack's waits keep for.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(in crate::engine) handles: usize,
 }
 
 /// What the open's lend hands back ([`lend_session`]), the open's last refusal behind it: the
@@ -151,6 +154,49 @@ pub(in crate::engine) struct Lent<
     /// allocated.
     #[cfg(feature = "connectivity")]
     pub(in crate::engine) watchers: Placed<FacePlane<Abi>>,
+    /// The session's waits, taken once for its life once its links were lent their wake in the
+    /// image ([`session_waits`]).
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(in crate::engine) waits: L::Waits,
+}
+
+/// Lend `links` the one wake their waits park on, at `place` (`SessionLinks::lend_wake`): before
+/// the session's waits are taken, so the waits, the session's wake made of them and every waiter
+/// on the links park on it.
+///
+/// # Safety
+/// As `SessionLinks::lend_wake`'s, for `place`.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+#[inline(always)]
+pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
+    links: &mut L,
+    place: wz_runtime_coop::session_drive::WakePlace,
+) -> Result<(), OpenError> {
+    // SAFETY: the caller's.
+    unsafe { links.lend_wake(place) }.map_err(|bytes| OpenError::from(heap_refused(bytes)))
+}
+
+/// The session's waits, taken once for its life (`SessionLinks::waits`), after any wake its links
+/// are lent (`SessionLinks::lend_wake`): its wake is made of them, and its rooms wait with them, so a stack whose waits
+/// are made anew at each ask (a port of the session's own) wakes the waits the reader waits on.
+/// What the stack's waits keep for each of the `handles` the session's links may hold at once is
+/// kept now: a link placed, accepted or dialled after the open takes nothing of the heap for its
+/// wait.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+#[inline(always)]
+pub(in crate::engine) fn session_waits<L: CoopLinks>(
+    links: &L,
+    handles: usize,
+) -> Result<L::Waits, OpenError> {
+    let waits = links.waits();
+    waits.hold_links(handles).map_err(|refused| match refused {
+        wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
+            OpenError::from(ArenaRefused::NoMemory { bytes })
+        }
+        #[cfg(windows)]
+        wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => OpenError::NoWait { code },
+    })?;
+    Ok(waits)
 }
 
 /// The rows of the session's link admission where the tables take their memory on use, a row of
@@ -307,7 +353,7 @@ unsafe fn drop_part<T: ?Sized>(part: *mut T) {
 impl<'h> OpenFrom<'h> {
     /// The plan the open reserves and lends by: a region's, read where the region keeps it, or
     /// (`runtime-plan`) the rows of the config's shape over the session's links
-    /// (`SessionPlan::shape`), under the config's limits, and after them those its holds name
+    /// (`SessionPlan::shape`), under the config's limits, among those its holds name
     /// (`lay_out_open`), laid out in `laid_out`, which the open's frame holds: the plan is read
     /// where it lies and never handed back by value.
     fn plan<'p>(
@@ -328,8 +374,7 @@ impl<'h> OpenFrom<'h> {
                 let mut open = OpenPlan::blank();
                 #[cfg(not(feature = "runtime-plan"))]
                 let mut open = ArenaPlan::vacant();
-                open.lay_out(shape, resolve_limits(config))?;
-                lay_out_open(&mut open, holds)?;
+                lay_out_open(&mut open, holds, shape, resolve_limits(config))?;
                 Ok(&*laid_out.write(open))
             }
         }
