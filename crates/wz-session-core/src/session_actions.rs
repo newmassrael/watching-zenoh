@@ -3880,11 +3880,12 @@ macro_rules! write_fields {
 }
 
 /// What opening a link in the session's stats partition leaves for the two halves of the bundle:
-/// the partition's metrics for the kernel and the link's slot in them for the link. Empty
-/// without `transport-stats`.
+/// the partition's metrics for the kernel and the link's slot in them for the link, neither where
+/// the session's host keeps no registry ([`MadeIn::unregistered`]). Empty without
+/// `transport-stats`.
 struct LinkSeed {
     #[cfg(feature = "transport-stats")]
-    metrics: crate::stats_registry::TransportMetrics,
+    metrics: Option<crate::stats_registry::TransportMetrics>,
     #[cfg(feature = "transport-stats")]
     slot: Option<crate::stats_registry::LinkSlot>,
 }
@@ -3896,9 +3897,16 @@ impl LinkSeed {
     /// asks (`crate::link_facts`). A link with no ends, or a place that
     /// resolves to none, gets no slot: its link-scoped families are not
     /// recorded, rather than recorded under invented labels.
-    fn open<R: SessionRuntime>(place: &R::LinkPlace) -> Self {
+    /// A session whose host keeps no registry opens its link in none.
+    fn open<R: SessionRuntime>(place: &R::LinkPlace, made_in: &MadeIn) -> Self {
         #[cfg(feature = "transport-stats")]
         {
+            if made_in.unregistered {
+                return Self {
+                    metrics: None,
+                    slot: None,
+                };
+            }
             let mut metrics = crate::stats_registry::TransportMetrics::default();
             let slot = R::hold_link(place).and_then(|link| {
                 crate::link::BoxedLinkDriver::link_ends(&*link)
@@ -3908,30 +3916,50 @@ impl LinkSeed {
                             .open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                     })
             });
-            Self { metrics, slot }
+            Self {
+                metrics: Some(metrics),
+                slot,
+            }
         }
         #[cfg(not(feature = "transport-stats"))]
         {
-            let _ = place;
+            let _ = (place, made_in);
             Self {}
         }
     }
 }
 
-/// The namespace a session is made in, fixed for its life (`HalvesMaking::made_in`). The same
-/// type in every build, so an opener states it whatever the build: `MadeIn::default()` makes a
-/// session in none, and only a build with `routing-namespace` can name one (`MadeIn::new`).
+/// The namespace a session is made in and whether its host keeps the registry its links count
+/// into, fixed for its life (`HalvesMaking::made_in`). The same type in every build, so an opener
+/// states it whatever the build: `MadeIn::default()` makes a session in no namespace whose
+/// partition is kept, and only a build with `routing-namespace` can name one (`MadeIn::new`).
 #[derive(Clone, Debug, Default)]
 pub struct MadeIn {
     #[cfg(feature = "routing-namespace")]
     namespace: Option<Namespace>,
+    /// Whether no host reads the session's registry partition (`Self::unregistered`).
+    #[cfg(feature = "transport-stats")]
+    unregistered: bool,
 }
 
-#[cfg(feature = "routing-namespace")]
 impl MadeIn {
     /// Made in `namespace`, `None` for none.
+    #[cfg(feature = "routing-namespace")]
     pub fn new(namespace: Option<Namespace>) -> Self {
-        Self { namespace }
+        Self {
+            namespace,
+            #[cfg(feature = "transport-stats")]
+            unregistered: false,
+        }
+    }
+
+    /// For a host that keeps no registry ([`crate::stats_registry::StatsRegistry`]): the session
+    /// makes no partition of one, which nothing would read, and takes no memory for it as a link
+    /// opens. Its wire counters ([`SessionLinkActions::stats_report`]) count all the same.
+    #[cfg(feature = "transport-stats")]
+    pub fn unregistered(mut self) -> Self {
+        self.unregistered = true;
+        self
     }
 }
 
@@ -3945,11 +3973,10 @@ pub struct HalvesMaking<R: SessionRuntime, T: TimeSource> {
     place: R::LinkPlace,
     params: SessionInitParams,
     clock: T,
-    seed: LinkSeed,
     /// The word the link's due is lent, where its holder lends one (`Self::lend_due`).
     due: Option<DueLend<R::Word>>,
-    /// The namespace the session is made in (`Self::made_in`).
-    namespace: MadeIn,
+    /// What the session is made in (`Self::made_in`).
+    made_in: MadeIn,
 }
 
 #[cfg(not(feature = "session-slot"))]
@@ -3968,7 +3995,7 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
     /// The ingress's tables hash the ids the peer chooses under the namespace's keys, which the
     /// caller drew of the session's source (`Namespace::draw`).
     pub fn made_in(mut self, made_in: MadeIn) -> Self {
-        self.namespace = made_in;
+        self.made_in = made_in;
         self
     }
 
@@ -3984,15 +4011,15 @@ impl<R: SessionRuntime, T: TimeSource> HalvesMaking<R, T> {
             place,
             params,
             clock,
-            seed,
             due,
-            namespace,
+            made_in,
         } = self;
+        let seed = LinkSeed::open::<R>(&place, &made_in);
         // SAFETY: the caller's contract, which is each writer's: a place of each half's type
         // that holds nothing, apart from the other.
         unsafe {
             SessionLinkActions::<R, T>::init_link(link, place, &seed, DueWord::of(due));
-            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, namespace);
+            SessionLinkActions::<R, T>::init_core(core, params, clock, seed, made_in);
         }
     }
 
@@ -4133,14 +4160,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             HalvesMaking<R, T>,
         ) -> Result<(R::Shared<LinkState<R>>, R::Shared<SessionCore<R, T>>), E>,
     ) -> Result<Self, E> {
-        let seed = LinkSeed::open::<R>(&place);
         let (link, core) = hold(HalvesMaking {
             place,
             params,
             clock,
-            seed,
             due: None,
-            namespace: MadeIn::default(),
+            made_in: MadeIn::default(),
         })?;
         Ok(Self {
             link,
@@ -4168,7 +4193,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         clock: T,
     ) {
         let place = R::place_link(driver);
-        let seed = LinkSeed::open::<R>(&place);
+        let made_in = MadeIn::default();
+        let seed = LinkSeed::open::<R>(&place, &made_in);
         // SAFETY: the caller's contract; the halves are the bundle's own fields.
         unsafe {
             Self::init_link(
@@ -4258,7 +4284,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(feature = "routing-namespace")]
         let namespace_egress = made_in.namespace.map(Namespace::into_prefix);
         #[cfg(not(feature = "routing-namespace"))]
-        let MadeIn {} = made_in;
+        let _ = made_in;
         // R121e — seed the outbound Frame SN with `params.initial_sn`
         // so the first emitted Frame matches the value announced in
         // the OpenSyn/OpenAck body. The peer enforces this start
@@ -4924,10 +4950,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// R2825 — a copy of this session's stats-registry partition, what a host
     /// hands its registry through
-    /// [`crate::stats_registry::StatsRegistry::set_transport_metrics`].
+    /// [`crate::stats_registry::StatsRegistry::set_transport_metrics`]; an empty one for a session
+    /// that keeps none ([`MadeIn::unregistered`]).
     #[cfg(feature = "transport-stats")]
     pub fn stats_metrics(&self) -> crate::stats_registry::TransportMetrics {
-        self.tx.metrics(|metrics| metrics.clone())
+        self.tx
+            .metrics(|metrics| metrics.clone())
+            .unwrap_or_default()
     }
 
     /// R2843 — the stats registry of a node that IS this session: this node's
@@ -5076,16 +5105,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         class: crate::stats::NetworkStatsClass,
         keyexpr: impl FnOnce() -> Option<K>,
     ) -> crate::stats::NetworkStatsClass {
-        if class.payload.is_none() || self.tx.metrics(|metrics| metrics.key_filters().is_empty()) {
+        let filtered = |metrics: &mut crate::stats_registry::TransportMetrics| {
+            !metrics.key_filters().is_empty()
+        };
+        if class.payload.is_none() || self.tx.metrics(filtered) != Some(true) {
             return class;
         }
         let Some(keyexpr) = keyexpr() else {
             return class;
         };
-        let keys = self
-            .tx
-            .metrics(|metrics| metrics.key_filters().matching(keyexpr.as_ref()));
-        class.with_keys(keys)
+        self.tx
+            .metrics(|metrics| metrics.key_filters().matching(keyexpr.as_ref()))
+            .map_or(class, |keys| class.with_keys(keys))
     }
 
     /// R2825 — count one network message on the link that carries it
@@ -7827,7 +7858,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let ends = link
                 .tx
                 .with_ends(|ends| ends.and_then(|ends| ends.endpoints().ok()));
-            let slot = ends.map(|ends| {
+            let slot = ends.and_then(|ends| {
                 self.tx.metrics(|metrics| {
                     metrics.open_link(crate::stats_registry::LinkLabels::new(&ends.src, &ends.dst))
                 })

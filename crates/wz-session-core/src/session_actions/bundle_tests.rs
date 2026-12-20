@@ -1648,6 +1648,48 @@ fn a_link_that_names_its_ends_opens_a_stats_slot() {
     );
 }
 
+/// A session made for a host that keeps no registry makes no partition of one, under a filter list
+/// too, and its link no slot. The CONTROL is the same link in a session made with nothing said,
+/// which has both. Turned red by `LinkSeed::open` opening the link whatever `MadeIn` says.
+#[cfg(all(feature = "transport-stats", not(feature = "session-slot")))]
+#[test]
+fn a_session_no_registry_reads_makes_no_partition_for_its_link() {
+    let filters = || {
+        crate::stats_registry::StatsKeyFilters::new(vec![alloc::string::String::from("demo/**")])
+            .expect("one filter")
+    };
+    let made = |made_in| {
+        let named: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(BoundLink::new(
+            512,
+            ("stats-local", "stats-peer"),
+            crate::link::LinkKind::Tcp,
+        ));
+        let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic_made_in(
+            named,
+            params(),
+            StillClock,
+            made_in,
+        )
+        .expect("the heap has room");
+        assert_eq!(actions.set_stats_key_filters(filters()), Ok(()));
+        (
+            actions.tx.metrics(|_| ()).is_some(),
+            actions.link.tx.stats_slot().is_some(),
+            actions.stats_metrics() == crate::stats_registry::TransportMetrics::default(),
+        )
+    };
+    assert_eq!(
+        made(super::MadeIn::default()),
+        (true, true, false),
+        "CONTROL: a partition, and the link's slot in it"
+    );
+    assert_eq!(
+        made(super::MadeIn::default().unregistered()),
+        (false, false, true),
+        "neither, read as an empty partition"
+    );
+}
+
 /// A link that names no ends until its peer is bound, as an accepting datagram link names none
 /// until the first `InitSyn` it hands over.
 #[cfg(all(feature = "codec-init-body", feature = "session-unicast-accept"))]
@@ -2279,7 +2321,7 @@ fn a_link_compresses_from_its_establishment_what_its_session_negotiated() {
     all(feature = "codec-response", not(feature = "tx-lend-only")),
     all(
         feature = "transport-stats",
-        feature = "codec-request",
+        feature = "request-query",
         feature = "storage-profile",
         not(feature = "tx-lend-only")
     )
@@ -2301,7 +2343,7 @@ fn established_bundle() -> (
     not(feature = "tx-lend-only"),
     any(
         all(feature = "codec-push", feature = "transport-tx-lend"),
-        all(feature = "codec-request", feature = "storage-profile"),
+        all(feature = "request-query", feature = "storage-profile"),
         feature = "codec-response"
     )
 ))]
@@ -7284,7 +7326,7 @@ mod counted_publications {
 /// send resolves it through (`SessionLinkActions::with_outbound_mapping`).
 #[cfg(all(
     feature = "transport-stats",
-    feature = "codec-request",
+    feature = "request-query",
     feature = "storage-profile",
     not(feature = "tx-lend-only")
 ))]

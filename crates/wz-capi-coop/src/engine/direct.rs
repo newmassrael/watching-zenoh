@@ -14106,6 +14106,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(not(feature = "routing-namespace"))]
         let made_in = wz_session_core::session_actions::MadeIn::default();
+        // The one reader of a link's registry partition is the registry the session keeps
+        // (`Session::stats_registry`): a session that keeps none makes none, as for its groups, so
+        // a link made after the open takes no memory for counts nothing reads.
+        #[cfg(feature = "transport-stats")]
+        let made_in = if state.engine.keeps_registry() {
+            made_in
+        } else {
+            made_in.unregistered()
+        };
         let mut calls = LinkMaking::<Abi> {
             #[cfg(feature = "queryable")]
             plane: &state.plane,
