@@ -1,0 +1,17 @@
+title = "a session's links and rows ended by one body each: the engine's drop ends nothing its last holder's close ended"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "one-session-d-1220"
+change = "Ie56a646048f26c78c7579a4746451968236fff99"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner-1218"
+# Step 2 of ONE-session. The last holder of a session closes it before the engine drops, so the
+# drop told the groups, ended the links and marked the session released a second time: it now lets
+# go of what a row holds still, and no more. An undeclaration and the close release a joined row
+# through one body, which counts its drop as under way and tells its end for both.
+# Measured at 23b163cef5 against 0d886102a7, less step 1's own move; the tip differs from it by
+# comments. The DLL grows by 52 B, its one release body larger than the two it stands for there.
+deletes = ["DirectFace::let_go_owned", "DirectFace::let_go_receive"]
+measured = ["nostd=-128", "pdef=-532", "api=-176", "ship=+52"]

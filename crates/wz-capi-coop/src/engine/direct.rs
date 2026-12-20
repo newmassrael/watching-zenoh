@@ -5041,7 +5041,7 @@ fn drop_receive<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCal
 /// Let go of the group the row `read` holds, with the records its join's walks handed out: its
 /// session, which a leave's walk ended (`Session::leave_group_row`) or which ended before, and
 /// its transport go, and the row's word is taken back. The pump goes before the session's state,
-/// which owns what it reads (`DirectFace::let_go_owned`).
+/// which owns what it reads (`Session::let_groups_go`).
 #[cfg(feature = "group")]
 fn let_group_go<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     read: &mut RowRead<L, C, Abi>,
@@ -5363,8 +5363,6 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
 
     fn let_go(&self, read: &mut RowRead<L, C, Abi>, key: PlaceKey<'_>);
 
-    fn let_go_receive(&self, read: &mut RowRead<L, C, Abi>);
-
     #[cfg(feature = "listen")]
     fn clear(&self, read: &mut RowRead<L, C, Abi>, key: PlaceKey<'_>);
 
@@ -5601,11 +5599,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             #[cfg(wz_place_waits)]
             None,
         );
-    }
-
-    /// Let go of the receive half of the link: the link a dial made and the pump. The parts in the face's place are left there, for the face's drop.
-    fn let_go_receive(&self, read: &mut RowRead<L, C, Abi>) {
-        self.drop_pump(read);
     }
 
     /// Let go of all the face's link held, its wire in the send place too, as a face taken beside
@@ -6008,44 +6001,26 @@ pub(super) fn drop_row<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: En
 
 /// What the engine's other parts ask of a face's row where the row's acts reach the session itself
 /// (`Session`), its clock among it.
+#[cfg(all(wz_fans_out, any(wz_face_places, wz_send_lock)))]
 pub(super) trait SessionRow<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >
 {
-    #[cfg(all(wz_fans_out, any(wz_face_places, wz_send_lock)))]
     fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool;
-
-    fn let_go_owned(&mut self);
 }
 
+#[cfg(all(wz_fans_out, any(wz_face_places, wz_send_lock)))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     SessionRow<L, C, Abi> for DirectFace<L, C, Abi>
 {
     /// Whether the take of a publish that read `reached`, the face at place `at` among them,
     /// found the link the face's place holds now (`Self::up_from_take`): whether the publish
     /// sends the face its leg.
-    #[cfg(all(wz_fans_out, any(wz_face_places, wz_send_lock)))]
     #[inline(always)]
     fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool {
         reached.names(at, self.words.up_from_take.load(Ordering::Relaxed))
-    }
-
-    /// Let go of the link's receive half with the face owned whole, and of the group the row
-    /// holds, which the session's close or its drop left first (`Session::leave_group_rows`): the
-    /// engine's drop. The parts in the face's place stay until the face's own drop, after the
-    /// session's end of its links, which closes the link through them and retires what its
-    /// session counted through its actions.
-    fn let_go_owned(&mut self) {
-        // Owned whole, the face's slot is free: the take finds no holder, and lends the slot's
-        // holder the row whose words it writes.
-        let face = &*self;
-        let mut held = face.hold_slot();
-        let slot = &mut held.0;
-        face.let_go_receive(slot);
-        #[cfg(feature = "group")]
-        let_group_go(slot);
     }
 }
 
@@ -11805,11 +11780,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let_group_go(slot);
     }
 
-    /// Leave each group whose session a row holds at the session's close, or at the drop of a
-    /// session never closed, before either takes the session's lock: each row's slot taken in the
-    /// reader's seat, and the row left as its read would leave it (`Self::leave_group_row`). Where a reader sits in the seat, that read
-    /// leaves the rows, finding the session closed after its step (`Session::look`). A session a
-    /// step closed and let go of already (`EngineHalf::released`) has no group to leave.
+    /// Leave each group whose session a row holds at the session's close, before it takes the
+    /// session's lock: each row's slot taken in the reader's seat, and the row left as its read
+    /// would leave it (`Self::leave_group_row`). Where a reader sits in the seat, that read leaves
+    /// the rows, finding the session closed after its step (`Session::look`). A session a step
+    /// closed and let go of already (`EngineHalf::released`) has no group to leave.
     #[cfg(feature = "group")]
     pub(super) fn leave_group_rows(&self) {
         let Some(_seat) = self.seat.sit(self) else {
@@ -11822,6 +11797,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             self.leave_group_row(face, &mut slot.0);
         }
+    }
+
+    /// Let go of each group a row holds still, at the engine's drop: one whose close found the
+    /// reader's seat taken, and whose read ended before it left the row. Its row in the state's
+    /// table of groups would let its transport go with the state, but only after the rows, one of
+    /// which lent the group's session the word it writes its due in: the word is taken back here,
+    /// while the row stands.
+    #[cfg(feature = "group")]
+    pub(super) fn let_groups_go(&mut self) {
+        for face in self.direct.made_mut() {
+            // Owned whole, the face's slot is free: the take finds no holder, and lends the slot's
+            // holder the row whose words it writes.
+            let face = &*face;
+            let_group_go(&mut face.hold_slot().0);
+        }
+    }
+
+    /// Whether no row holds a group, asked as the rows are dropped.
+    #[cfg(feature = "group")]
+    pub(super) fn holds_no_group(&mut self) -> bool {
+        self.direct.made_mut().all(|face| {
+            let face = &*face;
+            face.hold_slot().0.rx().group().is_none()
+        })
     }
 
     /// What the send part of a join placed in the group row `row`'s send place holds of the row

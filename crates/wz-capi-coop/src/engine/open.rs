@@ -353,7 +353,7 @@ unsafe fn drop_part<T: ?Sized>(part: *mut T) {
 impl<'h> OpenFrom<'h> {
     /// The plan the open reserves and lends by: a region's, read where the region keeps it, or
     /// (`runtime-plan`) the rows of the config's shape over the session's links
-    /// (`SessionPlan::shape`), under the config's limits, and after them those its holds name
+    /// (`SessionPlan::shape`), under the config's limits, among those its holds name
     /// (`lay_out_open`), laid out in `laid_out`, which the open's frame holds: the plan is read
     /// where it lies and never handed back by value.
     fn plan<'p>(
@@ -374,8 +374,7 @@ impl<'h> OpenFrom<'h> {
                 let mut open = OpenPlan::blank();
                 #[cfg(not(feature = "runtime-plan"))]
                 let mut open = ArenaPlan::vacant();
-                open.lay_out(shape, resolve_limits(config))?;
-                lay_out_open(&mut open, holds)?;
+                lay_out_open(&mut open, holds, shape, resolve_limits(config))?;
                 Ok(&*laid_out.write(open))
             }
         }

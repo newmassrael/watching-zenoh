@@ -109,7 +109,7 @@ mod tests {
         // SAFETY: the budget outlives the session's parts, which are dropped first, and every
         // key of them.
         let keys = unsafe { budget.keys() };
-        let rows = plan.tables();
+        let rows = crate::arena::table_rows(&limits).expect("the build's own");
         let app = AppHold::<wz_capi_port::PortCallbacks>::counted(keys, rows, &limits)
             .expect("the build's limits admit its own");
         let mut sets = super::super::Sets::counted(keys, plan.peers(), &limits);

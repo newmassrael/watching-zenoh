@@ -49,7 +49,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ops::Deref;
 
-use sce_forge_runtime::codec::{Bounded, SceCursor};
+use sce_forge_runtime::codec::{Bounded, Bytes, SceCursor};
 use wz_codecs::scout::{Scout, ScoutParts};
 use wz_codecs::scouting_hello::ScoutingHelloView;
 use wz_codecs::scouting_scout::{ScoutingScoutParts, ScoutingScoutWire};
@@ -63,7 +63,7 @@ pub use crate::scout_initiator::hello_advances_window;
 #[cfg(feature = "scout-rx-verdicts")]
 pub use crate::scout_initiator::{classify_ignored_scout_rx, ScoutRxIgnored};
 pub use crate::scout_params::ScoutParams;
-use crate::session_zid::SessionZid;
+use crate::session_zid::{SessionZid, ZID_MAX};
 
 /// The most bytes a Scout datagram holds: its header and the longest body the codec writes. The
 /// window states no extension of a Scout.
@@ -132,11 +132,15 @@ fn scout_frame(params: &ScoutParams) -> Option<ScoutFrame> {
     // (I clear), as zenoh's own is.
     let mut flags = Scout::new();
     flags.set_what(params.what);
-    let zid = params.zid.as_ref().map(SessionZid::as_field);
+    let zid = params
+        .zid
+        .as_ref()
+        .map(|zid| Bytes::<'_, ZID_MAX, 1>::try_from(zid.as_slice()))
+        .transpose()
+        .ok()?;
     let body = ScoutParts {
         version: wire_const::PROTOCOL_VERSION,
         cbyte: flags.cbyte,
-        // A zid holds its bytes within the codec's own bounds (`zid_len_m1` is four bits).
         zid: zid.as_ref().map(Bounded::lent).into(),
     };
     // The whole message, header and chain included, by its document

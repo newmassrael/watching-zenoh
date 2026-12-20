@@ -7510,7 +7510,11 @@ impl SharedSession {
                 }
                 // A query addressed to a node is asked on that node's link only. A node that
                 // has no link leaves no leg, and the query is not widened to the others.
-                if target.is_some_and(|zid| peer.as_deref() != Some(zid)) {
+                if target.is_some_and(|node| {
+                    !peer
+                        .as_deref()
+                        .is_some_and(|zid| wz_session_core::peer_target::names_node(node, zid))
+                }) {
                     continue;
                 }
                 // A querier's get under `write-filter-scope = link` is asked only of a face whose

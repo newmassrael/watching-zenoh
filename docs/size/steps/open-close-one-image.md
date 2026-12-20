@@ -749,6 +749,8 @@ whole symbols of the api case (explain report of 2026-12-17).
   zero, so the open takes a configured one as it is.
 - **`wire_zid`, goes into `WireZid::trimmed`.** The one trim of the pico door, the draw and the
   derivation (`wz-session-core`, `session_zid.rs`); pico's own trim at the door goes with it.
+  `ONE-session-3` takes `WireZid` itself: a `SessionZid` is its sixteen bytes and its length is
+  read from them, so every zid is in its wire form and none is trimmed.
 - **`session_zid` (326), stays.** A zid drawn or derived needs the session's entropy and its
   listeners, which only the open holds; the configured arm is a copy now.
 - **`lowercase_hex` and `zid_from_wire`, stay.** Not the open's: the scout's and the lookup's
@@ -1322,7 +1324,7 @@ step is designed for that body.
 | step | change | deletes | test, red when | estimate api / client / peer |
 |---|---|---|---|---|
 | OI-7 | the open's cells of the heap made in its image, at their offsets by their shape | the heap takes of the entropy's cell, the wait room, the claim room and the admission's rows, their refusals before the take and their gives | an open takes one block and nothing of the heap (red when a cell is taken of the heap); a refused open gives back that one block | 100 to 300 / 80 to 200 / 100 to 300 |
-| OI-8 | the zid trimmed into its wire form in one scan | `WireZid::trimmed`'s call of `SessionZid::new` and its second scan and copy | a zid with trailing zeros, one of all zeros and one past `ZID_MAX` are answered as now (red when a refusal changes) | 50 to 150 each |
+| OI-8 (carried by `ONE-session-3`, which trims none) | the zid trimmed into its wire form in one scan | `WireZid::trimmed`'s call of `SessionZid::new` and its second scan and copy | a zid with trailing zeros, one of all zeros and one past `ZID_MAX` are answered as now (red when a refusal changes) | 50 to 150 each |
 | OI-9 | the periodic jobs' close one mark of the table | `PeriodicJobs::close`'s writes of every row | a job waiting at the close is let go of once, after the lock, and none starts or comes due after (red when one does) | 200 to 260 / 0 / 0 |
 
 Each step lands as it is ready and records its measured deltas in its register row; the

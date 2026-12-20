@@ -1,7 +1,8 @@
 title = "the zid trimmed into its wire form in one scan"
 design = "docs/size/steps/open-close-one-image.md"
 section = "10.7"
-status = "not-started"
+status = "folded"
+into = ["ONE-session-3"]
 families = ["open-close"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 # A step of ONE-session (docs/size/steps/one-owner.md 6.1): its lane stopped, its

@@ -4,6 +4,8 @@
 //! what a subscriber's machine asks a source's get on ([`crate::column_out::AskOn`]), which a
 //! build with no session tier keeps too.
 
+use crate::credential_identity::canonical_zid;
+
 /// The global identity of one zenoh entity: its session's zid plus the
 /// entity id that session allocated.
 ///
@@ -22,7 +24,9 @@
 /// Stored as a sample's `SourceInfo` stores it — a 16-byte right-zero-padded buffer
 /// plus the effective length — so it is `Copy` and allocation-free, and
 /// equality and hashing read only the meaningful prefix: a 4-byte zid and an
-/// 8-byte zid that happen to share a prefix are different identities.
+/// 8-byte zid that happen to share a prefix are different identities, and two
+/// spellings of one zid, with its trailing zeros and without, are one
+/// ([`canonical_zid`](crate::credential_identity::canonical_zid)).
 #[derive(Clone, Copy)]
 pub struct EntityGlobalId {
     zid: [u8; 16],
@@ -85,7 +89,7 @@ impl EntityGlobalId {
 
 impl PartialEq for EntityGlobalId {
     fn eq(&self, other: &Self) -> bool {
-        self.zid() == other.zid() && self.eid == other.eid
+        canonical_zid(self.zid()) == canonical_zid(other.zid()) && self.eid == other.eid
     }
 }
 
@@ -93,7 +97,7 @@ impl Eq for EntityGlobalId {}
 
 impl core::hash::Hash for EntityGlobalId {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.zid().hash(state);
+        canonical_zid(self.zid()).hash(state);
         self.eid.hash(state);
     }
 }

@@ -1936,7 +1936,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             // SAFETY: the plane is read by the group's session in its row of the read slots'
             // table, which the session's close leaves (`Session::leave_group_rows`), a read that
             // holds the row leaves once it finds the session closed, and the engine's drop lets go
-            // of first (`DirectFace::let_go_owned`), before the session's state, which owns the
+            // of first (`Session::let_groups_go`), before the session's state, which owns the
             // plane, is dropped.
             #[cfg(feature = "queryable")]
             let plane = unsafe { self.plane.share() };

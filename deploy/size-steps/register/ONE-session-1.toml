@@ -11,6 +11,5 @@ owner = "one-owner-1218"
 # of its holders: the engine's is the one left, and a closure's let-go gives its hold back. The
 # place of a session is 64 bytes, 104 before, its handle 56 as before.
 # Measured at e1e39d646c against 0d886102a7; the tip differs from it by one test.
-estimate = [248, 1508]
 deletes = ["SessionTail", "give_back_session_place", "let_go_session_hold", "session_let_go", "session_count", "count_at", "HeldPlace::write_beside", "CClosure::count_in", "CClosure.released"]
 measured = ["nostd=-264", "pdef=-248", "api=-824", "ship=-1508"]

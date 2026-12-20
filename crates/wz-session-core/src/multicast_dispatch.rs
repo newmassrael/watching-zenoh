@@ -894,7 +894,7 @@ impl<W: MemberRow> PeerSlot<W> {
     /// Does this slot hold the given peer ZID (the protocol-identity index,
     /// used by [`MulticastDispatcher::peer_state`])?
     fn matches_zid(&self, zid: &[u8]) -> bool {
-        self.rx.zid().is_some_and(|held| held.as_slice() == zid)
+        SessionZid::new(zid).is_ok_and(|asked| self.rx.zid() == Some(&asked))
     }
 
     /// The duties this slot's machine recorded since they were last taken.
@@ -2217,12 +2217,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: MemberRow>
         // the admission's. At most one, so one site meets it and its row's release is written once.
         let mismatch = found.and_then(|idx| {
             let peer = self.peers.get(idx)?;
-            if judges_rejoin
-                && peer
-                    .rx
-                    .zid()
-                    .is_some_and(|held| held.as_slice() != zid.as_slice())
-            {
+            if judges_rejoin && peer.rx.zid().is_some_and(|held| *held != zid) {
                 return Some((idx, MulticastPeerLostReason::Replaced));
             }
             let changed = match (terms, agreed) {
@@ -4429,6 +4424,22 @@ mod tests {
         assert_eq!(d.peer_state_by_src(SRC_A), Some(MulticastPeerState::Active));
         assert_eq!(d.peer_state(&ZID_B), None);
         assert_eq!(d.peer_state_by_src(SRC_B), None);
+    }
+
+    /// A member is found by its zid as a zid, with the trailing zeros it was announced with and
+    /// without them, and bytes that are no zid find none. Turned red by a held zid compared with
+    /// the asked bytes as they are written.
+    #[test]
+    fn a_member_is_found_by_every_spelling_of_its_zid() {
+        let mut d = running_dispatcher::<4>(5_000);
+        let zid = SessionZid::from_array([0x61, 0x62, 0]);
+        assert_eq!(d.ingest_join(zid, SRC_A, sn0(), 0), JoinOutcome::Admitted);
+        for asked in [&[0x61, 0x62][..], &[0x61, 0x62, 0], &[0x61, 0x62, 0, 0]] {
+            assert_eq!(d.peer_state(asked), Some(MulticastPeerState::Active));
+        }
+        for asked in [&[][..], &[0], &[0x61], &[0x61, 0x62, 0x63]] {
+            assert_eq!(d.peer_state(asked), None);
+        }
     }
 
     /// R311y107 §5.21 routing-namespace — the per-PEER ingress proof: the
