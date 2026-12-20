@@ -333,7 +333,7 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
 #[cfg(not(wz_link_pipeline))]
 #[test]
 fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
-    use crate::arena::{link_buffers, ArenaPlan, PlanShape, LINK_RX_BATCHES, LINK_TX_SLOTS};
+    use crate::arena::{link_buffers, LINK_RX_BATCHES, LINK_TX_SLOTS};
     use wz_runtime_coop::link_storage::HeapBuffers;
 
     let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
