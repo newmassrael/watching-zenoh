@@ -263,6 +263,25 @@ images: 0 -> 38. A test whose promise differs between the two links states both
 (`cfg!(wz_runtime_link_owes)`). One leg of `wz-runtime-coop` runs `stream_link::tests::` without
 `keeps-rest`.
 
+### Step 2b, first part: a link's own messages in its ring record
+
+A KeepAlive and a Close are written in a record of the link's ring and committed as every frame is
+(`TxRoute::send_unframed` over `TxRoute::send_lent_on`), in a build whose batch is its link's ring
+record and that neither paces its fragments nor keeps a Close for its close. A ring of one record owes
+nothing past the call that hands its frame over, so `StreamFlow::write_owed` answers at once there, and a
+failed write ends the link in the receive as a failed read does.
+
+| head against base | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| `ad8ed2a56c` against `daa905e1a1` | -1,416 | -2,192 | -2,384 | -2,640 |
+
+The base holds none of the steps above, so the row is theirs with this one. Gone from both images, B of
+nostd / api: `LinkBody::send_blocking` 142 / 142, `LinkBody::tx_last` 131 / 131,
+`TransportTx::emit_on_link` 120 / 121, `StreamFlow::end_for_failed_write` 73 / 73,
+`StreamFlow::write_owed` 40 / 40. Still in them, of the row `LNK-2b`: `StreamFlow::wait_for_room_lent`
+263 / 255, `net::poll_writable` 142 / 142, `TxRegion::lend` 130 / 142, `TxRegion::discard` 89 / 138,
+`TxRegion::slotted` 70 / 70, `StreamFlow::tx_slot_abort` 40 / 72.
+
 ### What is left
 
 - A link that takes a byte now and then has its whole wait again at each byte, and a send to n links
