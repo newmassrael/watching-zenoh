@@ -2928,13 +2928,18 @@ pub(super) trait GroupPush {
 impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPush for GroupTx<K, C> {
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
         #[cfg(wz_tx_coalesce)]
-        if self.coalesces() {
+        let leaves_open = self.coalesces();
+        #[cfg(wz_tx_coalesce)]
+        if leaves_open {
             self.actions.set_auto_batching(true);
-            if self.cells().owe_drive() {
-                self.arm_row();
-            }
         }
         let sent = self.send(message, false);
+        // The read is woken once the message lies in the frame: one woken before finds the row's
+        // send place held for as long as the send takes, and ends with the frame still owed.
+        #[cfg(wz_tx_coalesce)]
+        if leaves_open && self.cells().owe_drive() {
+            self.arm_row();
+        }
         if matches!(sent, PushOutcome::Congested | PushOutcome::ChainExpired) {
             self.cells().count_told_drop();
         }
