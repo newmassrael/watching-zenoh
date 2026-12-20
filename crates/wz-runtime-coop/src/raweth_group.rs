@@ -740,7 +740,10 @@ mod tests {
 
     /// What a group's link is opened over, kept by the test.
     #[derive(Default)]
-    struct Kept(RefCell<Option<Box<dyn Fn(&[u8]) -> Option<DatagramLoss>>>>);
+    struct Kept(RefCell<Option<Box<Offer>>>);
+
+    /// What sends a datagram to the group, and what was lost of it where it did not leave.
+    type Offer = dyn Fn(&[u8]) -> Option<DatagramLoss>;
 
     impl OverGroup<()> for &Kept {
         fn stack(self, _socket: (), _group: SocketAddr) -> Result<(), LinkOpenError> {
