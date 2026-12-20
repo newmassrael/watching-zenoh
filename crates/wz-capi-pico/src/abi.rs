@@ -1846,6 +1846,10 @@ mod tests {
     /// callback its argument and the context. Turned red by a constructor that leaves a word
     /// unwritten or swaps two, or a call that passes the context first.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test compares a function's address taken twice, which the interpreter may give a new address each time it is taken"
+    )]
     fn one_body_makes_and_one_calls_every_closure() {
         let mut block = ClosureBlock {
             context: core::ptr::without_provenance_mut::<c_void>(0xAA),

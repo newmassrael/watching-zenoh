@@ -954,6 +954,10 @@ mod against_the_open {
     ))]
     #[test]
     #[cfg(feature = "link-tcp")]
+    #[cfg_attr(
+        miri,
+        ignore = "the control opens a root certificate file of the host's, which the interpreter keeps from its run"
+    )]
     fn a_config_refused_for_its_transport_is_refused_before_its_tls_material_is_read() {
         use crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
         use crate::config_policy::zext_config_apply_document;
