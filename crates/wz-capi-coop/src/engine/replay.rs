@@ -1685,7 +1685,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             // A build without a peer's gossip makes no list.
             #[cfg(not(feature = "gossip"))]
             ControlMsg::LinkState(_) => return false,
-            ControlMsg::KeepAlive => return actions.send_keep_alive().is_ok(),
+            ControlMsg::KeepAlive => {
+                return actions
+                    .send_keep_alive(&mut wz_session_core::driver_loop::Unread)
+                    .is_ok()
+            }
         };
         send_change(change, PushId::NONE, actions)
     }

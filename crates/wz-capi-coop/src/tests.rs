@@ -2133,7 +2133,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_network_message(aliased(first), true, false);
-                let _ = self.actions.send_keep_alive();
+                let _ = self
+                    .actions
+                    .send_keep_alive(&mut wz_session_core::driver_loop::Unread);
                 let _ = self
                     .actions
                     .send_network_message(aliased(second), true, false);

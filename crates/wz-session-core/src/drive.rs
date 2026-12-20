@@ -88,6 +88,7 @@ fn note_rx_transport_message<R: SessionRuntime, T: TimeSource>(actions: &Session
 pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     cause: crate::link::LostCause,
+    sink: &mut dyn crate::driver_loop::EventSink,
 ) -> DriverLoopOutcome {
     // A Close goes only over a session that is up: a handshake or a close under way ends quiet.
     let up = engine.get_current_state()
@@ -99,7 +100,7 @@ pub fn dispatch_link_lost<R: SessionRuntime, T: TimeSource>(
         up && cause.may_tell_peer(),
         crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkLost,
     );
-    step_session(engine, event);
+    step_session(engine, event, sink);
     DriverLoopOutcome::LinkLost(cause)
 }
 
@@ -133,6 +134,8 @@ pub fn dispatch_link_ready<R: SessionRuntime, T: TimeSource>(
     step_session(
         engine,
         crate::session_fsm_unicast::SessionFsmUnicastEvent::LinkOpened,
+        // A link that opens has no other writer yet.
+        &mut crate::driver_loop::Unread,
     );
     DriverLoopOutcome::AdvancedFsm
 }
@@ -1969,12 +1972,11 @@ where
         );
     });
     if rejoined.rejoin == Rejoin::NoBuffer {
-        on_event.sends(&mut || {
-            step_session(
-                engine,
-                crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
-            );
-        });
+        step_session(
+            engine,
+            crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
+            &mut crate::face_read::walk::Around(on_event),
+        );
         return (DatagramPath::FragmentClosed, unit.len(), false);
     }
     if let Some(parse_err) = dropped_by_decode {
@@ -2082,7 +2084,11 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
         }
     };
     if let Some(event) = decided {
-        on_event.sends(&mut || step_session(engine, event));
+        step_session(
+            engine,
+            event,
+            &mut crate::face_read::walk::Around(&mut *on_event),
+        );
     }
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
     // What the step left the link reading the build's key table by is told after it, once the
@@ -2284,7 +2290,11 @@ fn end_by<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?
         UnitEnd::Unread(parse_err) => (E::FramingError, DriverLoopOutcome::ParseError(parse_err)),
         UnitEnd::Lost(cause) => (E::LinkLost, DriverLoopOutcome::LinkLost(cause)),
     };
-    on_event.sends(&mut || step_session(engine, event));
+    step_session(
+        engine,
+        event,
+        &mut crate::face_read::walk::Around(&mut *on_event),
+    );
     on_event.event(crate::driver_loop::IterationEvent::Poll(&outcome));
 }
 
@@ -2652,12 +2662,11 @@ where
         if may_stop {
             return (DatagramPath::FragmentHeld, 0, true);
         }
-        on_event.sends(&mut || {
-            step_session(
-                engine,
-                crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
-            );
-        });
+        step_session(
+            engine,
+            crate::session_fsm_unicast::SessionFsmUnicastEvent::SessionClose,
+            &mut crate::face_read::walk::Around(on_event),
+        );
         return (DatagramPath::FragmentClosed, unit.len(), false);
     }
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
@@ -2778,7 +2787,14 @@ pub fn check_lease_deadline<R: SessionRuntime, T: TimeSource>(
     // (`lease_wake_deadline`): `deadline = baseline + adopted window`, so
     // "the wake fired" and "the window elapsed" cannot drift apart.
     match lease_deadlines(actions) {
-        Some(deadlines) => judge_lease(actions, engine, now_ms, deadlines),
+        // Its caller holds what its sends are made under.
+        Some(deadlines) => judge_lease(
+            actions,
+            engine,
+            now_ms,
+            deadlines,
+            &mut crate::driver_loop::Unread,
+        ),
         None if actions.link.lease_armed() => LeaseCheckOutcome::NoBaseline,
         None => LeaseCheckOutcome::NotMonitored,
     }
@@ -2792,6 +2808,7 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     now_ms: u64,
     deadlines: LeaseDeadlines,
+    sink: &mut dyn crate::driver_loop::EventSink,
 ) -> LeaseCheckOutcome {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // The watch of the peer's initial declarations first: the wake may be its own, and a sync
@@ -2804,7 +2821,7 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         .is_some_and(|deadline_ms| now_ms >= deadline_ms)
         && actions.expire_declaration_watch() == crate::declaration_sync::WatchExpiry::LosesLink
     {
-        step_session(engine, E::LinkLost);
+        step_session(engine, E::LinkLost, sink);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
     // A first sync of the peer's that outlasted its time ends the link however long the lease
@@ -2820,14 +2837,14 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
         } else {
             E::LinkLost
         };
-        step_session(engine, event);
+        step_session(engine, event, sink);
         return LeaseCheckOutcome::DeclarationsStalled;
     }
     if now_ms >= deadlines.expiry {
         // Told as the lease's end before the event, which a Close owed may follow.
         actions.lease_lost();
         let event = failing_event(&actions.params, true, E::LinkLost);
-        step_session(engine, event);
+        step_session(engine, event, sink);
         LeaseCheckOutcome::Expired
     } else {
         LeaseCheckOutcome::WithinLease
@@ -2861,11 +2878,12 @@ pub(crate) fn judge_lease<R: SessionRuntime, T: TimeSource>(
 pub fn check_requested_close<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
 ) -> bool {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     if actions.take_requested_close() {
         actions.note_closed_whole();
-        step_session(engine, E::SessionClose);
+        step_session(engine, E::SessionClose, sink);
         true
     } else {
         false
@@ -2889,9 +2907,10 @@ pub fn check_requested_close<R: SessionRuntime, T: TimeSource>(
 pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     engine: &mut SessionEngine<R, T>,
+    sink: &mut dyn crate::driver_loop::EventSink,
 ) -> bool {
     #[cfg(feature = "session-close-ingress")]
-    if check_requested_close(actions, engine) {
+    if check_requested_close(actions, engine, sink) {
         return true;
     }
     // R2923 — a sender's blocking message found no room in `wait_before_close`:
@@ -2900,7 +2919,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     if actions.take_congestion_close() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
         actions.note_closed_whole();
-        step_session(engine, E::TxCongestionExhaust);
+        step_session(engine, E::TxCongestionExhaust, sink);
         return true;
     }
     // The peer deleted the transport on another link of this session: this link
@@ -2909,7 +2928,7 @@ pub fn check_out_of_band<R: SessionRuntime, T: TimeSource>(
     if actions.take_transport_deleted() {
         use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
         actions.note_closed_whole();
-        step_session(engine, E::PeerClose);
+        step_session(engine, E::PeerClose, sink);
         return true;
     }
     false
@@ -3541,7 +3560,7 @@ pub fn check_keepalive_deadline<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "session-reconnect")]
     let _ = actions.send_owed_retractions();
     // A KeepAlive owed since its link had no room is tried at each turn, not woken for.
-    if actions.send_owed_keep_alive() {
+    if actions.send_owed_keep_alive(&mut crate::driver_loop::Unread) {
         crate::lease::KeepAliveCheckOutcome::Emitted
     } else {
         outcome
@@ -3575,7 +3594,7 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
             .link
             .tx
             .transmitted
-            .end_tick(|| sink.sends(&mut || refused = actions.send_keep_alive().err()));
+            .end_tick(|| refused = actions.send_keep_alive(sink).err());
         // A KeepAlive its link had no room for stays owed to the link's next turn
         // (`SessionLinkActions::send_owed_keep_alive`); a tick that ends spoken or with one
         // sent owes none.
@@ -3671,22 +3690,33 @@ pub type SessionEngine<R, T> = SessionFsmUnicastMachine<SessionActionsBinding<R,
 /// the state's (`handshake_deadline_for`), and a unit of input taken with no bookkeeping after it
 /// (`UnicastTransport::input_at`) would otherwise leave the due the state before held, as an
 /// InitAck refused leaves the Opening's bound in place of the Closing's.
+///
+/// What the step writes (a Close, an answer of the handshake) and the link's end it may carry are
+/// made under `sink`'s hold of the link's sends ([`crate::driver_loop::EventSink::sends`]), taken
+/// here alone, as zenoh-pico's one send of a transport message takes its transmit lock
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `z_result_t _z_transport_tx_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`).
+/// A caller that holds what its sends are made under, or has no other writer, hands
+/// [`crate::driver_loop::Unread`].
 // Out of line: each of the messages and ends that step a session inlined it whole.
 #[inline(never)]
 pub fn step_session<R: SessionRuntime, T: TimeSource>(
     engine: &mut SessionEngine<R, T>,
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
+    sink: &mut dyn crate::driver_loop::EventSink,
 ) {
-    if let Some((cause, peer_close)) = end_cause_of(event) {
-        engine.policy().actions().note_end(cause, peer_close);
-    }
-    let before = engine.get_current_state();
-    engine.process_event(event);
-    let actions = engine.policy().actions();
-    if engine.get_current_state() != before {
-        actions.rearm_due();
-    }
-    actions.carry_link_intents();
+    sink.sends(&mut || {
+        if let Some((cause, peer_close)) = end_cause_of(event) {
+            engine.policy().actions().note_end(cause, peer_close);
+        }
+        let before = engine.get_current_state();
+        engine.process_event(event);
+        let actions = engine.policy().actions();
+        if engine.get_current_state() != before {
+            actions.rearm_due();
+        }
+        actions.carry_link_intents();
+    });
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with

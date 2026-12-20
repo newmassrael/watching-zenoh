@@ -10456,7 +10456,7 @@ mod tests {
                 !promises.is_empty() && promises.iter().all(|room| room.is_held()),
                 "CONTROL: the ring promises its room, held"
             );
-            let keep_alive = actions.send_keep_alive();
+            let keep_alive = actions.send_keep_alive(&mut wz_session_core::driver_loop::Unread);
             let keys: std::vec::Vec<std::string::String> = (0..promises.len())
                 .map(|n| std::format!("home/p{n:02}"))
                 .collect();
@@ -10698,7 +10698,7 @@ mod tests {
         fn a_keep_alive_sent_while_a_frame_stands_in_part_is_answered_by_it() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    let _ = actions.send_keep_alive();
+                    let _ = actions.send_keep_alive(&mut wz_session_core::driver_loop::Unread);
                 },
                 &[],
             );
@@ -10728,7 +10728,7 @@ mod tests {
         fn a_close_sent_behind_an_answered_keep_alive_leaves_behind_the_frame() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    let _ = actions.send_keep_alive();
+                    let _ = actions.send_keep_alive(&mut wz_session_core::driver_loop::Unread);
                     actions
                         .send_close_with_reason(wz_session_core::close_reason::CloseReason::Generic)
                 },
@@ -10792,7 +10792,7 @@ mod tests {
         fn a_close_at_once_behind_an_answered_keep_alive_is_the_links_last_write() {
             wait_behind_a_frame_taken_in_part(
                 |actions| {
-                    let _ = actions.send_keep_alive();
+                    let _ = actions.send_keep_alive(&mut wz_session_core::driver_loop::Unread);
                     actions.close_for_capacity();
                 },
                 &[wz_session_core::wire_const::T_MID_CLOSE],
@@ -11416,14 +11416,22 @@ mod tests {
                 SessionEntropy::try_new(Sevens).expect("the heap has room"),
             );
             engine.initialize().unwrap_or_else(|never| match never {});
-            step_session(&mut engine, E::OutboundStart);
+            step_session(
+                &mut engine,
+                E::OutboundStart,
+                &mut wz_session_core::driver_loop::Unread,
+            );
             assert_eq!(link.lost(), None, "CONTROL: the link stands");
             pipe(&link)
                 .pieces
                 .borrow_mut()
                 .push_back(std::vec![7u8; 40]);
             let waits = pipe(&link).waits.get();
-            step_session(&mut engine, E::LinkLost);
+            step_session(
+                &mut engine,
+                E::LinkLost,
+                &mut wz_session_core::driver_loop::Unread,
+            );
             assert!(engine.is_in_final_state(), "the machine let go of its link");
             assert_eq!(
                 pipe(&link).waits.get(),
@@ -11603,7 +11611,7 @@ mod tests {
             actions
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
-            let _ = actions.send_keep_alive();
+            let _ = actions.send_keep_alive(&mut wz_session_core::driver_loop::Unread);
             let mut push = wz_session_core::push_build::build_push_literal("home/second", b"S")
                 .expect("a literal Put encodes");
             wz_session_core::declare_ext_qos::set_push_qos(

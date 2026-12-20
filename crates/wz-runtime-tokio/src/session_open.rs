@@ -5335,7 +5335,7 @@ pub(crate) async fn drive_open_loop_within(
             _ = clock.sleep(tick_interval_ms) => {
                 if let Some((deadline_ms, event)) = armed_deadline {
                     if clock.now_monotonic_ms() >= deadline_ms {
-                        wz_session_core::drive::step_session(&mut engine, event);
+                        wz_session_core::drive::step_session(&mut engine, event, &mut wz_session_core::driver_loop::Unread);
                     }
                 }
             }
@@ -6390,8 +6390,16 @@ async fn initiator_open_on(
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     // Initiator activation -> SentInitSyn (send_init_syn enqueues InitSyn).
-    wz_session_core::drive::step_session(&mut engine, E::OutboundStart);
-    wz_session_core::drive::step_session(&mut engine, E::LinkOpened);
+    wz_session_core::drive::step_session(
+        &mut engine,
+        E::OutboundStart,
+        &mut wz_session_core::driver_loop::Unread,
+    );
+    wz_session_core::drive::step_session(
+        &mut engine,
+        E::LinkOpened,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     drive_open_loop_within(
         inbound,
         actions,
@@ -6448,7 +6456,11 @@ pub async fn accept_and_open_session(
 
     // Accepting activation -> AwaitingInitSyn, whose onentry arms
     // `accepting.inactivity_timeout` (the open-deadline this path enforces).
-    wz_session_core::drive::step_session(&mut engine, E::InboundStart);
+    wz_session_core::drive::step_session(
+        &mut engine,
+        E::InboundStart,
+        &mut wz_session_core::driver_loop::Unread,
+    );
 
     drive_open_loop(
         inbound,
@@ -6493,7 +6505,11 @@ pub async fn accept_and_open_session_with_auth(
     let (actions, mut engine) = wire_session_engine(outbound, params, MadeIn::default(), clock)?;
     actions.install_auth_dispatch(auth);
 
-    wz_session_core::drive::step_session(&mut engine, E::InboundStart);
+    wz_session_core::drive::step_session(
+        &mut engine,
+        E::InboundStart,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     drive_open_loop(
         inbound,
         actions,
@@ -6769,7 +6785,11 @@ where
     install_shm_authenticator(&actions, &offer)?;
     stage(&actions)?;
 
-    wz_session_core::drive::step_session(&mut engine, E::InboundStart);
+    wz_session_core::drive::step_session(
+        &mut engine,
+        E::InboundStart,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     let opened = drive_open_loop_within(
         inbound,
         actions,
@@ -6861,7 +6881,11 @@ pub async fn accept_and_open_session_with_namespace(
     let (actions, mut engine) =
         wire_session_engine(outbound, params, MadeIn::new(Some(namespace)), clock)?;
 
-    wz_session_core::drive::step_session(&mut engine, E::InboundStart);
+    wz_session_core::drive::step_session(
+        &mut engine,
+        E::InboundStart,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     drive_open_loop(
         inbound,
         actions,

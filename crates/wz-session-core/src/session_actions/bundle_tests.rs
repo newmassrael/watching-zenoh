@@ -5694,7 +5694,7 @@ mod chain_cut_without_a_stop_fragment {
             E::InitAckReceived,
             E::OpenAckReceived,
         ] {
-            crate::drive::step_session(&mut engine, event);
+            crate::drive::step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         assert_eq!(engine.get_current_state(), S::Established, "CONTROL: open");
         let kernel = peer.kernel_peer();
@@ -8998,15 +8998,23 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        step_session(&mut engine, E::OutboundStart);
-        step_session(&mut engine, E::LinkOpened);
+        step_session(
+            &mut engine,
+            E::OutboundStart,
+            &mut crate::driver_loop::Unread,
+        );
+        step_session(&mut engine, E::LinkOpened, &mut crate::driver_loop::Unread);
         assert_eq!(engine.get_current_state(), S::SentInitSyn, "CONTROL");
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let opening = timers.due_ms(&mut engine, &*actions, 0);
         let held = actions.link.held_due_ms();
         assert!(held.is_some(), "CONTROL: the Opening's bound is held");
 
-        step_session(&mut engine, E::OpenAckReceived);
+        step_session(
+            &mut engine,
+            E::OpenAckReceived,
+            &mut crate::driver_loop::Unread,
+        );
         assert_eq!(engine.get_current_state(), S::SentInitSyn, "CONTROL");
         assert_eq!(
             actions.link.held_due_ms(),
@@ -9014,7 +9022,11 @@ mod link_stamps {
             "an event the state has no use for re-arms nothing"
         );
 
-        step_session(&mut engine, E::FramingError);
+        step_session(
+            &mut engine,
+            E::FramingError,
+            &mut crate::driver_loop::Unread,
+        );
         assert_eq!(engine.get_current_state(), S::Closing, "CONTROL");
         assert_eq!(
             actions.link.held_due_ms(),
@@ -9805,7 +9817,7 @@ mod link_stamps {
         link.refuses
             .store(true, core::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            actions.send_keep_alive(),
+            actions.send_keep_alive(&mut crate::driver_loop::Unread),
             Err(crate::send_wire_error::SendWireError::NoRoom)
         );
         assert!(
@@ -9814,7 +9826,10 @@ mod link_stamps {
         );
         link.refuses
             .store(false, core::sync::atomic::Ordering::SeqCst);
-        assert_eq!(actions.send_keep_alive(), Ok(()));
+        assert_eq!(
+            actions.send_keep_alive(&mut crate::driver_loop::Unread),
+            Ok(())
+        );
     }
 
     /// A silent tick whose KeepAlive its link had no room for leaves it owed, not sent: each turn
@@ -10133,7 +10148,7 @@ mod link_stamps {
         use crate::lease::KeepAliveCheckOutcome as K;
         let (actions, _link) = bundle();
         actions.enter_established();
-        let _ = actions.send_keep_alive();
+        let _ = actions.send_keep_alive(&mut crate::driver_loop::Unread);
         assert!(
             actions.link.tx.transmitted.spoke(),
             "CONTROL: a frame on a link that writes inline marks the line"
@@ -10741,7 +10756,7 @@ mod unicast_transport {
         let mut engine = new_session_engine::<PlainRuntime, StillClock>(actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
         for &event in steps {
-            step_session(&mut engine, event);
+            step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         engine
     }
@@ -10930,7 +10945,7 @@ mod unicast_transport {
             E::InitAckReceived,
             E::OpenAckReceived,
         ] {
-            step_session(&mut engine, event);
+            step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         assert!(
             actions.link.lease_armed(),
@@ -14418,7 +14433,7 @@ mod lease_expiry {
             E::InitAckReceived,
             E::OpenAckReceived,
         ] {
-            step_session(&mut engine, event);
+            step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         assert!(
             engine.get_current_state() == S::Established,
@@ -14546,7 +14561,7 @@ mod lease_expiry {
             0,
             "the link is held while the Close leaves"
         );
-        step_session(&mut engine, E::LinkLost);
+        step_session(&mut engine, E::LinkLost, &mut crate::driver_loop::Unread);
         assert!(
             engine.is_in_final_state(),
             "the link's end ends the closing session"
@@ -15581,7 +15596,7 @@ mod stray_init {
             crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
         for event in steps {
-            step_session(&mut engine, event);
+            step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         Some((actions, engine))
     }
@@ -15793,7 +15808,7 @@ mod no_unicast_use {
             crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
         for event in steps {
-            step_session(&mut engine, *event);
+            step_session(&mut engine, *event, &mut crate::driver_loop::Unread);
         }
         (actions, engine)
     }
@@ -16062,8 +16077,12 @@ mod key_table_negotiation {
         let mut engine =
             crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
-        step_session(&mut engine, E::OutboundStart);
-        step_session(&mut engine, E::LinkOpened);
+        step_session(
+            &mut engine,
+            E::OutboundStart,
+            &mut crate::driver_loop::Unread,
+        );
+        step_session(&mut engine, E::LinkOpened, &mut crate::driver_loop::Unread);
         assert_eq!(engine.get_current_state(), S::SentInitSyn);
         (actions, engine, link)
     }

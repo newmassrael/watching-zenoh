@@ -18148,17 +18148,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// each send through it, and a copy of the flush and the write inlined into each cost more
     /// than the call.
     #[inline(never)]
-    pub fn send_keep_alive(&self) -> Result<(), SendWireError> {
+    pub fn send_keep_alive(
+        &self,
+        sink: &mut dyn crate::driver_loop::EventSink,
+    ) -> Result<(), SendWireError> {
+        let mut sent = Ok(());
         #[cfg(feature = "transport-keepalive")]
-        {
+        sink.sends(&mut || {
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
-            self.send_keep_alive_apart(crate::reliability::Reliability::Reliable)
-        }
+            sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
+        });
         #[cfg(not(feature = "transport-keepalive"))]
-        {
-            Ok(())
-        }
+        let _ = sink;
+        sent
     }
 
     /// Whether a KeepAlive whose tick ended while the link had no room for it is still owed
@@ -18176,7 +18179,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
     /// Whether it was sent now; one the link has still no room for stays owed.
     #[cfg(feature = "transport-keepalive")]
-    pub fn send_owed_keep_alive(&self) -> bool {
+    pub fn send_owed_keep_alive(&self, sink: &mut dyn crate::driver_loop::EventSink) -> bool {
         if !self.owes_keep_alive() {
             return false;
         }
@@ -18184,7 +18187,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let sent = if line.spoke() {
             None
         } else {
-            let sent = self.send_keep_alive();
+            let sent = self.send_keep_alive(sink);
             // The KeepAlive's own hand-over is no speech in the tick, as where a tick ends.
             line.clear();
             Some(sent)

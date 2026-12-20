@@ -503,7 +503,11 @@ fn a_close_and_a_keep_alive_are_sent_without_the_heap() {
 
     // The acceptor's link is bound to the initiator, so it has a peer to
     // answer. A KeepAlive from the initiator first, which is the control.
-    let (_, n) = m.count(|| initiator.actions.send_keep_alive());
+    let (_, n) = m.count(|| {
+        initiator
+            .actions
+            .send_keep_alive(&mut wz_session_core::driver_loop::Unread)
+    });
     println!("KeepAlive: {n} allocation(s)");
     assert_eq!(
         n, 0,

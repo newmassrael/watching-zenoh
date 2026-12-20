@@ -32,7 +32,6 @@ use crate::drive::{judge_keepalive, keepalive_deadlines};
 use crate::drive::{judge_lease, lease_deadlines, SessionEngine};
 use crate::driver_loop::{EventSink, IterationEvent};
 use crate::due_word::{DUE_READ_ANEW, NO_DUE};
-use crate::lease::LeaseCheckOutcome;
 use crate::link::SessionRuntime;
 use crate::session_actions::SessionLinkActions;
 use crate::session_timeouts::{HandshakeDeadlineTracker, SessionTimeouts};
@@ -128,7 +127,7 @@ impl TransportTimers {
         {
             if now_ms >= deadline_ms {
                 if let Some(sink) = &mut judge {
-                    sink.sends(&mut || crate::drive::step_session(engine, event));
+                    crate::drive::step_session(engine, event, &mut **sink);
                 }
             }
             handshake_ms = deadline_ms;
@@ -194,10 +193,7 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
             let wake_ms = deadlines.wake();
             if now_ms >= wake_ms {
                 if let Some(sink) = &mut judge {
-                    let mut outcome = LeaseCheckOutcome::WithinLease;
-                    sink.sends(&mut || {
-                        outcome = judge_lease(actions, engine, now_ms, deadlines);
-                    });
+                    let outcome = judge_lease(actions, engine, now_ms, deadlines, &mut **sink);
                     sink.event(IterationEvent::Lease(outcome));
                 }
                 reached = true;
@@ -242,11 +238,7 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     // once would spin on a link whose room has not come back.
     #[cfg(feature = "transport-keepalive")]
     if let Some(sink) = judge {
-        let mut sent = false;
-        if actions.owes_keep_alive() {
-            sink.sends(&mut || sent = actions.send_owed_keep_alive());
-        }
-        if sent {
+        if actions.send_owed_keep_alive(sink) {
             sink.event(IterationEvent::KeepAlive(
                 crate::lease::KeepAliveCheckOutcome::Emitted,
             ));

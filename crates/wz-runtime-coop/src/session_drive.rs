@@ -3843,7 +3843,7 @@ impl SessionRole {
 /// there, which steps the link's making; the opening's own deadline
 /// (`SessionTimeouts::link_open_ms`) gives up a link that is never made.
 #[cfg(feature = "dtls")]
-fn leave_link_opening<R, T, L>(engine: &mut SessionEngine<R, T>, link: &L)
+fn leave_link_opening<R, T, L>(engine: &mut SessionEngine<R, T>, link: &L, sink: &mut dyn EventSink)
 where
     R: wz_session_core::link::SessionRuntime,
     T: TimeSource,
@@ -3857,7 +3857,7 @@ where
         Ok(true) => SessionFsmUnicastEvent::LinkOpened,
         Err(_) => SessionFsmUnicastEvent::LinkLost,
     };
-    wz_session_core::drive::step_session(engine, event);
+    wz_session_core::drive::step_session(engine, event, sink);
 }
 
 /// R311lw — the static parameterization of one `run_session` drive: the
@@ -4586,7 +4586,11 @@ impl<
             // `pending_role`); every other profile activates here, as it always did.
             #[cfg(not(feature = "session-slot"))]
             for event in role.activation() {
-                wz_session_core::drive::step_session(engine, *event);
+                wz_session_core::drive::step_session(
+                    engine,
+                    *event,
+                    &mut wz_session_core::driver_loop::Unread,
+                );
             }
             #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
             leave_link_opening(engine, &link);
@@ -4848,16 +4852,12 @@ impl<
         // The role's activation, deferred from the pump's making (`session-slot`).
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
-            on_event.sends(&mut || {
-                for event in role.activation() {
-                    wz_session_core::drive::step_session(&mut self.engine, *event);
-                }
-            });
+            for event in role.activation() {
+                wz_session_core::drive::step_session(&mut self.engine, *event, on_event);
+            }
         }
         #[cfg(feature = "dtls")]
-        if self.engine.get_current_state() == SessionFsmUnicastState::LinkOpening {
-            on_event.sends(&mut || leave_link_opening(&mut self.engine, &self.link));
-        }
+        leave_link_opening(&mut self.engine, &self.link, on_event);
         if self.engine.is_in_final_state() {
             return Opened::Ended(DriverOutcome::Terminated);
         }
@@ -4870,11 +4870,7 @@ impl<
         // iteration, so it needs no wake of its own.
         if self.owes_out_of_band() {
             let actions = self.actions().clone();
-            let mut raised = false;
-            on_event.sends(&mut || {
-                raised = wz_session_core::drive::check_out_of_band(&actions, &mut self.engine);
-            });
-            if raised {
+            if wz_session_core::drive::check_out_of_band(&actions, &mut self.engine, on_event) {
                 return Opened::Raised;
             }
         }
