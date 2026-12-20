@@ -2580,7 +2580,7 @@ fn bare() -> wz_capi_port::FilteredWrite<'static> {
 #[cfg(feature = "push")]
 pub(crate) fn put_by_door(
     session: &(impl wz_capi_port::SessionApi + ?Sized),
-    filter: FilterId,
+    filter: wz_capi_port::FilterId,
     payload: &[u8],
     opts: &PublishOptions<'_>,
 ) -> (FilteredPut, bool) {
