@@ -18235,7 +18235,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // Out of line: a hold that ends with nothing else to do after it is let go of by this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn end_held(&self, mut held: LiveCore<'_, L, C, Abi>) -> bool {
+    fn end_held<'a>(&'a self, mut held: LiveCore<'a, L, C, Abi>) -> bool {
         let Some(ended) = self.ended_gets(&mut held.0) else {
             drop(held);
             return false;
@@ -18270,7 +18270,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// producer of a get's end calls this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn hand_ended_gets(&self, ended: EndedGets, held: Option<CoreGuard<'_, L, C, Abi>>) {
+    fn hand_ended_gets<'a>(&'a self, ended: EndedGets, held: Option<CoreGuard<'a, L, C, Abi>>) {
         let core = match held {
             Some(core) => core,
             None => {
