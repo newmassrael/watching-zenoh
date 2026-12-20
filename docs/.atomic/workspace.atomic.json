@@ -7226,6 +7226,24 @@
       "carry_forward_bullets": [
         "The program transport table goes under the session's own hold; the runtime-tokio user of the table waits on the coordinator's ruling."
       ]
+    },
+    "Round 6662": {
+      "decision_summary": "The session's drive-thread state and its drive-call doors are written against any(multi-thread, config-drive) instead of multi-thread alone, so the single-thread form can carry an application-driven step once config-drive stops pulling multi-thread in; until then every build is the same.",
+      "changes_bullets": [
+        "wz-capi-coop session.rs: drive_thread, its binding, idle_wait, OpenUntil and closing_handle under any(multi-thread, config-drive).",
+        "The single-thread zp_read, zp_spin_once, zp_send_keep_alive and zp_send_join pass through driven() in one place.",
+        "The two test modules name multi-thread in their cfg."
+      ],
+      "verification_bullets": [
+        "cargo check rc 0 for wz-capi-coop with multi-thread, app-transport, session-step, config-drive and for single-thread with app-transport.",
+        "No build changes: config-drive still enables multi-thread, so the widened cfg equals multi-thread."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The rest of the single-thread application-driven step (config-drive without multi-thread, session.h contract, refusal tests, measurement) lands as its own item."
+      ]
     }
   },
   "inventory_entries": {
