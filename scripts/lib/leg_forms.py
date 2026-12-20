@@ -1404,9 +1404,9 @@ def selftest() -> None:
 
         first = keyed({**FIXTURE, "scripts/run-ci.sh": "", ".github/workflows/ci.yml": "jobs: {}\n",
                        "scripts/lib/shape_runner.py": "", "rust-toolchain.toml": "",
-                       "w/tool/src/more.rs": "", "w/tool/tests/t.rs": "", "docs/x.md": ""})
+                       "w/core/src/more.rs": "", "w/tool/src/more.rs": "", "w/tool/tests/t.rs": "", "docs/x.md": ""})
         assert keyed({"w/tool/src/more.rs": "pub fn n() {}\n", "w/tool/tests/t.rs": "\n", "docs/x.md": "y"}) == first
-        for moved in ({"w/core/src/lib.rs": "pub struct Clock2;\n"}, {"w/engine/src/new.rs": ""}, {"w/app/src/lib.rs": ""},
+        for moved in ({"w/core/src/more.rs": "pub fn n() {}\n"}, {"w/engine/src/new.rs": ""}, {"w/app/src/lib.rs": ""},
                       {"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"] + "y = []\n"}, {"w/tool/tests/u.rs": ""},
                       {"w/Cargo.lock": FIXTURE["w/Cargo.lock"] + "\n"}, {"scripts/lib/shape_runner.py": "pass\n"},
                       {"rust-toolchain.toml": "\n"}, {"w/tool/src/lib.rs": ""}):
