@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay the budget red of the push job feature-gates-peel-2 ("job used 97% of its 1800s budget (alarm at 90%) ... The remedy is to SPLIT a lane into its own job"), pre-existing since 3f6fb52a29: Layer C2 grew with the workspace (168 s to 633 s) and no commit caused it.
+'''
+changes = '''
+- feature-gates-peel-2 keeps C2, C1bo and C1cj (the three lanes on wz-verify), about 1090 s of 1800.
+- New push job feature-gates-peel-4 runs C4, C4b and C1i, about 760 s, needs [plan, nightly-verdict], so it takes the runner nightly-verdict frees and a push stays at 6 runners and 60 minutes.
+- lane_verdicts.py gains AFTER_ONLY: a need that waits only for a runner, so a skipped nightly-verdict is not read as no verdict; check_guards holds such a need to a real need on a bookkeeping job; three selftest cases.
+- ci.yml lists, cache-classes.json, the new apt list, apt_package_census rows and the two docs tables name the new job.
+'''
+verification = '''
+- lane_verdicts --selftest and --check (0 findings), soft_job_gate --check (6 of 6, 60 of 60), lanes_gate --check, job_budget_binding, workflow_preamble_gate, decline_arming_gate: rc 0; static gates rc 0.
+- workflow_cache_budget_gate reads one finding not of this change: apt-archives owners lack nightly.yml:pico-opcount (since 17bb979326), owned by the C0 repay; apt_package_census reads only the libxml2-dev and pkg-config shortfall of every job, asked of SCE.
+'''
+carry = '''
+- C2 keeps growing with the workspace; the next split of peel-2 is C2 alone.
+'''
