@@ -8120,6 +8120,21 @@
       "carry_forward_bullets": [
         "Build fix; no image changes expected: one call path names its trait."
       ]
+    },
+    "Round 6717": {
+      "decision_summary": "The verdict tools read a job's log with the flag a newer gh asks for, so the freshness verdict reads the logs it could not.",
+      "changes_bullets": [
+        "scripts/lib/commit_verdict.py: gh_fetch passes gh_api_flags(), probed once per process with gh api --allow-escape-sequences --help; four selftests cover both gh versions."
+      ],
+      "verification_bullets": [
+        "commit_verdict.py --selftest 49/49 passed, --check rc 0, python_floor_lint --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Tooling only; no image changes."
+      ]
     }
   },
   "inventory_entries": {
