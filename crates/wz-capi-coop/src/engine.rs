@@ -24289,6 +24289,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // them.
         #[cfg(feature = "group")]
         self.leave_group_rows();
+        // Each link's Close is one send more, made under the session's send lock as zenoh-pico's is
+        // (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+        // `ret = _z_transport_tx_send_t_msg(&ztu->_common, &cm, NULL);`): a read the program makes
+        // itself, which no stop above ends, may be sending beside this close.
+        #[cfg(all(wz_send_lock, wz_in_place))]
+        let send = self.send_held();
         let mut guard = self.lock_called();
         // A session a step ended is closed already, and still holds its row and its links: the
         // close lets them go all the same, whoever said the session closed first.
@@ -24320,6 +24326,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "ticker")]
         core.engine.tickers.close();
         drop(guard);
+        #[cfg(all(wz_send_lock, wz_in_place))]
+        drop(send);
         #[cfg(all(test, feature = "std"))]
         if let Some(run) = self
             .takes

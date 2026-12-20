@@ -2646,16 +2646,23 @@ mod tx_half {
     use wz_session_core::byte_cells::CellFlag;
 
     /// The ring the session encodes its frames into and the link writes to its stream from. A
-    /// send, a question of room and a service's write reach it, and a receive reaches it to write
-    /// what is published before the peer's end. A session whose read steps its link on one thread
-    /// while another sends on it reaches it from both, so each reach holds it first: the read only
-    /// by a try, which leaves what is published to the send that holds it, and a send by waiting
-    /// for the holder. Where what the stream does not take stays published, the ring's one tail
-    /// (`super::rest`), no holder waits for its stream inside its hold; where a frame is written
-    /// whole in its send (`super::in_call`), a send waits for its stream inside its hold, and no
-    /// reach but another send or the link's close is made beside it.
+    /// send and a question of room reach it.
+    ///
+    /// Where what the stream does not take stays published, the ring's one tail (`super::rest`), a
+    /// service's write and a receive, which writes what is published before the peer's end, reach
+    /// it too, and a session whose read steps its link on one thread while another sends on it
+    /// reaches it from both, so each reach holds it first: the read only by a try, which leaves
+    /// what is published to the send that holds it, and a send by waiting for the holder. No
+    /// holder waits for its stream inside its hold.
+    ///
+    /// Where a frame is written whole in its send (`super::in_call`), nothing but a send and the
+    /// link's close reaches it, and the session makes each under its own transmit lock, as
+    /// zenoh-pico makes every send under `_mutex_tx`
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_mutex_lock(ztc, true);`), so
+    /// the half keeps no mark of a hold.
     pub(super) struct TxHalf<C: CellFlag> {
         /// Whether a [`TxHold`] of the half stands.
+        #[cfg(feature = "keeps-rest")]
         held: AtomicBool,
         /// The ring, and the memory it is laid over.
         region: TxRegion<C>,
@@ -2681,6 +2688,7 @@ mod tx_half {
         /// The half of a link whose frames are built in `tx`, nothing lent and nothing published.
         pub(super) fn new(tx: TxRegion<C>) -> Self {
             Self {
+                #[cfg(feature = "keeps-rest")]
                 held: AtomicBool::new(false),
                 region: tx,
                 #[cfg(not(feature = "keeps-rest"))]
@@ -2698,6 +2706,7 @@ mod tx_half {
 
         /// The half, held, when no other holder has it now. Out of line: every reach of the half
         /// that does not wait for it takes it here, one body for all.
+        #[cfg(feature = "keeps-rest")]
         #[inline(never)]
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
             self.held
@@ -2709,6 +2718,7 @@ mod tx_half {
         /// The half, held, once a holder that has it now lets go ([`TxHalf`]). No reach of the
         /// half is made from inside another's hold on the same thread: each step under a hold is
         /// handed that hold. Out of line: every reach of the half takes it here, one body for all.
+        #[cfg(feature = "keeps-rest")]
         #[inline(never)]
         pub(super) fn hold(&self) -> TxHold<'_, C> {
             loop {
@@ -2722,6 +2732,14 @@ mod tx_half {
                 #[cfg(not(any(unix, windows)))]
                 core::hint::spin_loop();
             }
+        }
+
+        /// The half, held: the session that sends on the link sends one frame at a time
+        /// ([`TxHalf`]), so the hold is the caller's word of it and takes nothing.
+        #[cfg(not(feature = "keeps-rest"))]
+        #[inline(always)]
+        pub(super) fn hold(&self) -> TxHold<'_, C> {
+            TxHold { half: self }
         }
 
         /// Whether the last frame found the stream full, and no one has found it room since: what a
@@ -2775,7 +2793,9 @@ mod tx_half {
     }
 
     impl<C: CellFlag> Drop for TxHold<'_, C> {
+        // Where no hold is marked, a hold ends as it is let go of and has nothing to undo.
         fn drop(&mut self) {
+            #[cfg(feature = "keeps-rest")]
             self.half.held.store(false, Ordering::Release);
         }
     }
