@@ -545,9 +545,10 @@ fn main() {
     if !in_place && ((send_waits && !one_link) || pushes || owes_answers) {
         println!("cargo:rustc-cfg=wz_room_asks");
     }
-    // A blocking message's wait within the lease (`blocking_wait_us`): a send that waits for room
-    // with nothing held, the one link's wait in place, and the reply a queryable owes.
-    if send_waits || one_link || in_place || owes_answers {
+    // A blocking message's wait read of the session's configuration (`blocking_wait_us`): a send
+    // that waits for room with nothing held, the wait for what a link left owing, and the reply a
+    // queryable owes. A link's own wait in place is the session core's, read of the link.
+    if send_waits || owes_answers || ((one_link || in_place) && stated(LINK_OWES) == Some(true)) {
         println!("cargo:rustc-cfg=wz_blocking_waits");
     }
     // A flush or a stop of a client waits after its step for what its link still owes its stack

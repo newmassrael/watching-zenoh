@@ -211,12 +211,18 @@ the turn; `TxHalf` keeps its flag; the faces count writes nothing owes. Step 2a 
 guard nothing in the send-lock form: what a read sends (the KeepAlive, a Close, a step of the
 handshake) it sends under the lock the session's sends take (`EventSink::sends`), as
 `_zp_unicast_send_keep_alive` does, so it waits behind a send that waits. Where several links wait behind one lock that wait is
-`min(wait_before_close, lease - 2 keep-alive intervals)` (`blocking_wait_us`, the intervals those of
-the session's `keep_alive` in its stated lease), 3.334 s at the defaults: a line that spoke just after
-its keep-alive's tick began is silent two intervals before its KeepAlive is due, and that KeepAlive
-waits behind one stalled send, so another link hears it within the lease. Not held by it: two
-stalled links wait one after the other and their sum may pass the lease, and a peer that takes a byte
-now and then gives its link the whole wait again. zenoh-pico sets no send timeout on its sockets (no
+`min(wait_before_close, lease - 2 keep-alive intervals)`, 3.334 s at the defaults: a line that spoke
+just after its keep-alive's tick began is silent two intervals before its KeepAlive is due, and that
+KeepAlive waits behind one stalled send, so another link hears it within the lease. The relation is
+one function (`lease::lease_left_us`). A link reads it of the lease its peer may hold it for, the
+smaller of its own and its peer's (`SessionLinkActions::lease_left_us`, `paced_lease_ms`), and of its
+keep-alive's interval, and its own waits are bounded by that: its wait in place, `wait_before_close`
+and what the reader owes it. A wait where no one link is read uses the session's configuration
+(`KeepAliveConf::lease_left_us`, capi-coop `blocking_wait_us`).
+
+Residue `KA-SUM`, not held by the bound: two stalled links wait one after the other, and their sum
+may pass the lease. A wait bounded by its own link does not see a shorter lease that another link is
+held for. A peer that takes a byte now and then gives its link the whole wait again. zenoh-pico sets no send timeout on its sockets (no
 `SO_SNDTIMEO` under `src/link`), so its write and the KeepAlive behind its `_mutex_tx` wait as long as
 the peer reads nothing.
 

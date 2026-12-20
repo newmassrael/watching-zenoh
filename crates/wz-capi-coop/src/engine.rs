@@ -3110,7 +3110,7 @@ pub struct Session<
     #[cfg(wz_owes_answers)]
     requests_kept: parked::KeptRequests,
     /// How long what the reader owes a link waits for the link's room before it is settled by the
-    /// session's expiry policy: a blocking message's wait (`blocking_wait_us`).
+    /// session's expiry policy, where no link's own is read (`blocking_wait_us`).
     #[cfg(wz_owes_answers)]
     owed_wait_us: u64,
     /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
@@ -5928,24 +5928,18 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 }
 
-/// The longest a message that may not be dropped waits for a link's room with nothing held:
-/// its `wait_before_close`, and never past what the lease leaves after two intervals of the
-/// session's keep-alive. A line that spoke just after its keep-alive's tick began is silent two
-/// intervals before its KeepAlive is due, as zenoh-pico's keep-alive task wakes every share of the
-/// lease and sends where nothing left since its last wake
-/// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
-/// `return _z_fut_fn_result_wake_up_after((unsigned long)ztu->_common._lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR);`),
-/// and a blocking message that holds the session then keeps that KeepAlive behind its whole wait:
-/// the two together stay inside the lease by which the peer ends a silent link. The intervals are
-/// the ones `keep_alive` divides the stated lease into; a lease two of them fill leaves no wait.
+/// The longest a message that may not be dropped waits for a link's room where no one link's own
+/// is read: its `wait_before_close`, and never past what the session's lease `lease_ms` leaves its
+/// KeepAlive under `keep_alive` (`KeepAliveConf::lease_left_us`). A wait on one link reads that
+/// link's (`SessionLinkActions::blocking_wait_us`), and the link's own wait in place is bounded
+/// by the session core.
 #[cfg(wz_blocking_waits)]
 pub(crate) const fn blocking_wait_us(
     wait_before_close_us: u64,
     lease_ms: u64,
     keep_alive: &KeepAliveConf,
 ) -> u64 {
-    let silent_ms = keep_alive.interval_ms(lease_ms, lease_ms).saturating_mul(2);
-    let left_us = lease_ms.saturating_sub(silent_ms).saturating_mul(1_000);
+    let left_us = keep_alive.lease_left_us(lease_ms);
     if wait_before_close_us < left_us {
         wait_before_close_us
     } else {
@@ -14240,19 +14234,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keep_alive: self.config.keep_alive,
             initial_sn: 0,
             cookie: Default::default(),
-            // Where the link waits for its room in place (`wz_links_wait`), a message
-            // that may not be dropped waits within the lease, by the end of which a link whose
-            // peer reads nothing is ended anyway, as a send that waits with nothing held does.
-            #[cfg(wz_links_wait)]
-            tx_queue: TxQueueConf {
-                wait_before_close_us: blocking_wait_us(
-                    self.config.tx_queue.wait_before_close_us,
-                    self.config.lease_ms,
-                    &self.config.keep_alive,
-                ),
-                ..self.config.tx_queue
-            },
-            #[cfg(not(wz_links_wait))]
+            // A message that may not be dropped waits for its link's room within what the lease the
+            // link is held for leaves its KeepAlive, which the session core reads of the link
+            // (`SessionLinkActions::lease_left_us`).
             tx_queue: self.config.tx_queue,
             link_rx: self.config.link_rx,
             policy: self.policy,
