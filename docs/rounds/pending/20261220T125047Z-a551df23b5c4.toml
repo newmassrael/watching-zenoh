@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of a lost group states that a group joins again after its own wait.
+'''
+changes = '''
+In crates/wz-capi-coop/src/tests/host_group.rs the joiner refuses the first join after the loss, so the test sees the group closed before it is joined again.
+'''
+verification = '''
+The test fails on main in the form with group-host and transport-stats and passes after; clippy of that form over all targets is clean.
+'''
+carry = '''
+None.
+'''
