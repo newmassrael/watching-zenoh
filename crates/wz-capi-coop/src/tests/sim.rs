@@ -4994,6 +4994,15 @@ impl StandIn {
         }
     }
 
+    /// Turn the stand-in alone, no session and no other stand-in turned: what it was told to send
+    /// is at its peer's end before any session reads again, whatever the schedule of the world's
+    /// next turn draws.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn turn_alone(&self) {
+        self.inner.turn();
+        WORLD.with(World::moved);
+    }
+
     /// Push `value` on `key` to the session; it leaves when the world next turns.
     #[cfg(feature = "push")]
     pub(super) fn push(&self, key: &'static str, value: &'static [u8]) {
