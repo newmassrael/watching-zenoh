@@ -1252,7 +1252,7 @@ where
 pub fn spawn_as<F: FnOnce() + Send + 'static>(
     role: &'static ThreadRole,
     body: F,
-) -> Result<Thread, SpawnRefused> {
+) -> Result<Thread, ThreadRefused> {
     let number = role.next_number();
     spawn_fn(move || {
         role.name_this_thread(number);
@@ -1270,7 +1270,7 @@ pub fn spawn_as<F: FnOnce() + Send + 'static>(
 pub fn spawn_as<F: FnOnce() + Send + 'static>(
     _role: &'static ThreadRole,
     body: F,
-) -> Result<Thread, SpawnRefused> {
+) -> Result<Thread, ThreadRefused> {
     spawn_fn(body)
 }
 
@@ -1442,7 +1442,7 @@ where
 /// Why no thread was started, its body then dropped: a program short of memory and a system that
 /// gives no thread are two answers of a C ABI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpawnRefused {
+pub enum ThreadRefused {
     /// The heap has no room for the thread's record.
     NoRoom,
     /// The system gave no thread, or the build is of one thread.
@@ -1458,7 +1458,7 @@ pub enum SpawnRefused {
     any(unix, windows),
     any(feature = "alloc", feature = "std-thread", test)
 ))]
-pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Result<Thread, SpawnRefused> {
+pub fn spawn_fn<F: FnOnce() + Send + 'static>(body: F) -> Result<Thread, ThreadRefused> {
     spawn_in_heap(body, |record| {
         // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
         unsafe { start(record) }
@@ -1473,7 +1473,7 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     role: Option<&'static ThreadRole>,
     stack_bytes: usize,
     body: F,
-) -> Result<Thread, SpawnRefused> {
+) -> Result<Thread, ThreadRefused> {
     let start = move |record| {
         // SAFETY: `spawn_in` hands it a record held by both ends and written whole.
         unsafe { start_sized(record, stack_bytes) }
@@ -1499,14 +1499,14 @@ fn spawn_sized<F: FnOnce() + Send + 'static>(
     any(unix, windows),
     any(feature = "alloc", feature = "std-thread", test)
 ))]
-fn spawn_in_heap<F, S>(body: F, start: S) -> Result<Thread, SpawnRefused>
+fn spawn_in_heap<F, S>(body: F, start: S) -> Result<Thread, ThreadRefused>
 where
     F: FnOnce() + Send + 'static,
     S: FnOnce(NonNull<ThreadRecord>) -> Option<Thread>,
 {
     // SAFETY: a record's layout has a size.
     let block = unsafe { alloc::alloc::alloc(core::alloc::Layout::new::<ThreadRecord>()) };
-    let record = NonNull::new(block.cast::<ThreadRecord>()).ok_or(SpawnRefused::NoRoom)?;
+    let record = NonNull::new(block.cast::<ThreadRecord>()).ok_or(ThreadRefused::NoRoom)?;
     // SAFETY: the block is the record's, aligned and sized for it, and no one else's.
     unsafe { record.as_ptr().write(ThreadRecord::new()) };
     // SAFETY: the record is free and lies in its own block, which only its give-back lets go.
@@ -1515,7 +1515,7 @@ where
         // SAFETY: no end held the record, so the block is this spawn's to give back.
         unsafe { given_back_to_the_heap(record) };
     }
-    thread.ok_or(SpawnRefused::NoThread)
+    thread.ok_or(ThreadRefused::NoThread)
 }
 
 /// The give-back of a record [`spawn_fn`] laid in a block of the heap: the block goes back.
@@ -2438,7 +2438,7 @@ mod tests {
     /// The name the thread `spawn` starts reads for itself, joined before it is answered.
     #[cfg(all(target_os = "linux", not(feature = "one-thread")))]
     fn seen_on(
-        spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Result<Thread, SpawnRefused>,
+        spawn: impl FnOnce(Arc<Mutex<[u8; 16]>>) -> Result<Thread, ThreadRefused>,
     ) -> [u8; 16] {
         let seen = Arc::new(Mutex::new([0u8; 16]));
         spawn(seen.clone()).expect("a host gives a thread").join();
@@ -2790,7 +2790,7 @@ mod tests {
         REFUSING.with(|refusing| refusing.set(true));
         let refused = spawn_fn(move || drop(held));
         REFUSING.with(|refusing| refusing.set(false));
-        assert_eq!(refused.err(), Some(SpawnRefused::NoRoom));
+        assert_eq!(refused.err(), Some(ThreadRefused::NoRoom));
         assert_eq!(Arc::strong_count(&witness), 1, "the body was dropped");
     }
 
@@ -3015,7 +3015,7 @@ mod tests {
             let held = witness.clone();
             assert_eq!(
                 spawn_fn(move || drop(held)).err(),
-                Some(SpawnRefused::NoThread),
+                Some(ThreadRefused::NoThread),
                 "a build of one thread starts no thread"
             );
             assert_eq!(

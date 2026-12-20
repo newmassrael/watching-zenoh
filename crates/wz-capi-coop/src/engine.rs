@@ -7458,10 +7458,10 @@ fn start_refusal(refused: os::AttributeRefused) -> ReadTaskStartRefused {
 
 /// What a start of a session's task answers for a thread that was not started.
 #[cfg(all(feature = "threads", not(feature = "task-attributes")))]
-fn start_refusal(refused: os::SpawnRefused) -> ReadTaskStartRefused {
+fn start_refusal(refused: os::ThreadRefused) -> ReadTaskStartRefused {
     match refused {
-        os::SpawnRefused::NoRoom => ReadTaskStartRefused::NoRoom,
-        os::SpawnRefused::NoThread => ReadTaskStartRefused::NoThread,
+        os::ThreadRefused::NoRoom => ReadTaskStartRefused::NoRoom,
+        os::ThreadRefused::NoThread => ReadTaskStartRefused::NoThread,
     }
 }
 

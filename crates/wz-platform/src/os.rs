@@ -307,20 +307,20 @@ mod kernel {
         body();
     }
 
-    pub use wz_host_sync::SpawnRefused;
+    pub use wz_host_sync::ThreadRefused;
 
     /// Run `body` on a thread of its own: its handle and its identity, or
-    /// [`SpawnRefused::NoThread`] when the kernel gave no thread.
+    /// [`ThreadRefused::NoThread`] when the kernel gave no thread.
     pub fn spawn(
         body: impl FnOnce() + Send + 'static,
-    ) -> Result<(JoinHandle, ThreadId), SpawnRefused> {
+    ) -> Result<(JoinHandle, ThreadId), ThreadRefused> {
         let arg = Box::into_raw(Box::new(Box::new(body) as Body)).cast::<c_void>();
         let mut id = 0usize;
         // SAFETY: `trampoline` takes `arg` back exactly once, on the new thread; on a refusal no
         // thread runs and it is taken back here instead.
         if unsafe { wz_os_thread_spawn(trampoline, arg, &mut id) } != 0 {
             drop(unsafe { Box::from_raw(arg.cast::<Body>()) });
-            return Err(SpawnRefused::NoThread);
+            return Err(ThreadRefused::NoThread);
         }
         Ok((JoinHandle(id), ThreadId(id)))
     }
@@ -340,7 +340,7 @@ mod kernel {
     pub fn spawn_as(
         _role: &'static ThreadRole,
         body: impl FnOnce() + Send + 'static,
-    ) -> Result<(JoinHandle, ThreadId), SpawnRefused> {
+    ) -> Result<(JoinHandle, ThreadId), ThreadRefused> {
         spawn(body)
     }
 
@@ -754,7 +754,7 @@ mod sys {
         }
     }
 
-    pub use wz_host_sync::SpawnRefused;
+    pub use wz_host_sync::ThreadRefused;
 
     /// Run `body` on a thread of its own: its handle and its identity, or whether the heap has no
     /// room for its record or the system gave no thread. The body is moved into the record,
@@ -763,7 +763,7 @@ mod sys {
     /// runs, so the session cannot keep the record past it.
     pub fn spawn(
         body: impl FnOnce() + Send + 'static,
-    ) -> Result<(JoinHandle, ThreadId), SpawnRefused> {
+    ) -> Result<(JoinHandle, ThreadId), ThreadRefused> {
         wz_host_sync::spawn_fn(body).map(started)
     }
 
@@ -776,7 +776,7 @@ mod sys {
     pub fn spawn_as(
         role: &'static ThreadRole,
         body: impl FnOnce() + Send + 'static,
-    ) -> Result<(JoinHandle, ThreadId), SpawnRefused> {
+    ) -> Result<(JoinHandle, ThreadId), ThreadRefused> {
         wz_host_sync::spawn_as(role, body).map(started)
     }
 

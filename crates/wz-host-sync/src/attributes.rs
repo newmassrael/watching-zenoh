@@ -163,11 +163,11 @@ pub enum AttributeRefused {
     TimedOut,
 }
 
-impl From<crate::SpawnRefused> for AttributeRefused {
-    fn from(refused: crate::SpawnRefused) -> Self {
+impl From<crate::ThreadRefused> for AttributeRefused {
+    fn from(refused: crate::ThreadRefused) -> Self {
         match refused {
-            crate::SpawnRefused::NoRoom => Self::NoRoom,
-            crate::SpawnRefused::NoThread => Self::NoThread,
+            crate::ThreadRefused::NoRoom => Self::NoRoom,
+            crate::ThreadRefused::NoThread => Self::NoThread,
         }
     }
 }

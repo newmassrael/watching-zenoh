@@ -243,7 +243,7 @@ mod tests {
         let held = witness.clone();
         assert_eq!(
             wz_host_sync::spawn_fn(move || drop(held)).err(),
-            Some(wz_host_sync::SpawnRefused::NoThread),
+            Some(wz_host_sync::ThreadRefused::NoThread),
             "a library of one thread starts no thread"
         );
         assert_eq!(
