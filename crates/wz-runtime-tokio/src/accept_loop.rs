@@ -794,7 +794,7 @@ pub trait FaceForwarder {
         _priority: Priority,
         _reliable: bool,
         _push: &PushOwned,
-        _from: Option<&wz_session_core::driver_loop::MulticastPeerId>,
+        _from: Option<&wz_session_core::session_zid::SessionZid>,
     ) {
     }
 
@@ -822,7 +822,7 @@ pub trait FaceForwarder {
         &self,
         _reliable: bool,
         _request: &RequestOwned,
-        _from: Option<&wz_session_core::driver_loop::MulticastPeerId>,
+        _from: Option<&wz_session_core::session_zid::SessionZid>,
     ) {
     }
 
@@ -2703,7 +2703,7 @@ pub struct McastIngressItem {
     /// named it just before the frame (`IterationEvent::MulticastSource`).
     /// `None` only if no member is held at the datagram's source, which cannot
     /// be a datagram the dispatch admitted.
-    pub from: Option<wz_session_core::driver_loop::MulticastPeerId>,
+    pub from: Option<wz_session_core::session_zid::SessionZid>,
 }
 
 /// R2734 — what arrived on a multicast INGRESS group, in the kinds the router

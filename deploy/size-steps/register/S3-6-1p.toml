@@ -1,0 +1,14 @@
+title = "a kept put sent from where it is kept"
+design = "docs/size/steps/s3-6-put-lane.md"
+section = "8.4"
+status = "branch"
+branch = "put-kept-lent-1220"
+change = "I5ca9c7b765b103ba91b01838e0120007a7b67736"
+families = ["publish-tx"]
+cases = ["*"]
+owner = "fold-codec"
+# No body of a name of its own goes: the copies of the slot were inlined in put_on_links.
+deletes = []
+after = ["S3-6-1o"]
+# ship's is this step's and S3-6-1o's together.
+measured = ["nostd=+0", "pdef=-144", "api=-144", "ship=-260"]

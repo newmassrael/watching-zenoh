@@ -35,6 +35,14 @@ pub const fn exposed_by(policy: &crate::policy::SessionPolicy) -> bool {
     !policy.entity_timestamp_opt_in()
 }
 
+/// Whether an entity of the build may be handed a record with its timestamp hidden: the build's
+/// domain of `entity-timestamp-opt-in` holds `on`. A build fixed at `off` shows every entity every
+/// timestamp, so an engine whose rows ask this reads no row's choice and links no code that hides
+/// one; it refuses by name an entity that asks to see none.
+pub const HIDES: bool =
+    <crate::policy::EntityTimestampOptIn as crate::policy_binding::PolicyValue>::DOMAIN
+        .contains_index(crate::policy::EntityTimestampOptIn::On as usize);
+
 /// What an entity's declaration says about seeing the timestamps it is handed: the choice it
 /// made, or that it takes the `entity-timestamp-opt-in` value of the session it is declared on.
 ///
@@ -183,6 +191,16 @@ mod tests {
         assert!(StampTimestamp::OfSession.resolve(&upstream));
         assert!(ExposeTimestamp::Chosen(true).resolve(&opt_in));
         assert!(!StampTimestamp::Chosen(false).resolve(&upstream));
+    }
+
+    /// A build hides a timestamp exactly where a session of it can be told to: the policy's `on` is
+    /// selected where [`HIDES`], and refused as outside the domain elsewhere.
+    #[test]
+    fn a_build_hides_a_timestamp_where_its_domain_holds_the_opt_in() {
+        use crate::policy::{EntityTimestampOptIn, SessionPolicy};
+        let selected =
+            SessionPolicy::defaults().select_entity_timestamp_opt_in(EntityTimestampOptIn::On);
+        assert_eq!(selected.is_ok(), HIDES);
     }
 
     /// A sample's record with its timestamp hidden carries none, and the key, the payload and the

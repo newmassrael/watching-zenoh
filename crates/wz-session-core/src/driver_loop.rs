@@ -453,10 +453,11 @@ pub enum IterationEvent<'a, 'f> {
     /// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
     /// `_z_connectivity_peer_connected(`).
     ///
-    /// Carries an ungated [`MulticastPeerArrived`] so this variant — and every
+    /// Carries the member as the member table lists it, in the ungated
+    /// [`crate::face_table::PeerFacts`], so this variant — and every
     /// consumer's match — stays feature-independent; only the producer (the
     /// shared RX dispatch SSOT) is `session-multicast`-gated. `Copy`.
-    MulticastPeerArrived(MulticastPeerArrived),
+    MulticastPeerArrived(crate::face_table::PeerFacts),
     /// Item 751 — the group member whose data the NEXT [`IterationEvent::Poll`]
     /// carries. Fired by the multicast RX dispatch immediately before each
     /// `Poll` it fans, for a whole Frame and for a reassembled chain alike.
@@ -471,8 +472,8 @@ pub enum IterationEvent<'a, 'f> {
     /// one event the unicast loops and every application observer already
     /// consume and a field there would change all of them. An observer that does
     /// not care ignores this event, as it ignores the other multicast ones.
-    /// Carries the same ungated [`MulticastPeerId`] the departure does. `Copy`.
-    MulticastSource(MulticastPeerId),
+    /// Carries the same ungated [`crate::session_zid::SessionZid`] the departure does. `Copy`.
+    MulticastSource(crate::session_zid::SessionZid),
     /// The application layer's own deadline has come due: the moment it stated through
     /// `SessionLinkActions::set_app_wake_deadline_ms`
     /// is now or past.
@@ -3000,7 +3001,7 @@ impl<'a> LentWalk<'a> {
 pub(crate) struct ChainFace<'a> {
     /// The rules each record of a rejoined message is judged by: the link's, or the group's.
     rules: crate::ext_admit::ChainRules,
-    source: Option<MulticastPeerId>,
+    source: Option<crate::session_zid::SessionZid>,
     reports_decode_error: bool,
     #[cfg(all(
         feature = "codec-frame",
@@ -3047,7 +3048,7 @@ impl<'a> ChainFace<'a> {
     /// with `count`; handed no member's column and no namespace.
     pub(crate) fn new(
         rules: crate::ext_admit::ChainRules,
-        source: Option<MulticastPeerId>,
+        source: Option<crate::session_zid::SessionZid>,
         reports_decode_error: bool,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))] count: &'a mut dyn FnMut(
             &crate::network_message::RecordClass<'_>,
@@ -3483,18 +3484,7 @@ pub enum ReassemblyDropReason {
 /// `crate::driver_loop` was an E0432 on run-ci Layer G.12. The path stays
 /// because [`IterationEvent::MulticastPeerLost`] carries the value and the
 /// alloc-side consumers (wz-runtime-tokio, wz-session-lwip) name it here.
-pub use crate::multicast_peer_lost::{
-    MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason, OBSERVER_ZID_MAX,
-};
-
-/// R2728 — the multicast ARRIVAL observer surface, re-exported from
-/// [`crate::multicast_peer_arrived`] where it is DEFINED, on the same terms and
-/// for the same reason as the departure re-export above: the type is
-/// allocation-free and its producer compiles on the no-alloc MCU profile, while
-/// this module is `alloc`-gated. The path stays because
-/// [`IterationEvent::MulticastPeerArrived`] carries the value and the alloc-side
-/// consumers name it here.
-pub use crate::multicast_peer_arrived::MulticastPeerArrived;
+pub use crate::multicast_peer_lost::{MulticastPeerLost, MulticastPeerLostReason};
 
 #[cfg(feature = "reassembly")]
 impl ReassemblyDropReason {

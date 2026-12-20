@@ -10,7 +10,7 @@
 use super::*;
 use wz_session_core::dropped::Dropped;
 #[cfg(wz_group_senders)]
-use wz_session_core::multicast_peer_lost::MulticastPeerId;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::text_out::hexadecimal;
 
 /// A zid as zenoh prints it.
@@ -32,7 +32,7 @@ pub(super) fn tell<
 >(
     core: &mut EngineState<L, C, Abi>,
     face: HeldFace,
-    #[cfg(wz_group_senders)] sender: Option<MulticastPeerId>,
+    #[cfg(wz_group_senders)] sender: Option<SessionZid>,
     what: Dropped,
 ) {
     // A message whose id names no kind is told as an error, every other drop as a warning.
@@ -107,7 +107,7 @@ pub(super) fn tell_unasked<
 >(
     core: &mut EngineState<L, C, Abi>,
     face: HeldFace,
-    #[cfg(wz_group_senders)] sender: Option<MulticastPeerId>,
+    #[cfg(wz_group_senders)] sender: Option<SessionZid>,
     record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
 ) {
     if !wz_session_core::dropped::DroppedLog::WRITES {

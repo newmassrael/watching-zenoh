@@ -11967,7 +11967,7 @@ layer_c1pc_capi_pico_engines() {
     # bound, and each asserts what that build does instead. They run again over a build whose
     # policies keep their defaults alone (`WZ_POLICY_DOMAINS=defaults`) and whose tables are fixed
     # (`wz-session-core/bounded-heapless`), where each reads its refusal. That build
-    # changes what every test selecting a policy value reads, so only these five run, in a target
+    # changes what every test selecting a policy value reads, so only these run, in a target
     # directory of their own. Their doors are extensions a build names (`config-limits`,
     # `config-policy`, `device-requires`), off in the default build as in zenoh-pico's own.
     _runci_leg what-a-build-refuses -- _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" \
@@ -11978,7 +11978,8 @@ layer_c1pc_capi_pico_engines() {
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
         a_refused_statement_fails_the_open_and_opens_nothing \
         a_config_whose_policies_the_open_refuses_is_refused \
-        a_scout_refuses_a_config_whose_policies_the_open_refuses
+        a_scout_refuses_a_config_whose_policies_the_open_refuses \
+        a_key_deeper_than_the_build_relates_is_refused_where_it_is_made
     # The library of each profile a release ships (`RELEASE_PROFILES` of
     # scripts/lib/pico_windows_package.py), on this host, with the cargo arguments, limits and
     # policies the packager builds it with (`wz_config.py --resolve-build`): the multi-threaded arm,
@@ -14376,17 +14377,17 @@ layer_c1co_pico_client_dials_a_listener() {
     # session that carries a put each way, by the inline keys and by the path keys whose files the
     # library's host layer reads; a dial that trusts another certificate, or names an empty roots
     # file or none, or roots that hold no certificate, does not open; the server's name is checked
-    # unless a key turns it off; a locator's own keys make its dial and its listen; a locator that
-    # names a host is resolved and checked against that name; and two locators of one address, or
+    # unless a key turns it off; a locator's own keys make its dial and its listen, by paths of any
+    # length; a locator that names a host is resolved and checked against that name; and two locators of one address, or
     # that differ only in their config, each take their own keys. `tls-mbedtls` is the cooperative
     # engine's secure channel (Mbed TLS built from the pinned submodules); with the link left out of
-    # the stack the listener itself is refused and all thirteen tests fail.
+    # the stack the listener itself is refused and every test of the file fails.
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_leg tls-os-host -- _runci_guarded_test "C1co tls os-host" \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}"
-    # The same thirteen over the other secure channel the cooperative engine takes on a host, rustls
+    # The same tests over the other secure channel the cooperative engine takes on a host, rustls
     # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
     # of its config's trusts the public authorities, as zenoh's tls/ link does, and none of them
     # vouches for the tests' certificates, so the refusals hold as they do over Mbed TLS.

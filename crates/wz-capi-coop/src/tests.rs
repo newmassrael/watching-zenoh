@@ -339,7 +339,6 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
         region: None,
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -2235,7 +2234,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 qos,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2250,7 +2249,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 anyke: true,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2266,7 +2265,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         .send_get_parts(wz_session_core::query_parts::GetParts {
                             rid,
                             key,
-                            query: wz_session_core::query_parts::QueryParts {
+                            query: &wz_session_core::query_parts::QueryParts {
                                 parameters: &parameters,
                                 ..wz_session_core::query_parts::QueryParts::PLAIN
                             },
@@ -2613,6 +2612,30 @@ fn bare() -> wz_capi_port::FilteredWrite<'static> {
     wz_capi_port::FilteredWrite::Bare(facts_of(
         wz_session_core::publish_options::QosLevels::of_plain(&params),
     ))
+}
+
+/// A put of the entity write filter `filter` is for, made as its door makes one that brings nothing
+/// of its own: the plain way its row keeps, and with `opts`, the options it was declared with,
+/// where the session answers that it is not plain. What it came to, and whether it was sent with
+/// them.
+#[cfg(feature = "push")]
+pub(crate) fn put_by_door(
+    session: &(impl wz_capi_port::SessionApi + ?Sized),
+    filter: wz_capi_port::FilterId,
+    payload: &[u8],
+    opts: &PublishOptions<'_>,
+) -> (FilteredPut, bool) {
+    use wz_capi_port::FilteredWrite;
+    let facts = facts_of(wz_session_core::publish_options::QosLevels::of_options(
+        opts,
+    ));
+    match session.publish_filtered(filter, payload, FilteredWrite::Bare(facts)) {
+        FilteredPut::NotPlain => (
+            session.publish_filtered(filter, payload, FilteredWrite::Options(opts)),
+            true,
+        ),
+        put => (put, false),
+    }
 }
 
 /// The facts of a test's entity that writes with `levels`, its word as a door's declaration
@@ -3178,7 +3201,7 @@ fn a_session_whose_batch_is_shorter_than_the_handshake_opens_and_publishes() {
 /// under `redeclared-key-announce` `again`, zenoh-pico's own value: the router hears the key once
 /// under `once`, upstream's, and twice under `again`, each before the subscriber declared after
 /// the second hold. Turned red by a key held once more whose declaration is sent under `once`,
-/// or not sent under `again` (`Replays::announce_key`).
+/// or not sent under `again` (`Replays::announce_again`).
 #[test]
 fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
     use wz_session_core::policy::RedeclaredKeyAnnounce;
@@ -5339,9 +5362,9 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
 
 /// The one entry a declared entity's write goes through (`publish_filtered`) holds a write back
 /// while its filter says nothing matches, and once a subscriber opens the filter sends one with
-/// options the general way and one with none the plain way its row keeps, or the general way by
-/// its facts when the row keeps none. Turned red by a bare write answered `NotPlain` for its
-/// caller to send again (`Session::put_as_kept` not taken).
+/// options the general way and one with none the plain way its row keeps. One with none where the
+/// row keeps no plain way is answered `NotPlain` with nothing sent, and its door sends it with
+/// options. Turned red by a bare write the engine sends another way than its row's.
 #[test]
 #[cfg(feature = "push")]
 fn a_filtered_publish_is_held_back_then_sent() {
@@ -5396,12 +5419,17 @@ fn a_filtered_publish_is_held_back_then_sent() {
     until(&engine, "the router to receive the put", || {
         router.seen(|s| s.pushes) == 1
     });
+    assert_eq!(
+        engine.publish_filtered(filter, b"v", bare()),
+        FilteredPut::NotPlain,
+        "a row that keeps no plain way"
+    );
     assert!(
         matches!(
-            engine.publish_filtered(filter, b"v", bare()),
-            FilteredPut::Sent(Ok(_))
+            put_by_door(&*engine, filter, b"v", &opts),
+            (FilteredPut::Sent(Ok(_)), true)
         ),
-        "a row that keeps no plain form is sent the general way by its facts"
+        "its door sends it with options, once"
     );
     until(&engine, "the router to receive the general put", || {
         router.seen(|s| s.pushes) == 2

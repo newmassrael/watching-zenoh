@@ -4116,25 +4116,6 @@ implies = []
 help = "The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id and an undeclaration's suffix to UTF-8, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted. An encoding's schema is held to 255 bytes whether this is on or off: its codec reads it as zenoh does, which zenoh-pico does not."
 
 [[capability]]
-id = "outbound-key-canon"
-kconfig = "WZ_CAP_OUTBOUND_KEY_CANON"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset (contract switch C32): zenoh-pico
-# sends the text its key holds
-# (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`)
-# and checks canon form only where its view is made
-# (`vendor/zenoh-pico/src/api/api.c` @ `if (_z_keyexpr_is_canon(name, len) != Z_KEYEXPR_CANON_SUCCESS) {`).
-# Wire-visible both ways: off, a key not in canon form reaches the peers, and a canon key a
-# zenoh-pico peer's canonizer aborts on is sent to it. One switch over the session core's per-face
-# gate (its feature of the same name, through wz-capi-coop's) and the doors' up-front refusal,
-# which reads the core's; the tokio engine's runtime keeps the gate whatever is named.
-os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-implies = []
-help = "The outbound key gate (wz-own): a key a door declares, asks or sends is refused when it is not in canon form, as zenoh refuses one where a key is made, and a key a door declares or asks when a zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses it on every face. Off, every key is declared and sent as the program holds it, as zenoh-pico sends it."
-
-[[capability]]
 id = "scouting-ext-read-past"
 kconfig = "WZ_CAP_SCOUTING_EXT_READ_PAST"
 default = "off"
@@ -12226,29 +12207,6 @@ zenoh-c = "read-past"
 zenoh = "read-past"
 
 [[policy]]
-id = "outbound-key-canon"
-kind = "bool"
-kconfig = "WZ_POLICY_OUTBOUND_KEY_CANON"
-default = "off"
-capability = "outbound-key-canon"
-upstream = "zenoh-pico sends the text its key holds (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`) and checks canon form only where its view of a key is made."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-wire = "visible"
-since = 2
-help = '''
-Whether a key a session declares, asks or sends is held to canon form before it
-leaves. Off, as zenoh-pico, every key is declared and sent as the program holds
-it. On, a key not in canon form is refused, as zenoh refuses one where a key is
-made, and so is a key a zenoh-pico peer's canonizer aborts on, before anything
-is declared. A build without the outbound-key-canon capability has only off.
-'''
-
-[policy.original_default]
-zenoh-pico = "off"
-
-[[policy]]
 id = "tls-material-at-link"
 kind = "bool"
 kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
@@ -13517,7 +13475,6 @@ link-admission = "off"
 link-takeover = "keep-held"
 handshake-regions = "off"
 ext-body-rules = "off"
-outbound-key-canon = "off"
 tls-material-at-link = "off"
 tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"
@@ -13647,7 +13604,6 @@ link-admission = "on"
 link-takeover = "keep-held"
 handshake-regions = "on"
 ext-body-rules = "on"
-outbound-key-canon = "on"
 tls-material-at-link = "off"
 tls-empty-roots-refused = "on"
 declare-qos-ext = "implied"

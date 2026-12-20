@@ -754,25 +754,20 @@ pub struct LinkInterest<'k> {
     /// Whether each kind it asks for is answered by one declaration under its own key.
     pub aggregate: bool,
     /// The key it restricts the declarations to.
-    pub key: LinkKey<'k>,
+    pub key: LinkKey<&'k str>,
     /// The id the row kept of its FUTURE half took, which its aggregated subscribers are declared
     /// by; `None` where no row keeps it.
     pub kept: Option<u32>,
 }
 
-/// The key an Interest restricts what it asks for to ([`LinkInterest::key`]).
-#[cfg(all(
-    feature = "storage-profile",
-    feature = "declare-subscriber",
-    feature = "interest-future",
-    feature = "declare-undeclare"
-))]
+/// The key an Interest restricts what it asks for to ([`LinkInterest::key`]), its text in `K`: `()`
+/// where what keeps it has the text apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkKey<'k> {
+pub enum LinkKey<K> {
     /// It names no key: every key.
     Every,
     /// This key, resolved.
-    Key(&'k str),
+    Key(K),
     /// A key past the bound the session composes keys in: no declaration's key is longer, so none
     /// meets it.
     PastBound,
@@ -936,7 +931,7 @@ impl<P: Storage> InboundSubInterest<P> {
 
     /// Whether the row keeps its Interest under `key`: a key past the bound is kept as every key.
     #[cfg(wz_owes_interest)]
-    fn keyed_as(&self, key: LinkKey<'_>) -> bool {
+    fn keyed_as(&self, key: LinkKey<&str>) -> bool {
         match key {
             LinkKey::Every | LinkKey::PastBound => !self.keyed,
             LinkKey::Key(key) => self.keyed && &*self.keyexpr == key,

@@ -228,8 +228,6 @@ pub use wz_session_core::link::QueueAllocation;
 pub use wz_session_core::session_actions::MadeIn;
 /// The type of [`TxQueueConf::held_drop`], named where the configuration is.
 pub use wz_session_core::session_init_params::HeldDrop;
-/// The type of [`SessionInitParams::key_gate`], named where the bundle is.
-pub use wz_session_core::session_init_params::OutboundKeyGate;
 pub use wz_session_core::session_init_params::SessionInitParams;
 /// Why [`TxQueueConf::validate`] refuses a queue, named where the configuration is, for a
 /// caller that fills one from its own input and reports the refusal in its own words.
@@ -4222,8 +4220,6 @@ mod tests {
         assert!(actions.resolve_outbound_mapping(42).is_none());
     }
 
-    // ── R300 — outbound DECLARE-side gate ─────────────────────
-
     /// The widest id the wire can hold, `ExprId::MAX`, is retractable: the id's
     /// type is the wire's, so there is no wider one to refuse.
     #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
@@ -4274,49 +4270,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "declare-keyexpr")]
-    #[test]
-    fn send_declare_keyexpr_rejects_pico_bug_three_pattern() {
-        let (actions, driver) = crate::test_fixtures::recording_actions();
-        let err = actions
-            .send_declare_keyexpr(7, "**/c/*")
-            .expect_err("R299 bug #3 pattern must reject");
-        match err {
-            SendDeclareError::Keyexpr(
-                crate::keyexpr_canon::OutboundKeyexprError::PicoBugThreeFamily {
-                    keyexpr,
-                    offending_chunk,
-                },
-            ) => {
-                assert_eq!(keyexpr, "**/c/*");
-                assert_eq!(offending_chunk, "*");
-            }
-            other => panic!("expected Keyexpr(PicoBugThreeFamily), got {other:?}"),
-        }
-        assert_eq!(driver.frame_count(), 0);
-        assert!(actions.resolve_outbound_mapping(7).is_none());
-    }
-
-    #[cfg(feature = "declare-keyexpr")]
-    #[test]
-    fn send_declare_keyexpr_rejects_structurally_invalid() {
-        let (actions, _driver) = crate::test_fixtures::recording_actions();
-        let err = actions
-            .send_declare_keyexpr(7, "home//temp")
-            .expect_err("empty chunk must reject");
-        assert!(
-            matches!(
-                err,
-                SendDeclareError::Keyexpr(
-                    crate::keyexpr_canon::OutboundKeyexprError::NotCanonical(
-                        crate::keyexpr_canon::KeyexprCanonError::EmptyChunk,
-                    )
-                ),
-            ),
-            "got {err:?}"
-        );
-    }
-
     #[cfg(all(feature = "declare-subscriber", feature = "declare-keyexpr"))]
     #[test]
     fn send_declare_subscriber_rejects_missing_keyexpr() {
@@ -4341,43 +4294,6 @@ mod tests {
             .expect_err("UnknownMappingId(99)");
         assert_eq!(err, SendDeclareError::UnknownMappingId(99));
         assert_eq!(driver.frame_count(), 0);
-    }
-
-    #[cfg(all(feature = "declare-subscriber", feature = "declare-keyexpr"))]
-    #[test]
-    fn send_declare_subscriber_rejects_cross_boundary_bug_three() {
-        // This is the gate's raison d'etre: prefix=`**` registered
-        // via send_declare_keyexpr, suffix=`/c/*` passed to
-        // send_declare_subscriber — neither alone triggers bug #3,
-        // but the reconstructed full keyexpr `**/c/*` does. A
-        // suffix-only check would miss this.
-        let (actions, driver) = crate::test_fixtures::recording_actions();
-        actions
-            .send_declare_keyexpr(7, "**")
-            .expect("prefix `**` is canonical + pico-safe in isolation");
-        // 1 frame from the keyexpr declare; clear the count.
-        let frames_before = driver.frame_count();
-        assert_eq!(frames_before, 1);
-
-        let err = actions
-            .with_outbound_key(7, Some("/c/*"), |key| {
-                actions.send_declare_subscriber(1, key)
-            })
-            .expect_err("reconstructed `**/c/*` must trigger bug #3 reject");
-        match err {
-            SendDeclareError::Keyexpr(
-                crate::keyexpr_canon::OutboundKeyexprError::PicoBugThreeFamily { keyexpr, .. },
-            ) => {
-                assert_eq!(
-                    keyexpr, "**/c/*",
-                    "the gate must report the RECONSTRUCTED full keyexpr"
-                );
-            }
-            other => panic!("expected cross-boundary PicoBugThreeFamily, got {other:?}"),
-        }
-        // No additional wire frame leaked — only the prior keyexpr
-        // declare's frame is present.
-        assert_eq!(driver.frame_count(), 1);
     }
 
     #[cfg(all(feature = "declare-subscriber", feature = "declare-keyexpr"))]
@@ -4432,50 +4348,6 @@ mod tests {
             );
         }
         assert_eq!(actions.named_by("", 7), None);
-    }
-
-    #[cfg(all(feature = "declare-queryable", feature = "declare-keyexpr"))]
-    #[test]
-    fn send_declare_queryable_inherits_gate() {
-        let (actions, driver) = crate::test_fixtures::recording_actions();
-        // Direct literal bug-three pattern.
-        let err = actions
-            // R311y544 — was `**/foo/*`, which a real pico canonizes
-            // to itself. The gate-inheritance claim needs a string that
-            // actually aborts.
-            .send_declare_queryable(
-                1,
-                wz_session_core::named_key::NamedKey::literal("**/c/*").expect("a key"),
-                false,
-            )
-            .expect_err("queryable inherits the same gate");
-        assert!(matches!(
-            err,
-            SendDeclareError::Keyexpr(
-                crate::keyexpr_canon::OutboundKeyexprError::PicoBugThreeFamily { .. }
-            )
-        ));
-        assert_eq!(driver.frame_count(), 0);
-    }
-
-    #[cfg(all(feature = "declare-token", feature = "declare-keyexpr"))]
-    #[test]
-    fn send_declare_token_inherits_gate() {
-        let (actions, driver) = crate::test_fixtures::recording_actions();
-        let err = actions
-            // R311y544 — was `**/abc/*/def`; see the queryable test.
-            .send_declare_token(
-                1,
-                wz_session_core::named_key::NamedKey::literal("**/a/b/*").expect("a key"),
-            )
-            .expect_err("token inherits the same gate");
-        assert!(matches!(
-            err,
-            SendDeclareError::Keyexpr(
-                crate::keyexpr_canon::OutboundKeyexprError::PicoBugThreeFamily { .. }
-            )
-        ));
-        assert_eq!(driver.frame_count(), 0);
     }
 
     #[cfg(feature = "declare-keyexpr")]
@@ -9619,7 +9491,7 @@ mod init_advertisement_tests {
 
         // The initiator holds a reply to what its InitSyn carried, not to the
         // configured size the wire never saw.
-        assert!(actions.init_ack_caps_acceptable(Some(0), Some(RX_CAPACITY)));
-        assert!(!actions.init_ack_caps_acceptable(Some(0), Some(RX_CAPACITY + 1)));
+        assert!(actions.init_ack_caps_acceptable(Some((0, RX_CAPACITY))));
+        assert!(!actions.init_ack_caps_acceptable(Some((0, RX_CAPACITY + 1))));
     }
 }

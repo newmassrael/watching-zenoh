@@ -86,10 +86,7 @@ use crate::decl_watch::{
     ZEXT_DECLARATION_UNDECLARED, ZEXT_ENTITY_QUERYABLE,
 };
 use crate::door_reads::{Clock, TimeBaseLoan};
-use crate::e2e::{
-    bytes_arg, holds_keys_to_the_gate, keyexpr_text, locked, refused_by_the_key_gate,
-    session_facts, utf8_arg, Mutex, ReplayPolicies,
-};
+use crate::e2e::{bytes_arg, keyexpr_text, locked, session_facts, utf8_arg, Mutex, ReplayPolicies};
 use crate::e2e_receiver::{take_receiver, zext_moved_e2e_receiver_t};
 use crate::e2e_verdict::{to_c, zext_e2e_verdict_t};
 use crate::ext_interface::{zext_interface_bytes_view, zext_interface_run_in_callback};
@@ -959,8 +956,7 @@ pub unsafe extern "C" fn zext_replay_subscriber_options_default(
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `Z_EINVAL` for a suffix that is not UTF-8, no
 /// slot, a deadline of 0 or past 2147483647, a depth of 0, a hold-back store with no room for one
 /// cell, a cell past 2^32 - 1, or a segment profile that is not UTF-8; `Z_EINVAL` for a
-/// suffixed key the session's outbound key gate refuses (its `outbound-key-canon` on), and for
-/// one that is not a key expression; under `replay-reply-shape = segmented`, `Z_ERR_NULL`
+/// suffixed key that is not a key expression; under `replay-reply-shape = segmented`, `Z_ERR_NULL`
 /// for no segment profile and `_Z_ERR_CONFIG_INVALID_VALUE` for one refused;
 /// `ZEXT_ERR_UNSUPPORTED` for a session whose replay policy has a value this door does not know
 /// (a core of a later extension interface); otherwise what declaring the subscriber or the watch
@@ -1014,9 +1010,6 @@ pub unsafe extern "C" fn zext_replay_subscriber_new(
             return Z_EINVAL;
         };
         let replay_key = format!("{key}{suffix}");
-        if refused_by_the_key_gate(holds_keys_to_the_gate(&facts), &replay_key) {
-            return Z_EINVAL;
-        }
         // Every round asks under this key: a text no view holds is refused now, as the round would
         // find it, and not left to rounds that ask nothing.
         let mut asked: z_view_keyexpr_t = core::mem::zeroed();

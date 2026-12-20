@@ -261,9 +261,9 @@ pub fn admits_reply(gate: Option<&str>, reply: &ReplyRef<'_>) -> bool {
 /// Whether a reply keyed `reply` belongs to a get asked under `gate`: a reply keyed with the
 /// get's own text is covered with nothing split, as zenoh-pico compares the two texts before it
 /// walks them (`vendor/zenoh-pico/src/session/keyexpr.c` @
-/// `if ((left_len == right_len) && (strncmp(left_start, right_start, left_len) == 0)) {`): the
-/// get's key was judged canon where it was asked, and a key in canon form intersects itself. Any
-/// other is walked as [`reply_keyexpr_intersects`] walks it.
+/// `if ((left_len == right_len) && (strncmp(left_start, right_start, left_len) == 0)) {`): equal
+/// texts intersect whatever their form. Any other is walked as [`reply_keyexpr_intersects`] walks
+/// it.
 fn reply_key_admitted(gate: &str, reply: &str) -> bool {
     reply == gate || reply_keyexpr_intersects(gate, reply)
 }
@@ -291,50 +291,10 @@ pub fn reply_keyexpr_intersects(query_keyexpr: &str, reply: &str) -> bool {
     keyexpr_match::keyexpr_intersects_text(reply, query_keyexpr)
 }
 
-/// [`reply_keyexpr_intersects`] for a reply whose key was judged canon: a reply keyed with its
-/// query's own text is covered with nothing split, since a key in canon form intersects itself;
-/// any other is walked as [`reply_keyexpr_intersects`] walks it. A responder answers with the
-/// query's own key more often than with any other.
-pub fn canon_reply_intersects(
-    query_keyexpr: &str,
-    reply: crate::keyexpr_canon::CanonKey<'_>,
-) -> bool {
-    reply_key_admitted(query_keyexpr, reply.as_str())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::selector_params::ANYKE_PARAM;
-
-    /// A reply keyed with its query's own canon text is covered with no walk of either key, and
-    /// any other reply is judged as [`reply_keyexpr_intersects`] judges it. Turned red by a
-    /// shortcut that walks the equal text, or that answers another text as the walk does not.
-    #[test]
-    fn a_reply_keyed_as_its_query_is_covered_with_nothing_split() {
-        use crate::keyexpr_canon::{CanonKey, KeyexprDialect};
-        fn key(text: &str) -> CanonKey<'_> {
-            CanonKey::judge(text, KeyexprDialect::Pico).expect("canon")
-        }
-        let walks = crate::keyexpr_match::intersect_walks;
-        let before = walks();
-        assert!(canon_reply_intersects("thr", key("thr")));
-        assert!(canon_reply_intersects("demo/**", key("demo/**")));
-        assert_eq!(walks(), before, "the query's own key is not walked");
-        for (query, reply) in [
-            ("demo/**", "demo/a/b"),
-            ("demo/*", "demo/a"),
-            ("demo/a", "demo/b"),
-            ("demo/**", "other/a"),
-        ] {
-            assert_eq!(
-                canon_reply_intersects(query, key(reply)),
-                reply_keyexpr_intersects(query, reply),
-                "{query} {reply}"
-            );
-        }
-        assert!(walks() > before, "a reply keyed otherwise is walked");
-    }
 
     /// A get admits a reply keyed with its own text before any walk, and refuses a key one chunk
     /// shorter or longer than the get's, or with another last chunk, in every dialect. Turned red

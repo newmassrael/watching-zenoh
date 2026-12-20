@@ -1482,7 +1482,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/multicast_join.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_member_scope.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_params.rs` | S1 | |
-| `crates/wz-session-core/src/multicast_peer_arrived.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_peer_lost.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_peer_rows.rs` | S1 | |
 | `crates/wz-session-core/src/multicast_reply_sink.rs` | S1, S2 | |
@@ -1504,7 +1503,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/owed_replies.rs` | S3 | |
 | `crates/wz-session-core/src/owned_row.rs` | S1 | |
 | `crates/wz-session-core/src/owned_send.rs` | S1 | |
-| `crates/wz-session-core/src/outbound_key_gate.rs` | S1 | |
 | `crates/wz-session-core/src/parse_error.rs` | S3 | |
 | `crates/wz-session-core/src/passive.rs` | S3 | |
 | `crates/wz-session-core/src/passive/sn_holes.rs` | S3 | |

@@ -87,15 +87,12 @@ typedef struct zext_interface_version_t {
  * node (targeted-query on, in a build whose domain of it holds on), how many
  * queries one querier of it may have in flight (0 for no bound), how many
  * frames one instance's ring of a replay cache made on it may keep
- * (REPLAY_DEPTH_MAX, 0 for no bound; added in minor version 1), and whether
- * it holds a key it declares, asks or sends to the outbound key gate
- * (outbound-key-canon on, in a build that has the gate; a function that judges
- * a key before it reaches the session judges it then, and only then; added in
- * minor version 6). 40 bytes on a 64-bit target, 28 on a 32-bit one.
- * outbound_key_canon is written by struct_size: a struct of the 32 or 20
- * bytes that end at replay_depth_max is answered without it, its struct_size
- * then those bytes, and a caller whose struct_size comes back short of it, a
- * library of an earlier minor version included, reads the gate as off.
+ * (REPLAY_DEPTH_MAX, 0 for no bound; added in minor version 1). 40 bytes on a
+ * 64-bit target, 28 on a 32-bit one. outbound_key_canon, added in minor
+ * version 6, is reserved: always false, and no longer read, since a key is
+ * judged where it is made and no session judges it again. It is written by
+ * struct_size: a struct of the 32 or 20 bytes that end at replay_depth_max is
+ * answered without it, its struct_size then those bytes.
  * targeted_publication says whether a put the session makes may be addressed
  * to one node (targeted-publication on), and link_peer_carried whether the
  * library carries the node at the far end of the link each sample came over
@@ -114,7 +111,7 @@ typedef struct zext_session_facts_t {
     uint8_t reserved[3]; /* zero */
     size_t querier_max_pending_queries;
     size_t replay_depth_max;
-    bool outbound_key_canon;
+    bool outbound_key_canon; /* reserved: always false */
     bool targeted_publication;
     bool link_peer_carried;
     uint8_t reserved_tail[5]; /* zero */

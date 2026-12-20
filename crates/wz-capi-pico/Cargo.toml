@@ -1189,22 +1189,6 @@ scouting-ext-read-past = [
     "wz-capi-coop?/scouting-ext-read-past",
     "wz-session-core/carries-scouting-ext-read-past",
 ]
-# `outbound-key-canon`: the outbound key gate (contract switch C32): in a session whose
-# `outbound-key-canon` policy is on, a key a door declares, asks or sends is refused
-# (`Z_EINVAL`) when it is not in canon form, and so is one a door declares or asks when a
-# zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses
-# it per face. The feature puts `on` in the policy's domain; the policy is off by default, and
-# then a key made of a text not in canon form is declared, asked and sent in its canon form.
-# Without it every key goes as the text it holds, as zenoh-pico declares and sends it, and the
-# build holds no code that rewrites one. On in a build that names nothing and off in
-# the zenoh-pico preset. The doors read the session's gate (`PicoSessionExt::key_gate`) and its
-# open states the same gate in each of its sessions' parameters, so the doors' refusal and the
-# session's are one judgement.
-outbound-key-canon = [
-    "wz-session-core/outbound-key-canon",
-    "wz-capi-coop?/outbound-key-canon",
-    "wz-session-core/carries-outbound-key-canon",
-]
 # `declaration-refusal-excludes`: a peer whose link refuses a change of the session's
 # declarations leaves the view: its link is ended, no later change reaches it, and its return is a
 # join whose transfer repairs what it missed. On in a build that names nothing and off in the
@@ -2124,7 +2108,6 @@ pinning-lock = [
     "congestion-control-check",
     "ext-body-rules",
     "scouting-ext-read-past",
-    "outbound-key-canon",
     "config-limits",
     "multicast-locator-keys",
     "query-replies-with-final",

@@ -415,21 +415,13 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// The words the ABI keeps beside the entity holding write filter `id` (a loan of the
     /// entity's key, [`KeyLoan`](wz_session_core::session_tables::KeyLoan)), where they lie in the
     /// filter's record: the engine lends the key in them as it makes the record, the ABI writes its
-    /// own word, and they lie at one address while the filter stands.
+    /// own word, and they lie at one address while the filter stands, the entity's facts beside
+    /// them ([`FilterFacts::beside_loan`](wz_session_core::session_tables::FilterFacts::beside_loan)).
     /// `None` for a filter undeclared and one of a closed session.
     fn filter_key_loan(
         &self,
         id: FilterId,
     ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>>;
-
-    /// The words the ABI keeps of the entity holding write filter `id`
-    /// ([`FilterFacts`](wz_session_core::session_tables::FilterFacts)), where they lie in the
-    /// filter's record: zero until the ABI writes them, and at one address while the filter
-    /// stands. `None` as [`Self::filter_key_loan`] answers none.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>;
 
     /// The schema the entity holding write filter `id` was declared with
     /// ([`Self::declare_write_filter`]), where the filter's record keeps it, valid while the
@@ -820,10 +812,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
     /// own (`FilteredWrite::Options`) goes the general way. A bare one (`FilteredWrite::Bare`)
     /// goes as its filter's row keeps it: the plain way the row keeps
-    /// ([`SessionApi::keep_write_filter_plain`]) where it is plain on the node, else the general way
-    /// with the options the row's facts keep
-    /// ([`wz_session_core::session_tables::FilterFacts::options`]); it is never answered
-    /// `NotPlain`. The provided
+    /// ([`SessionApi::keep_write_filter_plain`]) where it is plain on the node, else it is answered
+    /// `NotPlain`, nothing sent, and its caller, which knows all its entity's writes carry, sends
+    /// it with options of its own. A write with options is never answered `NotPlain`. The provided
     /// answer is [`crate::FanoutError::NoPush`], nothing sent, as [`Self::publish_on_wire_all`]'s
     /// is.
     #[cfg(feature = "push")]
@@ -1247,7 +1238,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// overrides it, as it does [`Self::declare_entity`].
     ///
     /// Before it answers, the filter's record keeps the entity's id in its facts
-    /// ([`SessionApi::filter_facts`]) and its plain way where the request states one and a
+    /// ([`wz_session_core::session_tables::FilterFacts`]) and its plain way where the request states one and a
     /// declaration names the key ([`SessionApi::keep_write_filter_plain`]); the answer names the
     /// words the door writes the loan of the key in ([`SessionApi::filter_key_loan`]). A filter
     /// whose record lends no key or no words refuses the entity as a closed session's
@@ -1381,10 +1372,6 @@ impl TokenState {
     }
 }
 
-/// The words an engine that keeps its write filters' records apart from a table of rows keeps for
-/// one filter's entity: the row's own words, of one layout wherever they lie.
-pub use wz_session_core::session_tables::FilterWords;
-
 /// What holds a session's engine for as long as it is held, and reaches it without holding it
 /// ([`Self::Handle`]): a count of an engine of the heap (`Arc`, reached by a `Weak`), or of one an
 /// engine places in its session's own memory, reached through a row of a table of the process its
@@ -1484,26 +1471,6 @@ impl<E: SessionApi> EngineHolder for wz_own::Under<E> {
         // engine goes (I12).
         let under = unsafe { wz_own::Under::of(engine) };
         (!SessionApi::is_closed(&*under)).then_some(under)
-    }
-}
-
-#[cfg(test)]
-mod filter_words_tests {
-    use super::FilterWords;
-
-    /// A filter's words keep its loan first, at the address of the place that keeps them, and its
-    /// facts apart from the loan's words. Turned red by a loan laid after the facts (`first`), or
-    /// facts that overlap the loan (`apart`).
-    #[test]
-    fn a_filters_loan_lies_first_and_its_facts_apart() {
-        let words = alloc::boxed::Box::new(FilterWords::new());
-        assert_eq!(
-            words.loan().as_ptr().cast::<u8>().cast_const(),
-            core::ptr::from_ref(&*words).cast::<u8>(),
-            "first"
-        );
-        let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
-        assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
     }
 }
 

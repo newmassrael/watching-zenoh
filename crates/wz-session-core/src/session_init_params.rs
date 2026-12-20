@@ -27,7 +27,6 @@ use crate::limits::SessionLimits;
 use crate::policy::{SessionPolicy, SnResolution};
 use crate::signing_key::SigningKey;
 
-pub use crate::outbound_key_gate::OutboundKeyGate;
 pub use crate::session_zid::{SessionZid, ZidError, ZID_MAX};
 
 /// The longest cookie a session keeps on the `session-slot` profile, in bytes: the build's
@@ -273,10 +272,6 @@ pub struct SessionInitParams {
     /// Where the build allows each limit one value the snapshot holds no byte, and a field of no
     /// size adds no padding to the bundle: its alignment is a `usize`'s, under the `u64` fields'.
     pub limits: SessionLimits,
-    /// What the session holds a key it declares to before any face is told it
-    /// ([`OutboundKeyGate`]): the creator states it, the tokio engine's sessions zenoh's
-    /// [`OutboundKeyGate::Canon`], so no reader of the session judges a key by the build alone.
-    pub key_gate: OutboundKeyGate,
 }
 
 /// Upstream's default `transport/link/rx/max_message_size`, 1 GiB

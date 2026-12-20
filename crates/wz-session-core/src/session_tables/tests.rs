@@ -334,10 +334,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 /// How many write filters of `tables` hold an Interest open.
 fn held_interests<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>) -> usize {
     tables.kept_write_filters().map_or(0, |filters| {
-        filters
-            .iter()
-            .filter(|(_, row)| row.interest().is_some())
-            .count()
+        filters.iter().filter(|(_, row)| row.asks_peers()).count()
     })
 }
 
@@ -348,7 +345,7 @@ fn asked_id<F: RowCallbacks<FilterPresence = Present>, P: Storage>(
 ) -> EntityId {
     tables
         .write_filter(filter)
-        .and_then(|row| row.interest())
+        .and_then(|row| tables.filter_interest(row))
         .expect("the filter holds an Interest")
         .id
 }
@@ -473,6 +470,12 @@ fn every_kind_of_entity_holds_its_prefix_declaration_alike() {
     assert_eq!(holds(&tables), alone, "each kind let its hold go");
 }
 
+/// The declaration the loan at `loan` lends its key with, read off the loan's own words.
+fn lent_with(loan: NonNull<[usize; KEY_LOAN_WORDS]>) -> Option<KeyexprHandle> {
+    // SAFETY: the words are a standing row's loan, written as a `LentKey` when the row was put.
+    unsafe { (*loan.cast::<LentKey>().as_ptr()).held }
+}
+
 /// Each kind's declaration answers its key as the row it was put in keeps it: the row's own text,
 /// at the row's address, lent with the declaration of the entity's own key where the form states
 /// one, else with the one the key is named by.
@@ -501,14 +504,14 @@ fn every_kind_of_entity_answers_its_key_as_its_row_keeps_it() {
         .unwrap();
     let row = tables.subscribers().get(sub.handle).unwrap().key().as_str();
     // SAFETY: the subscriber's row stands.
-    let text = unsafe { sub.key.text() };
+    let text = unsafe { KeyLoan::lent_text(sub.loan) };
     assert_eq!(
         (text, text.as_ptr()),
         (row, row.as_ptr()),
         "the row's own text, where the row keeps it"
     );
     assert_eq!(
-        sub.key.held,
+        lent_with(sub.loan),
         Some(own.handle),
         "lent with the entity's own key's declaration"
     );
@@ -516,22 +519,23 @@ fn every_kind_of_entity_answers_its_key_as_its_row_keeps_it() {
         .declare_queryable("demo/q", Locality::Any, true, form, 2)
         .unwrap();
     assert_eq!(
-        qbl.key.held,
+        lent_with(qbl.loan),
         Some(prefix.handle),
         "lent with the declaration the key is named by"
     );
     let token = tables.declare_token("demo/t", form).unwrap();
-    assert_eq!(token.key.held, Some(prefix.handle));
+    assert_eq!(lent_with(token.loan), Some(prefix.handle));
     let live = tables
         .declare_liveliness_subscriber("demo/l", true, form, 3)
         .unwrap();
     // SAFETY: the liveliness subscriber's row stands.
-    assert_eq!(unsafe { live.key.text() }, "demo/l");
+    assert_eq!(unsafe { KeyLoan::lent_text(live.loan) }, "demo/l");
     let bare = tables
         .declare_subscriber("other", Locality::Any, KeyForm::default(), 4)
         .unwrap();
     assert_eq!(
-        bare.key.held, None,
+        lent_with(bare.loan),
+        None,
         "CONTROL: a key named by no declaration is lent with none"
     );
 }
@@ -1086,7 +1090,6 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
         .expect("a liveliness subscriber's facts are handed");
     assert_eq!(live.names(), None, "its retraction names no key");
     assert!(live.retraction_key().is_none());
-    assert_eq!(live.kind(), ListenerKind::Tokens);
     assert_eq!(live.key(), "r/l");
 }
 
@@ -2776,10 +2779,7 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
         "the Interest is told from its filter's row"
     );
     let interest = tables
-        .write_filters()
-        .get(first.handle)
-        .unwrap()
-        .interest()
+        .filter_interest(tables.write_filters().get(first.handle).unwrap())
         .unwrap();
     assert_eq!(
         (interest.id, interest.key, interest.kind),
@@ -3153,7 +3153,7 @@ fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
             plane,
             count_local: true,
             count_peers,
-            ask: Some(InterestName::whole("k")),
+            ask: Some(false),
             schema: None,
         };
         let own: WriteFilterHandle = tables
@@ -3478,7 +3478,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
     );
     assert_eq!(tables.next_get_deadline(), None, "no get stands");
     assert_eq!(
-        tables.settle_get(first.handle),
+        tables.settle_get_issue(first.handle, &[], 0),
         None,
         "an ended get has no leg"
     );
@@ -3528,7 +3528,10 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
             .map(|(_, row)| row.deadline_told()),
         Some(DeadlineTold::Silent)
     );
-    assert_eq!(tables.settle_get(answered.handle), Some(LegEnded::Over));
+    assert_eq!(
+        tables.settle_get_issue(answered.handle, &[], 0),
+        Some(LegEnded::Over)
+    );
     assert!(tables.time_out_get(replied.handle));
     assert!(tables.time_out_get(silent.handle));
     let claim = tables.take_ended_gets().expect("the gets ended");
@@ -3608,7 +3611,7 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
 }
 
 /// A get owes each leg asked of it and ends answered at the last Final, not before: its end read
-/// while a leg is owed leaves it standing. Turned red by `settle_get` ending a get whose column
+/// while a leg is owed leaves it standing. Turned red by `settle_get_issue` ending a get whose column
 /// still owes.
 #[test]
 fn a_get_owes_the_legs_asked_of_it_and_ends_at_the_last_final() {
@@ -3634,7 +3637,7 @@ fn a_get_owes_the_legs_asked_of_it_and_ends_at_the_last_final() {
     assert!(tables.owe_leg(get.handle, 0, LegOwes::Final));
     assert!(tables.owe_leg(get.handle, 1, LegOwes::Final));
     assert_eq!(
-        tables.settle_get(get.handle),
+        tables.settle_get_issue(get.handle, &[], 0),
         Some(LegEnded::Owed),
         "read once its legs are asked, it stands while they owe"
     );
@@ -3927,7 +3930,7 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
     let mut tables = of_build::<Calls>();
     let mut begin = |owner| begin_owned(&mut tables, owner);
     let (first, other, last) = (begin(7), begin(8), begin(7));
-    assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
+    assert_eq!(tables.settle_get_issue(last, &[], 0), Some(LegEnded::Over));
     assert_eq!(
         gets_of(&tables, 7),
         [(first, GetFate::Standing), (last, GetFate::Answered)],
@@ -3958,7 +3961,7 @@ fn takes_take_each_get_their_pick_names_once_and_mark_it_first() {
     let mut tables = of_build::<Calls>();
     let mut begin = |owner| begin_owned(&mut tables, owner);
     let (first, other, last) = (begin(7), begin(8), begin(7));
-    assert_eq!(tables.settle_get(last), Some(LegEnded::Over));
+    assert_eq!(tables.settle_get_issue(last, &[], 0), Some(LegEnded::Over));
     let claim = tables.take_ended_gets().expect("a get ended");
     let mut ender = Ender::default();
     let mut retired = Vec::new();
@@ -5388,13 +5391,14 @@ fn an_entitys_row_lends_its_key_and_keeps_the_abis_word_while_it_stands() {
     assert_eq!(lent(at), "k/a", "text");
     // SAFETY: the words lie in the row, which stands, and nothing else reads them meanwhile.
     unsafe {
-        let words = *at.as_ptr();
-        assert_eq!(words[2..], [0; 3], "no declaration, no owner, no row");
+        let words = *at.cast::<[usize; 4]>().as_ptr();
+        assert_eq!(words[2..], [0; 2], "no declaration, no owner");
+        assert_eq!(lent_with(at), None, "no row");
         (*at.as_ptr())[3] = 0xA9;
         assert_eq!((*at.as_ptr())[3], 0xA9, "the owner, where it is written");
         assert_eq!(
-            [(*at.as_ptr())[2], (*at.as_ptr())[4]],
-            [0; 2],
+            ((*at.as_ptr())[2], lent_with(at)),
+            (0, None),
             "the owner's write touches no other word"
         );
     }
@@ -5452,28 +5456,12 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo/").unwrap();
     let own = tables.declare_keyexpr("demo/own").unwrap();
-    let words_of = |tables: &Tables, row: DeclaredRow| {
-        // SAFETY: the words are a standing row's loan, read while nothing writes them.
-        unsafe {
-            *tables
-                .entity_key_loan(row)
-                .expect("the row's words")
-                .as_ptr()
-        }
-    };
+    let loan_of = |tables: &Tables, row| tables.entity_key_loan(row).expect("the row's words");
+    // One word of the loan; the declaration's row is read as its type, which none leaves unwritten.
+    // SAFETY: the words are a standing row's loan, read while nothing writes them.
+    let word = |loan: NonNull<[usize; KEY_LOAN_WORDS]>, at: usize| unsafe { (*loan.as_ptr())[at] };
     let count_of = |tables: &Tables, handle: KeyexprHandle| {
         core::ptr::from_ref(tables.keyexprs().get(handle).unwrap().head().count()) as usize
-    };
-    let held_word = |handle: KeyexprHandle| {
-        let mut word = [0_usize; 1];
-        // SAFETY: an `Option` of a handle fits a word, written at the word's start as the loan
-        // writes it, the rest left zero as a new loan's is.
-        unsafe {
-            word.as_mut_ptr()
-                .cast::<Option<KeyexprHandle>>()
-                .write(Some(handle))
-        };
-        word[0]
     };
     let form = KeyForm {
         prefix: Some(prefix.handle),
@@ -5483,26 +5471,30 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     let named = tables
         .declare_subscriber("demo/x", Locality::Any, form, 1)
         .unwrap();
-    let words = words_of(&tables, DeclaredRow::of(named.handle));
-    assert_eq!(words[1], "demo/x".len(), "text");
-    assert_eq!(words[2], count_of(&tables, prefix.handle), "count");
-    assert_eq!(words[3], 0, "owner");
-    assert_eq!(words[4], held_word(prefix.handle), "row");
+    let loan = loan_of(&tables, DeclaredRow::of(named.handle));
+    assert_eq!(word(loan, 1), "demo/x".len(), "text");
+    assert_eq!(word(loan, 2), count_of(&tables, prefix.handle), "count");
+    assert_eq!(word(loan, 3), 0, "owner");
+    assert_eq!(lent_with(loan), Some(prefix.handle), "row");
 
     let owning = KeyForm {
         own: Some(OwnDeclaration::held(own.handle)),
         ..form
     };
     let token = tables.declare_token("demo/own", owning).unwrap();
-    let words = words_of(&tables, DeclaredRow::of(token.handle));
-    assert_eq!(words[2], count_of(&tables, own.handle), "own");
-    assert_eq!(words[4], held_word(own.handle), "own");
+    let loan = loan_of(&tables, DeclaredRow::of(token.handle));
+    assert_eq!(word(loan, 2), count_of(&tables, own.handle), "own");
+    assert_eq!(lent_with(loan), Some(own.handle), "own");
 
     let bare = tables
         .declare_subscriber("demo/y", Locality::Any, KeyForm::default(), 2)
         .unwrap();
-    let words = words_of(&tables, DeclaredRow::of(bare.handle));
-    assert_eq!(words[2..], [0; 3], "CONTROL: lent with no declaration");
+    let loan = loan_of(&tables, DeclaredRow::of(bare.handle));
+    assert_eq!(
+        (word(loan, 2), word(loan, 3), lent_with(loan)),
+        (0, 0, None),
+        "CONTROL: lent with no declaration"
+    );
 }
 
 /// A key named by a declaration on a set is lent as its text alone (`link-sets`): the program
@@ -5522,31 +5514,26 @@ fn a_key_named_by_a_declaration_on_a_set_is_lent_as_its_text_alone() {
         own: None,
         retraction: Retraction::ById,
     };
-    let words_of = |tables: &Tables, row: DeclaredRow| {
-        // SAFETY: the words are a standing row's loan, read while nothing writes them.
-        unsafe {
-            *tables
-                .entity_key_loan(row)
-                .expect("the row's words")
-                .as_ptr()
-        }
-    };
+    let loan_of = |tables: &Tables, row| tables.entity_key_loan(row).expect("the row's words");
+    // SAFETY: the words are a standing row's loan, read while nothing writes them.
+    let word = |loan: NonNull<[usize; KEY_LOAN_WORDS]>, at: usize| unsafe { (*loan.as_ptr())[at] };
     let set = tables
         .declare_subscriber("demo/x", Locality::Any, form(on_set.handle), 1)
         .unwrap();
-    let words = words_of(&tables, DeclaredRow::of(set.handle));
-    assert_eq!(words[1], "demo/x".len(), "text");
+    let loan = loan_of(&tables, DeclaredRow::of(set.handle));
+    assert_eq!(word(loan, 1), "demo/x".len(), "text");
     assert_eq!(
-        [words[2], words[4]],
-        [0; 2],
+        (word(loan, 2), lent_with(loan)),
+        (0, None),
         "a set's declaration lends nothing"
     );
     let every = tables
         .declare_subscriber("demo/y", Locality::Any, form(anywhere.handle), 2)
         .unwrap();
-    let words = words_of(&tables, DeclaredRow::of(every.handle));
+    let loan = loan_of(&tables, DeclaredRow::of(every.handle));
     assert_ne!(
-        words[2], 0,
+        word(loan, 2),
+        0,
         "CONTROL: lent with the declaration on every link"
     );
 }
@@ -6162,7 +6149,7 @@ fn a_snapshot_of_one_face_ends_at_the_faces_final() {
         "the face's leg is counted in the snapshot's row"
     );
     assert_eq!(
-        tables.settle_get(snapshot),
+        tables.settle_get_issue(snapshot, &[], 0),
         Some(LegEnded::Owed),
         "read once its leg is asked, it stands"
     );
@@ -6447,8 +6434,8 @@ fn a_retraction_names_what_its_declaration_stated() {
     );
     let named = KeyForm {
         prefix: Some(announced.handle),
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/**")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let sub = tables
         .declare_subscriber(key, Locality::Any, named, 1)
@@ -6495,8 +6482,8 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     let key = "demo/n/**";
     let form = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/**")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let sub = tables
         .declare_subscriber(key, Locality::Any, form, 1)
@@ -6633,8 +6620,8 @@ fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
     let key = "demo/r/**";
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/**")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let sub = tables
         .declare_subscriber(key, Locality::Any, named, 1)
@@ -6685,8 +6672,8 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
     let key = "demo/c/x";
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/x")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let sub = tables
         .declare_subscriber(key, Locality::Any, named, latched(7))
@@ -6721,8 +6708,8 @@ fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
     let key = "demo/qr/**";
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/**")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let qbl = tables
         .declare_queryable(key, Locality::Any, false, named, 1)
@@ -6773,8 +6760,8 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
     let key = "demo/qc/x";
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/x")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let qbl = tables
         .declare_queryable(key, Locality::Any, false, named, latched(7))
@@ -6838,16 +6825,15 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .retraction
         .expect("its facts, retracted by its id alone");
     assert_eq!(facts.names(), None, "retracted by its id alone");
-    assert_eq!(facts.kind(), ListenerKind::Token);
     assert_eq!(facts.key(), "demo/tk/a");
 }
 
-/// The facts of an entity retracted by its id alone are handed by value past its row: its kind,
-/// the origin it was declared with, its key whole, and the declaration its key was named by while
+/// The facts of an entity retracted by its id alone are handed by value past its row: the origin
+/// it was declared with, its key whole, and the declaration its key was named by while
 /// the row stood, though that declaration went with the row. Turned red by `end_entity` reading
 /// the alias after the row's holds were let go (`0`), by `end_entity` keeping the declaration
 /// without the length of the rest past it, by a retraction handed only where it names
-/// a key, or by `Retracting` reading the origin or kind of another row.
+/// a key, or by `Retracting` reading the origin of another row.
 #[test]
 fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
     let mut tables = of_build::<Calls>();
@@ -6872,7 +6858,6 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
         "it went with the row"
     );
     let facts = undeclared.retraction.expect("its facts");
-    assert_eq!(facts.kind(), ListenerKind::Samples);
     assert_eq!(facts.origin(), Locality::Remote);
     assert_eq!(facts.key(), "demo/f/x");
     assert_eq!(
@@ -6934,7 +6919,6 @@ fn a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_th
     assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, qbl.handle));
     let facts = undeclared.retraction.expect("its facts");
-    assert_eq!(facts.kind(), ListenerKind::Queries);
     assert_eq!(facts.key(), "demo/qi", "the key read past the row");
     assert_eq!(facts.names(), None);
 }
@@ -6952,8 +6936,8 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
     let declared = tables.declare_keyexpr("demo/t").unwrap();
     let form = KeyForm {
         prefix: Some(declared.handle),
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(declared.id, "")),
+        own: Some(OwnDeclaration::held(declared.handle)),
+        retraction: Retraction::Own,
     };
     let token = tables.declare_token("demo/t", form).unwrap();
     assert_eq!(tables.keyexprs().get(declared.handle).unwrap().holds(), 2);
@@ -6968,16 +6952,18 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
 ///
 /// # Control
 ///
-/// Reading the stated id back unchecked (`retraction_of` returning the named key as stated)
-/// reds both literal assertions.
+/// Holding a declaration that went (`admit_key`) reds `holds`; naming the key by the row's
+/// declaration though it was retracted (`retraction_names`) reds the second literal.
 #[test]
 fn a_named_retraction_without_its_declaration_names_the_key_whole() {
     let mut tables = of_build::<Calls>();
     let key = "demo/w/x";
+    let went = tables.declare_keyexpr("demo/w").unwrap();
+    assert_eq!(tables.retract_keyexpr(went.handle), Some(went.id));
     let gone = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(77, "/x")),
+        own: Some(OwnDeclaration::held(went.handle)),
+        retraction: Retraction::Own,
     };
     let token = tables.declare_token(key, gone).unwrap();
     let row = tables.tokens().get(token.handle).unwrap().key();
@@ -6989,8 +6975,8 @@ fn a_named_retraction_without_its_declaration_names_the_key_whole() {
     let own = tables.declare_keyexpr("demo/w").unwrap();
     let named = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(own.id, "/x")),
+        own: Some(OwnDeclaration::held(own.handle)),
+        retraction: Retraction::Own,
     };
     let held = tables.declare_token(key, named).unwrap();
     assert_eq!(tables.retract_keyexpr(own.handle), Some(own.id));
@@ -7169,8 +7155,8 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
     assert_eq!(refused.callback, 7, "the callback is handed back");
     let by_retraction = KeyForm {
         prefix: None,
-        own: None,
-        retraction: Retraction::Named(RetractionKey::declared(full.id, "/x")),
+        own: Some(OwnDeclaration::held(full.handle)),
+        retraction: Retraction::Own,
     };
     assert_eq!(
         tables
@@ -7407,68 +7393,6 @@ fn a_minted_id_passes_over_every_id_of_the_builds_table() {
     assert_eq!(
         tables.declare_keyexpr("demo/d").map(|declared| declared.id),
         Ok(61_004)
-    );
-}
-
-/// A row's key is judged by the wire's pre-emit gate once, when the row is made, and the key the
-/// tables name for each send carries that judgement: proven for a key the gate admits, unproven
-/// for one it refuses, which each send then judges and refuses. A key the program names by an id
-/// is no row's and is not proven. Turned red by a row that keeps its key proven without the
-/// gate's judgement, or by `named` leaving the row's judgement off the key it names.
-#[cfg(all(feature = "storage-profile", feature = "outbound-key-canon"))]
-#[test]
-fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
-    let mut tables = of_build::<Calls>();
-    let form = || KeyForm {
-        prefix: None,
-        own: None,
-        retraction: Retraction::ById,
-    };
-    let admitted = tables.declare_token("demo/x", form()).unwrap();
-    let refused = tables.declare_token("**/c/*", form()).unwrap();
-    let admitted = tables.tokens().get(admitted.handle).unwrap().key();
-    let named = tables.named(admitted, Telling::AsMade).unwrap();
-    assert!(named.is_proven());
-    assert!(named
-        .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
-        .is_ok());
-    let refused = tables.tokens().get(refused.handle).unwrap().key();
-    let named = tables.named(refused, Telling::AsMade).unwrap();
-    assert!(!named.is_proven());
-    assert!(
-        named
-            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
-            .is_err(),
-        "each send judges it and refuses it"
-    );
-    assert_eq!(
-        named.check_outbound(crate::session_init_params::OutboundKeyGate::AsHeld),
-        Ok(()),
-        "a session that sends keys as held sends it"
-    );
-    assert!(!tables.named_by("demo/y", 0).unwrap().is_proven());
-}
-
-/// Without the outbound key gate a row keeps no judgement of its key, and the key the tables name
-/// for each send passes as it is held, the family a zenoh-pico peer's canonizer aborts on included.
-/// Turned red by a send that judges a row's key in a build without the gate.
-#[cfg(all(feature = "storage-profile", not(feature = "outbound-key-canon")))]
-#[test]
-fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
-    let mut tables = of_build::<Calls>();
-    let form = KeyForm {
-        prefix: None,
-        own: None,
-        retraction: Retraction::ById,
-    };
-    let declared = tables.declare_token("**/c/*", form).unwrap();
-    let key = tables.tokens().get(declared.handle).unwrap().key();
-    assert_eq!(
-        tables
-            .named(key, Telling::AsMade)
-            .unwrap()
-            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon),
-        Ok(())
     );
 }
 
@@ -8907,7 +8831,7 @@ fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
     assert_eq!(held_interests(&tables), 0, "no Interest held");
     assert_eq!(tables.next_entity_id(), before, "no id spent");
     let row = tables.write_filters().get(quiet.handle).unwrap();
-    assert_eq!((row.interest(), row.key()), (None, "q"));
+    assert_eq!((tables.filter_interest(row), row.key()), (None, "q"));
     let peers = Peers::default();
     peers.declares.set(true);
     assert_eq!(tables.write_filter_open(quiet.handle, &peers), Some(true));
@@ -8983,7 +8907,7 @@ fn a_filters_key_goes_on_the_wire_by_the_declaration_its_row_holds() {
             Plane::Subscribers,
             "demo/pub",
             false,
-            Some(InterestName::whole("demo/pub")),
+            Some(false),
             Some(OwnDeclaration::held(declared.handle)),
         )
         .unwrap();
@@ -9059,7 +8983,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
             Plane::Subscribers,
             "demo/full",
             false,
-            Some(InterestName::whole("demo/full")),
+            Some(false),
             Some(OwnDeclaration::held(full.handle)),
         ),
         Err(RegisterError::KeyexprHoldsFull)
@@ -9096,7 +9020,7 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
             Plane::Subscribers,
             "demo/pub",
             false,
-            Some(InterestName::whole("demo/pub")),
+            Some(false),
             Some(OwnDeclaration::handed(own.handle)),
         )
         .unwrap();
@@ -9181,7 +9105,9 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
         opened, own,
         "the listener's own filter holds the Interest it opened"
     );
-    let interest = tables.write_filters().get(own).unwrap().interest().unwrap();
+    let interest = tables
+        .filter_interest(tables.write_filters().get(own).unwrap())
+        .unwrap();
     assert_eq!(interest.id, asked);
     assert_eq!(
         (interest.mapping_id, interest.suffix, interest.aggregate),
@@ -9250,7 +9176,7 @@ fn a_listeners_own_filter_is_no_entitys() {
         .declare_write_filter(Plane::Subscribers, "m", false)
         .unwrap();
     let listeners = tables.write_filters().get(own).unwrap();
-    assert!(listeners.interest().is_some());
+    assert!(listeners.asks_peers());
     assert!(!listeners.is_entitys());
     let publishers = tables.write_filters().get(filter.handle).unwrap();
     assert!(publishers.is_entitys());
@@ -9588,33 +9514,27 @@ fn own_entities_reach_a_key_on_the_plane_of_their_kind_alone() {
     }
 }
 
-/// An Interest keeps the rest of the key it names as a range of its own key: the tail where the
-/// rest ends the key, the place inside the key where it lies elsewhere, and the key whole by no
-/// declaration where it lies nowhere in the key, which names the same key. Turned red by a rest
-/// read from the wrong range, or one refused.
+/// An Interest names its filter's key by the declaration the filter's row holds, with the rest of
+/// the key past it, and whole where the row holds none or one the key does not start with; it asks
+/// for aggregated answers where its filter was declared to. Turned red by a name read of another
+/// declaration than the row's, or an `aggregate` the row does not keep
+/// (`SessionTables::filter_interest`).
 #[test]
-fn an_interest_names_its_rest_by_a_range_of_its_key() {
-    let rest = |text: &str| Some(std::string::String::from(text));
+fn an_interest_names_its_key_by_the_declaration_its_row_holds() {
     let mut tables = of_build::<Calls>();
-    let named = |tables: &mut Tables, key: &str, suffix: &str| {
+    let declared = tables.declare_keyexpr("a/b").unwrap();
+    let mut named = |key: &str, aggregate, own: Option<KeyexprHandle>| {
         let filter = tables
             .declare_write_filter_as(
                 Plane::Subscribers,
                 key,
                 false,
-                Some(InterestName {
-                    mapping_id: 5,
-                    suffix: crate::wire_key::KeyText::new(suffix),
-                    aggregate: true,
-                }),
-                None,
+                Some(aggregate),
+                own.map(OwnDeclaration::held),
             )
             .unwrap();
         let interest = tables
-            .write_filters()
-            .get(filter.handle)
-            .unwrap()
-            .interest()
+            .filter_interest(tables.write_filters().get(filter.handle).unwrap())
             .unwrap();
         (
             interest.mapping_id,
@@ -9622,56 +9542,24 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
             interest.aggregate,
         )
     };
+    let rest = |text: &str| Some(std::string::String::from(text));
+    let own = Some(declared.handle);
+    assert_eq!(named("a/b/c", true, own), (declared.id, rest("/c"), true));
     assert_eq!(
-        named(&mut tables, "a/b/c", "/c"),
-        (5, rest("/c"), true),
-        "the tail"
+        named("a/b", false, own),
+        (declared.id, None, false),
+        "the declaration's own key has no rest"
     );
     assert_eq!(
-        named(&mut tables, "x/y/x/y", "x/y"),
-        (5, rest("x/y"), true),
-        "the tail, where the rest lies twice"
+        named("a/b/c", false, None),
+        (0, rest("a/b/c"), false),
+        "CONTROL: a row that holds none"
     );
     assert_eq!(
-        named(&mut tables, "p/q/r", "q"),
-        (5, rest("q"), true),
-        "inside the key"
+        named("s/t", false, own),
+        (0, rest("s/t"), false),
+        "a key the declaration does not start"
     );
-    assert_eq!(
-        named(&mut tables, "s/t", "u"),
-        (0, rest("s/t"), true),
-        "nowhere in the key: the key whole"
-    );
-    assert_eq!(
-        named(&mut of_build::<Calls>(), "ä/ö/ü", "ö"),
-        (5, rest("ö"), true),
-        "inside the key, after characters of two bytes"
-    );
-    assert_eq!(
-        named(&mut of_build::<Calls>(), "s", "s/t"),
-        (0, rest("s"), true),
-        "a rest longer than the key: the key whole"
-    );
-    let plain = tables
-        .declare_write_filter_as(
-            Plane::Subscribers,
-            "n",
-            false,
-            Some(InterestName {
-                mapping_id: 9,
-                suffix: None,
-                aggregate: false,
-            }),
-            None,
-        )
-        .unwrap();
-    let interest = tables
-        .write_filters()
-        .get(plain.handle)
-        .unwrap()
-        .interest()
-        .unwrap();
-    assert_eq!((interest.mapping_id, interest.suffix), (9, None), "no rest");
 }
 
 /// A write filter on the very key its own declaration covers asks its Interest by that
@@ -9679,8 +9567,8 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
 /// Interest goes on the wire as the declaration's id alone, with no `N` flag, as zenoh-pico asks
 /// it (`vendor/zenoh-pico/src/protocol/codec/interest.c` @
 /// `bool has_kesuffix = _z_wireexpr_has_suffix(&interest->_keyexpr);`). The CONTROL is a filter on
-/// a key past its declaration, which asks with the rest. Turned red by an Interest name that keeps
-/// an empty rest (`DeclareOrder::interest_name` making its suffix but by `KeyText::new`).
+/// a key past its declaration, which asks with the rest. Turned red by an Interest that keeps
+/// an empty rest (`SessionTables::filter_interest`).
 #[test]
 fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
     use crate::link_restriction::RowLinks;
@@ -9692,9 +9580,6 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
             Asked {
                 key,
                 stated: own_stated(cut, None, false),
-                given: KeyexprRef::default(),
-                given_own: KeyexprRef::default(),
-                given_hands: false,
                 links: RowLinks::ANY,
                 restricted: false,
             },
@@ -9702,7 +9587,7 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 count_peers: true,
-                name: InterestName::whole(key),
+                aggregate: false,
                 asks: own_key::Asking::Always,
                 schema: None,
                 #[cfg(feature = "alloc")]
@@ -9715,7 +9600,7 @@ fn a_filter_on_its_declarations_own_key_asks_with_no_rest() {
         let interest = tables
             .write_filters()
             .get(handle)
-            .and_then(|row| row.interest())
+            .and_then(|row| tables.filter_interest(row))
             .map(|interest| {
                 (
                     interest.mapping_id,
@@ -10018,7 +9903,7 @@ fn a_filter_that_asks_nothing_holds_its_place_among_the_interests() {
         "the quiet filter lies between the two"
     );
     let row = tables.write_filters().get(quiet.handle).unwrap();
-    assert_eq!(row.interest(), None, "and holds no Interest to tell");
+    assert!(!row.asks_peers(), "and holds no Interest to tell");
     assert_eq!(
         DeclaredRow::of(first.handle).table,
         DeclaredTable::Interests,
@@ -12020,7 +11905,7 @@ fn a_claim_names_the_gets_its_own_hold_ended() {
     assert_eq!(tables.take_ended_gets(), None, "and is taken once");
     for (get, answered) in [(gets[0], true), (gets[2], false), (gets[4], true)] {
         if answered {
-            assert_eq!(tables.settle_get(get), Some(LegEnded::Over));
+            assert_eq!(tables.settle_get_issue(get, &[], 0), Some(LegEnded::Over));
         } else {
             assert!(tables.time_out_get(get));
         }
@@ -12237,8 +12122,8 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     );
     for d in &declared {
         assert_eq!(tables.entity_of(d.row).map(|(id, _)| id), Some(d.id));
-        // SAFETY: the row the key was read off stands.
-        assert_eq!(unsafe { d.key.text() }, "demo/e");
+        // SAFETY: the row the loan lies in stands.
+        assert_eq!(unsafe { KeyLoan::lent_text(d.loan) }, "demo/e");
     }
     let mut fixed = SessionTables::<Calls, Static>::new();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
@@ -12284,29 +12169,27 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         ..KeyForm::default()
     };
     let asking = tables
-        .declare_entity("demo/f", form, filter(Some(InterestName::whole("demo/f"))))
+        .declare_entity("demo/f", form, filter(Some(false)))
         .unwrap();
     assert_eq!(asking.row.table, DeclaredTable::Interests, "table");
     assert_eq!(asking.id, 1);
     let handle: WriteFilterHandle = asking.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
-    assert_eq!(row.interest().map(|interest| interest.id), Some(asking.id));
+    assert_eq!(
+        tables.filter_interest(row).map(|interest| interest.id),
+        Some(asking.id)
+    );
     assert_eq!(row.own(), Some(declared.handle), "held");
-    assert_eq!(asking.key.held, Some(declared.handle));
-    // SAFETY: the row the key was read off stands.
-    assert_eq!(unsafe { asking.key.text() }, "demo/f");
+    assert_eq!(lent_with(asking.loan), Some(declared.handle));
+    // SAFETY: the row the loan lies in stands.
+    assert_eq!(unsafe { KeyLoan::lent_text(asking.loan) }, "demo/f");
 
     let quiet = tables
         .declare_entity("demo/q", KeyForm::default(), filter(None))
         .unwrap();
     assert_eq!(quiet.id, 2, "spent");
     let handle: WriteFilterHandle = quiet.row.handle().unwrap();
-    assert!(tables
-        .write_filters()
-        .get(handle)
-        .unwrap()
-        .interest()
-        .is_none());
+    assert!(!tables.write_filters().get(handle).unwrap().asks_peers());
     let token = tables
         .declare_entity("demo/t", KeyForm::default(), EntityAsk::token())
         .unwrap();
@@ -12364,9 +12247,7 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
     assert_eq!(with_row.schema(), Some(&schema[..]), "schema");
     assert_eq!(rows.get(empty).unwrap().schema(), Some(&[][..]));
     assert_eq!(rows.get(none).unwrap().schema(), None);
-    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
-    let facts = unsafe { with_row.facts().as_ptr().read() };
-    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "facts");
+    assert_eq!(with_row.filter_facts().entity(), 0, "facts");
     assert_eq!(
         tables.filter_of_key_loan(with_row.key_loan()),
         Some(with),
@@ -12376,7 +12257,7 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
         tables.filter_of_key_loan(rows.get(none).unwrap().key_loan()),
         Some(none)
     );
-    let facts_at = with_row.facts().cast::<[usize; KEY_LOAN_WORDS]>();
+    let facts_at = core::ptr::NonNull::from(with_row.filter_facts()).cast();
     assert_eq!(tables.filter_of_key_loan(facts_at), None, "loan");
 }
 
@@ -12417,11 +12298,8 @@ fn a_write_filters_row_keeps_its_abis_word_beside_its_facts() {
             FilterFacts::beside_loan(two.key_loan()),
         )
     };
-    assert_eq!(
-        (at_one.words(), at_two.words()),
-        (one.facts(), two.facts()),
-        "beside"
-    );
+    assert!(core::ptr::eq(at_one, one.filter_facts()), "beside");
+    assert!(core::ptr::eq(at_two, two.filter_facts()), "beside");
     assert_eq!((at_one.entity(), at_two.entity()), (0, 0), "entity");
     assert_eq!(at_one.word().load(Ordering::Relaxed), 0, "zero");
     assert_eq!(at_two.word().load(Ordering::Relaxed), 0, "zero");
@@ -12880,11 +12758,7 @@ fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
         schema: None,
     };
     let asking = tables
-        .declare_entity(
-            "demo/a",
-            KeyForm::default(),
-            filter(Some(InterestName::whole("demo/a"))),
-        )
+        .declare_entity("demo/a", KeyForm::default(), filter(Some(false)))
         .unwrap();
     let handle: WriteFilterHandle = asking.row.handle().unwrap();
     let gone = tables.undeclare_filter_alone(handle).unwrap();
@@ -12953,16 +12827,20 @@ fn one_undeclaration_takes_a_row_of_every_table() {
         panic!("the listener goes");
     };
     assert!(matches!(gone.taken, Some(TakenRow::Matching(7))));
-    assert_eq!(gone.interest, None, "an entity's filter stays");
+    assert_eq!(
+        gone.row,
+        DeclaredRow::of(listener),
+        "an entity's filter stays"
+    );
     let Some(Undone::Gone(gone)) = tables.undeclare(row, Going::Told) else {
         panic!("the filter goes");
     };
     assert_eq!(
-        gone.interest.map(|ended| (ended.filter, ended.interest)),
-        Some((filter.handle, Some(asked))),
+        (gone.row, gone.tells, gone.id),
+        (row, true, asked),
         "its Interest ends"
     );
-    assert!(gone.taken.is_none() && !gone.tells);
+    assert!(gone.taken.is_none() && gone.facts.is_none());
     assert!(tables.write_filters().get(filter.handle).is_none());
     assert!(
         tables.undeclare(row, Going::Told).is_none(),
@@ -13045,10 +12923,10 @@ fn a_key_listeners_undeclaration_ends_the_filter_it_owns() {
         matches!(gone.taken, Some(TakenRow::Matching(6))),
         "CONTROL: its callback"
     );
-    let ended = gone.interest.expect("its filter's Interest ends with it");
     assert_eq!(
-        (ended.filter, ended.interest, ended.asked_groups),
-        (own, Some(asked), None)
+        (gone.row, gone.tells, gone.id, gone.asked_groups),
+        (DeclaredRow::of(own), true, asked, false),
+        "its filter's Interest ends with it"
     );
     assert!(tables.write_filters().get(own).is_none(), "its filter went");
 }
@@ -13732,24 +13610,19 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
 fn a_write_filter_declared_on_a_set_is_told_through_that_set_alone() {
     use crate::link_restriction::{LinkRestriction, RowLinks};
     let mut tables = of_build::<Calls>();
-    let filter = |key| EntityAsk::WriteFilter {
+    let filter = || EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
         count_peers: true,
-        ask: Some(InterestName::whole(key)),
+        ask: Some(false),
         schema: None,
     };
     let one = RowLinks::of(LinkRestriction::only([1]).expect("one slot"));
     let limited = tables
-        .declare_entity_on("demo/set", KeyForm::default(), filter("demo/set"), one)
+        .declare_entity_on("demo/set", KeyForm::default(), filter(), one)
         .unwrap();
     let every = tables
-        .declare_entity_on(
-            "demo/every",
-            KeyForm::default(),
-            filter("demo/every"),
-            RowLinks::ANY,
-        )
+        .declare_entity_on("demo/every", KeyForm::default(), filter(), RowLinks::ANY)
         .unwrap();
     assert_eq!(limited.row.table, DeclaredTable::Interests);
     assert_eq!(
@@ -13804,25 +13677,23 @@ fn owed_finals<const WORDS: usize, const GROUPS: usize>(
     finals
 }
 
-/// A group's leg owed in the issue's first hold is owed again, in the hold that writes it, the
-/// members that hold counts, one having left since: its Finals end the get at the last of those
-/// members, and the read of the get's end between the two holds finds it standing. Turned red by a
-/// take-back that ends the get before its leg is owed again (`unsent_leg` ending a get), or by a
-/// group's count that keeps the first hold's members.
+/// A leg of the issue's own holds the get standing until its group is asked, and goes in the one
+/// write that closes the hold that asked it: the members counted there end the get, at the last of
+/// their Finals. Turned red by a take-back that takes the group's leg with the issue's, or by an
+/// end read before the group's leg was owed.
 #[test]
-fn a_groups_leg_is_owed_again_the_members_its_write_counts() {
+fn a_groups_leg_is_owed_the_members_its_write_counts() {
     use crate::get_legs::LegOwes;
-    let group = 6;
+    let (group, issue) = (6, 5);
     let mut tables = of_build::<Calls>();
     let get = begun_get(&mut tables, GetKind::Query, 1);
-    assert!(tables.owe_leg(get.handle, group, LegOwes::Members(3)));
-    assert_eq!(
-        tables.settle_get(get.handle),
-        Some(LegEnded::Owed),
-        "the first hold leaves the group's leg owed"
-    );
-    assert!(tables.unsent_leg(get.handle, group, LegOwes::Members(3)));
+    assert!(tables.owe_legs(get.handle, &[1 << issue]));
     assert!(tables.owe_leg(get.handle, group, LegOwes::Members(2)));
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[1 << issue], 0),
+        Some(LegEnded::Owed),
+        "the issue's own leg goes, the group's stays"
+    );
     assert_eq!(
         tables
             .pending_get(get.request())
@@ -13830,7 +13701,6 @@ fn a_groups_leg_is_owed_again_the_members_its_write_counts() {
         Some(2),
         "the members the write counts"
     );
-    assert_eq!(tables.settle_get(get.handle), Some(LegEnded::Owed));
     assert_eq!(tables.answer_leg(get.handle, group), Some(LegEnded::Owed));
     assert_eq!(
         tables.answer_leg(get.handle, group),
@@ -13942,9 +13812,9 @@ fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
 
 /// A group's leg owes a Final of each of its members counted at the ask, kept by the group's
 /// place: each member's Final ends one, one past its count or of a group the get was not asked of
-/// is stray, and two groups count apart. A leg that went out to nobody is taken back whole, ending
-/// nothing until the get's end is read. Turned red by a member's Final taken from another group's
-/// count, by `unsent_leg` ending one leg of a group's, or by a take-back that ends the get.
+/// is stray, and two groups count apart. A leg that went out to nobody is taken back whole, the
+/// get's end read in the same write. Turned red by a member's Final taken from another group's
+/// count, by a take-back that takes one leg of a group's, or by one that ends a get still owed.
 #[test]
 fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
     use crate::get_legs::{LegColumn, LegOwes};
@@ -13982,27 +13852,22 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
             .is_some_and(|(_, row)| row.owed().group_finals(11) == 3 && !row.owed().owes(9)),
         "the other group's count is its own"
     );
-    assert!(
-        tables.unsent_leg(get.handle, 11, LegOwes::Members(3)),
-        "a group's leg is taken back whole"
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[1 << 11], 2),
+        Some(LegEnded::Owed),
+        "a group's leg is taken back whole, the link's still owed"
     );
     assert_eq!(legs(&tables), Some(1), "the link's leg is left");
-    assert!(tables.unsent_leg(get.handle, 4, LegOwes::Final));
-    assert!(
-        !tables.unsent_leg(get.handle, 4, LegOwes::Final),
-        "taken back once"
-    );
     assert_eq!(
-        tables.pending_get(get.request()).map(|(_, row)| row.fate()),
-        Some(GetFate::Standing),
-        "a take-back ends nothing"
-    );
-    assert_eq!(
-        tables.settle_get(get.handle),
+        tables.settle_get_issue(get.handle, &[1 << 4], 0),
         Some(LegEnded::Over),
         "the get's end, read once it owes nothing"
     );
-    assert_eq!(tables.settle_get(get.handle), None, "read once");
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[], 0),
+        None,
+        "read once"
+    );
 }
 
 /// An issue owes its links' legs in one write and, done with a hold, takes back in one write those
@@ -14026,7 +13891,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
     assert_eq!(legs(&tables), Some(3), "a Final of each face its bits set");
     assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)]),
+        tables.settle_get_issue(get.handle, &[(1 << 3) | (1 << 9)], 0),
         Some(LegEnded::Owed),
         "a face and a group taken back, two faces still owed"
     );
@@ -14038,7 +13903,7 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
     );
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Owed));
     assert_eq!(
-        tables.settle_get_issue(get.handle, &[1 << 5]),
+        tables.settle_get_issue(get.handle, &[1 << 5], 0),
         Some(LegEnded::Over),
         "the last leg taken back, the end read in the same write"
     );
@@ -14046,7 +13911,11 @@ fn an_issue_owes_its_legs_in_one_write_and_takes_back_what_went_to_nobody() {
         tables.pending_get(get.request()).map(|(_, row)| row.fate()),
         Some(GetFate::Answered)
     );
-    assert_eq!(tables.settle_get_issue(get.handle, &[]), None, "read once");
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[], 0),
+        None,
+        "read once"
+    );
     assert!(
         !tables.owe_legs(get.handle, &[1 << 2]),
         "an ended get takes none"
@@ -14076,7 +13945,7 @@ impl RowCallbacks for FinalsCounted {
 /// A get whose column counts its Finals ends at the last Final whichever face sends it, a face's
 /// loss and its leaving taking nothing from it, and a group's leg that went out to nobody is taken
 /// back by its members' count. The CONTROL is the get before its last Final, standing. Turned red
-/// by `lose_face_legs` or `forget_face_legs` taking from a count, by `unsent_leg` taking one
+/// by `lose_face_legs` or `forget_face_legs` taking from a count, by a take-back of one
 /// Final of a group's members, or by a Final of a face never asked found stray.
 #[test]
 fn a_counted_get_ends_at_its_last_final_whichever_face_sends_it() {
@@ -14097,11 +13966,22 @@ fn a_counted_get_ends_at_its_last_final_whichever_face_sends_it() {
     assert!(tables.owe_legs(get.handle, &[0b1010]));
     assert!(tables.owe_leg(get.handle, 9, LegOwes::Members(2)));
     assert!(tables.owe_leg(get.handle, 11, LegOwes::Members(3)));
-    assert!(
-        tables.unsent_leg(get.handle, 11, LegOwes::Members(3)),
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[1 << 11], 2),
+        Some(LegEnded::Owed),
         "the unsent group's members, whole"
     );
-    assert_eq!(tables.settle_get(get.handle), Some(LegEnded::Owed));
+    assert_eq!(
+        tables
+            .pending_get(get.request())
+            .map(|(_, row)| *row.owed()),
+        Some({
+            let mut left = crate::get_legs::FinalCount::default();
+            crate::get_legs::LegColumn::owe_links(&mut left, &[0b1111]);
+            left
+        }),
+        "the two links' Finals and the other group's two members'"
+    );
     tables.lose_face_legs(3);
     tables.forget_face_legs(1);
     assert_eq!(
@@ -14398,7 +14278,10 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
     );
 
     assert!(tables.owe_leg(get.handle, 1, crate::get_legs::LegOwes::Final));
-    assert_eq!(tables.settle_get(get.handle), Some(LegEnded::Owed));
+    assert_eq!(
+        tables.settle_get_issue(get.handle, &[], 0),
+        Some(LegEnded::Owed)
+    );
     assert_eq!(tables.answer_leg(get.handle, 1), Some(LegEnded::Over));
 
     assert!(tables.undeclare_matching_listener(listener).is_some());
@@ -14541,14 +14424,12 @@ fn an_aggregate_is_told_as_a_subscriber_and_its_subscribers_are_untold_but_hear(
 fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions_own() {
     let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
-    let aggregate = tables
-        .declare_aggregate_filter("a/**", InterestName::whole("a/**"))
-        .unwrap();
+    let aggregate = tables.declare_aggregate_filter("a/**").unwrap();
     assert_eq!(aggregate.row.table, DeclaredTable::Interests);
     let handle: WriteFilterHandle = aggregate.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert_eq!(
-        row.interest().map(|interest| interest.id),
+        tables.filter_interest(row).map(|interest| interest.id),
         Some(aggregate.id),
         "interest"
     );
@@ -14577,20 +14458,13 @@ fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions
 #[test]
 fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one() {
     let mut tables = of_build::<Calls>();
-    let ask = |aggregate| {
-        Some(InterestName {
-            mapping_id: 0,
-            suffix: None,
-            aggregate,
-        })
-    };
     let mut filter = |ask| {
         tables
             .declare_write_filter_as(Plane::Subscribers, "demo/agg/a", false, ask, None)
             .unwrap()
             .handle
     };
-    let (aggregated, one_by_one, quiet) = (filter(ask(true)), filter(ask(false)), filter(None));
+    let (aggregated, one_by_one, quiet) = (filter(Some(true)), filter(Some(false)), filter(None));
     let peers = Peers::default();
     peers.declares.set(true);
     peers.aggregated.set(Some(false));
@@ -15127,38 +15001,17 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     );
 }
 
-/// A new key the session's outbound gate refuses is not declared, nothing left of it; a key held
-/// once more is told once, and a declaration's id skips each one the shared ids hold. Under
-/// `redeclared-key-announce` `again` a told key held once more is answered to be told again.
-/// Turned red by a refused key left in the table, a gate read off anything but the rules the
-/// session stated, or an id the usable ids refuse (`SessionTables::declare_own`).
+/// A key held once more is told once, and a declaration's id skips each one the shared ids hold.
+/// Under `redeclared-key-announce` `again` a told key held once more is answered to be told again.
+/// Turned red by an id the usable ids refuse, or a held key told as a new one
+/// (`SessionTables::declare_own`).
 #[test]
-fn a_key_step_refuses_a_gated_key_and_skips_the_shared_ids() {
+fn a_key_step_skips_the_shared_ids_and_tells_a_held_key_once() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
     let mut tables = of_build::<Calls>();
-    #[cfg(all(
-        feature = "outbound-key-canon",
-        feature = "storage-profile",
-        feature = "carries-outbound-key-canon"
-    ))]
-    {
-        use crate::session_tables::own_key::Unnamed;
-        let mut policy = upstream_policy();
-        policy
-            .select_outbound_key_canon(crate::policy::OutboundKeyCanon::On)
-            .expect("the build carries the outbound key gate");
-        tables.rule(&policy);
-        let (refused, told) = own_declared(&mut tables, "**/c/*", |_| true);
-        assert_eq!(
-            (refused.map(|_| ()), told.evicted),
-            (Err(Unnamed::Outbound), None)
-        );
-        assert!(tables.keyexprs().is_empty(), "nothing declared");
-    }
-
     let made = own_declared(&mut tables, "demo/ok", |id| id != 1)
         .0
-        .expect("CONTROL: a key the gate admits");
+        .expect("a key with room");
     assert_eq!(made.id, 2, "the shared id 1 is not taken");
     let (again, told) = own_declared(&mut tables, "demo/ok", |_| true);
     assert!(!again.expect("a held key once more").new);
@@ -15193,9 +15046,6 @@ fn own_declared<F: RowCallbacks, P: Storage>(
 struct Asked<'k> {
     key: &'k str,
     stated: own_key::KeyStated,
-    given: KeyexprRef,
-    given_own: KeyexprRef,
-    given_hands: bool,
     links: RowLinks,
     restricted: bool,
 }
@@ -15207,13 +15057,21 @@ impl<'k> Asked<'k> {
             self.key,
             self.stated,
             crate::limit_binding::Quota::UNBOUNDED,
-            self.given,
-            self.given_own,
-            self.given_hands,
             self.restricted,
         );
         order.links = self.links;
         order
+    }
+}
+
+/// A key the caller names by `named`, stating no declaration as the entity's own, its retraction
+/// naming its id alone.
+fn given_stated(named: KeyexprRef) -> own_key::KeyStated {
+    own_key::KeyStated::Given {
+        named,
+        own: KeyexprRef::default(),
+        hands: false,
+        retracts: false,
     }
 }
 
@@ -15269,7 +15127,7 @@ fn numbered<'k, F: RowCallbacks>() -> Entity<'k, 'static, F> {
         plane: Plane::Subscribers,
         count_local: false,
         count_peers: true,
-        name: InterestName::whole("demo/f"),
+        aggregate: false,
         asks: own_key::Asking::Never,
         schema: None,
         #[cfg(feature = "alloc")]
@@ -15341,7 +15199,6 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
         OwnCut::of(Quota::UNBOUNDED, "demo/a/**", OwnPrefix::NonWild, None),
         Ok(OwnCut {
             prefix: "demo/a",
-            rest: "/**",
             named: None,
         })
     );
@@ -15373,7 +15230,6 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
         OwnCut::of(Quota::UNBOUNDED, "**/x", OwnPrefix::NonWild, None),
         Ok(OwnCut {
             prefix: "",
-            rest: "**/x",
             named: Some(KeyexprRef::by_id(0)),
         }),
         "a key that opens wild declares nothing"
@@ -15393,20 +15249,8 @@ fn an_own_key_is_cut_where_its_declaration_ends() {
 #[test]
 fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
     use crate::limit_binding::Quota;
-    use crate::session_tables::own_key::{
-        HeldDeclaration, KeyStated, OwnPrefix, RefusedAt, Unnamed,
-    };
-    let order = |key, stated, longest| {
-        own_key::DeclareOrder::new(
-            key,
-            stated,
-            longest,
-            KeyexprRef::default(),
-            KeyexprRef::default(),
-            false,
-            false,
-        )
-    };
+    use crate::session_tables::own_key::{HeldDeclaration, OwnPrefix, RefusedAt, Unnamed};
+    let order = |key, stated, longest| own_key::DeclareOrder::new(key, stated, longest, false);
     let unnamed = own_stated(OwnPrefix::Whole, None, false);
     let named = own_stated(
         OwnPrefix::Whole,
@@ -15416,7 +15260,7 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
         }),
         false,
     );
-    let given = KeyStated::Given { retraction: None };
+    let given = given_stated(KeyexprRef::default());
     let wide = Quota::UNBOUNDED;
     assert_eq!(
         order("demo", unnamed, wide).refused(Unnamed::Closed),
@@ -15449,40 +15293,38 @@ fn a_refusal_before_the_key_step_is_read_at_the_step_it_would_refuse() {
     }
 }
 
-/// An order cuts its key once, where it is made, and a write filter's Interest names the rest
-/// off that cut: past the filter's own declaration where the key is within the session's bound,
-/// the whole key where the cut refused it, an order the key step refuses before any Interest is
-/// asked. Turned red by a rest read off another cut than the order's (`DeclareOrder::new`,
-/// `DeclareOrder::rest`).
+/// The declaration a key goes on the wire by is read off how its caller states it: the one a key
+/// the caller names states, and for an entity with a declaration of its own the one the caller
+/// holds, where the entity is announced on the caller's key and the held one covers no more than
+/// the key. The CONTROL is the same holder announced on its own declaration, which names none.
+/// Turned red by `KeyStated::named` reading the holder's declaration whatever is announced, or
+/// one longer than the key.
 #[test]
-fn an_orders_interest_names_the_rest_off_the_cut_it_was_made_with() {
-    use crate::limit_binding::Quota;
-    use crate::session_tables::own_key::OwnPrefix;
-    use crate::wire_key::KeyText;
-    let named = |key, longest| {
-        let order = own_key::DeclareOrder::new(
-            key,
-            own_stated(OwnPrefix::NonWild, None, false),
-            longest,
-            KeyexprRef::default(),
-            KeyexprRef::default(),
-            false,
-            false,
-        );
-        let name = order.interest_name(Some(KeyexprRef::by_id(7)), InterestName::whole(key));
-        (name.mapping_id, name.suffix.map(KeyText::as_str))
+fn a_key_is_named_by_the_declaration_its_statement_says() {
+    use crate::session_tables::own_key::{HeldDeclaration, KeyStated, OwnPrefix};
+    let of = |id| KeyexprRef::by_id(id);
+    let held = |announced, prefix_len| KeyStated::Own {
+        cut: OwnPrefix::Whole,
+        held: Some(HeldDeclaration {
+            declaration: of(3),
+            prefix_len,
+        }),
+        retracts: false,
+        announced,
+        gate: None,
     };
-    assert_eq!(named("demo/a/**", Quota::UNBOUNDED), (7, Some("/**")));
-    assert_eq!(
-        named("demo/a/**", Quota::at_most(4)),
-        (7, Some("demo/a/**")),
-        "a key past the bound has no cut: its rest is the whole key"
-    );
+    assert_eq!(given_stated(of(5)).named("demo/a"), of(5), "stated");
+    assert_eq!(held(true, 4).named("demo/a"), of(3), "held, a prefix");
+    assert_eq!(held(true, 6).named("demo/a"), of(3), "held, the whole key");
+    assert_eq!(held(true, 7).named("demo/a"), of(0), "longer than the key");
+    assert_eq!(held(false, 4).named("demo/a"), of(0), "CONTROL: its own");
+    let unheld = own_stated(OwnPrefix::Whole, None, false);
+    assert_eq!(unheld.named("demo/a"), of(0), "nothing held");
 }
 
 /// An entity that declares nothing of its key cuts it before its first byte: the step names the
-/// empty declaration, which declares nothing, and the rest is the whole key, a declaration the
-/// caller holds of the whole key not taken for the cut. Turned red by a cut of `Nothing` that
+/// empty declaration, which declares nothing, a declaration the caller holds of the whole key not
+/// taken for the cut. Turned red by a cut of `Nothing` that
 /// covers any of the key (`OwnPrefix::split`).
 #[test]
 fn an_entity_that_declares_nothing_names_its_whole_key_past_an_empty_cut() {
@@ -15498,7 +15340,6 @@ fn an_entity_that_declares_nothing_names_its_whole_key_past_an_empty_cut() {
             OwnCut::of(Quota::UNBOUNDED, "demo/a", OwnPrefix::Nothing, held),
             Ok(OwnCut {
                 prefix: "",
-                rest: "demo/a",
                 named: Some(KeyexprRef::by_id(0)),
             }),
             "held {held:?}"
@@ -15549,30 +15390,30 @@ fn each_value_of_entity_key_declaration_gives_each_kind_its_librarys_rule() {
 /// taken. Turned red by any kind read as another's (`RowAsk::retract`, `SessionTables::declare`).
 #[test]
 fn an_entitys_retraction_is_read_off_its_kind() {
-    use crate::session_tables::own_key::{RefusedAt, RetractAs, RowAsk, Unnamed};
+    use crate::session_tables::own_key::{RefusedAt, RowAsk, Unnamed};
     let of = |ask: ListenerAsk<OrderOf<Calls>>| RowAsk::Listener(&mut Some(ask)).retract();
-    assert_eq!(of(ListenerAsk::token(())), Ok(RetractAs::AsAnnounced));
+    assert_eq!(of(ListenerAsk::token(())), Ok(Retraction::AsAnnounced));
     assert_eq!(
         of(ListenerAsk::liveliness_subscriber(false, 3)),
-        Ok(RetractAs::ById)
+        Ok(Retraction::ById)
     );
     assert_eq!(
         of(ListenerAsk::subscriber(Locality::Any, 1)),
-        Ok(RetractAs::Named)
+        Ok(Retraction::Own)
     );
     assert_eq!(
         RowAsk::<OrderOf<Calls>>::WriteFilter {
             plane: Plane::Subscribers,
             count_local: false,
             count_peers: true,
-            name: InterestName::whole("demo/f"),
+            aggregate: false,
             asks: own_key::Asking::Never,
             schema: None,
             #[cfg(feature = "alloc")]
             plain: None,
         }
         .retract(),
-        Ok(RetractAs::ById)
+        Ok(Retraction::ById)
     );
     assert_eq!(
         RowAsk::<OrderOf<Calls>>::Listener(&mut None).retract(),
@@ -15587,9 +15428,6 @@ fn an_entitys_retraction_is_read_off_its_kind() {
             &Asked {
                 key: "demo/n",
                 stated: own_stated(own_key::OwnPrefix::Whole, None, false),
-                given: KeyexprRef::default(),
-                given_own: KeyexprRef::default(),
-                given_hands: false,
                 links: RowLinks::ANY,
                 restricted: false,
             }
@@ -15622,9 +15460,6 @@ fn a_key_step_refuses_a_set_and_a_spent_id_with_nothing_declared() {
     let ask = |stated, restricted| Asked {
         key: "demo/a/**",
         stated,
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted,
     };
@@ -15700,9 +15535,6 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     let ask = |key| Asked {
         key,
         stated: own_stated(OwnPrefix::Whole, None, false),
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15747,9 +15579,6 @@ fn a_key_step_gives_back_what_no_peer_was_told() {
     let ask = Asked {
         key: "demo/b",
         stated: own_stated(own_key::OwnPrefix::Whole, None, false),
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15807,9 +15636,6 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     let ask = Asked {
         key: "demo/c/**",
         stated: own_stated(OwnPrefix::NonWild, None, true),
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15843,8 +15669,15 @@ fn a_declaration_takes_its_key_and_row_in_one_step() {
     let declared = tables.declaration_of(made.entity.row).expect("its row");
     assert_eq!(
         declared.key.retraction(),
-        Retraction::Named(RetractionKey::declared(own.id, "/**")),
-        "the entity's own key, past its declaration"
+        Retraction::Own,
+        "the entity's own key"
+    );
+    assert_eq!(
+        tables
+            .retraction_of(declared.key)
+            .map(|names| names.names("demo/c/**")),
+        Some((own.id, "/**")),
+        "past its declaration"
     );
     assert_eq!(
         declared.key.prefix(),
@@ -15880,13 +15713,10 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).expect("its row").stage();
     let ask = Asked {
         key: "demo/g",
-        stated: own_key::KeyStated::Given { retraction: None },
-        given: KeyexprRef {
+        stated: given_stated(KeyexprRef {
             id: held.id,
             row: Some(handle),
-        },
-        given_own: KeyexprRef::default(),
-        given_hands: false,
+        }),
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -15915,55 +15745,42 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
 }
 
 /// A write filter whose own declaration names its key asks its Interest by that declaration,
-/// the rest of its key past it; one on a key the caller named asks as it was asked, its row
-/// named by the caller's declaration. The session's rules say whether it asks at all and whether
+/// the rest of its key past it; one on a key the caller named by the caller's declaration. The session's rules say whether it asks at all and whether
 /// it counts the session's own entities. Turned red by an Interest named by the whole key where a
 /// declaration covers it, a caller's key read as the entity's own, or a filter that asks or
-/// counts what the rules refuse (`DeclareOrder::interest_name`, `DeclareOrder::row_keys`,
-/// `SessionTables::declare`).
+/// counts what the rules refuse (`SessionTables::filter_interest`, `SessionTables::declare`).
 #[test]
 fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
+    use crate::session_tables::own_key::OwnPrefix;
     let mut tables = of_build::<Calls>();
-    let filter = |name| {
+    let filter = |aggregate| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
             plane: Plane::Subscribers,
             count_local: false,
             count_peers: true,
-            name,
+            aggregate,
             asks: own_key::Asking::Always,
             schema: None,
             #[cfg(feature = "alloc")]
             plain: None,
         })
     };
-    let ask = |key, stated, given| Asked {
+    let ask = |key, stated| Asked {
         key,
         stated,
-        given,
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
     let own = own_stated(OwnPrefix::NonWild, None, false);
-    let asked = InterestName {
-        aggregate: true,
-        ..InterestName::whole("demo/f/**")
-    };
-    let made = declare_in(
-        &mut tables,
-        ask("demo/f/**", own, KeyexprRef::default()),
-        filter(asked),
-    )
-    .expect("a filter with room");
+    let made =
+        declare_in(&mut tables, ask("demo/f/**", own), filter(true)).expect("a filter with room");
     let mine = made.own.expect("its own declaration");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let interest = tables
         .write_filters()
         .get(handle)
-        .and_then(|row| row.interest())
+        .and_then(|row| tables.filter_interest(row))
         .map(|interest| (interest.mapping_id, interest.suffix, interest.aggregate));
     assert_eq!(interest, Some((mine.id, Some("/**"), true)));
 
@@ -15973,18 +15790,19 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
     };
     let made = declare_in(
         &mut tables,
-        ask("demo/f/b", KeyStated::Given { retraction: None }, given),
-        filter(InterestName::whole("demo/f/b")),
+        ask("demo/f/b", given_stated(given)),
+        filter(false),
     )
     .expect("a second filter with room");
     assert_eq!(made.own, None, "a key the caller named");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert_eq!(
-        row.interest()
+        tables
+            .filter_interest(row)
             .map(|interest| (interest.mapping_id, interest.suffix)),
-        Some((0, Some("demo/f/b"))),
-        "asked as it was asked"
+        Some((mine.id, Some("/b"))),
+        "asked by the caller's declaration"
     );
     assert_eq!(row.own(), mine.row, "named by the caller's declaration");
     assert!(
@@ -16005,18 +15823,19 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
             plane: Plane::Subscribers,
             count_local,
             count_peers: true,
-            name: InterestName::whole("demo/f/c"),
+            aggregate: false,
             asks: own_key::Asking::Always,
             schema: None,
             #[cfg(feature = "alloc")]
             plain: None,
         })
     };
-    let given = || ask("demo/f/c", KeyStated::Given { retraction: None }, given);
+    let given = || ask("demo/f/c", given_stated(given));
     let made = declare_in(&mut tables, given(), counting(true)).expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
-    assert!(row.interest().is_none(), "write-filter-scope off asks none");
+    assert!(!row.asks_peers(), "write-filter-scope off asks none");
+    assert!(tables.filter_group_ask(row).is_none(), "nor its groups");
     assert_eq!(
         row.count_local(),
         CountsOwn::new(Plane::Subscribers, true).get(),
@@ -16043,7 +15862,7 @@ fn a_filters_interest_names_its_key_as_its_own_declaration_does() {
 fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     use crate::link_restriction::RowLinks;
     use crate::publish_options::PlainPutParams;
-    use crate::session_tables::own_key::{KeyStated, OwnPrefix};
+    use crate::session_tables::own_key::OwnPrefix;
     let mut tables = of_build::<Calls>();
     let params = PlainPutParams {
         destination: Locality::Remote,
@@ -16052,23 +15871,20 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
         express: false,
         priority: crate::qos::Priority::DEFAULT,
     };
-    let filter = |key, plain| {
+    let filter = |plain| {
         Entity::Filter(own_key::RowAsk::WriteFilter {
             plane: Plane::Subscribers,
             count_local: false,
             count_peers: true,
-            name: InterestName::whole(key),
+            aggregate: false,
             asks: own_key::Asking::Never,
             schema: None,
             plain,
         })
     };
-    let ask = |key, stated, given| Asked {
+    let ask = |key, stated| Asked {
         key,
         stated,
-        given,
-        given_own: KeyexprRef::default(),
-        given_hands: false,
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -16076,20 +15892,15 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
 
     let made = declare_in(
         &mut tables,
-        ask("demo/p", own, KeyexprRef::default()),
-        filter(
-            "demo/p",
-            Some(crate::publish_options::QosLevels::of_plain(&params)),
-        ),
+        ask("demo/p", own),
+        filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
     )
     .expect("a filter with room");
     let mine = made.own.expect("its own declaration");
     assert_ne!(made.id, 0, "a filter's entity is numbered");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
-    // SAFETY: the words lie in the row, which stands for this test, and nothing writes them.
-    let facts = unsafe { row.facts().as_ptr().read() };
-    assert_eq!(facts, [made.id], "facts");
+    assert_eq!(row.filter_facts().entity(), made.id, "facts");
     assert_eq!(
         row.filter_facts().levels(),
         crate::publish_options::QosLevels::of_plain(&params),
@@ -16112,12 +15923,8 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     );
     assert_eq!(made.entity.loan, row.key_loan(), "loan");
 
-    let made = declare_in(
-        &mut tables,
-        ask("demo/q", own, KeyexprRef::default()),
-        filter("demo/q", None),
-    )
-    .expect("a second filter with room");
+    let made = declare_in(&mut tables, ask("demo/q", own), filter(None))
+        .expect("a second filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert!(row.plain().is_none(), "asked none, kept none");
@@ -16128,24 +15935,19 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     };
     let made = declare_in(
         &mut tables,
-        ask("demo/p", KeyStated::Given { retraction: None }, given),
-        filter(
-            "demo/p",
-            Some(crate::publish_options::QosLevels::of_plain(&params)),
-        ),
+        ask("demo/p", given_stated(given)),
+        filter(Some(crate::publish_options::QosLevels::of_plain(&params))),
     )
     .expect("a third filter with room");
     let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
     let row = tables.write_filters().get(handle).unwrap();
     assert!(row.plain().is_none(), "a key the caller named keeps no way");
-    // SAFETY: as above.
-    let facts = unsafe { row.facts().as_ptr().read() };
-    assert_eq!(facts, [0; FILTER_FACTS_WORDS], "no entity numbered");
+    assert_eq!(row.filter_facts().entity(), 0, "no entity numbered");
     assert_eq!(made.entity.loan, row.key_loan(), "its loan");
 
     let made = declare_in(
         &mut tables,
-        ask("demo/s", own, KeyexprRef::default()),
+        ask("demo/s", own),
         Entity::Listener(ListenerAsk::subscriber(Locality::Any, 7)),
     )
     .expect("a subscriber with room");
@@ -16244,18 +16046,15 @@ fn tables_seeded_past_the_ones_before_take_no_generation_of_theirs() {
 /// and none under `write-filter-scope = off`. Turned red by a filter that asks whatever its peers
 /// are, the router read for a rule that does not ask it, a name kept where none is asked
 /// (`Asking::asks`, `SessionTables::declare`), or a row that keeps the name only where the faces
-/// are asked (`FilterName::Names`, `WriteFilterRow::group_ask`).
+/// are asked (`FilterName::Names`, `SessionTables::filter_group_ask`).
 #[test]
 fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{Asking, KeyStated};
+    use crate::session_tables::own_key::Asking;
     let mut tables = of_build::<Calls>();
     let given = |key| Asked {
         key,
-        stated: KeyStated::Given { retraction: None },
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
+        stated: given_stated(KeyexprRef::default()),
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -16266,7 +16065,7 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
                 plane: Plane::Subscribers,
                 count_local: false,
                 count_peers: true,
-                name: InterestName::whole(key),
+                aggregate: false,
                 asks,
                 schema: None,
                 #[cfg(feature = "alloc")]
@@ -16279,8 +16078,8 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
                 .expect("a filter with room");
             let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
             let row = tables.write_filters().get(handle).unwrap();
-            let faces = row.interest().is_some();
-            let asked = row.group_ask();
+            let faces = row.asks_peers();
+            let asked = tables.filter_group_ask(row);
             let groups =
                 asked.map(|ask| (ask.mapping_id, ask.suffix.map(std::string::String::from)));
             assert_eq!(
@@ -16336,7 +16135,7 @@ fn a_filter_asks_its_faces_as_its_rule_says_and_keeps_its_groups_name() {
 #[test]
 fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
     use crate::link_restriction::RowLinks;
-    use crate::session_tables::own_key::{Asking, DeclareSide, KeyStated};
+    use crate::session_tables::own_key::{Asking, DeclareSide};
     struct Aggregates {
         under: &'static str,
         asked: Vec<(std::string::String, Option<Locality>)>,
@@ -16357,10 +16156,7 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
     };
     let given = |key| Asked {
         key,
-        stated: KeyStated::Given { retraction: None },
-        given: KeyexprRef::default(),
-        given_own: KeyexprRef::default(),
-        given_hands: false,
+        stated: given_stated(KeyexprRef::default()),
         links: RowLinks::ANY,
         restricted: false,
     };
@@ -16387,7 +16183,7 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
             plane,
             count_local: false,
             count_peers: true,
-            name: InterestName::whole(key),
+            aggregate: false,
             asks,
             schema: None,
             #[cfg(feature = "alloc")]
@@ -16403,8 +16199,11 @@ fn an_entity_an_aggregate_stands_for_is_told_to_no_peer_and_asks_nothing() {
         .expect("room");
         let handle: WriteFilterHandle = made.entity.row.handle().unwrap();
         let row = tables.write_filters().get(handle).unwrap();
-        assert!(row.group_ask().is_some(), "{key}: its groups are asked");
-        row.interest().is_some()
+        assert!(
+            tables.filter_group_ask(row).is_some(),
+            "{key}: its groups are asked"
+        );
+        row.asks_peers()
     };
     let publishers = Plane::Subscribers;
     let queriers = Plane::Queryables {

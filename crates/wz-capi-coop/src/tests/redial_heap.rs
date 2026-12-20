@@ -936,7 +936,7 @@ fn an_open_whose_source_writes_the_texts_allocates_nothing_for_each_endpoint() {
 /// its claim took, which the process's table keeps for the next open, is no block of the heap,
 /// whether the claim found one vacant or grew the table. The CONTROL is a boxed value kept past
 /// the count, whose bytes the count sees. Turned red by an open that leaves a block of the heap
-/// held past its end: a row of the table taken of the allocator (`RowPlaces` of the heap built
+/// held past its end: a row of the table taken of the allocator (`GrownPlaces` of the heap built
 /// beside `host-pages`), a value the open makes once for the process and keeps in a static, or a
 /// block its refusal never gives back.
 #[cfg(feature = "host-pages")]
