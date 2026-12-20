@@ -468,9 +468,8 @@ fn a_step_report_tells_the_next_due_the_links_up_and_the_writes_refused() {
 }
 
 /// A step's report of a session that joined no group takes the session's lock not once where each
-/// hold leaves the session's due beside the lock (a build with threads that takes faces), and once
-/// elsewhere (twice where a group's input is asked first, under a hold of its own); it counts the
-/// links up the session counts, and once the session is closed it reads no links. The CONTROL is
+/// hold leaves the session's due beside the lock (a build that takes faces), and once elsewhere;
+/// it counts the links up the session counts, and once the session is closed it reads no links. The CONTROL is
 /// the count of the links up read on its own. Turned red by a report that takes the lock for its
 /// links or its due, or that reads links past a close (`Session::report_read`).
 #[test]
@@ -489,14 +488,7 @@ fn a_step_report_reads_its_due_and_its_links_with_no_hold_of_their_own() {
     assert!(due_ms > 0, "a session at rest is due later: {due_ms}");
     assert_eq!(
         holds,
-        if cfg!(all(
-            feature = "threads",
-            any(feature = "listen", feature = "group")
-        )) {
-            0
-        } else {
-            1 + usize::from(cfg!(feature = "group"))
-        },
+        usize::from(!cfg!(any(feature = "listen", feature = "group"))),
         "the holds the report makes"
     );
     SessionDrive::close(&*engine);
@@ -509,7 +501,7 @@ fn a_step_report_reads_its_due_and_its_links_with_no_hold_of_their_own() {
 /// waits each step made. Turned red by a step that takes the session to ask its dials
 /// (`Session::ask_dials_at_step`) or for its report (`Session::report_read`), and by a pass or a
 /// report that reads the clock again where the step did not wait (`Session::pump_wait`).
-#[cfg(all(feature = "threads", feature = "listen"))]
+#[cfg(feature = "listen")]
 #[test]
 fn a_step_with_nothing_to_do_takes_no_hold_and_reads_the_clock_once() {
     let sim = Sim::new(SEED);

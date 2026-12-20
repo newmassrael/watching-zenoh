@@ -2411,7 +2411,7 @@ fn a_read_turns_every_face_once() {
 /// walks no row, takes no read slot and serves no turn of the session's own. CONTROL: the same
 /// step with input held walks the rows. Turned red by a pass that turns its rows whatever its wait
 /// found (`Session::pump_wait` without its idle end).
-#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_step_that_found_nothing_ends_at_its_wait() {
     each_seed(|seed| {
@@ -2496,7 +2496,7 @@ fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
 /// until other input came. CONTROL: before any is owed a step reaches no row. Turned red by a pass
 /// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row with
 /// no link up or whose link waits for a buffer, or `Session::look_unwaited` without `EndFlags::over`).
-#[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+#[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
     each_seed(|seed| {
@@ -2755,12 +2755,9 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
 }
 
 /// Whether a read steps a face with no look at its life, which it looks at only where its life's
-/// entry comes (`direct::Session::row_turn`): a build with threads that takes faces. Elsewhere
-/// each read looks at the face it turns.
-const STEPS_WITH_NO_LOOK: bool = cfg!(all(
-    feature = "threads",
-    any(feature = "listen", feature = "group")
-));
+/// entry comes (`direct::Session::row_turn`): a build that takes faces. Elsewhere each read looks
+/// at the face it turns.
+const STEPS_WITH_NO_LOOK: bool = cfg!(any(feature = "listen", feature = "group"));
 
 /// A read takes the read slot of the face it turns once, in the reader's seat: across its wait
 /// where its table is the dial role's one row and no group is joined, and for the face's turn
@@ -2800,10 +2797,7 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 /// gather such a wait, and the waits gathered after it. Turned red by a face's entry
 /// that asks for room whatever its link owes (`look_of` answering `OwesWrite` past the write),
 /// whose every wait the stream's room ends at once.
-#[cfg(all(
-    feature = "push",
-    all(feature = "threads", any(feature = "listen", feature = "group"))
-))]
+#[cfg(all(feature = "push", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_wait_for_room_is_not_asked_past_the_write_owed() {
     const READS: usize = 4;
