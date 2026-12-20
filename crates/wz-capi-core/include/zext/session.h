@@ -176,21 +176,26 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                the library makes into the program's transport (open, send,
  *                close, drained) is made on it, inside a call of the
  *                application's; a send another thread makes is held and
- *                written at the next step. A step, zext_session_step, and
+ *                written at the next step. A close or a drained that work
+ *                on another thread makes due is made by the next step that
+ *                runs, however it ends; next_due_ms does not count it, so a
+ *                program that wants it made sooner wakes its drive thread
+ *                to step, as for a send. A step, zext_session_step, and
  *                z_close are refused on any other thread with
  *                ZEXT_ERR_NOT_DRIVE_THREAD, and a step from inside a step or
  *                a transport call with ZEXT_ERR_STEP_REENTERED. Drop the
  *                session on its drive thread too.
  *   no call      waits for a transport event: a step waits for nothing, a
- *                send the transport cannot take now is held up to the link's
- *                bound, and a put or a delete past it is refused with
+ *                send the transport cannot take now is held in the link's
+ *                send ring and refused past it, the ring holding one batch
+ *                at the least: a put or a delete past it is refused with
  *                ZEXT_ERR_TRANSPORT_TX_FAILED, Z_CONGESTION_CONTROL_DROP as
  *                BLOCK: none is dropped and answered Z_OK, as zenoh-pico
  *                answers no send it did not make. A put whose fragments
- *                the bound does not hold at once is refused at the first
+ *                the ring does not hold at once is refused at the first
  *                fragment it has no room for, the ones before it sent; the
  *                same put made again after a step goes on from that
- *                fragment, so a sample past the bound is sent whole once
+ *                fragment, so a sample past the ring is sent whole once
  *                over the steps it takes. Any other message of the session
  *                lets the cut one go. The close offers its Close
  *                once. In a build without app-transport the session's links

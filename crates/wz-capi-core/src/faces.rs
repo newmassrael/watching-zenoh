@@ -2279,7 +2279,7 @@ unsafe fn lend_entry_key(
         .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| !row.links().restriction().is_restricted())
         .filter(|(_, row)| key.as_bytes().starts_with(row.key().as_bytes()))
-        .map(|(handle, row)| (handle, row.head().count()));
+        .map(|(handle, row)| (handle, row.held_at()));
     // SAFETY: the caller's for the loan and the text; the growable table keeps its rows in chunks
     // that are only ever added (`Chunked`), so a row stays where it was put while it stands, and
     // the entry holds the declaration until the entity is retracted.
@@ -6324,7 +6324,7 @@ impl SharedSession {
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
         // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
-        Some(unsafe { KeyHold::taken(declared.handle, declared.count()) })
+        Some(unsafe { KeyHold::taken(declared.handle, declared.at) })
     }
 
     /// Let go of one holder of the declaration in row `row` ([`Self::acquire_keyexpr`]),
@@ -7510,7 +7510,11 @@ impl SharedSession {
                 }
                 // A query addressed to a node is asked on that node's link only. A node that
                 // has no link leaves no leg, and the query is not widened to the others.
-                if target.is_some_and(|zid| peer.as_deref() != Some(zid)) {
+                if target.is_some_and(|node| {
+                    !peer
+                        .as_deref()
+                        .is_some_and(|zid| wz_session_core::peer_target::names_node(node, zid))
+                }) {
                     continue;
                 }
                 // A querier's get under `write-filter-scope = link` is asked only of a face whose
@@ -9783,8 +9787,8 @@ mod matching_aggregate_tests {
     }
 
     /// What the loan at `words` lends, read where [`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)
-    /// writes it: the text and the address of the count of the declaration it is lent with (`0`
-    /// for none), where its row keeps how many bytes of the key it covers.
+    /// writes it: the text and where the row of the declaration it is lent with lies (`0` for
+    /// none), which keeps how many bytes of the key it covers.
     fn lent_declaration(
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> (&'static str, usize) {
@@ -9796,13 +9800,13 @@ mod matching_aggregate_tests {
         }
     }
 
-    /// The address of the count of the declaration in `row` of `shared`'s tables, `0` for none.
+    /// The address of the row of the declaration `row` names in `shared`'s tables, `0` for none.
     fn count_at(shared: &SharedSession, row: KeyexprHandle) -> usize {
         shared
             .lock()
             .tables
             .keyexpr(row)
-            .map_or(0, |row| core::ptr::from_ref(row.head().count()) as usize)
+            .map_or(0, |row| row.held_at().addr().get())
     }
 
     /// A write filter's entry keeps its key and holds the declaration the key is named by, which the

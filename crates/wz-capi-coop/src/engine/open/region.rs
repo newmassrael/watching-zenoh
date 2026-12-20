@@ -104,6 +104,8 @@ pub(in crate::engine) fn lend_session<
         groups,
         tables,
         clock,
+        #[cfg(feature = "app-transport")]
+        handles,
     } = asks;
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
@@ -173,6 +175,20 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid() };
+    // The links' one wake, in the place the plan laid out for it, lent before the session's waits
+    // are taken: the waits, the session's wake made of them and every waiter on the links park on
+    // it, and the image holds it. A plan laid out for links that make no wake lays no place, and
+    // these, the same stack or the stack of these the config chose (`OpenFrom::Region`), have none
+    // to lend.
+    #[cfg(feature = "app-transport")]
+    if let Some(at) = plan.places().links_wake_from(&laid) {
+        // SAFETY: the span is the wake's alone, of the layout of the links the plan was laid out
+        // for, on an arena's alignment (`ArenaPlan::lay_links_wake`), in the block the place's
+        // count is of.
+        unsafe { lend_wake(links, arena.wake_place(at)) }?;
+    }
+    #[cfg(feature = "app-transport")]
+    let waits = session_waits(links, handles)?;
     // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
     let transport = plan.transport().laid(&laid);
@@ -198,8 +214,8 @@ pub(in crate::engine) fn lend_session<
     });
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::laid(
         &laid,
-        plan.places().places_at(),
-        &plan.session().kind_rows(),
+        Session::<L, C, Abi>::ABI_PLACES_AT,
+        &crate::arena::of_limits!(crate::arena::abi_rows, resolve_limits(config))?,
     );
     #[cfg(feature = "lookup-walk")]
     let lookup = plan.places().lookup_from(&laid);
@@ -228,8 +244,11 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the plan laid the span out for the runtime alone.
     let place = unsafe {
         arena.runtime_place(
-            laid.span(plan.places().runtime_at(), from.runtime_bytes()),
-            from.runtime_bytes(),
+            laid.span(
+                Session::<L, C, Abi>::RUNTIME_AT,
+                Session::<L, C, Abi>::RUNTIME_BYTES,
+            ),
+            Session::<L, C, Abi>::RUNTIME_BYTES,
         )
     };
     // SAFETY: the span is the one the plan laid out of the runtime's bytes, at an arena's
@@ -239,7 +258,7 @@ pub(in crate::engine) fn lend_session<
     // rows laid out beside it (`ArenaPlan::lay_admission`), the entropy source's cell
     // (`ArenaPlan::lay_entropy`) and the faces' rooms'.
     let places = OpenPlaces {
-        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(plan.places().rooms_at()),
+        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(wz_session_core::bounded::At::START),
         #[cfg(feature = "link-admission")]
         admission_at: laid.vacant::<Admission<C>>(plan.places().admission_at()),
         #[cfg(feature = "link-admission")]
@@ -296,10 +315,13 @@ pub(in crate::engine) fn lend_session<
     // which writes each once; the block is held after every owner written in it (`StateHolds`), and
     // neither moves nor goes back before them.
     let region_places = unsafe { StateLayout::places_at(state.as_ptr()) };
+    #[cfg(feature = "queryable")]
+    let held_queries =
+        crate::arena::of_limits!(crate::arena::held_queries, resolve_limits(config))?;
     // SAFETY: as above, for the plain tables' fields: each table is held by the plane or the
     // state it is moved into, both dropped before the block.
     #[cfg(feature = "queryable")]
-    let tables = unsafe { StatePlaces::tables(region_places, plan.session()) };
+    let tables = unsafe { StatePlaces::tables(region_places, held_queries) };
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.face_sets()) };
@@ -383,7 +405,7 @@ pub(in crate::engine) fn lend_session<
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
             resolve_limits(config),
-            &plan.tables(),
+            &crate::arena::of_limits!(crate::arena::table_rows, resolve_limits(config))?,
         )
     };
     let engine_at = claim.value().as_ptr();
@@ -516,6 +538,8 @@ pub(in crate::engine) fn lend_session<
         room,
         #[cfg(feature = "connectivity")]
         watchers,
+        #[cfg(feature = "app-transport")]
+        waits,
         beside: LentBeside {
             #[cfg(feature = "group")]
             groups: group_buffers,

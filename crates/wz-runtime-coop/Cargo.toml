@@ -666,8 +666,9 @@ switchboard = ["dep:wz-session-core", "wz-session-core/switchboard"]
 # Links over a transport the program supplies (`app_link`): the stream, datagram and group seams
 # of this engine over the program's own network stack, and the session shell's links over them.
 # The transport object and its table are the session core's (`app-link`); the links are the heap
-# profile's, so it takes `alloc` and the unicast session.
-app-link = ["session-unicast", "alloc", "wz-session-core/app-link"]
+# profile's, so it takes `alloc` and the unicast session. What the program does not take of a
+# frame stays in the link's send ring (`keeps-rest`), the one place it is kept.
+app-link = ["session-unicast", "alloc", "keeps-rest", "wz-session-core/app-link"]
 
 # The transport of a session as an engine over the faces holds it (`transport::TransportState`),
 # beside its links: the ports it listens on (`listen`), its say on a second link to a node it
