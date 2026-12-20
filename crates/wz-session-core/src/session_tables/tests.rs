@@ -1090,7 +1090,6 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
         .expect("a liveliness subscriber's facts are handed");
     assert_eq!(live.names(), None, "its retraction names no key");
     assert!(live.retraction_key().is_none());
-    assert_eq!(live.kind(), ListenerKind::Tokens);
     assert_eq!(live.key(), "r/l");
 }
 
@@ -6811,16 +6810,15 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
         .retraction
         .expect("its facts, retracted by its id alone");
     assert_eq!(facts.names(), None, "retracted by its id alone");
-    assert_eq!(facts.kind(), ListenerKind::Token);
     assert_eq!(facts.key(), "demo/tk/a");
 }
 
-/// The facts of an entity retracted by its id alone are handed by value past its row: its kind,
-/// the origin it was declared with, its key whole, and the declaration its key was named by while
+/// The facts of an entity retracted by its id alone are handed by value past its row: the origin
+/// it was declared with, its key whole, and the declaration its key was named by while
 /// the row stood, though that declaration went with the row. Turned red by `end_entity` reading
 /// the alias after the row's holds were let go (`0`), by `end_entity` keeping the declaration
 /// without the length of the rest past it, by a retraction handed only where it names
-/// a key, or by `Retracting` reading the origin or kind of another row.
+/// a key, or by `Retracting` reading the origin of another row.
 #[test]
 fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
     let mut tables = of_build::<Calls>();
@@ -6845,7 +6843,6 @@ fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
         "it went with the row"
     );
     let facts = undeclared.retraction.expect("its facts");
-    assert_eq!(facts.kind(), ListenerKind::Samples);
     assert_eq!(facts.origin(), Locality::Remote);
     assert_eq!(facts.key(), "demo/f/x");
     assert_eq!(
@@ -6907,7 +6904,6 @@ fn a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_th
     assert!(ended(call), "the last call lets it go");
     assert!(released(&mut tables, qbl.handle));
     let facts = undeclared.retraction.expect("its facts");
-    assert_eq!(facts.kind(), ListenerKind::Queries);
     assert_eq!(facts.key(), "demo/qi", "the key read past the row");
     assert_eq!(facts.names(), None);
 }

@@ -4226,15 +4226,14 @@ pub struct EntityDeclaration<'a, Key> {
 }
 
 /// The facts of an entity its retraction is told by, read off its row as the row went and handed
-/// by value, so the retraction is told once the row and the declarations it held went: its kind,
-/// the origin of what it took, its key, the form that key was named by on the wire, and
-/// what its retraction names beside its id ([`RetractionKey`]), none for an entity retracted by its
+/// by value, so the retraction is told once the row and the declarations it held went: the origin
+/// of what it took, its key, the form that key was named by on the wire, and what its retraction
+/// names beside its id ([`RetractionKey`]), none for an entity retracted by its
 /// id alone. The key is the row's own, moved out of the row the undeclaration took; a row a call
 /// of which runs stays in its slot until that call ends, and this holds its key once more. It is
 /// one of the session's keys, let go of where the tables are held.
 #[derive(Debug)]
 pub struct Retracting<Key> {
-    kind: ListenerKind,
     origin: Locality,
     wire: RetractionKey,
     names: Option<RetractionKey>,
@@ -4242,11 +4241,6 @@ pub struct Retracting<Key> {
 }
 
 impl<Key: KeyBacking> Retracting<Key> {
-    /// The entity's kind.
-    pub fn kind(&self) -> ListenerKind {
-        self.kind
-    }
-
     /// The origin of the traffic it took, or answered.
     pub fn origin(&self) -> Locality {
         self.origin
@@ -6575,7 +6569,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // One that took the session's own traffic alone was told to no peer.
         gone.tells = tell && origin.allows_remote();
         gone.facts = key.map(|key| Retracting {
-            kind,
             origin,
             wire,
             // A liveliness subscriber's retraction is its Interest's Final, which names no key.
