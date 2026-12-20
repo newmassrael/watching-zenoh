@@ -389,10 +389,7 @@ impl RawLock {
             } else {
                 state + SLEEPER
             };
-            match self
-                .state
-                .compare_exchange(state, next, Ordering::Acquire, Ordering::Relaxed)
-            {
+            match self.mark(state, next, Ordering::Acquire) {
                 Ok(_) if state == UNLOCKED => return 0,
                 Ok(_) => {
                     state = next;
@@ -421,12 +418,7 @@ impl RawLock {
             // Written even on a word another thread has marked: this exchange, read by the take's
             // acquire, is what puts the read of `taken` above before the take moves it, so the
             // wait below either sees the move or is woken by it.
-            match self.state.compare_exchange(
-                state,
-                state | AWAITED,
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
+            match self.mark(state, state | AWAITED, Ordering::Release) {
                 Ok(_) => {
                     sys::wait(&self.taken, taken, None);
                     return self.state.load(Ordering::Relaxed);
@@ -435,6 +427,22 @@ impl RawLock {
             }
         }
         state
+    }
+
+    /// The exchange by which a thread that waits for the lock marks the word so, or takes it where
+    /// it came free. With the model checker a word a run has is marked by no thread outside the
+    /// run, whose wait it could not see.
+    #[inline(always)]
+    fn mark(&self, state: u32, next: u32, order: Ordering) -> Result<u32, u32> {
+        #[cfg(feature = "model")]
+        {
+            self.state.mark_lock(state, next, order)
+        }
+        #[cfg(not(feature = "model"))]
+        {
+            self.state
+                .compare_exchange(state, next, order, Ordering::Relaxed)
+        }
     }
 
     /// Take a handed word as a sleeper counted in it: clear the hand-over and its mark, count
@@ -487,15 +495,27 @@ impl RawLock {
         if self.state.reads_stale(|state| state != UNLOCKED) {
             return false;
         }
-        self.take_free()
+        let taken = self.take_free();
+        #[cfg(feature = "model")]
+        if !taken {
+            self.state.leave_lock();
+        }
+        taken
     }
 
     /// Take the lock if its word is free: whether it was.
     #[inline(always)]
     fn take_free(&self) -> bool {
-        self.state
-            .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        #[cfg(feature = "model")]
+        {
+            self.state.take_lock(UNLOCKED, LOCKED)
+        }
+        #[cfg(not(feature = "model"))]
+        {
+            self.state
+                .compare_exchange(UNLOCKED, LOCKED, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+        }
     }
 
     /// Whether a thread sleeps on the hold the calling thread has. One that still spins is not
@@ -526,6 +546,8 @@ impl RawLock {
                 "a lock with a note left is let go of by `unlock_noted`"
             );
         }
+        #[cfg(feature = "model")]
+        self.state.leave_lock();
     }
 
     /// [`Self::unlock`] where a note may have been left to the hold ([`NotedRawMutex::unlock_noted`]):
@@ -545,9 +567,16 @@ impl RawLock {
             .compare_exchange(LOCKED, UNLOCKED, Ordering::Release, Ordering::Relaxed)
             .is_ok()
         {
+            #[cfg(feature = "model")]
+            self.state.leave_lock();
             return 0;
         }
-        self.release_noted()
+        let left = self.release_noted();
+        #[cfg(feature = "model")]
+        if left == 0 {
+            self.state.leave_lock();
+        }
+        left
     }
 
     /// A release that found the word other than held alone: take out the notes left to the hold
@@ -610,6 +639,8 @@ impl RawLock {
     /// the sleeper's take is handed the note.
     pub fn leave(&self, notes: u8) -> bool {
         preempt();
+        #[cfg(feature = "model")]
+        self.state.enter_lock();
         let note = u32::from(notes & NOTE_BITS) << NOTE_SHIFT;
         let mut state = self.state.load(Ordering::Relaxed);
         loop {
@@ -625,7 +656,13 @@ impl RawLock {
                 .state
                 .compare_exchange(state, next, order, Ordering::Relaxed)
             {
-                Ok(_) => return free,
+                Ok(_) => {
+                    #[cfg(feature = "model")]
+                    if !free {
+                        self.state.leave_lock();
+                    }
+                    return free;
+                }
                 Err(now) => state = now,
             }
         }
