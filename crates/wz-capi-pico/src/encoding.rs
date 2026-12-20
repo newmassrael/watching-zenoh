@@ -259,8 +259,16 @@ impl HeldEncoding {
     /// held and that nothing else reads while this runs.
     #[inline(never)]
     unsafe fn write_at(at: *mut HeldEncoding, encoding: EncodingRef<'_>) -> Result<(), NoRoom> {
+        // A schema past the room is refused before the room is borrowed: a unique borrow of it ends
+        // the state's read of the schema it holds, which a refused set leaves as it was.
+        let bound = wz_session_core::bounded::room::<
+            { wz_session_core::caps::MAX_ENCODING_SCHEMA_BYTES },
+        >();
+        if encoding.schema.is_some_and(|schema| schema.len() > bound) {
+            return Err(NoRoom);
+        }
         // SAFETY: the caller's; a kept encoding has no drop, so its room is written over whatever
-        // it held, and is left holding a whole one or untouched.
+        // it held, and is left holding a whole one.
         let room = &mut *core::ptr::addr_of_mut!((*at).kept)
             .cast::<core::mem::MaybeUninit<BoundedEncoding>>();
         BoundedEncoding::write_into(room, encoding).map_err(|_| NoRoom)?;
