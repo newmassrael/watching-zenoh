@@ -666,6 +666,8 @@ undo one undeclaration, one retraction body; then the door's `EntityHandle` is t
 and the engine's `RowRecord` and registry go. `ONE-put`, `ONE-query` and `ONE-session` follow
 the same shape: the door's call parts and records go first (they are second copies with no
 counterpart), then the engine's half of the operation, then the core's owner writes the message.
+The steps 5 to 8 of `ONE-session`, with their readings by line and their probes, are in
+`one-session-open.md`.
 
 ### 6.4 Shapes measured and closed
 

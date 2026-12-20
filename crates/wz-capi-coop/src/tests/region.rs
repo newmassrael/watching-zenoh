@@ -2,19 +2,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The state of a session whose shape the build fixes, opened in the session's image, the one block
-//! its open takes: a config the region admits takes one reservation, the region zeroed in the image
-//! and the arena after it, given back once when every holder is let go, and a config it refuses, or a
-//! memory with none to give, takes nothing.
+//! its open takes: one reservation, the region zeroed in the image and the arena after it, given back
+//! once when every holder is let go; a memory with none to give takes nothing.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_session_core::bounded::Arena;
-use wz_session_core::limit_binding::{Quota, UnlentRows};
 
 use super::client_config;
 use crate::arena::{
-    AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, PlanShape,
-    SessionArena,
+    AllocatorMemory, ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, PlanShape, SessionArena,
 };
 use crate::image::{ImageHead, Taken};
 use crate::region::StateRegion;
@@ -83,14 +80,12 @@ fn region_of(config: &CoopConfig) -> ArenaRegion {
         .expect("the client's limits lay a region out")
 }
 
-/// The plan `region` lays out for `config`, or the limit it refuses the config under.
-fn plan_of(region: &ArenaRegion, config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
-    let mut plan = ArenaPlan::vacant();
-    region.lay_out_on(&mut plan, config)?;
-    Ok(plan)
+/// The plan of `config`'s own rows.
+fn plan_of(config: &CoopConfig) -> ArenaPlan {
+    ArenaPlan::of(config, &config.limits).expect("the client's limits lay an arena out")
 }
 
-/// The state of a config its region admits lies in the session's image, placed over its rows
+/// The state of a config lies in the session's image, placed over its rows
 /// there, and is given back once, with the arena after it, when the state, the engine's place and
 /// the arena are all let go: the region dropped in place first. Turned red by an open that reserves
 /// the state apart from its arena, or by a region's drop that gives the block back while the arena
@@ -99,9 +94,9 @@ fn plan_of(region: &ArenaRegion, config: &CoopConfig) -> Result<ArenaPlan, Arena
 fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     static OPENED: Counted = Counted::new();
     let config = client_config();
-    let region = region_of(&config);
-    let plan = plan_of(&region, &config).expect("the region admits its own");
-    let bytes = plan.reserved_bytes().expect("within the address space");
+    let bytes = plan_of(&config)
+        .reserved_bytes()
+        .expect("within the address space");
     let (Taken { state, engine }, rows, tail) =
         crate::image::take_with_arena::<Region, crate::image::NoChildren>(
             crate::engine::app_row_bytes::<wz_capi_port::PortCallbacks>(),
@@ -115,7 +110,7 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     // SAFETY: the state is a zeroed `StateRegion` this test alone reaches, its half's rows the
     // image's after its head; no key or table of the region outlives the block, which the arena
     // holds until it is dropped below.
-    let _keys = unsafe { Region::place(state.as_ptr(), region.limits(), rows) };
+    let _keys = unsafe { Region::place(state.as_ptr(), &config.limits, rows) };
     assert_eq!(
         OPENED.counts(),
         (1, 0),
@@ -135,48 +130,11 @@ fn a_state_opens_in_its_image_with_its_arena_given_back_once() {
     );
 }
 
-/// A config that dials more endpoints than the region holds rows for, or holds limits it was not
-/// laid out for, is refused under the limit that differs before anything is reserved; a memory
-/// with none to give refuses the open with the bytes of the whole block, the region's and the
-/// arena's. Turned red by a region that lays a plan out for a config it was not laid out for, or by
-/// a refusal that names the arena's bytes alone.
+/// A memory with none to give refuses the open with the bytes of the whole block, the region's and
+/// the arena's. Turned red by a refusal that names the arena's bytes alone.
 #[test]
-fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
-    static REFUSED: Counted = Counted::new();
-    let config = client_config();
-    let region = region_of(&config);
-    let dials = config.endpoints.count;
-    let more = client_config().dial(vec![String::from("udp/127.0.0.1:7447"); dials + 1]);
-    assert_eq!(
-        plan_of(&region, &more).err(),
-        Some(ArenaRefused::Limit {
-            limit: ArenaLimit::MaxStaticConnect,
-            why: UnlentRows::OverCeiling {
-                value: dials + 1,
-                ceiling: dials,
-            },
-        })
-    );
-    let mut limits = config.limits;
-    let fewer = if limits.max_subscriptions() == Quota::at_most(1) {
-        2
-    } else {
-        1
-    };
-    limits
-        .select_max_subscriptions(Quota::at_most(fewer))
-        .expect("the build admits a few subscribers");
-    assert_ne!(limits, config.limits, "CONTROL: the limits differ");
-    let other = client_config().with(|config| CoopConfig { limits, ..config });
-    assert_eq!(
-        plan_of(&region, &other).err(),
-        Some(ArenaRefused::Limit {
-            limit: ArenaLimit::LimitsDifferFromBuild,
-            why: UnlentRows::NoCeiling,
-        })
-    );
-    assert_eq!(REFUSED.counts(), (0, 0));
-    let plan = plan_of(&region, &config).expect("the region admits its own");
+fn a_state_its_memory_refuses_is_refused_by_the_bytes_of_its_whole_block() {
+    let plan = plan_of(&client_config());
     let bytes = plan.reserved_bytes().expect("within the address space");
     let head =
         Arena::span(core::mem::size_of::<ImageHead<Region, ()>>()).expect("an image in the space");
@@ -206,13 +164,13 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
 fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     use super::sim::{IpEngine, Sim, SESSION_HOST};
     use super::CatchAll;
-    use crate::arena::{HeldPlaces, OpenRegion, OpenStorage, PlanFrom};
+    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom, ShapeRegion};
     use wz_session_core::bounded::ARENA_ALIGN;
 
     static BLOCK: Counted = Counted::new();
     let sim = Sim::new(0x5eed_9e61);
     let _router = sim.stand_in(CatchAll::None);
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
             .expect("the engine's places lay out"),
     ));
@@ -259,7 +217,7 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
 fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
     use super::sim::{IpEngine, Sim, SESSION_HOST};
     use super::CatchAll;
-    use crate::arena::{HeldPlaces, OpenRegion, OpenStorage, PlanFrom};
+    use crate::arena::{HeldPlaces, OpenStorage, PlanFrom, ShapeRegion};
     use wz_session_core::bounded::ARENA_ALIGN;
     use wz_session_core::caps;
     use wz_session_core::session_memory::{MemoryRow, MemoryTotal};
@@ -267,7 +225,7 @@ fn the_memory_rows_are_the_parts_of_the_block_the_open_took() {
     static BLOCK: Counted = Counted::new();
     let sim = Sim::new(0x5eed_9e62);
     let _router = sim.stand_in(CatchAll::None);
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         IpEngine::open_region(region_of(&sim.config()), HeldPlaces::NONE)
             .expect("the engine's places lay out"),
     ));

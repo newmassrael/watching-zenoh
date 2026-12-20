@@ -353,7 +353,7 @@ unsafe fn drop_part<T: ?Sized>(part: *mut T) {
 impl<'h> OpenFrom<'h> {
     /// The plan the open reserves and lends by: a region's, read where the region keeps it, or
     /// (`runtime-plan`) the rows of the config's shape over the session's links
-    /// (`SessionPlan::shape`), under the config's limits, among those its holds name
+    /// ([`OpenFrom::Config`]), under the config's limits, among those its holds name
     /// (`lay_out_open`), laid out in `laid_out`, which the open's frame holds: the plan is read
     /// where it lies and never handed back by value.
     fn plan<'p>(
