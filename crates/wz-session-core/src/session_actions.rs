@@ -17320,7 +17320,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.send_get_parts(crate::query_parts::GetParts {
                 rid,
                 key,
-                query: crate::query_parts::QueryParts::PLAIN,
+                query: &crate::query_parts::QueryParts::PLAIN,
             })
         }
         #[cfg(not(all(feature = "request-query", feature = "storage-profile")))]
@@ -17365,6 +17365,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // reply nor Final of it will come. One the gate gives a QoS of its own is written with
         // it, and routed by it.
         #[cfg(wz_egress_qos)]
+        let overwritten;
+        #[cfg(wz_egress_qos)]
         let mut parts = parts;
         #[cfg(wz_egress_gate)]
         if self.judges_egress() {
@@ -17382,7 +17384,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 EgressVerdict::Refuse => return Err(SendWireError::EgressRefused),
                 EgressVerdict::Admit => {}
                 #[cfg(wz_egress_qos)]
-                EgressVerdict::AdmitWith(qos) => parts.query.qos = qos,
+                EgressVerdict::AdmitWith(qos) => {
+                    overwritten = crate::query_parts::QueryParts {
+                        qos,
+                        ..*parts.query
+                    };
+                    parts.query = &overwritten;
+                }
             }
         }
         if self.rewrites_originated_keys() {
@@ -17466,7 +17474,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.send_get_parts(crate::query_parts::GetParts {
                 rid,
                 key,
-                query: crate::query_parts::QueryParts::of_metadata(meta),
+                query: &crate::query_parts::QueryParts::of_metadata(meta),
             })
         }
         #[cfg(not(feature = "request-query"))]

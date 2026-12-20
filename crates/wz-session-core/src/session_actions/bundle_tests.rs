@@ -2847,7 +2847,7 @@ mod egress_gate {
         let sent = actions.send_get_parts(GetParts {
             rid: 3,
             key,
-            query: QueryParts::PLAIN,
+            query: &QueryParts::PLAIN,
         });
         assert!(
             matches!(sent, Ok(()) | Err(SendWireError::EgressRefused)),
@@ -3194,7 +3194,7 @@ mod egress_gate {
             actions.send_get_parts(GetParts {
                 rid: 3,
                 key: WireKey::literal(key).expect("a key"),
-                query: QueryParts::PLAIN,
+                query: &QueryParts::PLAIN,
             })
         };
         #[cfg(all(feature = "request-query", feature = "storage-profile"))]
@@ -3853,7 +3853,7 @@ mod egress_gate {
                 actions.send_get_parts(GetParts {
                     rid: 3,
                     key: WireKey::literal("lab/a").expect("a key"),
-                    query: QueryParts {
+                    query: &QueryParts {
                         qos: qos.unwrap_or(QosLevel::DEFAULT),
                         ..QueryParts::PLAIN
                     },
@@ -7390,7 +7390,7 @@ mod counted_gets {
             let parts = GetParts {
                 rid: 3,
                 key: key.expect("a literal"),
-                query,
+                query: &query,
             };
             let [lent, owned] = both_ways(parts, space, |_| {});
             assert_eq!(lent, owned, "{parts:?}: counted as its owned Request is");
@@ -7412,7 +7412,7 @@ mod counted_gets {
         let parts = GetParts {
             rid: 3,
             key: WireKey::from_parts(5, Some("/asked")).expect("an id and a suffix"),
-            query: QueryParts::PLAIN,
+            query: &QueryParts::PLAIN,
         };
         let space = if cfg!(feature = "session-keeps-keyexprs") {
             StatSpace::User

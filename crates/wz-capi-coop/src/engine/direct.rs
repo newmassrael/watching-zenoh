@@ -2545,9 +2545,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         {
             self.in_take = begun;
-            #[cfg(not(wz_one_lock))]
             if !begun {
+                #[cfg(not(wz_one_lock))]
                 self.let_go();
+                // What the step does under the hold from here is no run of declarations, and the
+                // step's end lets go of it without telling (`Self::take_held`).
+                #[cfg(wz_one_lock)]
+                if self.held.is_some() {
+                    self.tells_run(false);
+                }
             }
         }
         #[cfg(not(feature = "threads"))]
@@ -9930,6 +9936,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // its receive instead, for as long.
         #[cfg(feature = "group")]
         let mut awaited_us = None;
+        #[cfg(all(
+            test,
+            all(feature = "threads", any(feature = "listen", feature = "group"))
+        ))]
+        let held_input = self.takes.held_input_reads.load(Ordering::Relaxed);
         let Some((bound, ends_us)) = self.seat_wait(
             own,
             lent,
@@ -9955,12 +9966,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "group"))]
         let waits = true;
         // The read task's wait is a quiet pass's where every face it turns that does not
-        // rest is quiet (`Self::faces_all_quiet`), which a test counts.
+        // rest is quiet (`Self::faces_all_quiet`), which a test counts. A read that found input
+        // held already makes none: it reads that input at once, and is no poll.
         #[cfg(all(
             test,
             all(feature = "threads", any(feature = "listen", feature = "group"))
         ))]
-        let quiet = waits && task && self.faces_all_quiet() && self.takes.quiet_wait_of(bound);
+        let quiet = waits
+            && task
+            && self.takes.held_input_reads.load(Ordering::Relaxed) == held_input
+            && self.faces_all_quiet()
+            && self.takes.quiet_wait_of(bound);
         // A wait that leaves out the faces lent to other reads' steps tells them when it ends, so
         // a read that gives a face back wakes it only where the face is to be in it
         // (`Self::give_back`).

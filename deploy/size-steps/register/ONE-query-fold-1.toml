@@ -1,0 +1,14 @@
+title = "a get reads no filter scope, and hides no timestamp, the build cannot have"
+design = "docs/size/steps/one-owner.md"
+section = "6.2"
+status = "branch"
+branch = "get-settle-1219"
+change = "Icdabfe27c28b0a145869071c4df42c5d8b21ea0a"
+families = ["query"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner-1218"
+# The filter's row is read and the timestamp hidden only where the build's domain of
+# `write-filter-scope` or of `entity-timestamp-opt-in` holds the value that asks for it.
+# Measured with ONE-query-ask-1 at 50fceeef46 against 189f264aa9: nostd -16, pdef -668,
+# api -1132, ship -432, RAM 0 in all four.
+estimate = [200, 600]
