@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 424
-bytes = 250188
+items = 415
+bytes = 243090
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -1449,21 +1449,6 @@ sites = [
 source = "crates/wz-capture/src/fields_json.rs"
 register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
-key = "name:HeldInterest"
-count = 2
-bytes = 456
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["interest"]
-sites = [
-  "crates/wz-router-core/src/router_forward/brokered_interest.rs:98",
-  "crates/wz-session-core/src/session_tables.rs:1786",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "one compound name in 2 crates, 1 member(s) in common"
 
 [[type_twin]]
 key = "name:HeldLink"
@@ -6086,21 +6071,6 @@ sites = [
 source = ""
 register = []
 why = "4 members, the same set, in 3 crates"
-
-[[type_twin]]
-key = "shape:OwnCut=OwnKeyStep"
-count = 2
-bytes = 432
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["decl"]
-sites = [
-  "crates/wz-capi-port/src/declare_request.rs:434",
-  "crates/wz-session-core/src/session_tables/own_key.rs:248",
-]
-source = "crates/wz-session-core/src/session_tables/own_key.rs"
-register = []
-why = "3 members, the same set, in 2 crates"
 
 [[type_twin]]
 key = "shape:OwnedReply=OwnedReplyCallback"
