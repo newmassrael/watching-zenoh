@@ -2439,12 +2439,13 @@ mod open_persistence_tests {
         let open = open_config(&cfg).expect("a mode pico takes");
         let mut stated = crate::config_limits::Stated::OPENING;
         let policy = super::resolve_open(&cfg, &mut stated).expect("the build takes the config");
+        let mut views = DialViews::new_static();
         judged_endpoints(
             &open,
             &persistence,
             opened_group(open.listen, open.connect, &policy),
             policy.listen_port_zero(),
-            &mut DialViews::new_static(),
+            &mut views,
         )
         .map(|(_, _, passed)| passed)
     }
@@ -2860,8 +2861,8 @@ mod open_persistence_tests {
             let open = open_config(&cfg).expect("a mode pico takes");
             let mut stated = crate::config_limits::Stated::OPENING;
             let policy = super::resolve_open(&cfg, &mut stated).expect("the build takes it");
-            let views = &mut DialViews::new_static();
-            judged_endpoints(&open, &EXITING, None, policy.listen_port_zero(), views)
+            let mut views = DialViews::new_static();
+            judged_endpoints(&open, &EXITING, None, policy.listen_port_zero(), &mut views)
                 .map(|(listening, _, passed)| (listening, passed))
         };
         assert_eq!(judged_on("tcp/127.0.0.1:0"), Ok((true, None)));

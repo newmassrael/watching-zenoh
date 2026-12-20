@@ -127,6 +127,14 @@ pub(in crate::engine) fn lend_session<
     #[cfg(not(feature = "app-transport"))]
     let reserved = plan.reserved_bytes();
     let reserved = reserved.ok_or(ArenaRefused::TooLarge)?;
+    // The texts of the endpoints, each judged against the rows the plan counts for its role before
+    // the open takes anything: a text that has no row, or states what its reader refuses, is
+    // refused here with nothing to give back.
+    texts.admit(
+        plan.transport().endpoint_rows(),
+        #[cfg(feature = "link-settings")]
+        config.batch_size,
+    )?;
     // The room of the looks of a session that looks its node up, judged the same way.
     #[cfg(feature = "lookup-walk")]
     crate::look_up::admit(config.look_ask(), plan.lookup_room_bytes())?;
@@ -418,13 +426,8 @@ pub(in crate::engine) fn lend_session<
         handed,
     } = transport;
     // The texts of the endpoints, each read and written once into the row the plan laid out for
-    // it: the session names an endpoint by its row from here.
-    texts.write_into(
-        &mut endpoints,
-        plan.transport().endpoint_rows(),
-        #[cfg(feature = "link-settings")]
-        config.batch_size,
-    )?;
+    // it: the session names an endpoint by its row from here. Admitted above, so none is refused.
+    let Ok(()) = texts.write_into(&mut endpoints);
     // The gossip's rows, each filled before the table is made over them.
     #[cfg(wz_gossip_rows)]
     let gossip = gossip.map(gossip::held::GossipRows::filled).transpose()?;

@@ -187,11 +187,12 @@ fn a_policy_left_off_beside_a_group_is_said_once() {
         None,
         "no rule stated, nothing is left outside one"
     );
-    let mut no_group = member_config(1, GROUP).with(|config| crate::CoopConfig {
-        traffic_policy: Some(sending_no_secret(vec![AclMessage::Put])),
-        ..config
-    });
-    no_group.groups.clear();
+    let no_group = member_config(1, GROUP)
+        .with(|config| crate::CoopConfig {
+            traffic_policy: Some(sending_no_secret(vec![AclMessage::Put])),
+            ..config
+        })
+        .joining([]);
     assert_eq!(
         crate::engine::group_policy_notice(&no_group, &left_off),
         None,
