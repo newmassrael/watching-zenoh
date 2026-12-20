@@ -790,7 +790,6 @@ where
     // makes one.
     #[cfg(feature = "app-link")]
     unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
-        use crate::session_drive::WakePlace;
         let laid = <Self as SessionLinks<N>>::WAKE_LAYOUT;
         // SAFETY: the caller's, for the stack the place goes to, whose wake it holds.
         unsafe {
@@ -801,10 +800,11 @@ where
                 Self::Both(both) => {
                     if holds(A::WAKE_LAYOUT, B::WAKE_LAYOUT) {
                         both.system.lend_wake(place)?;
-                        both.program.lend_wake(WakePlace::Heap)
+                        both.program
+                            .lend_wake(crate::session_drive::WakePlace::Heap)
                     } else {
                         both.program.lend_wake(place)?;
-                        both.system.lend_wake(WakePlace::Heap)
+                        both.system.lend_wake(crate::session_drive::WakePlace::Heap)
                     }
                 }
             }
