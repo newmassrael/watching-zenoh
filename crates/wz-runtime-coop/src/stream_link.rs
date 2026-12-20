@@ -2487,9 +2487,12 @@ fn carried<F: Carry, T>(value: T) -> F::Hold<T> {
 pub(crate) struct Opening<P: PlacedSockets, C: CellFlag> {
     socket: ErasedSocket<P, C, AnySide>,
     flow: OpeningFlow<P>,
-    /// Whether a datagram link keeps a frame its socket had no room for ([`Self::holding`]).
+    /// Whether a datagram link keeps a frame its socket had no room for ([`Self::of_group`]).
     #[cfg(feature = "multicast-send-hold")]
     holds: bool,
+    /// Whether the link sends to a group and reads nothing ([`Self::of_group`]).
+    #[cfg(feature = "group")]
+    reads_nothing: bool,
 }
 
 /// The flow of an [`Opening`]: a flow its place carries none of has no value, as a link's has none
@@ -2515,6 +2518,8 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Stream(carried::<P::Streams, _>(())),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
+            #[cfg(feature = "group")]
+            reads_nothing: false,
         }
     }
 
@@ -2546,20 +2551,23 @@ impl<P: PlacedSockets, C: CellFlag> Opening<P, C> {
             flow: OpeningFlow::Datagram(carried::<P::Datagrams, _>(peer)),
             #[cfg(feature = "multicast-send-hold")]
             holds: false,
+            #[cfg(feature = "group")]
+            reads_nothing: false,
         }
     }
 
-    /// The same opening, of a link that keeps a frame its socket had no room for and offers it
-    /// again where `holds` (`multicast-send-hold`).
-    pub(crate) fn holding(self, holds: bool) -> Self {
-        #[cfg(feature = "multicast-send-hold")]
-        {
-            Self { holds, ..self }
-        }
+    /// The same opening, of the link a group's datagrams leave by: it reads nothing, so no receive
+    /// buffer bounds the batch it sends, and it keeps a frame its socket had no room for and offers
+    /// it again where `holds` (`multicast-send-hold`).
+    pub(crate) fn of_group(self, holds: bool) -> Self {
         #[cfg(not(feature = "multicast-send-hold"))]
-        {
-            let _ = holds;
-            self
+        let _ = holds;
+        Self {
+            #[cfg(feature = "multicast-send-hold")]
+            holds,
+            #[cfg(feature = "group")]
+            reads_nothing: true,
+            ..self
         }
     }
 
@@ -3015,8 +3023,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             flow,
             #[cfg(feature = "multicast-send-hold")]
             holds,
+            #[cfg(feature = "group")]
+            reads_nothing,
         } = over;
-        Self::kind_in(place, socket, rx_buf, 0, tx, |at| match &flow {
+        let link = Self::kind_in(place, socket, rx_buf, 0, tx, |at| match &flow {
             OpeningFlow::Stream(_) => at.write(FlowKind::stream(StreamFraming::LengthPrefix)),
             OpeningFlow::Datagram(peer) => {
                 let peer = DatagramPeer::new(*P::Datagrams::held(peer));
@@ -3024,7 +3034,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 peer.paced.hold_refused(holds);
                 at.write(FlowKind::datagram(peer))
             }
-        })
+        });
+        #[cfg(feature = "group")]
+        if reads_nothing {
+            link.rx.len.set(DEFAULT_LINK_MTU);
+        }
+        link
     }
 
     /// The link over `socket`, of the flow `kind` says, written field by field in `place`.

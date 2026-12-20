@@ -1247,7 +1247,7 @@ impl<N: CountKind, P: PlacedSockets, X: HeldKind> GroupLinkIn<'_, N, P, X> {
             .claim(RxAsk::Lent(usize::from(UDP_GROUP_DATAGRAM)))?;
         self.shape
             .place
-            .link::<P, X>(opening.holding(self.holds), rx, tx, self.place)
+            .link::<P, X>(opening.of_group(self.holds), rx, tx, self.place)
     }
 }
 

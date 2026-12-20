@@ -2265,7 +2265,7 @@ where
             .lent
             .lending_buffers(usize::from(UDP_GROUP_DATAGRAM), TxAsk::for_link(0, 0))?;
         let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED));
-        self.place.link(over.holding(holds), rx, tx, place)
+        self.place.link(over.of_group(holds), rx, tx, place)
     }
 }
 
@@ -3245,6 +3245,12 @@ mod tests {
         .expect("a link");
         let driver = &**link.sink();
         assert!(!wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(driver));
+        #[cfg(feature = "group")]
+        assert!(
+            wz_session_core::link::BoxedLinkDriver::link_rx_capacity(driver)
+                >= wz_session_core::link::BoxedLinkDriver::link_mtu(driver),
+            "a link that reads nothing bounds no batch by what it reads"
+        );
         let sent = wz_session_core::link::BoxedLinkDriver::send_blocking(
             driver,
             b"member",
