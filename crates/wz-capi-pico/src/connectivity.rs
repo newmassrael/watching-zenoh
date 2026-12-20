@@ -154,7 +154,7 @@ pub struct z_moved_transport_t {
 pub struct ConnText {
     len: usize,
     start: *const u8,
-    _deleter: usize,
+    _deleter: *const (),
     _context: usize,
 }
 
@@ -166,7 +166,7 @@ impl ConnText {
     const NULL: Self = Self {
         len: 0,
         start: core::ptr::null(),
-        _deleter: 0,
+        _deleter: core::ptr::null(),
         _context: 0,
     };
 
@@ -216,7 +216,7 @@ impl ConnText {
         Self {
             len,
             start: at.as_ptr().cast_const(),
-            _deleter: 0,
+            _deleter: core::ptr::null(),
             _context: 0,
         }
     }
@@ -226,15 +226,16 @@ impl ConnText {
     }
 
     /// The two words the text leaves unused, pico's deleter and its context: where a link keeps
-    /// what reaches the session it was read from (`LinkReach`), no part of the text's block.
+    /// what reaches the session it was read from (`LinkReach`), no part of the text's block. The
+    /// first is a pointer, as pico's deleter is, so that a pointer kept in it keeps its provenance.
     #[cfg(feature = "link-accessors")]
-    fn words(&self) -> [usize; 2] {
-        [self._deleter, self._context]
+    fn words(&self) -> (*const (), usize) {
+        (self._deleter, self._context)
     }
 
     /// This text with `words` in its two unused words.
     #[cfg(feature = "link-accessors")]
-    fn with_words(self, [deleter, context]: [usize; 2]) -> Self {
+    fn with_words(self, (deleter, context): (*const (), usize)) -> Self {
         Self {
             _deleter: deleter,
             _context: context,
@@ -625,17 +626,16 @@ impl LinkReach {
 
     /// What `link` keeps of where it was read.
     fn of(link: &z_loaned_link_t) -> Self {
-        let [row, generation] = link.src.words();
-        let [place, said] = link.dst.words();
+        let (row, generation) = link.src.words();
+        let (place, said) = link.dst.words();
         Self {
             engine: wz_capi_port::cancellation::EngineAt {
-                // Exposed as the word was written (`Self::kept_in`), or the null link's zero.
-                row: core::ptr::with_exposed_provenance(row),
+                row,
                 // Written from a `u32` (`Self::kept_in`), so the word holds no more.
                 generation: generation as u32,
             },
             said: wz_session_core::face::SaidAt {
-                place,
+                place: place.addr(),
                 generation: said,
             },
         }
@@ -646,13 +646,11 @@ impl LinkReach {
         z_loaned_link_t {
             src: link
                 .src
-                // The word is the C struct's, an integer, so the pointer it is read back as
-                // (`Self::of`) has to be exposed here.
-                .with_words([
-                    self.engine.row.expose_provenance(),
-                    self.engine.generation as usize,
-                ]),
-            dst: link.dst.with_words([self.said.place, self.said.generation]),
+                .with_words((self.engine.row, self.engine.generation as usize)),
+            dst: link.dst.with_words((
+                core::ptr::without_provenance(self.said.place),
+                self.said.generation,
+            )),
             ..link
         }
     }
