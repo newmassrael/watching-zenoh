@@ -258,12 +258,10 @@ fn the_program_queues_stay_the_last_row_past_the_links_wake() {
             runtime,
         )
     };
-    let mut plan = ArenaPlan::planned(
-        PlanShape::dial_only(1, 2048, &SessionPolicy::defaults()),
-        &SessionLimits::defaults(),
-    )
-    .expect("the build's limits");
-    crate::engine::lay_out_open(&mut plan, &holds).expect("the holds lay out");
+    let shape = PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
+    let limits = SessionLimits::defaults();
+    let mut plan = ArenaPlan::planned(shape, &limits).expect("the build's limits");
+    crate::engine::lay_out_open(&mut plan, &holds, shape, &limits).expect("the holds lay out");
     assert!(
         plan.rows()
             .any(|row| row.name == crate::arena::ArenaPart::LinksWake),
