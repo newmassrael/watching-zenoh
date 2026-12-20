@@ -263,6 +263,41 @@ fn a_query_whose_held_reply_was_lost_takes_no_other_and_owes_no_final() {
     assert!(holds.is_empty(), "each row went with its last hold");
 }
 
+/// A query marked short of a reply its program was told went is read so by that query alone, and
+/// still once its Final, kept in its row, has begun to leave, which is where an engine that keeps
+/// its Finals reads it before it sends one. The CONTROL is the query beside it, of the same request
+/// id on another link, ended by its Final. Turned red by a mark another query reads, or by one the
+/// row's Final leaving clears.
+#[test]
+fn a_query_short_of_a_reply_told_as_sent_is_handed_no_final() {
+    let mut holds = holds(2);
+    assert!(holds.arrive(1, 7, 0));
+    assert!(holds.arrive(2, 7, 0));
+    let of = |generation| UnsentFinal::of(generation, 7, 0, QosLevel::DEFAULT);
+    assert!(!holds.is_short(&of(1)));
+    holds.fall_short(&of(1));
+    assert!(
+        holds.is_short(&of(1)),
+        "the query lost a reply told as sent"
+    );
+    assert!(!holds.is_short(&of(2)), "CONTROL: the other link's query");
+    assert_eq!(
+        holds.end_owing(2, 7, QosLevel::DEFAULT),
+        Some(QosLevel::DEFAULT),
+        "CONTROL: the other link's query is ended by its Final"
+    );
+    let due = holds.keeping_finals(|holds| holds.end_owing(1, 7, QosLevel::DEFAULT));
+    // Where the replies are held for the Final the rows end such a query themselves.
+    if cfg!(feature = "query-replies-with-final") {
+        assert_eq!(due, None, "no Final of the query short of a reply");
+    } else {
+        assert_eq!(due, Some(QosLevel::DEFAULT), "kept in its row");
+        assert!(holds.is_short(&of(1)), "read as its Final leaves");
+        assert!(holds.final_left(&of(1)));
+    }
+    assert!(holds.is_empty());
+}
+
 /// A hold a reply raised on its link's replies is marked in its query's row only while a call of
 /// the query runs, so the end of that call lets it go; one raised while none runs (after the
 /// call whose row the reply came by returned, between the calls of the query, or after the last)

@@ -17585,14 +17585,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
     /// [`ResponseSink::send_reply_parts`] sends one: on the band of the QoS it names, under the way
-    /// the caller asks for room (`Self::set_room_ask`).
+    /// the caller asks for room (`Self::set_room_ask`). What its dispatch answered: an error where
+    /// it reached no wire, its frame let go of past its wait among them.
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    pub fn send_written_reply(&self, written: &WrittenReply, bytes: &[u8]) {
+    pub fn send_written_reply(
+        &self,
+        written: &WrittenReply,
+        bytes: &[u8],
+    ) -> Result<(), SendWireError> {
         let qos = written.qos;
         let size = crate::transport_tx::size_hint(|| bytes.len());
-        let _ = self.dispatch_answer(
+        let sent = self.dispatch_answer(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::reply(
                 qos,
@@ -17604,8 +17609,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
-            let _ = self.flush_express(qos.priority());
+            return sent.and(self.flush_express(qos.priority()));
         }
+        sent
     }
 
     /// R121j-5c-e2e — encode + dispatch an already-constructed

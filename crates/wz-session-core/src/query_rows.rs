@@ -51,6 +51,11 @@ impl FinalHold {
         !self.marks.has(Marks::UNSENT)
     }
 
+    /// Whether the row is of the query `of` names, its Final left or not.
+    const fn answers(&self, of: &UnsentFinal) -> bool {
+        self.generation == of.generation && self.rid == of.rid
+    }
+
     /// The QoS of the Final the query owes, once it owes one.
     fn owed(&self) -> Option<QosLevel> {
         self.marks.has(Marks::OWES).then_some(self.due)
@@ -90,8 +95,7 @@ impl Marks {
     const HELD: u8 = 1 << 5;
     /// A reply of the query told as sent was in a frame its link let go of: the query is ended with no
     /// Final, so its requester waits out its get rather than take the answer for whole
-    /// ([`FinalHolds::end_held`]).
-    #[cfg(feature = "query-replies-with-final")]
+    /// ([`FinalHolds::end_held`], [`FinalHolds::fall_short`]).
     const SHORT: u8 = 1 << 6;
 
     const fn has(self, bit: u8) -> bool {
@@ -439,6 +443,21 @@ impl<P: Storage> FinalHolds<P> {
             #[cfg(feature = "query-replies-with-final")]
             short: row.marks.has(Marks::SHORT),
         })
+    }
+
+    /// A reply of the query `of` names, told as sent, was lost: the query takes no other reply and is
+    /// sent no Final ([`Self::is_short`]), its row kept or let go of as before.
+    pub fn fall_short(&mut self, of: &UnsentFinal) {
+        if let Some(row) = self.holds.iter_mut().find(|row| row.answers(of)) {
+            row.marks.set(Marks::SHORT, true);
+        }
+    }
+
+    /// Whether the query `of` names lost a reply its program was told went (`Self::fall_short`).
+    pub fn is_short(&self, of: &UnsentFinal) -> bool {
+        self.holds
+            .iter()
+            .any(|row| row.answers(of) && row.marks.has(Marks::SHORT))
     }
 
     /// A reply to the query of `rid` on link `generation`, told as sent, joined the frame its link's

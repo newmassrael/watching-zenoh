@@ -3138,10 +3138,13 @@ fn send_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let before = actions.set_room_ask(ask);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
-    actions.send_written_reply(written, bytes);
+    let sent = actions.send_written_reply(written, bytes);
     let took = !actions.take_room_refused();
     actions.set_room_ask(before);
-    sent_of(took)
+    match sent {
+        Err(_) if took => super::owed::Sent::Lost,
+        _ => sent_of(took),
+    }
 }
 
 /// What a send of an owed answer came to, by whether its link `took` it.
@@ -13811,7 +13814,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 sent
             } else {
+                // A query short of a reply its program was told went is ended with no Final, so its
+                // requester waits out its get rather than take the answer for whole.
+                let short = self.plane.with_holds(|holds| holds.is_short(&of));
                 let sent = match on {
+                    Some(_) if short => owed::Sent::Lost,
                     Some(OwedOn::Link(actions)) => {
                         sent_of(send_final_reserved(actions, of.rid(), of.qos(), asked))
                     }
@@ -13835,6 +13842,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match sent {
                 owed::Sent::NoRoom => return false,
                 owed::Sent::Gone => self.plane.note_stale(),
+                owed::Sent::Lost => {
+                    self.plane.with_holds(|holds| holds.fall_short(&of));
+                    if asked == RoomAsk::Spent {
+                        self.answers_owed.count_expired();
+                    }
+                }
                 owed::Sent::Took if asked == RoomAsk::Spent => self.answers_owed.count_expired(),
                 owed::Sent::Took => {}
             }
@@ -13859,6 +13872,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         use wz_session_core::session_actions::SentReply;
 
+        // A reply after one its program was told went and that was lost is refused.
+        if self.plane.with_holds(|holds| holds.is_short(&to)) {
+            return false;
+        }
         let owes = self.direct.get(to.place()).map(|face| &face.words.owes);
         let hold = |sent: SentReply| match owes {
             Some(owes) => self
