@@ -6829,7 +6829,7 @@ where
     } else {
         made_in.unregistered()
     };
-    let placed = transport.place_actions(
+    let (held, actions) = transport.place_actions(
         opened,
         (params, made_in),
         state.engine.session_time.clone(),
@@ -6847,11 +6847,10 @@ where
             gate: &face.words.gate.0,
         },
     );
-    let actions = placed.actions;
     // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
     actions.reopen_peer(unsafe { face.common.place().as_ref() });
     let tx = part(actions.clone());
-    let placed = PlacedActions::of(face, placed.held);
+    let placed = PlacedActions::of(face, held);
     let make = move || DirectParts {
         tx: RowSend::of(RowTx::Group(tx)),
         link: Some(LinkCells {

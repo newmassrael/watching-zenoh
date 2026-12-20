@@ -32,7 +32,7 @@ pub use state::{
     WireMaking,
 };
 #[cfg(all(feature = "reassembly", feature = "group"))]
-pub use state::{GroupPlan, PlacedActions, RowLend};
+pub use state::{GroupPlan, RowLend};
 
 /// Bind the actions of the session at `at` to the kernel of the session at `face`, in the
 /// place of the one they hold: the kernel of a face a second link to the face joins, so the
