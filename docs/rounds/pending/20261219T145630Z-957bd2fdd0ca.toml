@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A host TCP dial waits its whole timeout in one poll, and a refusal at bind and at connect is one answer.
+'''
+changes = '''
+wz-runtime-posix: PosixTcpSocket::connect_within's clock loop deleted for one poll of the whole timeout; the second bind_refused mapping of dial_socket deleted; sleep_us and monotonic_ns compute their times once. deploy/size-steps register row ltx-T1 names its new owner. A connect timeout past the poll's range (24.8 days) now ends there; every other timeout and refusal answers as before.
+'''
+verification = '''
+size-verdict against merge-base 31acbd12b3, with items 3092 and 3096 in it: nostd -184, pdef -876, api -956, ship -1596, RAM +0 in all four; this step alone: nostd 0, pdef -64, api -112, ship 0. Named tests: host-sync 6/6, runtime-posix with host-multicast 10/10 (the unanswered port's timeout among them), runtime-coop 5/5 in the heap and 5/5 in the slot form; the serial, unixsock, vsock and unixpipe links' tests 13/13 and the coop unixpipe dial 3/3 over item 3096's polls. clippy rc 0 in the three crates; static gates rc 0.
+'''
+carry = '''
+The Windows tests were not run.
+'''
