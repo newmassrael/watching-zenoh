@@ -535,7 +535,7 @@ pub(crate) unsafe fn declare_advanced_in(
     handle: &PicoSessionHandle,
     keyexpr: &str,
     declared: (
-        crate::pubsub::QosLevels,
+        *const crate::pubsub::z_publisher_options_t,
         Option<crate::encoding::OwnedEncoding>,
     ),
     options: &BlockOptions<'_>,
@@ -694,21 +694,14 @@ pub(crate) unsafe fn declare_advanced_publisher(
                 crate::encoding::take_moved_encoding(inner.encoding),
             )
         };
-        let declared = (
-            <crate::pubsub::QosLevels as crate::pubsub::PicoLevels>::declared_by(inner),
-            encoding,
-        );
-        // The publisher's own and, where it keeps one, its cache's.
+        let declared = (inner, encoding);
+        // The cache's; the publisher's is its door's.
         #[cfg(feature = "congestion-control-check")]
         if !options.is_null() {
             let cache = &(*options).cache;
-            for stated in [
-                Some((*options).publisher_options.congestion_control),
-                cache.is_enabled.then_some(cache.congestion_control),
-            ] {
-                if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
-                    return code;
-                }
+            let stated = cache.is_enabled.then_some(cache.congestion_control);
+            if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
+                return code;
             }
         }
         // The publisher lies in a place of its session's, taken before anything is declared, so a

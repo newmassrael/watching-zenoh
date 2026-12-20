@@ -5383,8 +5383,6 @@ unsafe fn publisher_asks<'k>(
 /// `encoding`, addressed to `node` alone (`None` for every node): its write filter, which counts
 /// subscribers. A put of one declared with an encoding never goes the plain way, as a plain Put
 /// carries none.
-// Out of line where an advanced publisher asks it beside the publisher's door.
-#[cfg_attr(feature = "advanced", inline(never))]
 fn publisher_ask<'k>(
     mode: wz_session_core::WhatAmI,
     bits: PublisherBits,
@@ -5401,37 +5399,45 @@ fn publisher_ask<'k>(
     )
 }
 
-/// Declare a publisher on `keyexpr` of `session` as its door does ([`PUBLISHER_FACTS`]), for a
-/// composite that keeps it beside what it adds, sending with `levels` and `encoding` on the links of
-/// `links`, its doors admitting no retry and no set of nodes. Its owner retracts it on the session's
-/// engine.
+/// Declare a publisher on `keyexpr` of `session` by its door's body ([`crate::door::declare_read`]),
+/// for a composite that keeps it beside what it adds: with `options` (null for zenoh-pico's
+/// defaults) and `encoding`, which its caller took from them, on the links of `links`, the set the
+/// composite took for its own key. Its owner retracts it on the session's engine.
+///
+/// # Safety
+/// `options` is null or valid publisher options whose moved encoding was taken.
 // Out of line: an advanced publisher declares its own publisher and its heartbeat's by it.
 #[cfg(any(
     feature = "advanced",
     all(test, feature = "peer", feature = "link-tcp")
 ))]
 #[inline(never)]
-pub(crate) fn declare_publisher_part(
+pub(crate) unsafe fn declare_publisher_part(
     session: crate::write_filter::PicoSession<'_>,
     keyexpr: &str,
-    (levels, encoding): (QosLevels, Option<&OwnedEncoding>),
+    (options, encoding): (*const z_publisher_options_t, Option<&OwnedEncoding>),
     links: wz_session_core::link_restriction::EntityLinks,
 ) -> Result<WriteFilter, ZResult> {
-    let encoding = encoding.map(OwnedEncoding::view);
-    let bits =
-        PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)?;
-    crate::door::declare_by(
-        &PUBLISHER_FACTS,
-        session.engine,
-        session.entity_keys,
-        Some(session.mode),
-        keyexpr,
-        None,
-        false,
-        publisher_ask(session.mode, bits, encoding, None),
-        links,
-    )
-    .map(|declared| WriteFilter::declared(session.engine, declared))
+    let mut block = core::mem::MaybeUninit::<crate::write_filter::FilterHandle>::uninit();
+    // SAFETY: the caller's, for a publisher's options; a declaration that answers `Z_OK` wrote the
+    // block whole.
+    unsafe {
+        crate::door::declare_read(
+            &PUBLISHER_FACTS,
+            session.handle,
+            keyexpr,
+            None,
+            (links, None),
+            core::ptr::null_mut(),
+            options.cast(),
+            encoding.map(OwnedEncoding::view),
+            block.as_mut_ptr().cast(),
+            false,
+            #[cfg(feature = "publisher-metadata")]
+            crate::door::Stated::NONE,
+        )?;
+        Ok(block.assume_init().into_entity())
+    }
 }
 
 /// Publish through a publisher (pico `z_publisher_put`). Consumes the payload, and the options'
