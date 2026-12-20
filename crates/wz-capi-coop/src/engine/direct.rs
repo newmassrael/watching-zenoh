@@ -2350,8 +2350,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let send = if waits {
             Some(self.engine.send_held())
         } else {
-            self.engine
-                .send_held_within(wz_session_core::caps::PICO_SOCKET_TIMEOUT_MS as u64 * 1_000_000)
+            self.engine.send_held_within(
+                (wz_session_core::caps::PICO_SOCKET_TIMEOUT_MS as u64).saturating_mul(1_000_000),
+            )
         };
         if send.is_some() {
             step();

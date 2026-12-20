@@ -331,8 +331,11 @@ mod one_writer {
         );
     }
 
+    /// The payloads a subscriber heard, in the order it heard them.
+    type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
     /// Every payload `engine`'s subscriber heard, in the order it heard them.
-    fn hearing(engine: &Engine) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    fn hearing(engine: &Engine) -> Heard {
         let heard = Arc::new(Mutex::new(Vec::new()));
         let into = heard.clone();
         engine
@@ -371,7 +374,7 @@ mod one_writer {
     }
 
     /// The client `zid` that dialled `endpoint`, hearing what is put, with its read task.
-    fn client(zid: u8, endpoint: &str) -> (EngineHold<Engine>, Arc<Mutex<Vec<Vec<u8>>>>) {
+    fn client(zid: u8, endpoint: &str) -> (EngineHold<Engine>, Heard) {
         let client = open_with(
             client_config()
                 .with(|config| CoopConfig {
