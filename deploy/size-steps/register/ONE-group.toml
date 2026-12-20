@@ -14,5 +14,9 @@ owner = "group-session-note-1220"
 # MulticastDispatcher, the walks of multicast_rx.rs and GroupTxCore for their own groups. They
 # leave this engine's images at step 2 and the tree with the step that runs those engines' groups on
 # the link's record, ONE-group-engines.
+# The finished replacement's group row is 10,968 B or less on the host (the line
+# the_rows_of_a_sessions_group_take_these_bytes holds, 11,424 B at step 1): a chain holding its own
+# buffer (39e3443380) grew each of the 32 member rows by 16 B, which step 2 pays back where it makes
+# the member table's rows.
 estimate = [14000, 28028]
 deletes = ["GroupStep", "GroupPump", "GroupTxCore::push_riding", "StepReads::take", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]
