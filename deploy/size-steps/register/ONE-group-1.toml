@@ -9,5 +9,10 @@ cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "group-session-note-1220"
 # Step 1 of ONE-group: a join is UnicastLink's dial and its first JOIN leaving its handshake, and
 # Session::look carries its effects out as a link's. Judged with the replacement, at ONE-group.
+# Read at 5aed23f890 over e8c2b408fe: the api 320 B smaller, not the estimate's 4,900. The second
+# life and its look went (Session::group_look 3,172, the retry of settle_groups 472); the making of a
+# join (join_group 1,775, open_group_join 1,094), which the estimate read as gone, is inlined in the
+# one look, whose bodies grew by 5,005. That code is the open's, step 4's to delete.
 estimate = [3000, 4900]
+measured = ["pico-api-coop-nostd=-320", "pico-client-coop-nostd=+0"]
 deletes = ["JoinLife", "Session::group_look", "Session::move_group_life", "Session::open_groups", "Session::first_group_steps", "Groups::judge_group", "Groups::join_group_again"]

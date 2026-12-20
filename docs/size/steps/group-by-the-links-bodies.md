@@ -179,7 +179,7 @@ leaves the old path beside the new one.
 
 | step | what stays | what it deletes, B today |
 |---|---|---|
-| 1. the life | `UnicastLink`, `Session::look` | `JoinLife`, `group_look`, `move_group_life`, `open_groups`, `first_group_steps`, `judge_group`, `open_group_join`: about 4,900. `group_turn` stays until step 2, whose record the link's turn steps |
+| 1. the life | `UnicastLink`, `Session::look` | `JoinLife`, `group_look`, `move_group_life`, `open_groups`, `first_group_steps`, `judge_group`, `open_group_join`: read as about 4,900 and measured at 320, the making of a join being inlined in the one look until step 4. `group_turn` stays until step 2, whose record the link's turn steps |
 | 2. the record | `SessionLinkActions`, `StreamFlow::receive`, `dispatch_unit`, the link's upkeep and close | `StepReads`, `GroupStep`, `step_group`, `group_step`, `GroupPlace`, `GroupPump`, `RowSends`, `GroupTxCore`'s copies, `GroupRow`, `leave_group_rows`, `SessionFsmMulticast`: about 14,000 |
 | 3. the writers | the link's writers of a declaration, an Interest and a reply | `tell_group`, `LendTx`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member`: about 4,200 |
 | 4. the open | `open_links`, `place_link_session` | `join_group`, `GroupRows`, what is left of `settle_groups`: about 3,100 |
