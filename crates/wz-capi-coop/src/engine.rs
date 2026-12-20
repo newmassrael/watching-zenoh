@@ -3008,7 +3008,7 @@ pub struct Session<
     ways: FilterWays,
     /// The put each write filter's plan prepared: kept by the take that finds the plan standing,
     /// forgotten by every hold that writes the verdicts, and read by a bare put with nothing of
-    /// the session held but the place it is sent under (`Session::prepared_of`).
+    /// the session held but the place it is sent under (`Session::put_prepared`).
     #[cfg(wz_prepared_puts)]
     prepared: PreparedPuts,
     /// The lock every keep and read of the prepared puts is made under where each face's send is
@@ -3589,7 +3589,7 @@ pub(crate) struct Takes {
     #[cfg(all(feature = "push", feature = "std"))]
     pub(crate) plans: core::sync::atomic::AtomicUsize,
     /// Of those, the puts sent from the put their plan prepared, with nothing of the session taken
-    /// (`Session::prepared_of`).
+    /// (`Session::put_prepared`).
     #[cfg(wz_prepared_puts)]
     pub(crate) prepared: core::sync::atomic::AtomicUsize,
     /// The keys the session's tables named for a plain put through a write filter.

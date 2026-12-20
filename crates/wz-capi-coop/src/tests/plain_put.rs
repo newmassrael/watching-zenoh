@@ -2254,7 +2254,7 @@ mod searches {
     /// kept again: whichever thread reads the slot and whichever writes it, each is alone there
     /// under the puts' lock, so no put is sent from a slot half written, and every put reaches the
     /// router once. The CONTROL is that among the schedules a put beside the other thread's was
-    /// sent as prepared and one took the session. Turned red by a read (`Session::prepared_of`) or
+    /// sent as prepared and one took the session. Turned red by a read (`Session::put_prepared`) or
     /// a keep (`Session::put_on_faces`) of a prepared put under no lock of theirs, at which the
     /// slots name both threads (`HeldPuts`, in a build with the model checker).
     #[test]
