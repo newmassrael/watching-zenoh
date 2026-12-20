@@ -59,6 +59,9 @@ A wz link may owe something after a call, so every side of it carries a state fo
   record it is and what is left of it; the next step, the read, the flush, the batch door and the
   close each ask and write it; the face keeps two counts of it (`written`, `drained`) so the read
   knows; the room is asked before a frame so that the part is rarely needed.
+- **The wait.** The room, the rest of a frame and the input are waited for inside the link, so the link
+  reads a clock to bound the wait and takes a lock of its own because the read may find a tail to write
+  (section 2.1).
 - **The close.** It may find a tail owed, so it is a turn the engine steps, with a due and a clock,
   and it reads the peer to its end.
 - **The open.** The form can leave a dial under way, so a link made in its call is still handed back
@@ -79,17 +82,39 @@ was measured over the link's bodies (`StreamFlow`, `LinkBody`, `TxRegion`, the T
 -1,727 nostd, -1,378 pdef, -1,335 api. That leaves the send of this cell several times
 zenoh-pico's, because the tail keeps every body that asks about it.
 
+### 2.1 The clock, the locks and the waits inside the link
+
+zenoh-pico's link functions read no clock and take no lock: the transmit lock and the write buffer are
+its transport's, and a wait is the socket's own. In wz (`crates/wz-runtime-coop/src/stream_link.rs`
+where no file is named):
+
+| in the link | where | where it goes |
+|---|---|---|
+| a clock read | `PosixTcpSocket::wait_writable` (`wz-runtime-posix/src/stream.rs`) reads it before and after its poll, for `room_for`'s sum of time waited | the turn's deadline (`PushDeadline`), the one that bounds the send already |
+| a clock counted | `close`'s `CloseClock`, `close_turn`'s due | deleted with the drain |
+| a lock taken, waiting | `TxHalf::hold` in `room_now`, `lend_in`, `hand_over`, `tx_slot_abort`, `tx_last`, `close`, `close_turn`, `write_kept_close`, `shape_tx_queue`, `lend_datagram`, `send_datagram_frame` | deleted: a send has the face's transmit lock already, and with no tail the read never writes. Step 1 shows it for every sender with the lockset check before the lock goes |
+| a lock tried | `TxHalf::try_hold` in `receive` (twice), `owes`, `service` (twice), `owes_write_if_free`, `write_owed_now` | deleted: each asks about the tail |
+| a wait for room | `room_for`, `service`, `close`, `may_write` (a poll of no time), `write_all` | the turn: `LinkWaits::wait_room`, which exists |
+| a wait for input | `service`, `close`, `wait_for_datagram` (three), `serve_datagram` | the turn's one wait over its links, which exists; the link's step only reads |
+
+Builds other than the images add `wait_paced` and `keep_paced` (`stream_link/paced.rs`), `room_apart`,
+`send_apart`, `tx_slot_park` and the promises of room. They stay with the ring (section 6, 2).
+
 ## 3. The structure
 
-A link is its socket, its receive buffer and one record of bytes to send. Each operation has one
-body and ends in its call.
+A link is its socket, its receive buffer and one record of bytes to send, which its sender writes in
+place. It reads no clock, takes no lock and waits for nothing: a write takes what the socket takes and
+answers how much, a step reads what is there. The sender, under the transmit lock it holds, waits and
+gives the link the rest until the frame is whole, so the place in the frame is a value of that call and
+no word of the link. The open alone waits in the socket, as zenoh-pico's does: no link stands yet, and
+the kernel bounds it with no clock of wz's. Each operation has one body.
 
 | body that stays | does | zenoh-pico's | target B |
 |---|---|---|---:|
-| `StreamFlow::hand_over` | the length written, then `write` in a loop, waiting for room between, until the frame is whole; past the wait's bound, or on a failure, the link ends with its cause | `_z_link_send_wbuf`, `_z_tcp_write` | 260 |
+| `StreamFlow::hand_over` | the length written, then one `write` from where the sender says, answering how much was taken; the sender's loop and its wait are the turn's, about 140 of the target, counted here though they leave this job | `_z_link_send_wbuf`, `_z_tcp_write` | 260 |
 | `StreamFlow::tx_slot_send`, its datagram arm alone | a datagram sent whole | `_z_f_link_write_udp_unicast` | 90 |
 | `StreamFlow::lend_in` | where the record's bytes start | | 70 |
-| `StreamFlow::wait_for_room_lent`, a poll alone | a droppable message's one ask, within its wait | | 60 |
+| `LinkWaits::wait_room` of the turn, for a droppable message too | the one wait for room | | 60 |
 | `StreamFlow::end`, `FirstError::set`, `link_mtu` | the cause kept, the link ended, its size answered | | 200 |
 | `StreamFlow::close` | `shutdown`, then the socket dropped | `_z_tcp_close`, `_z_link_clear`, `_z_link_free` | 200 |
 | `PosixTcpSocket::connect_within` | one `socket`, its options and one `connect` bounded by the kernel (`SO_SNDTIMEO`), at the resolver's own address | `_z_tcp_open`, `_z_open_socket`, `_z_tcp_endpoint_init` | 480 |
@@ -103,7 +128,9 @@ body and ends in its call.
 
 Whole bodies, B of nostd / api. A body with no figure is inlined in the one before it.
 
-- **Send** (step 1): `StreamFlow::write_owed` 515 / 552, `room_for` 0 / 817, `room_now`,
+- **Send** (step 1): `TxHalf` with `hold` 31 / 31 and `try_hold` 19 / 19,
+  `StreamFlow::write_owed` 515 / 552,
+  `wait_for_room_lent` 601 / 115, `room_for` 0 / 817, `room_now`,
   `owes_held` 26 / 32, `discard`, `tx_slot_abort` 86 / 118, `end_for_failed_write` 73 / 73;
   `LinkBody::send_blocking` 142 / 142, `tx_last` 131 / 131, `fact_write_owed_now`,
   `fact_owes_write_if_free`; `TxRegion::lend` 130 / 142, `lend_clear` 140 / 152, `slotted` 70 / 70,
@@ -120,7 +147,9 @@ Whole bodies, B of nostd / api. A body with no figure is inlined in the one befo
   `socket_addr_at` 111, `call_at` 76, `learn_ends`, the stored `local` and `peer`,
   `bind_on_interface` 659 / 0 as a body beside `open`, `set_nonblocking` 81 / 97.
 - **Receive** (step 4): the arms of `receive` that write what is owed, `waits_for_buffer` 0 / 94,
-  `admit` and the second path of `RowRx`, as far as the lent view leaves them.
+  `admit` and the second path of `RowRx`, as far as the lent view leaves them; `service`'s waits,
+  `wait_for_datagram` and `owner_waits` with its setters, so the link's step only reads
+  (`owner-waits-1220`, `1be985d605`, deletes the last of these).
 
 ## 5. The target
 
@@ -139,7 +168,9 @@ due and wait. Nothing is added.
 
 ## 6. What the coordinator decides before code
 
-1. **A begun frame is written whole in its call.** The wait is the one the contract has
+1. **A begun frame is written whole in its call, by its sender's loop and not by the link.** Leaving
+   the rest to a later turn instead would bring the tail back with every body section 4 deletes. The wait is
+   the one the contract has
    (`wait_before_close`, within the lease) and a link whose peer takes nothing for that long ends, as
    clause 2 of `reader-stops-for-room.md` section 7 says. zenoh-pico waits without end. A droppable
    message still asks for room first and is dropped without it. In the one-lock form the wait of a
@@ -163,7 +194,7 @@ and step 3 takes the connect of `lopen-1` (`links-open-e2-1218`) and the claim a
 
 | step | files | waits for |
 |---|---|---|
-| 1 send | `stream_link.rs`, `stream_link/datagram.rs`, `link_body.rs`, `faces.rs`, the one caller in `engine.rs` | section 6; the put lane's probe `8e5a71833f`, which stubs the same bodies out to measure them |
+| 1 send | `stream_link.rs`, `stream_link/datagram.rs`, `link_body.rs`, `faces.rs`, `link.rs`, `tx_lease.rs` and `transport_tx.rs` of the session core, the turn's wait in `engine.rs` | section 6; the drive lane, which owns the turn; the put lane's probe `8e5a71833f`, which stubs the same bodies out to measure them |
 | 2 close | `stream_link.rs`, `faces.rs` | step 1 |
 | 3 open | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for` |
 | 4 receive | `stream_link.rs`, `stream_link/datagram.rs` | the step `stay-in-take` of the lent view |
