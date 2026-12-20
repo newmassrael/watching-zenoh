@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+What a program-driven link's program has not taken is kept in one place, the link's send ring and the session's frame tail (keeps-rest), and no longer also in the program transport table's per-link remainder: the table's remainder store and the hold, offer, lend and give-back paths around it are deleted, a put past the ring is refused whole (TX_FAILED), and a link always holds at least one largest frame (structural replacement TR, remainder step). The settle of owed program calls is gathered at a step's start and end, and its owed bit is written only where the table's state changes.
+'''
+changes = '''
+- session-core app_link_table, app_transport, rows: the remainder store, LentRemainder, Offered, Held::flush and send_all's hold branch, AppLinkError::Full and the remainder share of row storage removed; calls_owed written by perform_due's last hold; settle an inline one-load check beside settle_owed.
+- runtime-coop app_link: AppStreamSocket::write sends once, wait_writable waits for the program's writable; app-link turns keeps-rest on.
+- capi-pico and capi-c drive_mode: a step settles at its start and end; AppWaits::wait and any_ready no longer settle.
+- session.h and deploy/wz-config.toml: APP_LINK_QUEUE_BYTES is the receive bound; a send is held in the link's send ring and refused past it; docs/abi/pending/app-driven-send-ring.toml records that fewer puts may be taken before a refusal.
+- Tests that read the deleted store were deleted with it; the behaviour is held by the stream_link keeps-rest tests and the new write-on, lower-bound and whole-refusal tests.
+'''
+verification = '''
+- Merged onto main c83f2b1a01 (merge 44464aca8a, conflicts in runtime-coop app_link.rs only); a0a2b343dd removes the settle that main's settled_bound still made before every wait, as the step-start settle requires.
+- size-verdict against c83f2b1a01: nostd, pdef, api and ship flash, RAM and symbols +0.
+- Tests on a0a2b343dd pass: runtime-coop app_link::tests 46 and model searches 16; capi-pico settle and world 16 (the chain test ran 1 ok); capi-c settle 3; session-core app_ 99; capi-coop host_app 3; clippy runtime-coop and capi-pico rc 0.
+- Mutants red: write-on removed (runtime-coop 1, pico 5); step-start settle removed (a_step_body_starts_with_nothing_due); owed bit cleared regardless of the table (4).
+- clippy -D warnings rc 0 for session-core, runtime-coop, capi-pico, capi-c, capi-coop; check rc 0 for runtime-tokio transport-link-app, wz-zenoh app-transport program-driver, capi-port test-groups.
+- Static gates 14 and wz-verify --check four rc 0; fact_owner_gate --entities rc 1 as on main.
+'''
+carry = '''
+- rows (a): a withdrawn run keeps its session's storage hold until the program's last close, deleting the row move to the heap.
+- The program transport table goes under the session's own hold (design agreed with the coordinator; deadlock and re-entry questions answered before code).
+- The instruction count of this branch in the package form is measured once it is on main.
+'''
