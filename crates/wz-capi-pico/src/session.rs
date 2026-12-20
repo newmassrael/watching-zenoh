@@ -869,7 +869,7 @@ pub(crate) struct PicoSessionHandle {
     /// The drive thread of a session the application drives (`zext_config_set_drive`); `None` for
     /// one the library drives. After `drive`, so the session is closed before the transport's
     /// binding goes.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     pub(crate) drive_thread: Option<crate::drive_mode::DriveThread>,
     /// Whether the start of a prepared session starts the library's read task, as its open would
     /// have (`zext_session_start`): written by the open before the session is handed out.
@@ -895,7 +895,9 @@ impl PicoSessionHandle {
         at: core::ptr::NonNull<Self>,
         drive: HeldDrive,
         ext: crate::session_ext::ExtParts<'_>,
-        #[cfg(feature = "multi-thread")] drive_thread: Option<crate::drive_mode::DriveThread>,
+        #[cfg(any(feature = "multi-thread", feature = "config-drive"))] drive_thread: Option<
+            crate::drive_mode::DriveThread,
+        >,
         passed_over: Option<ZResult>,
     ) -> Result<(), (crate::session_ext::ExtRefused, HeldDrive)> {
         // Every field named, so a field added to the handle and not written here does not compile.
@@ -903,7 +905,7 @@ impl PicoSessionHandle {
             let Self {
                 drive: _,
                 ext: _,
-                #[cfg(feature = "multi-thread")]
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
                     drive_thread: _,
                 #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
                     start_task_at_start: _,
@@ -923,7 +925,7 @@ impl PicoSessionHandle {
                 return Err((refused, drive));
             }
             core::ptr::addr_of_mut!((*at).drive).write(drive);
-            #[cfg(feature = "multi-thread")]
+            #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
             core::ptr::addr_of_mut!((*at).drive_thread).write(drive_thread);
             #[cfg(all(feature = "open-declared", feature = "multi-thread"))]
             core::ptr::addr_of_mut!((*at).start_task_at_start)
@@ -5346,7 +5348,7 @@ unsafe fn place_session(
     let start_read_task = options.is_null() || (*options).auto_start_read_task;
     // A session the application drives starts no read task, whatever the options say: the
     // default options, which start it, are the ones a NULL hands the open.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let drive = cfg.drive;
     #[cfg(feature = "multi-thread")]
     let start_read_task = start_read_task && drive == crate::drive_mode::Drive::Library;
@@ -5383,11 +5385,16 @@ unsafe fn place_session(
         #[cfg(feature = "gossip")]
         gossip,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
-    #[cfg(not(any(feature = "multi-thread", feature = "scout", feature = "scout-mcu")))]
+    #[cfg(not(any(
+        feature = "multi-thread",
+        feature = "config-drive",
+        feature = "scout",
+        feature = "scout-mcu"
+    )))]
     let _ = scouts;
     // A config that names no locator is opened on what a scout finds, and a scout waits for its
     // answers, which a session the application drives may not: nothing of its open waits.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     if drive == crate::drive_mode::Drive::Application && scouts {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
@@ -5558,10 +5565,13 @@ unsafe fn place_session(
     // A session the application drives binds the program's transport to the opening thread, its
     // drive thread, before anything is dialled; one the library drives is refused a transport an
     // application-driven session holds bound, whose read task would call it from its own thread.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let app_driven = drive == crate::drive_mode::Drive::Application;
     // A plan calls the transport from no thread, so it binds none and is refused for none.
-    #[cfg(all(feature = "multi-thread", feature = "app-transport"))]
+    #[cfg(all(
+        any(feature = "multi-thread", feature = "config-drive"),
+        feature = "app-transport"
+    ))]
     let drive_thread = if !purpose.opens() {
         None
     } else if app_driven {
@@ -5577,7 +5587,10 @@ unsafe fn place_session(
         }
         None
     };
-    #[cfg(all(feature = "multi-thread", not(feature = "app-transport")))]
+    #[cfg(all(
+        any(feature = "multi-thread", feature = "config-drive"),
+        not(feature = "app-transport")
+    ))]
     let drive_thread = if app_driven && purpose.opens() {
         Some(crate::drive_mode::DriveThread::bind()?)
     } else {
@@ -5666,13 +5679,13 @@ unsafe fn place_session(
     let listen_text = listen.filter(|_| !joins_a_group);
     // A read waits on the link as long as pico's socket receive times out; a step of a session the
     // application drives waits for nothing, the application waiting on its own host instead.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let idle_wait_ms = if app_driven {
         0
     } else {
         pico_socket_timeout(limits)
     };
-    #[cfg(not(feature = "multi-thread"))]
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
     let idle_wait_ms = pico_socket_timeout(limits);
     // Every random byte of the session is drawn from the one source it is handed here: the one the
     // config names, or the system's generator.
@@ -5823,13 +5836,13 @@ unsafe fn place_session(
         Err(refused) => Err(wz_capi_coop::OpenError::PeerSlots(refused)),
     });
     // A session the application drives only begins its dial: its steps complete the handshake.
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     let until = if app_driven {
         wz_capi_coop::OpenUntil::DialBegun
     } else {
         wz_capi_coop::OpenUntil::LinkUp
     };
-    #[cfg(not(feature = "multi-thread"))]
+    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
     let until = wz_capi_coop::OpenUntil::LinkUp;
     let opening = Opening {
         purpose,
@@ -5886,7 +5899,7 @@ unsafe fn place_session(
                     #[cfg(feature = "admin-space")]
                     transport,
                 },
-                #[cfg(feature = "multi-thread")]
+                #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
                 drive_thread,
                 passed_over,
             )
@@ -6832,7 +6845,7 @@ unsafe fn closing_handle<'a>(
         return Err(Z_ERR_NULL);
     }
     let handle = session_handle::<'a>(zs).ok_or(Z_ERR_SESSION_CLOSED)?;
-    #[cfg(feature = "multi-thread")]
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
     if let Some(code) = handle
         .drive_thread
         .as_ref()
@@ -7137,8 +7150,12 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
     // Upstream: `if (!z_session_is_closed(zs)) { return _z_runtime_spin_once(..); } return
     // false;`, so a closed session answers `false` like a null one. The engine answers the
     // rest: one that drives itself answers "alive", one the program steps runs the turn.
-    let spun =
-        crate::ffi::guard_val(|| session_handle(zs).is_some_and(|handle| handle.drive.spin_once()));
+    // A session the application drives spins on its drive thread alone; a refusal has no code
+    // to answer with here, so it answers `false`, as a spin with nothing to do would.
+    let spun = crate::ffi::guard_val(|| {
+        session_handle(zs)
+            .is_some_and(|handle| driven(handle, || handle.drive.spin_once()).unwrap_or(false))
+    });
     // The turn is over: what it told the library's log is handed on, on the program's thread.
     wz_session_core::diag::flush();
     spun
@@ -7158,6 +7175,24 @@ pub unsafe extern "C" fn zp_spin_once(zs: *const z_loaned_session_t) -> bool {
 // `zp_spin_once` documents: the work a call would trigger (a read, a keep-alive, a
 // join) is done by the session on its own schedule whether or not the call is made,
 // and the call answers what upstream answers for a live session.
+
+/// Run `call`, one of this arm's calls that drive `handle`'s session (`zp_read`, `zp_spin_once`,
+/// `zp_send_keep_alive`, `zp_send_join`): for a session the application drives, on its drive
+/// thread alone and never inside its step (`crate::drive_mode::drive_call`), the code of the
+/// refusal otherwise; for any other session, as it is.
+#[cfg(not(feature = "multi-thread"))]
+#[inline(always)]
+fn driven<R>(handle: &PicoSessionHandle, call: impl FnOnce() -> R) -> Result<R, ZResult> {
+    #[cfg(feature = "config-drive")]
+    {
+        crate::drive_mode::drive_call(handle.drive_thread.as_ref(), call)
+    }
+    #[cfg(not(feature = "config-drive"))]
+    {
+        let _ = handle;
+        Ok(call())
+    }
+}
 
 /// pico `zp_read_options_t` (`api/types.h`, `Z_FEATURE_MULTI_THREAD == 0`): one `bool`.
 #[cfg(not(feature = "multi-thread"))]
@@ -7232,7 +7267,10 @@ pub unsafe extern "C" fn zp_read(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        let read = engine_ref(handle).read_took();
+        let read = match driven(handle, || engine_ref(handle).read_took()) {
+            Ok(read) => read,
+            Err(code) => return code,
+        };
         // The read is over: what it told the library's log is handed on, on the program's thread.
         wz_session_core::diag::flush();
         match read {
@@ -7285,16 +7323,19 @@ pub unsafe extern "C" fn zp_send_keep_alive(
         let Some(handle) = session_handle(zs) else {
             return Z_ERR_SESSION_CLOSED;
         };
-        match engine_ref(handle).transport_held() {
-            TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
-            TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
-            TransportHeld::Links => {}
-        }
-        match handle.drive.send_keep_alive() {
-            Ok(()) => Z_OK,
-            // Closed while it sent: its links went with the close.
-            Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
-        }
+        driven(handle, || {
+            match engine_ref(handle).transport_held() {
+                TransportHeld::None => return Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                TransportHeld::Listener => return crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+                TransportHeld::Links => {}
+            }
+            match handle.drive.send_keep_alive() {
+                Ok(()) => Z_OK,
+                // Closed while it sent: its links went with the close.
+                Err(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            }
+        })
+        .unwrap_or_else(|code| code)
     })
 }
 
@@ -7323,18 +7364,23 @@ pub unsafe extern "C" fn zp_send_join(
     zs: *const z_loaned_session_t,
     _options: *const zp_send_join_options_t,
 ) -> ZResult {
-    guarded(|| match session_handle(zs) {
-        None => Z_ERR_SESSION_CLOSED,
-        // Either engine's groups, through the port; a session closed meanwhile is refused there.
-        #[cfg(feature = "multicast-transport")]
-        Some(handle)
+    guarded(|| {
+        let Some(handle) = session_handle(zs) else {
+            return Z_ERR_SESSION_CLOSED;
+        };
+        driven(handle, || {
+            // Either engine's groups, through the port; a session closed meanwhile is refused
+            // there.
+            #[cfg(feature = "multicast-transport")]
             if engine_ref(handle)
                 .send_join_on_groups()
-                .is_ok_and(|asked| asked != 0) =>
-        {
-            Z_OK
-        }
-        Some(_) => Z_ERR_TRANSPORT_NOT_AVAILABLE,
+                .is_ok_and(|asked| asked != 0)
+            {
+                return Z_OK;
+            }
+            Z_ERR_TRANSPORT_NOT_AVAILABLE
+        })
+        .unwrap_or_else(|code| code)
     })
 }
 
@@ -8764,6 +8810,7 @@ pub(crate) fn listening_on_loopback_with(
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -9257,6 +9304,7 @@ mod socket_place_tests {
     feature = "peer",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
