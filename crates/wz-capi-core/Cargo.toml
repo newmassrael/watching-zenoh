@@ -898,15 +898,16 @@ link-loss-detail = ["link-facts"]
 # turns on `wz-session-core`'s `row-said-at`), and the tokio engine names them whatever is named.
 link-accessors = []
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
-# is (`deploy/wz-config.toml`); the model has what each door reaches either way.
-session-step = ["multi-thread"]
+# is (`deploy/wz-config.toml`); the model has what each door reaches either way. The step and the
+# drive are doors of either threading arm; the task attributes are the multi-threaded arm's.
+session-step = []
 # The attributes of the threads a session's tasks are started on (`deploy/wz-config.toml`, off by
 # default: wz's own door beside the session task doors, which it keys its tasks by).
-task-attributes = ["session-step"]
+task-attributes = ["session-step", "multi-thread"]
 # The deadlines of a session's read task's start and stop (`deploy/wz-config.toml`, off by
 # default: members of the struct the task attributes door reads).
 task-deadlines = ["task-attributes"]
-config-drive = ["multi-thread"]
+config-drive = []
 redeclare = ["unstable-api"]
 get-to-peer = []
 get-options = ["unstable-api"]

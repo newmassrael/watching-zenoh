@@ -2259,9 +2259,13 @@ impl ArenaPlan {
 
     /// The rows of a session `config` opens under `limits` (see the module), as a value: a
     /// [`Self::vacant`] plan [`Self::count`] lays out. Refused as `count` refuses it.
-    pub fn of(config: &CoopConfig, limits: &SessionLimits) -> Result<Self, ArenaRefused> {
+    pub fn of(
+        config: &CoopConfig,
+        groups: &[wz_capi_port::group::GroupJoin<&str>],
+        limits: &SessionLimits,
+    ) -> Result<Self, ArenaRefused> {
         let mut plan = Self::vacant();
-        plan.count(config, limits)?;
+        plan.count(config, groups, limits)?;
         Ok(plan)
     }
 
@@ -2321,9 +2325,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     pub fn count(
         &mut self,
         config: &CoopConfig,
+        groups: &[wz_capi_port::group::GroupJoin<&str>],
         limits: &SessionLimits,
     ) -> Result<(), ArenaRefused> {
-        self.lay_out(PlanShape::of(config), limits)
+        self.lay_out(PlanShape::of(config, groups), limits)
     }
 
     /// Take on the rows `laid` laid out and every sum of them, as this plan would have laid them
@@ -4123,7 +4128,7 @@ pub(crate) const fn faces_beside(max_faces: usize, groups: usize) -> usize {
 /// it joins, each a row of a stack that keeps one for each (`SessionLinks::count_rows`).
 #[cfg(feature = "app-transport")]
 pub fn ports_of(config: &CoopConfig) -> usize {
-    config.listen.count.saturating_add(config.groups.len())
+    config.listen.count.saturating_add(config.groups)
 }
 
 /// The rows a session's gossip is lent where it is held in rows (`wz_gossip_rows`): its node rows,
@@ -4218,17 +4223,19 @@ pub struct PlanShape {
 
 impl PlanShape {
     /// The numbers of `config`, under the build's default policies: an open handed others states
-    /// its own ([`Self::under_held_publish_drop`]).
-    pub fn of(config: &CoopConfig) -> Self {
+    /// its own ([`Self::under_held_publish_drop`]). `groups` are the ones the open is handed beside
+    /// the config, which counts them.
+    pub fn of(config: &CoopConfig, groups: &[wz_capi_port::group::GroupJoin<&str>]) -> Self {
+        #[cfg(not(feature = "group"))]
+        let _ = groups;
         Self {
             dials: crate::engine::dial_rows(config),
             listens: config.listen.count,
             #[cfg(feature = "udp-listen")]
             udp_listens: config.listen.udp,
-            groups: config.groups.len(),
+            groups: config.groups,
             #[cfg(feature = "multicast-declarations")]
-            member_keyexprs: config
-                .groups
+            member_keyexprs: groups
                 .iter()
                 .filter(|join| join.declarations.keeps_members_keyexprs())
                 .count(),
@@ -4236,8 +4243,7 @@ impl PlanShape {
             accept_pending: config.accept_pending,
             batch: config.batch_size,
             #[cfg(feature = "group")]
-            group_batch: config
-                .groups
+            group_batch: groups
                 .iter()
                 .map(|join| usize::from(join.profile.batch_size))
                 .max()

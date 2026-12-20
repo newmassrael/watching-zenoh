@@ -206,15 +206,16 @@ fn config(member: u8, listen: &[&str], dial: &[&str], groups: &[&str]) -> crate:
         .with(|config| CoopConfig {
             whatami: WhatAmI::Peer,
             zid: config_zid(member),
-            groups: groups
-                .iter()
-                .enumerate()
-                .map(|(index, endpoint)| join(endpoint, index))
-                .collect(),
             lease_ms: 60_000,
             redial_ms: None,
             ..config
         })
+        .joining(
+            groups
+                .iter()
+                .enumerate()
+                .map(|(index, endpoint)| join(endpoint, index)),
+        )
         .dial(dial.iter().map(|at| (*at).to_owned()))
         .listen(listen.iter().map(|at| (*at).to_owned()))
 }

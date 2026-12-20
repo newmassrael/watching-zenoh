@@ -593,6 +593,7 @@ pub unsafe extern "C" fn zext_transfer_endpoint_drive(
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "time-base"
 ))]
 mod tests {

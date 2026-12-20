@@ -1861,7 +1861,9 @@ help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); 
 # A step of a session the program runs on its own cycle (zext_session_step and its report),
 # opened without its read task; the read task steps the session without it. Off in a build that
 # names nothing, as in the zenoh-pico preset: zenoh-pico's multi-threaded arm has no call that steps
-# a session on the program's thread, and the release's twin measures zenoh-pico's API alone.
+# a session on the program's thread, and the release's twin measures zenoh-pico's API alone. Either
+# threading arm carries it: in the single-threaded one it is zp_spin_once with a bound on its wait
+# and a report of what is next due.
 [[capability]]
 id = "session-step"
 kconfig = "WZ_CAP_SESSION_STEP"
@@ -1869,13 +1871,15 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-implies = ["multi-thread"]
+implies = []
 help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and wz_capi_c_session_step and their reports, wz-own doors)."
 
 # How the session a config opens is driven (zext_config_set_drive, wz_capi_c_config_drive): by the
 # library's read task, or by the application on the one thread that opened it. Off in a build that
 # names nothing, as in the zenoh-pico, zenoh-c and zenoh presets, which have no such door. The
-# zenoh-c ABI carries it, and the step, on the cooperative engine alone.
+# zenoh-c ABI carries it, and the step, on the cooperative engine alone. Either threading arm of
+# the pico ABI carries it; in the single-threaded one only the calls that drive the session are the
+# drive thread's alone.
 [[capability]]
 id = "config-drive"
 kconfig = "WZ_CAP_CONFIG_DRIVE"
@@ -1883,7 +1887,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
-implies = ["multi-thread"]
+implies = []
 help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive and wz_capi_c_config_drive, wz-own doors)."
 
 # A session's declarations told to its peers again (zext_session_redeclare), for a program that
@@ -2994,7 +2998,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["link-settings", "concurrent-reads"]
-help = "A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on."
+help = "A path's receive and lease tasks: the links of a path that asks a receive task at zext_config_set_path (zext_path_tasks_t's receive) are read by a thread of the path's own, named as the path is, and by no other reader of the session, so a link outside the path, or a callback that blocks on one, delays none of the path's; the links of a path that asks a lease task (lease_apart) have their keep-alives sent by a thread named <path>/lease apart from whatever reads them, so a callback that blocks the read leaves their peers holding the session. The session task doors count, name, arm, run and withdraw each beside the read task, and the read task's start and stop start and stop them. A session runs a receive task only while its concurrent-reads policy is on and the library drives it."
 
 [[capability]]
 id = "link-dispatch"
@@ -3030,7 +3034,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["session-step"]
+implies = ["session-step", "multi-thread"]
 help = "The attributes of the threads the library starts for a session's tasks (its read task, each path's receive, lease and dispatch tasks), stated task by task as the session task doors key them (zext_session_task_set_attributes, zext_task_attributes_t): the bytes of a thread's stack, the CPUs it may run on, its priority under the host's time-sharing scheduler or POSIX's first-in-first-out or round-robin policy, and its name, each the host's default where it is not stated. An attribute the host has no form of or does not take is refused, by the door where it can be judged before a thread is made and by the task's start otherwise, never left unset; a name, which only labels a thread, is shown where the host names one and left out elsewhere."
 
 [[capability]]
@@ -5827,6 +5831,11 @@ the arena of its own bytes and a 16-byte head, rounded up to 16, and is refused
 with _Z_ERR_SYSTEM_OUT_OF_MEMORY and left null only when no free block of the
 arena holds it.
 '''
+
+[limit.grows_with]
+per = "PICO_FRAG_MAX_BYTES"
+each = 20
+reason = "Beside the blocks of a build's own counts, the arena holds twenty of the largest message a session rejoins from fragments, each with its key and its 272-byte head, which zenoh-pico's value switch of that size sets (FRAG_MAX_SIZE): 20 of 4,368 bytes at its default of 4,096. A build that raises that size alone leaves its twenty large values no room, so two builds that are one another but for zenoh-pico's value switches state this twenty bytes apart for each byte they state that size apart."
 
 [limit.pico]
 bound = "none"
@@ -11858,6 +11867,9 @@ task begins its run once a read of the program's under way has returned. On, eac
 read waits for the reader's seat, leads a pass, claims the faces with input and
 reads them while the next read leads, so faces are read in parallel, each by one
 thread at a time. A build without the concurrent-reads capability has only off.
+A session the application drives (zext_config_set_drive) has one reader, the
+program's steps on its drive thread, and no read task: the policy has nothing to
+hear there, and the session opens as one whose policy is off.
 '''
 
 [policy.original_default]

@@ -1358,6 +1358,7 @@ impl PlainQueryable {
             feature = "app-transport",
             feature = "session-step",
             feature = "config-drive",
+            feature = "multi-thread",
             feature = "connectivity",
             feature = "time-base"
         )
@@ -3160,6 +3161,7 @@ mod pooled_text_tests {
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -4153,6 +4155,7 @@ mod kept_query_tests {
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]

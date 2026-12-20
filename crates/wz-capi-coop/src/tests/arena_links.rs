@@ -35,13 +35,15 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
 
     use super::client_config;
     use super::sim::{SimUdpSocket, SESSION_HOST, STAND_IN_AT};
-    use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
+    use crate::arena::{AllocatorMemory, SessionArena};
 
     let config = client_config().with(|config| CoopConfig {
         max_faces: 0,
         ..config
     });
-    let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+    let plan = config
+        .plan(&SessionLimits::defaults())
+        .expect("lays an arena out");
     each_seed(|seed| {
         let _sim = Sim::new(seed);
         let session =
