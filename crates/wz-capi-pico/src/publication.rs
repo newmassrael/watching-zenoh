@@ -4982,9 +4982,12 @@ mod sessions {
                     let mut options: z_put_options_t = core::mem::zeroed();
                     z_put_options_default(&mut options);
                     let mut once = byte();
-                    options.attachment = z_bytes_move(&mut once);
+                    // One move of it, handed to both: a second borrow of the owned value would
+                    // end the first move's pointer before the put reads it.
+                    let moved_once = z_bytes_move(&mut once);
+                    options.attachment = moved_once;
                     let stated = zext_put_options_t {
-                        attachment: z_bytes_move(&mut once),
+                        attachment: moved_once,
                         ..zext_put_options_t::default()
                     };
                     let mut bytes = byte();
