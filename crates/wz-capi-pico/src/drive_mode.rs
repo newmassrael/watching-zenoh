@@ -371,6 +371,23 @@ mod world_tests {
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{zext_session_step, zext_session_step_report_t};
     use crate::sim_world::{Node, World, FRAME};
+
+    /// A session's place, carried whole to another thread so its pointer keeps where it may reach.
+    #[derive(Clone, Copy)]
+    struct Place(*const z_owned_session_t);
+
+    // SAFETY: the test's session stands until the other thread is joined.
+    unsafe impl Send for Place {}
+
+    impl Place {
+        fn of(node: &Node) -> Self {
+            Self(node.place())
+        }
+
+        fn session(self) -> *const z_owned_session_t {
+            self.0
+        }
+    }
     use crate::{
         z_close, z_closure_sample, z_closure_sample_move, z_declare_subscriber,
         z_owned_closure_sample_t, z_owned_session_t, z_owned_subscriber_t, z_put,
@@ -527,21 +544,11 @@ mod world_tests {
         let world = World::new();
         let listening = world.listening();
         let driven = world.driven();
-        /// The session's place, carried whole to the other thread so its pointer keeps where it
-        /// may reach.
-        struct Place(*const z_owned_session_t);
-        // SAFETY: the test's session stands until the other thread is joined.
-        unsafe impl Send for Place {}
-        impl Place {
-            fn session(self) -> *mut z_owned_session_t {
-                self.0.cast_mut()
-            }
-        }
-        let at = Place(driven.place());
+        let at = Place::of(&driven);
         let elsewhere = std::thread::scope(|scope| {
             scope
                 .spawn(move || {
-                    let session = at.session();
+                    let session = at.session().cast_mut();
                     // SAFETY: the test's session, standing until the thread is joined.
                     unsafe {
                         (
@@ -1105,7 +1112,7 @@ mod world_tests {
         heard.store(0, Ordering::SeqCst);
         #[cfg(feature = "config-limits")]
         let _ = world.take_carried();
-        let at = driven.place() as usize;
+        let at = Place::of(&driven);
         let answered = std::thread::scope(|scope| {
             scope
                 .spawn(move || {
@@ -1115,7 +1122,7 @@ mod world_tests {
                         crate::bytes::z_bytes_copy_from_buf(&mut owned, b"w".as_ptr(), 1)
                     };
                     assert_eq!(copied, Z_OK);
-                    put_owned_on(at as *const z_owned_session_t, owned, None)
+                    put_owned_on(at.session(), owned, None)
                 })
                 .join()
                 .expect("the other thread")
@@ -1525,6 +1532,23 @@ mod one_thread_world_tests {
     use crate::session::{engine_held, session_handle};
     use crate::session_step::zext_session_step;
     use crate::sim_world::{Node, World};
+
+    /// A session's place, carried whole to another thread so its pointer keeps where it may reach.
+    #[derive(Clone, Copy)]
+    struct Place(*const z_owned_session_t);
+
+    // SAFETY: the test's session stands until the other thread is joined.
+    unsafe impl Send for Place {}
+
+    impl Place {
+        fn of(node: &Node) -> Self {
+            Self(node.place())
+        }
+
+        fn session(self) -> *const z_owned_session_t {
+            self.0
+        }
+    }
     use crate::{
         z_close, z_closure_sample, z_closure_sample_move, z_declare_subscriber,
         z_owned_closure_sample_t, z_owned_session_t, z_owned_subscriber_t, z_put, z_session_loan,
@@ -1541,8 +1565,8 @@ mod one_thread_world_tests {
     }
 
     /// A put of one byte on `demo/a` on the session at `at`, and what it answered.
-    fn put_at(at: usize) -> ZResult {
-        let session = at as *const z_owned_session_t;
+    fn put_at(at: Place) -> ZResult {
+        let session = at.session();
         // SAFETY: a session of the world's, standing for the call; every other pointer is to a
         // value of this frame.
         unsafe {
@@ -1605,8 +1629,8 @@ mod one_thread_world_tests {
     /// The six calls of the single-threaded arm that drive a session, made on the thread whose
     /// session lies at `at`: the codes of the step, the read, the keep-alive, the join and the
     /// close, and what the spin answered.
-    fn drive_calls(at: usize) -> ([ZResult; 5], bool) {
-        let session = at as *mut z_owned_session_t;
+    fn drive_calls(at: Place) -> ([ZResult; 5], bool) {
+        let session = at.session().cast_mut();
         // SAFETY: a session of the world's, standing for the calls, one at a time.
         unsafe {
             let codes = [
@@ -1633,7 +1657,7 @@ mod one_thread_world_tests {
         world.turns_until("the driven session's link to come up", || {
             faces_up(&driven) == 1
         });
-        let at = driven.place() as usize;
+        let at = Place::of(&driven);
         let elsewhere = std::thread::scope(|scope| {
             scope
                 .spawn(move || drive_calls(at))
@@ -1688,13 +1712,13 @@ mod one_thread_world_tests {
         let heard = AtomicUsize::new(0);
         let mut subscriber = subscribe(&listening, &heard);
         world.turns_until("the subscriber to be told to the driven session", || {
-            put_at(driven.place() as usize);
+            put_at(Place::of(&driven));
             heard.load(Ordering::SeqCst) > 0
         });
         // Every put of the drive thread's heard before the one of the other thread is made.
         world.turns_to_rest();
         heard.store(0, Ordering::SeqCst);
-        let at = driven.place() as usize;
+        let at = Place::of(&driven);
         let put = std::thread::scope(|scope| {
             scope
                 .spawn(move || put_at(at))
