@@ -787,12 +787,11 @@ struct DirectSink<
     /// Whether the unit being handed called the program, or staged a fragment, whose next may wait
     /// for a chain buffer: the take it came in then ends with it (`EventSink::runs_on`).
     loud: bool,
-    /// The step's reading of the clock, in the milliseconds of the session's epoch, made before
-    /// its input was read: what the gets past their deadline are ended at before a reply or a
+    /// The step's reading of the clock, in microseconds, made before its input was read: what the gets past their deadline are ended at before a reply or a
     /// Final is admitted (`Self::end_due_gets`). Zero, at which none is due, in a sink that is
     /// handed neither.
     #[cfg(feature = "query")]
-    read_ms: u64,
+    read_us: u64,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
     /// the hold of a Declare that called nothing is kept for the record after it
     /// (`Self::end_declare`).
@@ -828,7 +827,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         engine: &'a Session<L, C, Abi>,
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut LinkRecords<C, SinkOf<L>, Abi>,
-        #[cfg(feature = "query")] read_ms: u64,
+        #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         #[cfg(wz_owes_answers)]
@@ -852,7 +851,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             kept_left: super::push::repeats::KEPT_A_FRAME,
             loud: false,
             #[cfg(feature = "query")]
-            read_ms,
+            read_us,
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -889,7 +888,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         engine: &'a Session<L, C, Abi>,
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>,
-        #[cfg(feature = "query")] read_ms: u64,
+        #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         Self {
@@ -914,7 +913,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             kept_left: 0,
             loud: false,
             #[cfg(feature = "query")]
-            read_ms,
+            read_us,
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -1860,7 +1859,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let now_us = if record.tells_error() {
             session.now_us()
         } else {
-            session.engine.session_time.us_at_ms(self.read_ms)
+            self.read_us
         };
         session.time_out_gets(now_us);
     }
@@ -11877,7 +11876,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             records,
             #[cfg(feature = "query")]
-            now_ms,
+            now_us,
             #[cfg(feature = "threads")]
             Some(core),
         );
@@ -12147,14 +12146,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if face.words.read.marks.kind() == RowKind::Group {
             return self.group_turn(face, slot, walk);
         }
-        let (now_us, now_ms) = (pass.now_us, pass.now_ms);
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let owed = self.step_owed(face, pass);
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         let owed = true;
         // A step that ended the pump or moved the link's session is told the life at once, in the
         // read that made it, as zenoh-pico's read task closes the transport on the read that failed.
-        let moved = owed && self.walk(face, slot, now_us, now_ms, &mut walk.took);
+        let moved = owed && self.walk(face, slot, pass, &mut walk.took);
         // Each face is looked at in every pass until the open's wait for the dial role is over,
         // whatever the clock reads: a dial under way is asked at a look, paced on the session's
         // clock, and a clock the program moves does not move while the program waits in its open,
@@ -12162,7 +12160,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // relaxed: a pass that reads the wait as still on looks once more, and the life's time
         // decides every pass after the open.
         let looks = moved
-            || now_us >= face.words.read.due.life_us()
+            || pass.now_us >= face.words.read.due.life_us()
             || face.words.end.over()
             || Self::placing_left(face)
             || !self.dial_opened.load(Ordering::Relaxed);
@@ -12795,7 +12793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The walk of the link's row `read` of `face` at `now_ms`: `input` walked by the row's receive
+    /// The walk of the link's row `read` of `face` at the reading of `pass`: `input` walked by the row's receive
     /// (`LinkRx`), each record handed to the hand of the row (`DirectSink`), made of the link's
     /// records beside the receive (`Self::hand_of`), and holding `held`, the session's lock the
     /// walk is made under where it holds one. A link the engine's router holds, `router`, is read
@@ -12811,7 +12809,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &DirectFace<L, C, Abi>,
         read: &mut RowRead<L, C, Abi>,
         input: ThroughInput,
-        now_ms: u64,
+        pass: &QuietPass<'_>,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'_, L, C, Abi>>,
         #[cfg(feature = "router")] router: Option<&super::router_role::CoopRouter<L, C, Abi>>,
     ) -> Option<Walked> {
@@ -12819,13 +12817,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
         #[cfg(not(feature = "router"))]
-        let walked = read.walk_beside(input, now_ms, as_rx, |records| {
+        let walked = read.walk_beside(input, pass.now_ms, as_rx, |records| {
             self.hand_of(
                 #[cfg(wz_owes_answers)]
                 face,
                 records,
                 #[cfg(feature = "query")]
-                now_ms,
+                pass.now_us,
                 #[cfg(feature = "threads")]
                 held,
             )
@@ -12833,7 +12831,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         let walked = read.walk_beside_through(
             input,
-            now_ms,
+            pass.now_ms,
             as_rx,
             |records| {
                 self.hand_of(
@@ -12841,7 +12839,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     face,
                     records,
                     #[cfg(feature = "query")]
-                    now_ms,
+                    pass.now_us,
                     held,
                 )
             },
@@ -12869,7 +12867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &'a self,
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut RowRecords<L, C, Abi>,
-        #[cfg(feature = "query")] read_ms: u64,
+        #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Option<DirectSink<'a, L, C, Abi>> {
         match records {
@@ -12879,7 +12877,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 face,
                 records,
                 #[cfg(feature = "query")]
-                read_ms,
+                read_us,
                 #[cfg(feature = "threads")]
                 held,
             )),
@@ -12909,10 +12907,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
-        now_us: u64,
-        now_ms: u64,
+        pass: &QuietPass<'_>,
         took: &mut Took,
     ) -> bool {
+        let (now_us, now_ms) = (pass.now_us, pass.now_ms);
         // Read before the step, which writes what the link owes its stack beside the sends.
         let mark = face.site.facts().write_mark();
         #[cfg(feature = "router")]
@@ -13034,7 +13032,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face,
             read,
             input,
-            now_ms,
+            pass,
             #[cfg(feature = "threads")]
             held,
             #[cfg(feature = "router")]
