@@ -643,11 +643,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         core.place_for(|core, at| self.row_for(core, at))
     }
 
-    /// Have the read turn the face at `at`, whose dial was just begun or is its life's to begin,
-    /// from its next turn on, its life looked at once: what placed it holds the session's lock and not
+    /// Have the read turn the face at `at`, whose dial was just begun or is its life's to begin, or
+    /// whose link was taken off a port and waits to be placed, from its next turn on, its life looked at once: what placed it holds the session's lock and not
     /// the face's read slot, so only a look notes when the dial is next asked and given up, and
     /// a look comes only when the life's entry is armed (`Self::arm_life`).
-    fn hold_dialled(&self, at: usize) {
+    pub(super) fn hold_dialled(&self, at: usize) {
         self.direct.hold_face(at, true);
         if let Some(face) = self.direct.get(at) {
             self.arm_life(face, 0);

@@ -12257,7 +12257,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let input = self.look_input(
             face,
             core,
-            #[cfg(wz_place_waits)]
+            #[cfg(any(feature = "listen", wz_place_waits))]
             slot,
             now_us,
             #[cfg(wz_place_waits)]
@@ -13725,33 +13725,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of a face given to an endpoint beside it (`Self::seat_besides`), a face attached or taken being
     /// opened or taken where it is placed and a group's life reading its own
     /// (`DirectFace::next_input`);
-    /// else what the link brings (`DirectFace::next_input`); where the last look left the placing
-    /// of the link its dial made to the face's place (`Self::leave_placing`), that placing tried
-    /// again through the face's read slot held as `slot`, under `placing` where its try takes
-    /// the place, and what it came to, which the life waits for with its dial made
-    /// (`LinkInput::HandshakeBegun` or `HandshakeRefused`, or nothing while the place is held
-    /// still). A placing is left only where a send on another thread may hold the face's place
-    /// (`threads`), so a build of one thread hands neither.
+    /// else what the link brings (`DirectFace::next_input`); where the face's record holds a link
+    /// taken off a port (`Self::accept_links`), or the last look left the placing of the link its
+    /// dial made to the face's place (`Self::leave_placing`), that link's placing through the
+    /// face's read slot held as `slot`, under `placing` where its try takes the place, and what it
+    /// came to (`Self::begin_handshake`, or nothing while the place is held still). A placing is
+    /// left only where a send on another thread may hold the face's place (`threads`), so a build
+    /// of one thread hands no `placing`.
     fn look_input<#[cfg(wz_place_waits)] 'p>(
         &self,
         #[cfg(wz_place_waits)] face: &'p DirectFace<L, C, Abi>,
         #[cfg(not(wz_place_waits))] face: &DirectFace<L, C, Abi>,
         core: &mut EngineState<L, C, Abi>,
-        #[cfg(wz_place_waits)] slot: &mut RowRead<L, C, Abi>,
+        #[cfg(any(feature = "listen", wz_place_waits))] slot: &mut RowRead<L, C, Abi>,
         now_us: u64,
         #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
     ) -> LinkInput {
-        // First: a taken link left to the place waits with its life idle, which is not the open's.
-        // A tell left for a dial instead finds the record holding no link: the dial is made again
-        // below.
+        // First: a link taken off a port, or one whose placing was left to the place. A tell left
+        // for a dial instead finds the record holding no link: the dial is made again below. A
+        // link its dial made as it began is the dial's answer first (`LinkInput::DialMade`).
         #[cfg(wz_place_waits)]
-        if face.words.left.take_placing()
-            && core
-                .faces
-                .face(face.at())
-                .is_some_and(|record| matches!(record.link, Link::Made(_)))
+        let left = face.words.left.take_placing();
+        #[cfg(all(feature = "listen", not(wz_place_waits)))]
+        let left = false;
+        #[cfg(any(feature = "listen", wz_place_waits))]
+        if core
+            .faces
+            .face(face.at())
+            .is_some_and(|record| match &record.link {
+                #[cfg(feature = "listen")]
+                Link::Made((_, MadeLink::Taken(_))) => true,
+                Link::Made(_) => left,
+                _ => false,
+            })
         {
-            return self.begin_handshake(face, core, slot, placing);
+            return self.begin_handshake(
+                face,
+                core,
+                slot,
+                #[cfg(wz_place_waits)]
+                placing,
+            );
         }
         let opens = !self.dial_opened.load(Ordering::Relaxed);
         if core
@@ -13857,13 +13871,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Begin the handshake of the link the face's record holds, made by its last dial or taken off
-    /// a port (`MadeLink`): what the life is told of it, `HandshakeBegun` or `Taken`. Where a
+    /// a port (`MadeLink`): what the life is told of it, `HandshakeBegun`. Where a
     /// send of another thread may hold the face's send place, the link is placed under `placing`,
     /// a hold of that place taken here by a try, since a send that holds the place may wait for
     /// the session's lock: a try that finds the place held leaves the placing to the place
     /// (`Self::leave_placing`), the link kept in the record. On one thread the parts go in at once.
-    /// A taken link whose session is not made takes its face out, the link closed unread: an idle
-    /// life is told nothing of it.
+    /// A taken link whose session is not made ended in its handshake, the link closed unread: its
+    /// life lets go of the face (`LinkInput::Ended`).
     fn begin_handshake<#[cfg(wz_place_waits)] 'p>(
         &self,
         #[cfg(wz_place_waits)] face: &'p DirectFace<L, C, Abi>,
@@ -13937,19 +13951,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             role,
             endpoint.as_ref(),
         ) {
-            #[cfg(feature = "listen")]
-            Ok(()) if role == SessionRole::Acceptor => {
+            Ok(()) => {
                 #[cfg(all(test, wz_owners))]
-                self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
-                LinkInput::Taken
+                if role == SessionRole::Acceptor {
+                    self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
+                }
+                LinkInput::HandshakeBegun
             }
-            Ok(()) => LinkInput::HandshakeBegun,
             #[cfg(feature = "listen")]
-            Err(_) if role == SessionRole::Acceptor => {
-                self.direct.hold_face(face.at(), false);
-                state.remove_face(face.at());
-                LinkInput::Tick
-            }
+            Err(_) if role == SessionRole::Acceptor => LinkInput::Ended,
             Err(refused) => {
                 let why = match refused {
                     TransportRefusal::EntropyUnavailable => Refused::Fatal,
@@ -13967,7 +13977,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Leave the placing of the link the face's record holds (its last dial's or one taken off a
     /// port) to the face's place, whose try found it held by a send, which may wait for the
     /// session's lock: the read waits for no send. The link waits in the face's record, the life
-    /// told nothing (its dial made, or idle for a taken link); the row is marked
+    /// told nothing (its dial made, or the handshake of a taken link running); the row is marked
     /// owed its placing (`DirectFace::left`), and a tell is left to the place, so its holder
     /// wakes the read as it lets go, through the reader the place keeps whether or not it holds
     /// parts (`FaceSite::tell_reader_or_next`). The look that wakening brings tries the place
@@ -14419,9 +14429,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// first (`PortsFound`), each as a face of its
     /// own: a free row of the face table under the session's lock, chosen before the connection is
     /// taken into the row's place for its link (`Self::free_place`) and given the face
-    /// once it is (`AddedFaces::take_face`), then the link's session made in that row's place
-    /// (`Self::take_link`). Called with no face's slot held. A connection the session has no room for is closed, told why first under the
-    /// session's `link-refusal` policy (`refuse_with_reason`); none is taken while the
+    /// once it is (`AddedFaces::take_face`), its record holding the link and its life told of it.
+    /// The link's session is made by the face's first look, armed here, as a dial's made link's is
+    /// (`Self::begin_handshake`). Called with no face's slot held. A connection the session has no
+    /// room for is closed, told why first under the session's `link-refusal` policy (`refuse_with_reason`); none is taken while the
     /// handshakes under way are as many as the session takes at once, and those wait on their
     /// port (`AddedFaces::hold_ports_while_handshaking`). Under `listen-in-background`, the ports
     /// whose time to be listened on again came are listened on first (`LinkPlan::listen_again`). A
@@ -14430,66 +14441,79 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// or not: `Err` when that ends the session, which a handle reads closed from then on.
     #[cfg(feature = "listen")]
     fn accept_links(&self, found: &mut PortsFound) -> Result<(), SessionClosed> {
-        let mut port = 0;
+        let Some(mut held) = self.live() else {
+            return Ok(());
+        };
+        let core = &mut held.0;
         #[cfg(feature = "listen-in-background")]
-        let mut again = true;
-        'next: loop {
-            let (opened, endpoint, at) = 'taken: {
-                let Some(mut held) = self.live() else {
-                    return Ok(());
-                };
-                let core = &mut held.0;
-                #[cfg(feature = "listen-in-background")]
-                if core::mem::take(&mut again) && core.listen_again(core.now_us()).is_err() {
-                    self.end_with_links();
-                    return Err(SessionClosed);
-                }
-                // A hold keeps connections on their port, not the refusal of a port's open from
-                // its judgement: a held port answers `Idle` and the walk goes on to the next one.
-                core.hold_ports_while_handshaking();
-                // Where the tables take their memory on use, the face's row is made at its place's
-                // first face, before the place takes it: a link the allocator has no room for is
-                // refused as one past `max_faces` is.
-                let given = if core.handshakes_full() {
-                    Err(faces_added::Untaken::Handshaking)
-                } else {
-                    self.free_place(core).ok_or(faces_added::Untaken::Full)
-                };
-                let refused = match given {
-                    Ok((held, room)) => {
-                        // SAFETY: the row's place for a link is free
-                        // (`faces_added::RowFor::Free`) and lies in the row, kept while the
-                        // session is; the session's lock, held here, lets nothing else write it.
-                        let mut hold = unsafe { InPlace::new(room) };
-                        match core
-                            .engine
-                            .transport
-                            .next_accepted(&mut port, found, &mut hold)
-                        {
-                            None => return Ok(()),
-                            Some(Ok((opened, endpoint, row))) => match core.take_face(held, row) {
-                                Ok(at) => break 'taken (opened, endpoint, at),
-                                // The link goes with its owner, unread, out of the row it was
-                                // written in.
-                                Err(_) => continue 'next,
-                            },
-                            Some(Err(refused)) => refused,
-                        }
-                    }
-                    Err(untaken) => match self.refuse_unplaced(core, &mut port, found, untaken) {
-                        None => return Ok(()),
-                        Some(Ok(())) => continue 'next,
-                        Some(Err(refused)) => refused,
-                    },
-                };
-                let retry = core.after_open();
-                if core.port_refused(refused, retry).is_err() {
-                    self.end_with_links();
-                    return Err(SessionClosed);
-                }
-                continue 'next;
+        if core.listen_again(core.now_us()).is_err() {
+            self.end_with_links();
+            return Err(SessionClosed);
+        }
+        let mut port = 0;
+        loop {
+            // A hold keeps connections on their port, not the refusal of a port's open from its
+            // judgement: a held port answers `Idle` and the walk goes on to the next one.
+            core.hold_ports_while_handshaking();
+            // Where the tables take their memory on use, the face's row is made at its place's
+            // first face, before the place takes it: a link the allocator has no room for is
+            // refused as one past `max_faces` is.
+            let given = if core.handshakes_full() {
+                Err(faces_added::Untaken::Handshaking)
+            } else {
+                self.free_place(core).ok_or(faces_added::Untaken::Full)
             };
-            self.take_link(at, opened, endpoint);
+            let refused = match given {
+                Ok((place, room)) => {
+                    // SAFETY: the row's place for a link is free (`faces_added::RowFor::Free`)
+                    // and lies in the row, kept while the session is; the session's lock, held
+                    // here, lets nothing else write it.
+                    let mut hold = unsafe { InPlace::new(room) };
+                    match core
+                        .engine
+                        .transport
+                        .next_accepted(&mut port, found, &mut hold)
+                    {
+                        None => return Ok(()),
+                        Some(Ok((opened, endpoint, row))) => {
+                            // The link goes with its owner, unread, out of the row it was written
+                            // in where the table gives it no face.
+                            if let Ok(at) = core.take_face(place, row) {
+                                // A taken link's endpoint is its port's (`Accepted::Link`): the
+                                // port's row is all the record keeps of it.
+                                let on = endpoint.and_then(|endpoint| match endpoint {
+                                    DialEndpoint::Port(row) => Some(row),
+                                    _ => None,
+                                });
+                                let now_us = core.now_us();
+                                if let Some(place) = core.faces.get_mut(at) {
+                                    place.link = Link::Made((opened, MadeLink::Taken(on)));
+                                    // Told under this hold, so the next link taken counts its
+                                    // handshake. It asks for nothing of the session.
+                                    let _ = place.life.input(
+                                        LinkInput::Taken,
+                                        now_us,
+                                        &mut core.engine.lives,
+                                    );
+                                }
+                                self.hold_dialled(at);
+                            }
+                            continue;
+                        }
+                        Some(Err(refused)) => refused,
+                    }
+                }
+                Err(untaken) => match self.refuse_unplaced(core, &mut port, found, untaken) {
+                    None => return Ok(()),
+                    Some(Ok(())) => continue,
+                    Some(Err(refused)) => refused,
+                },
+            };
+            let retry = core.after_open();
+            if core.port_refused(refused, retry).is_err() {
+                self.end_with_links();
+                return Err(SessionClosed);
+            }
         }
     }
 
@@ -14529,77 +14553,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             refuse_with_reason(&opened);
         }
         Some(Ok(()))
-    }
-
-    /// Make the session of `opened`, a link taken on a port for `endpoint`, in the place of the
-    /// face the face table gave the row `at`, in the acceptor's role, by the one placing a link
-    /// the face's record holds is made by (`Self::begin_handshake`): the face's read slot taken,
-    /// then the session's lock, and the face's send place tried under it. A place a send holds
-    /// takes the link's placing as a dial's made link's (`Self::leave_placing`): the read waits for
-    /// no send. Placed, the face's life is begun as a taken link's, its handshake run by the face's
-    /// read from here on and given up at its deadline. The face's read slot is taken in the
-    /// reader's seat, which the read that takes the link sits in. A row with no place and a link
-    /// whose session is not made take the face out again, the link closed unread.
-    #[cfg(feature = "listen")]
-    fn take_link(
-        &self,
-        at: usize,
-        opened: PlacedOf<FaceRec<C, L, Abi>>,
-        endpoint: Option<DialEndpoint>,
-    ) {
-        let Some(face) = self.direct.get(at) else {
-            self.drop_taken(at);
-            return;
-        };
-        let mut held = face.hold_slot();
-        let slot = &mut held.0;
-        // Declared before the session's lock, so the place is let go of after it.
-        #[cfg(wz_place_waits)]
-        let mut placing = None;
-        let Some(mut live) = self.live() else {
-            return;
-        };
-        let core = &mut live.0;
-        let Some(place) = core.engine.transport.links.face_mut(&mut core.faces, at) else {
-            core.remove_face(at);
-            return;
-        };
-        // A taken link's endpoint is its port's (`Accepted::Link`): the port's row is all the
-        // record keeps of it.
-        let port = endpoint.and_then(|endpoint| match endpoint {
-            DialEndpoint::Port(row) => Some(row),
-            _ => None,
-        });
-        place.link = Link::Made((opened, MadeLink::Taken(port)));
-        // Held from here on, so the walk reaches the row whose placing is left to its place.
-        self.direct.hold_face(at, true);
-        let input = self.begin_handshake(
-            face,
-            core,
-            slot,
-            #[cfg(wz_place_waits)]
-            &mut placing,
-        );
-        if input != LinkInput::Taken {
-            return;
-        }
-        let now_us = core.now_us();
-        if let Some(place) = core.faces.get_mut(at) {
-            // A taken link's handshake asks for nothing of the session.
-            let _ = place
-                .life
-                .input(LinkInput::Taken, now_us, &mut core.engine.lives);
-            self.arm_life(face, place.life.wake_at(now_us).unwrap_or(u64::MAX));
-        }
-    }
-
-    /// Take out the face at `at` the face table gave a connection whose place was not reached.
-    #[cfg(feature = "listen")]
-    fn drop_taken(&self, at: usize) {
-        if let Some(mut live) = self.live() {
-            let core = &mut live.0;
-            core.remove_face(at);
-        }
     }
 
     /// Take the send place of every face whose link is up, in the order of the face table, each by
