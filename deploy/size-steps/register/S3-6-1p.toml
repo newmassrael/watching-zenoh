@@ -11,4 +11,4 @@ owner = "fold-codec"
 deletes = []
 after = ["S3-6-1o"]
 # ship's is this step's and S3-6-1o's together.
-measured = ["nostd=+0", "pdef=-144", "api=-144", "ship=+92"]
+measured = ["nostd=+0", "pdef=-144", "api=-144", "ship=-260"]
