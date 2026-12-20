@@ -153,12 +153,23 @@ pub enum AttributeRefused {
     /// The host refused an attribute to this process (a real-time policy, a higher priority than
     /// its maker's, without the privilege for it).
     NotPermitted,
+    /// The heap has no room for the thread's record.
+    NoRoom,
     /// The system gave no thread.
     NoThread,
     /// The thread did not begin by the deadline its start stated: it runs nothing, its body
     /// dropped when it begins.
     #[cfg(feature = "thread-deadlines")]
     TimedOut,
+}
+
+impl From<crate::ThreadRefused> for AttributeRefused {
+    fn from(refused: crate::ThreadRefused) -> Self {
+        match refused {
+            crate::ThreadRefused::NoRoom => Self::NoRoom,
+            crate::ThreadRefused::NoThread => Self::NoThread,
+        }
+    }
 }
 
 impl ThreadAttributes {
@@ -382,8 +393,7 @@ fn spawn_told<F: FnOnce() + Send + 'static>(
     #[cfg(feature = "thread-deadlines")]
     let waits = attributes.set_on_thread() || start_by.is_some();
     if !waits {
-        return crate::spawn_sized(role, attributes.stack_bytes, body)
-            .ok_or(AttributeRefused::NoThread);
+        return Ok(crate::spawn_sized(role, attributes.stack_bytes, body)?);
     }
     let told = Arc::new(Told {
         word: AtomicU32::new(PENDING),
@@ -396,8 +406,7 @@ fn spawn_told<F: FnOnce() + Send + 'static>(
         if on_thread.tell(on_thread.attributes.apply_here()) {
             body();
         }
-    })
-    .ok_or(AttributeRefused::NoThread)?;
+    })?;
     #[cfg(not(feature = "thread-deadlines"))]
     let answered = told.answer();
     #[cfg(feature = "thread-deadlines")]

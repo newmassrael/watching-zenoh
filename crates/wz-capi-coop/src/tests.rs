@@ -6509,7 +6509,7 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
             body.run();
             ended.store(true, Ordering::SeqCst);
         })
-        .ok_or(ReadTaskStartRefused::NoThread)
+        .map_err(|_| ReadTaskStartRefused::NoThread)
     });
     assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
     assert_eq!(asked, 2, "CONTROL: the start asked a second thread");

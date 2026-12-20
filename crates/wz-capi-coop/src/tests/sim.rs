@@ -4910,7 +4910,10 @@ impl core::ops::Deref for HandedSession {
 impl Drop for HandedSession {
     fn drop(&mut self) {
         drop(self.turned.take());
-        SessionDrive::close(&*self.engine);
+        // A panic may have been raised under the session's lock, which the close would wait for.
+        if !std::thread::panicking() {
+            SessionDrive::close(&*self.engine);
+        }
     }
 }
 
