@@ -75,7 +75,7 @@ fn room_of<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engine
 }
 
 /// End the link of the face at `at`, `wire`, for a change it has no room for where its sender may
-/// not wait for it, the session's reader in its seat: whether it was ended. One thread calls the
+/// not wait for it, the session's reader in its seat (`seated`): whether it was ended. One thread calls the
 /// session, so a reader in the seat is the sender, or the read whose callback it is, and would wait
 /// for the read that makes the room. A turn of the link's replay, made on the reader too, waits instead: one
 /// that ended its link would end each next one, each owing every row.
@@ -88,8 +88,9 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     core: &EngineState<L, C, Abi>,
     at: usize,
     wire: &LinkSessionOf<C, L>,
+    seated: bool,
 ) -> bool {
-    if !core.engine.seat.seated()
+    if !seated
         || !core
             .faces
             .face(at)
@@ -185,7 +186,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
                 Sent::Refused
             };
         }
-        if resynced(core, at, wire) {
+        if resynced(core, at, wire, legs.seated) {
             return Sent::Took;
         }
         let now_us = core.now_us();

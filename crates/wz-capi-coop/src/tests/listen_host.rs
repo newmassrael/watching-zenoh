@@ -1827,7 +1827,7 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
 /// at once: it waits neither on the links nor for the seat, however long the session's wait bound.
 /// Where reads lead and follow each other it is so while the session's `concurrent-reads` policy
 /// is off, its default and upstream's, the task being the session's one reader
-/// (`seat::SoleRead`). CONTROL: the read task waits in a quiet read, so it sits in the seat.
+/// (`ReaderBody::run`). CONTROL: the read task waits in a quiet read, so it sits in the seat.
 /// Turned red by a read that waits on the links beside the task (`seat_refusals` unmoved,
 /// `readers_most` past one), or one that waits for the seat (its bound, which is long).
 // The task's quiet read, which no read makes where the team's threads own the faces (`owners`).

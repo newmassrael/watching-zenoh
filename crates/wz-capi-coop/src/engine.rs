@@ -3038,9 +3038,10 @@ pub struct Session<
     /// go and the read task reads with nothing of the session held.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     due: direct::SessionDue<L, C, Abi>,
-    /// The takes of the lock by the reader's seat (`seat::SeatMonitor::hold`), which no take
-    /// through [`Session::live`] counts: read by a test of what a message costs the session.
-    #[cfg(test)]
+    /// The takes of the lock for the reader's seat (`seat::SeatMonitor::hold`), by a reader that
+    /// waits for it or one that tells such a reader, which no take through [`Session::live`]
+    /// counts: read by a test of what a message costs the session.
+    #[cfg(all(test, feature = "threads"))]
     seat_holds: core::sync::atomic::AtomicUsize,
     /// Where the lock was taken from, while a test asks ([`Session::note_lock_sites`]).
     #[cfg(all(test, feature = "std"))]
@@ -3244,8 +3245,8 @@ pub struct Session<
     /// with nothing of it held (`Session::way_of`).
     verdicts: FilterVerdicts,
     /// The condition paired with the session's lock: a reader that must read waits on it for the
-    /// reader's seat (`seat::SeatMonitor`), and the hold that frees the seat, or ends what the
-    /// reader waits for, tells it before the lock is let go.
+    /// reader's seat (`seat::SeatMonitor`), and a stand-up that finds one waiting, or what ends
+    /// what the reader waits for, tells it under the lock.
     #[cfg(feature = "threads")]
     changed: os::monitor::Condvar,
     lock: SessionMutex<()>,
@@ -3360,7 +3361,7 @@ pub struct Session<
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     owed: AtomicBool,
     /// Whether the session has one reader though its reads may lead and follow each other: its
-    /// `concurrent-reads` policy is off (`seat::SoleRead`). Read with no take of its lock.
+    /// `concurrent-reads` policy is off. Read with no take of its lock.
     #[cfg(wz_leaders)]
     sole_reader: bool,
     /// Whether threads of the library's read team past its first come to the reader's seat beside
@@ -3373,12 +3374,6 @@ pub struct Session<
         any(feature = "listen", feature = "group")
     ))]
     followers: AtomicBool,
-    /// How many reads wait for the reader's seat now, noted under the session's lock by the hold
-    /// that changed the seat's count (`seat::SeatMonitor::note_waiting`): a pass that finds one
-    /// leaves the faces it owes a turn past its first to the read that leads next
-    /// (`Session::follows`). Read with no take of its lock.
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
-    seat_waiting: crate::atomic::AtomicU32,
     zid: SessionZid,
     closed: AtomicBool,
     /// Whether the program's close has begun: a declaration or a get made from then on is refused
@@ -3925,11 +3920,7 @@ pub(crate) struct Takes {
     /// The faces a read stepped with no look (`direct`, `Session::row_turn`).
     pub(crate) quiet_steps: core::sync::atomic::AtomicUsize,
     /// The rows a pass of the pump walked to turn (`direct`, `Session::turn_rows`).
-    #[cfg(any(
-        all(not(wz_leaders), not(wz_one_face_read)),
-        feature = "listen",
-        feature = "group"
-    ))]
+    #[cfg(any(not(wz_one_face_read), feature = "listen", feature = "group"))]
     pub(crate) face_passes: core::sync::atomic::AtomicUsize,
     /// The waits on input a read gathered for longer than a look (`direct`, `Session::seat_wait`):
     /// a read that waits for its input rather than looking again at a tick.
@@ -4485,7 +4476,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .write(wz_host_sync::in_place::Mutex::new(()));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at.as_ptr()).ways).write(FilterWays::new());
-            #[cfg(test)]
+            #[cfg(all(test, feature = "threads"))]
             addr_of_mut!((*at.as_ptr()).seat_holds).write(core::sync::atomic::AtomicUsize::new(0));
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
@@ -4649,65 +4640,35 @@ struct Published<'a> {
     ways: &'a FilterWays,
 }
 
-/// The session's lock as the reader's seat takes it: its mark is a field of the session's state,
-/// and a wait for it is a wait on the condition paired with the lock.
+/// The session's lock as a reader that waits for the reader's seat takes it, and the condition
+/// paired with it.
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     seat::SeatMonitor for Session<L, C, Abi>
 {
+    #[cfg(feature = "threads")]
     type Held<'a>
-        = SeatHeld<'a, L, C, Abi>
+        = CoreGuard<'a, L, C, Abi>
     where
         Self: 'a;
 
-    fn hold(&self) -> SeatHeld<'_, L, C, Abi> {
+    #[cfg(feature = "threads")]
+    fn hold(&self) -> CoreGuard<'_, L, C, Abi> {
         #[cfg(test)]
         self.seat_holds.fetch_add(1, Ordering::Relaxed);
-        SeatHeld(self.lock_called())
+        self.lock_called()
     }
 
     // Out of line: a wait blocks, and its let-go before the wait is one body for every seat's
     // wait rather than a copy in each reader that waits.
     #[cfg(feature = "threads")]
     #[inline(never)]
-    fn wait<'a>(&'a self, held: SeatHeld<'a, L, C, Abi>) -> SeatHeld<'a, L, C, Abi> {
-        SeatHeld(held.0.wait(&self.changed))
+    fn wait<'a>(&'a self, held: CoreGuard<'a, L, C, Abi>) -> CoreGuard<'a, L, C, Abi> {
+        held.wait(&self.changed)
     }
 
     #[cfg(feature = "threads")]
-    fn tell(&self, _held: &SeatHeld<'_, L, C, Abi>) {
+    fn tell(&self, _held: &CoreGuard<'_, L, C, Abi>) {
         self.changed.notify_all();
-    }
-
-    #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
-    #[inline(always)]
-    fn note_waiting(&self, waiting: u32) {
-        self.seat_waiting.store(waiting, Ordering::Relaxed);
-    }
-}
-
-/// A hold of [`Session::lock`] as the reader's seat takes it, which reaches the seat's mark.
-pub(crate) struct SeatHeld<
-    'a,
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
->(CoreGuard<'a, L, C, Abi>);
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Deref
-    for SeatHeld<'_, L, C, Abi>
-{
-    type Target = seat::SeatMark;
-
-    fn deref(&self) -> &seat::SeatMark {
-        &self.0 .0.engine.seat
-    }
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> DerefMut
-    for SeatHeld<'_, L, C, Abi>
-{
-    fn deref_mut(&mut self) -> &mut seat::SeatMark {
-        &mut self.0 .0.engine.seat
     }
 }
 
@@ -7572,36 +7533,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.deliveries.watch_seat();
         // The task's thread stands for its whole run: its hand-outs count no delivery in or out.
         let _stands = self.engine.deliveries.stand();
-        // Where the read steps each face itself, the task sits in the reader's seat for its whole
-        // run, once a program's read in it stood up: a read of the program's beside it reads
-        // nothing (`direct`). Where reads lead and follow each other, the task is one of them,
-        // sitting for each pass it leads and stepping what it claimed after it stood up. The wait
-        // for the seat is given up once the run is over: the stop tells it
-        // (`Session::stop_reader`).
+        // The task of a session with one reader sits in the reader's seat for its whole run, once a
+        // program's read in it stood up: a read of the program's beside it reads nothing
+        // (`direct`). Where reads lead and follow each other, the task is one of them, sitting for
+        // each pass it leads and stepping what it claimed after it stood up. The wait for the seat
+        // is given up once the run is over: the stop tells it (`Session::stop_reader`).
         let running = || self.engine.reader_run.load(Ordering::Acquire) == self.run;
-        // There, a session whose `concurrent-reads` policy is off has one reader: each thread of
-        // the task begins its run once a program's read under way returned, and holds the session
-        // for the task until its run is over, so a read of the program's beside it reads nothing.
-        #[cfg(wz_leaders)]
-        let _sole = if self.engine.sole_reader {
-            let Some(sole) = seat::SoleRead::task(&*self.engine, running) else {
+        let mut seat = None;
+        if self.engine.has_one_reader() {
+            seat = self.engine.seat.sit_while(&*self.engine, running);
+            if seat.is_none() {
                 return;
-            };
-            Some(sole)
-        } else {
-            None
-        };
-        #[cfg(not(wz_leaders))]
-        let Some(mut seat) = self.engine.seat.sit_while(&*self.engine, running) else {
-            return;
-        };
+            }
+        }
         // Each step blocks in the read of the session's links, so the loop waits there and spins
         // nowhere; it ends once the engine starts another run or the session's read fails.
         while running() {
-            #[cfg(wz_leaders)]
-            let read = self.engine.read_on_task(self.run);
-            #[cfg(not(wz_leaders))]
-            let read = self.engine.read_on_task(&mut seat, self.run);
+            let read = match seat.as_deref_mut() {
+                Some(own) => self.engine.read_on_task(own, self.run),
+                #[cfg(wz_leaders)]
+                None => self.engine.lead_on_task(self.run),
+                #[cfg(not(wz_leaders))]
+                None => return,
+            };
             // The pass is over and the task holds nothing of the session: what the library's log
             // kept meanwhile is handed on here, on the task's thread.
             wz_session_core::diag::flush();
@@ -7992,9 +7946,6 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// ([`DialSet::Every`]).
     #[cfg(feature = "listen")]
     besides: faces_added::Besides,
-    /// Whether a reader sits in the session's reader's seat, and how many wait for it
-    /// ([`seat::SeatMark`]): the seat's one mark, under the session's lock.
-    seat: seat::SeatMark,
     /// The wake of the thread that writes what the session's senders leave in the windows they
     /// pace (`Session::pace_batches`), given to each link as it comes up: `None` while no such
     /// thread runs, or where the session's queue does not batch.
@@ -15438,7 +15389,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at).engine.link_came_up));
             #[cfg(feature = "link-history-gate")]
             addr_of_mut!((*at).engine.history_gates).write(history_gates::PublisherGates::new());
-            left_empty(addr_of_mut!((*at).engine.seat));
             #[cfg(feature = "lease-beside-read")]
             addr_of_mut!((*at).engine.paced_wake).write(None);
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
@@ -15606,7 +15556,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             let_go_runs: _,
                         #[cfg(feature = "listen")]
                             besides: _,
-                        seat: _,
                         #[cfg(feature = "lease-beside-read")]
                             paced_wake: _,
                         #[cfg(test)]
@@ -15980,8 +15929,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 any(feature = "listen", feature = "group")
             ))]
             addr_of_mut!((*at).followers).write(AtomicBool::new(false));
-            #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
-            addr_of_mut!((*at).seat_waiting).write(crate::atomic::AtomicU32::new(0));
             #[cfg(all(test, wz_owners))]
             addr_of_mut!((*at).test_pool)
                 .write(core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()));
@@ -16100,7 +16047,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     prepared_lock: _,
                 #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
                     due: _,
-                #[cfg(test)]
+                #[cfg(all(test, feature = "threads"))]
                     seat_holds: _,
                 #[cfg(all(test, feature = "std"))]
                     sites: _,
@@ -16168,8 +16115,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     any(feature = "listen", feature = "group")
                 ))]
                     followers: _,
-                #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
-                    seat_waiting: _,
                 #[cfg(all(test, wz_owners))]
                     test_pool: _,
                 #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
@@ -17867,7 +17812,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(told(&mut held.0, legs))
         }
         #[cfg(not(all(wz_send_lock, wz_in_place)))]
-        self.live_on_link(|core, tx| told(core, Legs::now(tx, own)))
+        self.live_on_link(|core, tx| {
+            let legs = Legs::now(tx, own);
+            #[cfg(all(wz_told_at_once, not(wz_in_place)))]
+            let legs = legs.in_seat(self.seat.seated());
+            told(core, legs)
+        })
     }
 
     /// Wait for the room of each face's link a change of the declarations is about to be told,
@@ -22016,7 +21966,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg_attr(not(feature = "held-close"), inline(always))]
     fn tell_run_over(&self) {
         // A task still waiting for the reader's seat gives the wait up.
-        seat::tell_waiting(self);
+        seat::tell_waiting(&self.seat, self);
         // The step it is in ends now, not at its wait's bound, and the task stands up from the
         // reader's seat: its wait is ended by the session's wake, which every read waits on
         // beside its links.
@@ -23385,7 +23335,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_plans))]
         let told = self.live_on_link(|core, tx| {
             let now_ms = core.engine.clock.now_us() / 1000;
-            core.redeclare(now_ms, &mut Legs::now(tx, None))
+            let mut legs = Legs::now(tx, None);
+            #[cfg(all(wz_told_at_once, not(wz_in_place)))]
+            {
+                legs = legs.in_seat(self.seat.seated());
+            }
+            core.redeclare(now_ms, &mut legs)
         });
         told.ok_or(wz_capi_port::RedeclareRefusal::Closed)
     }
@@ -26257,8 +26212,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
     /// (`SessionDrive::read`): a read that finds the seat taken answers at once and reads nothing
-    /// (`seat::ReaderSeat::sit`), the reader in it reading the links. Where reads lead and follow
-    /// each other (`concurrent-reads`, `leader_seat`), a read that waits is a follower while
+    /// (`seat::ReaderSeat::sit`), the reader in it reading the links. In a session whose reads lead
+    /// and follow each other (`concurrent-reads`, `leader_seat`), a read that waits is a follower while
     /// another leads, and waits for the seat, which the leader leaves once its pass is made, before
     /// it steps what it claimed: it leads the next pass, or answers the close where the session
     /// closed while it waited. A read of no wait (a program's step of no bound) only tries the
@@ -26267,7 +26222,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn sit_to_read(&self, most_us: u64) -> Option<seat::Seated<'_, ReaderOwn, Self>> {
         #[cfg(wz_leaders)]
-        let seat = if most_us > 0 {
+        let seat = if most_us > 0 && !self.sole_reader {
             self.seat
                 .sit_while(self, || !self.closed.load(Ordering::Acquire))
         } else {

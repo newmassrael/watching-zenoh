@@ -185,7 +185,7 @@ mod tests {
 
     use super::{LentSet, ReturnedRows, RowsLent, NONE_LENT};
     use crate::arena::MAX_FACE_SETS;
-    use crate::engine::seat::{ReaderSeat, SeatMark, SeatMonitor};
+    use crate::engine::seat::{ReaderSeat, SeatMonitor};
 
     /// A row lent is held as lent until it is given back and folded in: the last row of the
     /// table, in the word it lies in. Turned red by a fold that misses a row given back, or a lend
@@ -334,18 +334,18 @@ mod tests {
     const READS: usize = 3;
     const PASSES: usize = 6;
 
-    /// The session's lock as the test's reads take it for the seat: a lock of the seat's mark and
-    /// the condition paired with it.
+    /// The session's lock as the test's reads that wait for the seat take it, and the condition
+    /// paired with it.
     struct Monitor {
-        mark: Mutex<SeatMark>,
+        lock: Mutex<()>,
         changed: Condvar,
     }
 
     impl SeatMonitor for Monitor {
-        type Held<'a> = MutexGuard<'a, SeatMark>;
+        type Held<'a> = MutexGuard<'a, ()>;
 
         fn hold(&self) -> Self::Held<'_> {
-            self.mark
+            self.lock
                 .lock()
                 .expect("no holder of the test's lock panics")
         }
@@ -381,7 +381,7 @@ mod tests {
     fn a_row_read_as_not_lent_is_free_and_stepped_by_one_read_at_a_time() {
         let seat = seat(LentSet::new());
         let monitor = Monitor {
-            mark: Mutex::new(SeatMark::new()),
+            lock: Mutex::new(()),
             changed: Condvar::new(),
         };
         let rows = Rows {
