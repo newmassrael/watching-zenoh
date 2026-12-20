@@ -17080,7 +17080,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         debug_assertions,
         wz_place_waits,
-        not(any(feature = "listen", feature = "group", feature = "connectivity"))
+        wz_dial_alone,
+        not(feature = "connectivity")
     ))]
     pub(crate) fn dial_owed(&self) -> Option<usize> {
         self.lock()
@@ -17496,7 +17497,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         all(
             test,
             feature = "std",
-            any(feature = "push", feature = "liveliness-get")
+            any(
+                all(feature = "push", not(feature = "tx-lend-only")),
+                feature = "liveliness-get"
+            )
         )
     ))]
     fn live_to_send(&self) -> Option<LiveCore<'_, L, C, Abi>> {

@@ -22,18 +22,18 @@ use crate::{CoopConfig, EngineHold};
 
 /// How long a message that may not be dropped waits for room, in microseconds: well inside the
 /// session's lease.
-const WAIT_US: u64 = 50_000;
+pub(super) const WAIT_US: u64 = 50_000;
 /// The most a closed link waits for its stream to take what it owes, its Close among it: the
 /// keep-alive interval of the lease the tests open with, in microseconds
 /// (`TxPipeline::close_wait_us`).
-fn drain_us() -> u64 {
+pub(super) fn drain_us() -> u64 {
     super::client_config().lease_ms * 1_000 / 3
 }
 
 /// A client rested on its link to a stand-in, which has room still; a spent wait settled as
 /// `keeps` says. A lane of its link holds one batch, as a link of the arena does whatever its queue
 /// says, so a blocking send finds no room where a link has lanes of its own (`link-pipeline`) too.
-fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
+pub(super) fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
     let client = sim.open_ip(
@@ -250,72 +250,6 @@ fn a_blocking_put_waits_for_room_in_its_call_no_longer_than_the_bound() {
         assert!(
             router.seen(|s| s.samples.iter().any(|(_, value)| value == b"after")),
             "a put made once the peer reads again reaches it (seed {seed:#x})"
-        );
-    });
-}
-
-/// A close made on one thread while another's put waits for its link's room waits behind that put,
-/// which holds the send lock the Close is written under, as zenoh-pico's waits for its transmit lock
-/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
-/// `ret = _z_transport_tx_send_t_msg(&ztu->_common, &cm, NULL);`): for what is left of the put's
-/// bound, and the stream the put found full takes its Close at once or not at all. So a program's
-/// close returns within one send's bound and the close's own drain. CONTROL: the put waited its
-/// whole bound. Turned red by a Close written beside the put's frame, or by a close that waits for
-/// the stream's room a second time.
-#[cfg(all(wz_send_lock, not(wz_runtime_link_owes)))]
-#[test]
-fn a_close_beside_a_put_that_waits_is_held_no_longer_than_the_puts_bound() {
-    use std::cell::RefCell;
-    use std::time::{Duration, Instant};
-    use wz_capi_port::WireKey;
-    use wz_session_core::locality::Locality;
-    use wz_session_core::publish_options::PublishOptions;
-    /// The most the closing thread is waited for before the test fails rather than hangs.
-    const STALL: Duration = Duration::from_secs(30);
-    /// The turns a close that waits for nothing is given to return in.
-    const TURNS: usize = 1_000;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (_router, client) = opened(&sim, true);
-        sim.withhold_room(STAND_IN_AT);
-        let closer = Rc::new(RefCell::new(None));
-        let (begun, session, clock) = (Rc::clone(&closer), client.clone(), sim.clock());
-        sim.beside_withheld_room(move || {
-            let closing = session.clone();
-            let thread = std::thread::spawn(move || {
-                SessionDrive::close(&*closing);
-                clock.now_us()
-            });
-            let deadline = Instant::now() + STALL;
-            while !SessionDrive::is_closed(&*session) {
-                assert!(Instant::now() < deadline, "the close never began");
-                std::thread::yield_now();
-            }
-            (0..TURNS).for_each(|_| std::thread::yield_now());
-            assert!(!thread.is_finished(), "the close waits behind the put");
-            *begun.borrow_mut() = Some(thread);
-        });
-        let from = sim.clock().now_us();
-        let _ = client.publish_on_wire_all(
-            "demo/stall",
-            &WireKey::literal(),
-            b"blocking",
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Block),
-        );
-        let put_us = sim.clock().now_us() - from;
-        assert_eq!(put_us, WAIT_US, "CONTROL: the put's bound (seed {seed:#x})");
-        let closed_at = closer
-            .borrow_mut()
-            .take()
-            .expect("CONTROL: the close was made inside the put's wait")
-            .join()
-            .expect("the close returns");
-        let held_us = closed_at - from;
-        assert!(
-            (WAIT_US..=WAIT_US + drain_us()).contains(&held_us),
-            "the close returned {held_us} us after the put began (seed {seed:#x})"
         );
     });
 }

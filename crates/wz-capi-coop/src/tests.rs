@@ -8890,15 +8890,15 @@ mod ends_in_the_call;
 #[cfg(feature = "query")]
 mod dropped;
 // A placing left to the dial role's send place, which a send holds: the place is
-// held by the test's thread, which only the face locks' form keeps apart from the session's lock
-// (not the one-lock form's); a lost link dialled again at once needs no departure told
+// held by the test's thread, which only a build that keeps the dial role's place apart from the
+// session's locks has (`wz_dial_alone`); a lost link dialled again at once needs no departure told
 // (`connectivity`).
 #[cfg(all(
     feature = "std",
     feature = "threads",
     debug_assertions,
-    not(wz_one_lock),
-    not(any(feature = "listen", feature = "group", feature = "connectivity"))
+    wz_dial_alone,
+    not(feature = "connectivity")
 ))]
 mod placing_left;
 // What a hold's let-go writes, counted through the engine's test seam.

@@ -251,6 +251,9 @@ std = [
 # so it names itself and has a chain its link found no room for kept for it
 # (`wz-session-core/tx-kept-chain`). A session whose one thread runs its links, as many as it
 # has, sends in place and leaves it out, unless `reader-never-waits` names it.
+# On a target with no host lock (`wz_one_lock`) beside a stream link (`link-tcp`), name
+# `reader-never-waits` too: without it a reply answered `Ok` may be lost and the read waits for a full
+# link under the session's lock (docs/size/steps/links-pico.md, section 8).
 threads = ["wz-session-core/tx-kept-chain", "wz-node-time?/threads"]
 # `lease-beside-read`: a session whose config asks it (`CoopConfig::lease_beside_read`) has its
 # keep-alives sent by a turn a thread of the ABI's runs beside the read (`Session::lease_turn`),
