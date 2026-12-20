@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A time base's reading takes no lock: it loads the installed program's epoch, calls the program, and raises the reading's mark by fetch_max only when it rises; a hold names the program for its life, the engine and pool threads hold it while they call, and a session lets its hold go after every other part of its state. The counting, the drain and the condition variable of the old body are removed.
+'''
+changes = '''
+- wz-node-time time_base.rs: TimeBaseHold::time is unsafe; the read is an epoch load, the program's call, a mark load and fetch_max when it raises; ProgramSleep holds a hold.
+- wz-capi-coop open.rs: let_go_state takes clock_moves out and lets it go last, its watch replaced by a no-op waker first; the pool threads hold the engine while they call.
+- wz-capi-core: the tokio session's hold is the last field of SharedSession.
+- docs/formal: TimeBaseService (promise) and TimeBaseHolds (protocol refining it) with one configuration per part taken out, in models.json.
+'''
+verification = '''
+- Reading cost on a measurement host held alone, 10 million readings, median of 7: 21.861 to 2.783 ns with one thread, 385.042 to 4.055 ns with four.
+- wz-node-time time_base tests 27 pass; under Miri 24 pass with no UB diagnosis, among them a_session_closing_while_the_program_drops_its_hold_reads_no_program_gone.
+- Mutants red: five, the epoch check removed reaching freed memory; the unwatch without its pass through the wake section.
+- wz-capi-coop a_sessions_hold_of_its_time_base_goes_after_every_part_of_its_state passes; runtime-tokio session_program_time 8 of 8; capi-pico time_base 7 of 7.
+- clippy rc 0 in 14 forms; size-verdict four images +0.
+'''
+carry = '''
+- The TLA+ models have not yet been run by the judge; their states are to be recorded with sce-codegen formal models --record and their unit memory measured.
+- The judge lacks a history checker for max-register objects and linearizability under environment assumptions; asked of SCE.
+'''
