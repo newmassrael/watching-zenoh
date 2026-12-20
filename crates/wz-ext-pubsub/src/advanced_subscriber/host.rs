@@ -83,7 +83,7 @@ use wz_session_core::text_out::FixedText;
 use wz_session_core::timestamp_visibility::ExposeTimestamp;
 
 #[cfg(any(test, feature = "cache-heap"))]
-use super::held::Kept;
+use super::held::Leaked;
 use super::held::{span_table, Held};
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
@@ -261,7 +261,7 @@ enum HoldOwner {
     Memory(CacheMemoryAt),
     /// A span of the heap the part keeps, freed with it.
     #[cfg(any(test, feature = "cache-heap"))]
-    Heap { _span: Kept<PendingSpan> },
+    Heap { _span: Leaked<PendingSpan> },
 }
 
 /// The hold-back a subscriber's machine holds samples back in, read by its walks with the state
@@ -364,7 +364,7 @@ impl<E: SubscriberHost> Shared<E> {
                 ),
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
-                    let span = Kept::new(PendingSpan::empty());
+                    let span = Leaked::new(PendingSpan::empty());
                     let share = span_table(PendingSpan::at(span.at()));
                     (share, HoldOwner::Heap { _span: span })
                 }

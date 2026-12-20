@@ -1490,7 +1490,7 @@ pub struct State {
         feature = "advanced-recovery",
         any(test, feature = "callback-outlet", not(feature = "engine-host"))
     ))]
-    _own_hold: Option<super::held::Kept<OwnHold>>,
+    _own_hold: Option<super::held::Leaked<OwnHold>>,
     /// What the hold-back does with a sample it has no chunks free for (`HoldBack`).
     #[cfg(feature = "advanced-recovery")]
     overflow: Overflow,
@@ -1592,7 +1592,7 @@ impl State {
     pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
         // Kept where it is as it moves into the state, and the share with it.
         #[cfg(feature = "advanced-recovery")]
-        let own = super::held::Kept::new(OwnHold {
+        let own = super::held::Leaked::new(OwnHold {
             share: CacheTable::none(),
             span: PendingSpan::empty(),
         });

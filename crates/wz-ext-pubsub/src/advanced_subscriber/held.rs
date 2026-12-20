@@ -109,7 +109,7 @@ fn head_of(first: &[u8]) -> Option<&Head> {
     feature = "cache-heap",
     not(feature = "engine-host")
 ))]
-pub(crate) struct Kept<T>(NonNull<T>);
+pub(crate) struct Leaked<T>(NonNull<T>);
 
 #[cfg(any(
     test,
@@ -117,7 +117,7 @@ pub(crate) struct Kept<T>(NonNull<T>);
     feature = "cache-heap",
     not(feature = "engine-host")
 ))]
-impl<T> Kept<T> {
+impl<T> Leaked<T> {
     /// `value`, moved to the heap.
     pub(crate) fn new(value: T) -> Self {
         Self(NonNull::from(alloc::boxed::Box::leak(
@@ -137,7 +137,7 @@ impl<T> Kept<T> {
     feature = "cache-heap",
     not(feature = "engine-host")
 ))]
-impl<T> Drop for Kept<T> {
+impl<T> Drop for Leaked<T> {
     fn drop(&mut self) {
         // SAFETY: the value `Self::new` leaked, given back once, here.
         drop(unsafe { alloc::boxed::Box::from_raw(self.0.as_ptr()) });
@@ -151,7 +151,7 @@ impl<T> Drop for Kept<T> {
     feature = "cache-heap",
     not(feature = "engine-host")
 ))]
-unsafe impl<T: Send> Send for Kept<T> {}
+unsafe impl<T: Send> Send for Leaked<T> {}
 // SAFETY: as for `Send`.
 #[cfg(any(
     test,
@@ -159,7 +159,7 @@ unsafe impl<T: Send> Send for Kept<T> {}
     feature = "cache-heap",
     not(feature = "engine-host")
 ))]
-unsafe impl<T: Sync> Sync for Kept<T> {}
+unsafe impl<T: Sync> Sync for Leaked<T> {}
 
 /// The subscriber's hold-back: its table of chunks, by its address, and where the chunks lie. A
 /// handle: every operation reaches the table for itself alone and forms no reference that
