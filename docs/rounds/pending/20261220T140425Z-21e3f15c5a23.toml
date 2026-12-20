@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The cooperative engine with groups alone builds for a 32-bit target again.
+'''
+changes = '''
+Two size assertions of crates/wz-capi-coop/src/engine/group.rs state the 32-bit sizes of the member table and of a member buffer that the step before them changed.
+'''
+verification = '''
+cargo check of wz-capi-coop with the feature group for thumbv7em-none-eabihf fails on main and passes after.
+'''
+carry = '''
+None.
+'''
