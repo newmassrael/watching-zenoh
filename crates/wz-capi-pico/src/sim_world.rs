@@ -18,8 +18,8 @@
 //! under way turns the world until it rests before the send returns, as the read task of the peer
 //! would answer meanwhile; any other send only delivers. The world rests when that is a fact of
 //! it ([`World::rests`]): no transport but an opening session's owes its sessions or the program
-//! anything (no byte unread, no accepted stream untaken, no byte held for the program), and no
-//! session stepped holds input its next step takes at once. A step may move a session on without
+//! anything (no byte unread, no accepted stream untaken), and no session stepped holds input its
+//! next step takes at once or owes its link's stack the rest of a frame. A step may move a session on without
 //! moving a byte (a listener takes the stream it accepted at the end of one step and reads it in
 //! the next), so whether a pass carried anything says nothing of rest. Guards are counts of
 //! passes, never time.
@@ -1344,8 +1344,8 @@ impl World {
         soonest
     }
 
-    /// Whether transport `index` owes nothing to the sessions over it or to the program
-    /// (`AppLinkTable::rests`); one the world let go of owes nothing.
+    /// Whether transport `index` owes nothing to the sessions over it (`AppLinkTable::rests`);
+    /// one the world let go of owes nothing.
     fn transport_rests(&self, index: usize) -> bool {
         // SAFETY: a loan of the world's transport, or null once the world let go of it.
         unsafe { transport_of(self.loan(index)) }
@@ -1353,7 +1353,9 @@ impl World {
     }
 
     /// Whether the world rests: no transport but those of the opens under way owes anything, and
-    /// no session the turns step holds input its next step takes at once. What an opening
+    /// no session the turns step holds input its next step takes at once or owes its link's stack
+    /// a write (`Session::owes_write`): the program not taking bytes now is no rest of the
+    /// world, as the next pass tells it writable. What an opening
     /// session's transport holds is its open's to read, which no turn reaches.
     fn rests(&self) -> bool {
         let (count, opening, stepped) = {
@@ -1367,7 +1369,9 @@ impl World {
         (0..count)
             .filter(|index| !opening.contains(index))
             .all(|index| self.transport_rests(index))
-            && stepped.into_iter().all(|session| !holds_input(session))
+            && stepped
+                .into_iter()
+                .all(|session| !holds_input(session) && !owes_write(session))
     }
 
     /// Turn the world once, its time standing still: what the program's stack reports and the
@@ -1434,12 +1438,17 @@ impl World {
             .filter(|&index| !self.transport_rests(index))
             .count();
         let holding = stepped
+            .iter()
+            .filter(|&&session| holds_input(session))
+            .count();
+        let writing = stepped
             .into_iter()
-            .filter(|&session| holds_input(session))
+            .filter(|&session| owes_write(session))
             .count();
         format!(
             "{streams} streams, {owing} of {count} transports owing, {holding} sessions holding \
-             input, a step refused {refused:?}, an open's turn restless {restless}"
+             input, {writing} owing a write, a step refused {refused:?}, an open's turn restless \
+             {restless}"
         )
     }
 
@@ -1511,6 +1520,14 @@ fn holds_input(session: usize) -> bool {
     // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
     let handle = unsafe { session_handle(z_session_loan(session as *const z_owned_session_t)) };
     handle.is_some_and(|handle| engine_held(handle).holds_input())
+}
+
+/// Whether the session whose handle lies at `session` owes its link's stack the rest of a frame
+/// (`Session::owes_write`).
+fn owes_write(session: usize) -> bool {
+    // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
+    let handle = unsafe { session_handle(z_session_loan(session as *const z_owned_session_t)) };
+    handle.is_some_and(|handle| engine_held(handle).owes_write())
 }
 
 /// The side a transport's call is made for.
