@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The form planner of a landing holds one package's sources and one form at a time, and finds the names a change reaches in one pass over each source.
+'''
+changes = '''
+scripts/lib/leg_forms.py: Sources.forget, Names; scripts/lib/lane_graph.py: feature_sets takes the manifests read before.
+'''
+verification = '''
+A prefix of 44 items stopped at 512 MB after 9:42 and was refused with no form judged. The same range now ends in 2:41 (CPU 548 s to 119 s) inside the budget, and names the same 378 units as the repaired planner without the one-pass search. On a range the old planner finished, the units are the same as its own. Selftest rc 0.
+'''
+carry = '''
+None.
+'''
