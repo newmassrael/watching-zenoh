@@ -491,7 +491,7 @@ fn cache_in(
     config: CacheConfig,
     overflow: crate::advanced_cache::Overflow,
 ) -> CacheIn {
-    let rows = memory.declare(config, overflow).expect("a chunk free");
+    let rows = memory.declare(config, overflow).expect("a block free");
     // SAFETY: the caller's.
     let at = unsafe { crate::advanced_cache::CacheMemoryAt::new(core::ptr::NonNull::from(memory)) };
     CacheIn::new(rows, at)
@@ -655,19 +655,19 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
     );
 }
 
-/// A cache in chunks refuses a sample longer than its chunks hold before the sample takes a time
-/// or a number, and nothing is sent; a sample its chunks hold is sent and kept, numbered as if the
-/// refusal had not been. A lent attachment and schema take chunks as the payload does. Turned red
+/// A cache in lent bytes refuses a sample longer than they hold before the sample takes a time or a
+/// number, and nothing is sent; a sample they hold is sent and kept, numbered as if the refusal had
+/// not been. A lent attachment and schema take bytes as the payload does. Turned red
 /// by a room check after the send, or one that leaves the lent parts out of the sample's length.
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
 #[test]
-fn a_cache_in_chunks_refuses_a_sample_past_its_chunks_before_anything_is_sent() {
+fn a_cache_refuses_a_sample_past_its_bytes_before_anything_is_sent() {
     let len = crate::advanced_cache::lent_span_bytes(1, 100).expect("a size");
     let mut words = vec![0u64; len.div_ceil(8)];
     let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
     let span = core::ptr::NonNull::slice_from_raw_parts(span, len);
     // SAFETY: `words` outlives the memory, which nothing else touches.
-    let memory = unsafe { crate::advanced_cache::CacheMemory::lent(span) }.expect("a table");
+    let memory = unsafe { crate::advanced_cache::CacheMemory::lent(span) }.expect("an arena");
     let lent = cache_in(
         &memory,
         CacheConfig::default(),
@@ -678,7 +678,7 @@ fn a_cache_in_chunks_refuses_a_sample_past_its_chunks_before_anything_is_sent() 
     let put = |payload: &'static [u8], options: AdvancedPutOptions<'static>| {
         publish_sample(
             &OnePut {
-                keyexpr: "demo/chunks",
+                keyexpr: "demo/lent",
                 payload: SamplePayload::Bytes(payload),
                 options,
                 kind: SampleKind::Put,

@@ -5,12 +5,12 @@
 //! the program's time and the program's drop of its context. Both C ABIs make theirs here (the
 //! pico ABI's `zext_time_base_new`, the zenoh-c ABI's `wz_capi_c_time_base_new`) and name only
 //! their types and result codes; what a time base is and how a session runs on it are the
-//! enclosing module's.
+//! enclosing module's. The calls are the time base's program as they are, so a reading calls the
+//! program's read and nothing between.
 
-use alloc::boxed::Box;
 use core::ffi::c_void;
 
-use super::{ProgramTime, TimeBaseHold};
+use super::{DropCall, Program, ReadCall, TimeBaseHold};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
 pub type NowFn = unsafe extern "C" fn(context: *mut c_void) -> u64;
@@ -18,37 +18,9 @@ pub type NowFn = unsafe extern "C" fn(context: *mut c_void) -> u64;
 /// The program's `drop(context)`, run once when the time base is gone.
 pub type DropFn = unsafe extern "C" fn(context: *mut c_void);
 
-/// The program's calls, as the time base's read. The program's own `drop(context)` runs when
-/// this does, which is when the last hold of the time base goes.
-struct ProgramCalls {
-    context: *mut c_void,
-    now_ns: NowFn,
-    drop: Option<DropFn>,
-}
-
-// SAFETY: the context and the function pointers are the program's, and each ABI header's threading
-// contract is the program's promise that its read may be made from any thread of the library.
-unsafe impl Send for ProgramCalls {}
-// SAFETY: as above; the calls hold no state of their own, so a shared reference adds nothing.
-unsafe impl Sync for ProgramCalls {}
-
-impl ProgramTime for ProgramCalls {
-    fn now_ns(&self) -> u64 {
-        // SAFETY: the program's read, with its own context.
-        unsafe { (self.now_ns)(self.context) }
-    }
-}
-
-impl Drop for ProgramCalls {
-    fn drop(&mut self) {
-        if let Some(drop) = self.drop {
-            // SAFETY: the program's drop, once, after the last read.
-            unsafe { drop(self.context) }
-        }
-    }
-}
-
-/// A time base over the program's `now_ns` and `drop` with `context`, and its first hold.
+/// A time base over the program's `now_ns` and `drop` with `context`, and its first hold. Each
+/// ABI header's threading contract is the program's promise that its read may be made from any
+/// thread of the library.
 ///
 /// # Safety
 /// `now_ns` must be safe to call with `context` from any thread for as long as a hold of the time
@@ -58,11 +30,14 @@ pub unsafe fn over_calls(
     now_ns: NowFn,
     drop: Option<DropFn>,
 ) -> TimeBaseHold {
-    TimeBaseHold::new(Box::new(ProgramCalls {
+    TimeBaseHold::over(Program {
         context,
-        now_ns,
-        drop,
-    }))
+        // SAFETY: a call of the C ABI made through a pointer of its `-unwind` form is
+        // ABI-compatible (`fn`, "ABI compatibility"); the signatures are otherwise the same.
+        now_ns: unsafe { core::mem::transmute::<NowFn, ReadCall>(now_ns) },
+        // SAFETY: as above.
+        drop: drop.map(|drop| unsafe { core::mem::transmute::<DropFn, DropCall>(drop) }),
+    })
 }
 
 #[cfg(test)]

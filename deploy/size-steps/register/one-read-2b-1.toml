@@ -1,0 +1,13 @@
+title = "one read, step 2b-1: a step that finds nothing takes no hold and reads the clock once"
+design = "docs/design/one-read.md"
+section = "3.7"
+status = "branch"
+branch = "one-read-2b"
+change = "I8787def9575e1fa7b74e6944826fa56ccbcfe6b2"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# With one-read-1 and one-read-2a, over main 8b63f26613: nostd -272, pdef -32, api -64, ship -100;
+# RAM +0 in each.
+deletes = ["Session::next_due_ms_with", "Seated::tell_waiting"]
+after = ["one-read-2a"]

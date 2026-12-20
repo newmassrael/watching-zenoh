@@ -1282,19 +1282,13 @@ pub const NETWORK_EXT_CHAIN_DEPTH: usize = 8;
     any(
         feature = "session-extauth",
         // The unit tests of `passive` (which builds the same wire from the same
-        // entries) and of the lend-only chain writer below, under the feature sets
-        // their own modules are compiled at.
+        // entries), under the feature set its module is compiled at.
         all(
             test,
             feature = "codec-init-body",
             feature = "codec-open-body",
             feature = "codec-close",
             feature = "codec-frame"
-        ),
-        all(
-            test,
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body")
         )
     )
 ))]
@@ -1303,42 +1297,7 @@ pub(crate) fn encode_ext_chain(entries: &[ExtEntryOwned]) -> Vec<u8> {
         return Vec::new();
     }
     let mut buf = Vec::with_capacity(entries.len().saturating_mul(4));
-    // An owned entry is a value its writer cannot refuse, and the vector refuses no write.
-    match write_ext_chain(
-        &mut sce_forge_runtime::codec::VecSink::new(&mut buf),
-        entries,
-    ) {
-        Ok(()) => {}
-        Err(never) => match never {},
-    }
-    buf
-}
-
-/// The entries of a chain into `w`, each with its chain-continuation bit set but the last's:
-/// what [`encode_ext_chain`] writes into its vector and `encode_ext_chain_into` into a buffer
-/// the caller chose.
-#[cfg(all(
-    feature = "alloc",
-    any(
-        feature = "session-extauth",
-        all(
-            test,
-            feature = "codec-init-body",
-            feature = "codec-open-body",
-            feature = "codec-close",
-            feature = "codec-frame"
-        ),
-        all(
-            test,
-            feature = "tx-lend-only",
-            any(feature = "codec-init-body", feature = "codec-open-body")
-        )
-    )
-))]
-fn write_ext_chain<K: sce_forge_runtime::codec::SceSink>(
-    w: &mut K,
-    entries: &[ExtEntryOwned],
-) -> Result<(), K::Error> {
+    let mut out = sce_forge_runtime::codec::VecSink::new(&mut buf);
     let last = entries.len().wrapping_sub(1);
     for (i, entry) in entries.iter().enumerate() {
         let mut view = entry.as_borrowed();
@@ -1347,37 +1306,10 @@ fn write_ext_chain<K: sce_forge_runtime::codec::SceSink>(
         } else {
             view.header |= 0x80;
         }
-        view.encode(w)?;
+        // An owned entry is a value its writer cannot refuse, and the vector refuses no write.
+        let Ok(()) = view.encode(&mut out);
     }
-    Ok(())
-}
-
-/// [`encode_ext_chain`] into a buffer the caller chose: a heap `Vec` (what the
-/// function above passes) or a link's lent slot, so a handshake message's chain
-/// is written once, where the message is, and not into a vector of its own that
-/// is then copied after the body.
-///
-/// The same bytes as the vector form, by construction: each entry is encoded
-/// from its borrowed view with the chain-continuation bit set on its header
-/// first, which is the byte the vector form patched after encoding it. A fixed
-/// buffer that cannot hold the chain refuses with `BufferOverflow`; the bytes
-/// already written stay, so the caller rolls back with
-/// [`TxBuf::truncate`](crate::tx_buf::TxBuf::truncate) to the length it saw.
-// The Init and the Open are written by `handshake_encode` (the lend-only Open's
-// chain by `encode_held_chain_into`), and the vector form writes through the vector's
-// own sink, so this form's readers are the tests that hold the two forms to each other, and it is
-// compiled where they are.
-#[cfg(all(
-    test,
-    feature = "alloc",
-    feature = "tx-lend-only",
-    any(feature = "codec-init-body", feature = "codec-open-body")
-))]
-pub(crate) fn encode_ext_chain_into(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
-    entries: &[ExtEntryOwned],
-) -> Result<(), sce_forge_runtime::codec::CodecError> {
-    write_ext_chain(&mut crate::tx_buf::TxSink::new(buf), entries)
+    buf
 }
 
 /// Decode the Z-flag-gated ext chain into the lifetime-free owned mirror, to
@@ -1410,80 +1342,6 @@ pub(crate) fn decode_ext_chain(
         if !z {
             return Ok(entries);
         }
-    }
-}
-
-// Compiled only under the lend-only profile, whose handshake is the one that
-// writes its chain through the `_into` form: the profile's own lib leg runs it.
-#[cfg(all(
-    test,
-    feature = "alloc",
-    feature = "tx-lend-only",
-    any(feature = "codec-init-body", feature = "codec-open-body")
-))]
-mod tests {
-    use super::*;
-    use alloc::vec;
-
-    /// Three entries with distinct headers and bodies, the first two with Z set
-    /// by the encoder and the last with it cleared.
-    fn chain() -> Vec<ExtEntryOwned> {
-        use crate::transport_profile::ExtEntryOwnedVariant;
-        let unit = |id: u8| ExtEntryOwned {
-            header: id,
-            body: ExtEntryOwnedVariant::CodecZenohExtUnit(wz_codecs::ext_unit::ExtUnit {}),
-        };
-        vec![crate::extpatch::encode_patch_ext(), unit(0x05), unit(0x01)]
-    }
-
-    /// The chain written straight into a buffer is the chain the vector form
-    /// builds: each entry's header carries the continuation bit on all but the
-    /// last, and the bytes are the entries' own. The lend-only handshake writes
-    /// its chain through the `_into` form, and every other builder of a
-    /// handshake message is held to this equality.
-    #[test]
-    fn a_chain_written_into_a_buffer_is_the_chain_the_vector_form_builds() {
-        let entries = chain();
-        let expected = encode_ext_chain(&entries);
-        assert!(!expected.is_empty(), "three entries make bytes");
-
-        // The fixed form needs a buffer type that is not the vector, which is
-        // what the writers take only where a link can lend a slot.
-        #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-        {
-            use crate::tx_buf::{SliceTxBuf, TxBuf};
-            let mut storage = [0u8; 64];
-            let mut fixed = SliceTxBuf::new(&mut storage);
-            encode_ext_chain_into(&mut crate::tx_buf::EncodeBuf::from(&mut fixed), &entries)
-                .expect("the chain fits 64 bytes");
-            assert_eq!(fixed.as_slice(), expected.as_slice());
-        }
-
-        let mut grown: Vec<u8> = Vec::new();
-        crate::tx_buf::over_vec(&mut grown, |buf| encode_ext_chain_into(buf, &entries))
-            .expect("a vector grows");
-        assert_eq!(grown, expected);
-
-        // The empty chain writes nothing, in both forms.
-        assert!(encode_ext_chain(&[]).is_empty());
-        let mut empty: Vec<u8> = Vec::new();
-        crate::tx_buf::over_vec(&mut empty, |buf| encode_ext_chain_into(buf, &[]))
-            .expect("nothing to write");
-        assert!(empty.is_empty());
-    }
-
-    /// A buffer too short for the chain refuses it.
-    #[cfg(any(feature = "transport-tx-lend", not(feature = "alloc")))]
-    #[test]
-    fn a_buffer_too_short_for_the_chain_refuses_it() {
-        use crate::tx_buf::SliceTxBuf;
-        let entries = chain();
-        let mut storage = [0u8; 3];
-        let mut fixed = SliceTxBuf::new(&mut storage);
-        assert_eq!(
-            encode_ext_chain_into(&mut crate::tx_buf::EncodeBuf::from(&mut fixed), &entries),
-            Err(sce_forge_runtime::codec::CodecError::BufferOverflow)
-        );
     }
 }
 

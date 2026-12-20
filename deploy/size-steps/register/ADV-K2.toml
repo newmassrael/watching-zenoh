@@ -1,0 +1,12 @@
+title = "a held sample and a reply lent each part in one slice, no chain to read"
+design = "docs/size/steps/adv-kept-sample.md"
+section = "7"
+status = "branch"
+branch = "adv-kept-sample-1220"
+change = "I4873b279e4781f205cfddb872789ffac87a4fbec"
+families = ["advanced"]
+cases = ["pico-api-coop-nostd"]
+owner = "one-owner"
+# Measured with ADV-K1, whose file gives the figure.
+deletes = ["ChainRun", "SampleMarshal::encoding_over", "SampleMarshal::attachment_over", "SampleMarshal::write_cell_over", "encoding::read_encoding", "advanced::key_in"]
+after = ["ADV-K1"]
