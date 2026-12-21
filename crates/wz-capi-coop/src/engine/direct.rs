@@ -18491,6 +18491,11 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
     let Some(close) = written.ok().and_then(|len| storage.get(..len)) else {
         return;
     };
+    wz_session_core::diag_debug!(
+        target: wz_session_core::diag::LINK_TARGET,
+        "close sent at a port's refusal of a link it has no room for reason={}",
+        wz_session_core::close_reason::CloseReason::MaxLinks as u8
+    );
     let _ = opened.sink().tx_last(
         close,
         wz_session_core::reliability::Reliability::Reliable,

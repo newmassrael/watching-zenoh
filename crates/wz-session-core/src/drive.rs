@@ -2134,6 +2134,14 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         }
     };
     let facts = message.facts();
+    #[cfg(feature = "codec-close")]
+    if let crate::inbound::ControlFacts::Close { reason, session } = facts {
+        crate::diag_debug!(
+            target: crate::diag::LINK_TARGET,
+            "close received reason={reason} session={session} from {:02x?}",
+            read_for.actions.peer_session_zid().as_deref()
+        );
+    }
     let got = crate::link_step::Message::of_header(unit.first().copied());
     let policy = read_for.actions.params.policy.handshake_stray_message();
     // Off an open session the step's verdict took the message before it was read
