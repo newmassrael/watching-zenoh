@@ -200,6 +200,17 @@ impl CompletionPort {
         if status < 0 {
             return Err(status as u32);
         }
+        // Told as a socket's opening is (`super::open_socket`): a socket's handle and these are of
+        // one table, whose closed values the system gives again, so a close of a value is read
+        // off these records whatever it was made as.
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "a port {:p} made with timer {:p} and packet {:p} on thread {}",
+            made.port,
+            made.timer,
+            made.packet,
+            super::thread_id()
+        );
         Ok(made)
     }
 
@@ -397,6 +408,14 @@ impl CompletionPort {
 
 impl Drop for CompletionPort {
     fn drop(&mut self) {
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "a port {:p} closed with timer {:p} and packet {:p} on thread {}",
+            self.port,
+            self.timer,
+            self.packet,
+            super::thread_id()
+        );
         // SAFETY: the port's own packet, timer and port, those of them made (a handle not made is
         // null and is not closed), the association ended first and each handle closed once.
         unsafe {

@@ -35,7 +35,8 @@ pub fn init() {
 ///
 /// Call from SHM segment fan-in: [create], [open], [ensure_not_persistent]; not [init].
 /// Covers eager/lazy and direct/indirect SHM use.
-/// Idempotent (through [Once]); Unix-only, no-op elsewhere and in tests.
+/// Idempotent (through [Once]); Unix-only, no-op elsewhere, in tests and under
+/// Miri, which cannot ask the host for its limits.
 ///
 /// [create]: crate::shm::Segment::create
 /// [open]: crate::shm::Segment::open
@@ -43,7 +44,7 @@ pub fn init() {
 /// [init]: crate::init::init
 /// [Once]: std::sync::Once
 pub(crate) fn raise_nofile_soft_limit_to_hard_limit_once() {
-    #[cfg(all(unix, not(test), not(feature = "test")))]
+    #[cfg(all(unix, not(test), not(feature = "test"), not(miri)))]
     {
         static RAISE_NOFILE_LIMIT: std::sync::Once = std::sync::Once::new();
 

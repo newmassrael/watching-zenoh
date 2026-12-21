@@ -772,15 +772,18 @@ fn a_mutation_in_place_writes_what_a_separate_buffer_gets() {
         let mut buf = [0u8; 16];
         buf[..7].copy_from_slice(b"payload");
         let (mut len, mut in_place_changed) = (0usize, -1);
+        // One pointer for both: a second one made from `buf` would end the first.
+        let cap = buf.len();
+        let at = buf.as_mut_ptr();
         let code = unsafe {
             wz_replay_mutate(
                 kind,
                 operand,
                 7,
-                buf.as_ptr(),
+                at.cast_const(),
                 7,
-                buf.as_mut_ptr(),
-                buf.len(),
+                at,
+                cap,
                 &mut len,
                 &mut in_place_changed,
             )

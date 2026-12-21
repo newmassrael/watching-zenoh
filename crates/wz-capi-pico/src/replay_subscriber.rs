@@ -1519,6 +1519,11 @@ mod tests {
     /// the gravestone; a closure of no call is refused as none. Turned red by a refusal that keeps
     /// the closure, drops it twice, or leaves the program's set.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn every_refusal_runs_the_closures_drop_once_and_leaves_the_gravestone() {
         use crate::closures::{zext_closure_replay_sample, zext_replay_sample_t as Event};
         use std::sync::atomic::{AtomicUsize, Ordering};

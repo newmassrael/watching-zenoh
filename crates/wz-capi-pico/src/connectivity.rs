@@ -156,7 +156,7 @@ pub struct z_moved_transport_t {
 pub struct ConnText {
     len: usize,
     start: *const u8,
-    _deleter: usize,
+    _deleter: *const (),
     _context: usize,
 }
 
@@ -168,7 +168,7 @@ impl ConnText {
     const NULL: Self = Self {
         len: 0,
         start: core::ptr::null(),
-        _deleter: 0,
+        _deleter: core::ptr::null(),
         _context: 0,
     };
 
@@ -209,7 +209,7 @@ impl ConnText {
         Self {
             len,
             start: at.as_ptr().cast_const(),
-            _deleter: 0,
+            _deleter: core::ptr::null(),
             _context: 0,
         }
     }
@@ -219,15 +219,16 @@ impl ConnText {
     }
 
     /// The two words the text leaves unused, pico's deleter and its context: where a link keeps
-    /// what reaches the session it was read from (`LinkReach`), no part of the text's block.
+    /// what reaches the session it was read from (`LinkReach`), no part of the text's block. The
+    /// first is a pointer, as pico's deleter is, so that a pointer kept in it keeps its provenance.
     #[cfg(feature = "link-accessors")]
-    fn words(&self) -> [usize; 2] {
-        [self._deleter, self._context]
+    fn words(&self) -> (*const (), usize) {
+        (self._deleter, self._context)
     }
 
     /// This text with `words` in its two unused words.
     #[cfg(feature = "link-accessors")]
-    fn with_words(self, [deleter, context]: [usize; 2]) -> Self {
+    fn with_words(self, (deleter, context): (*const (), usize)) -> Self {
         Self {
             _deleter: deleter,
             _context: context,
@@ -623,17 +624,16 @@ impl LinkReach {
 
     /// What `link` keeps of where it was read.
     fn of(link: &z_loaned_link_t) -> Self {
-        let [row, generation] = link.src.words();
-        let [place, said] = link.dst.words();
+        let (row, generation) = link.src.words();
+        let (place, said) = link.dst.words();
         Self {
             engine: wz_capi_port::cancellation::EngineAt {
-                // Exposed as the word was written (`Self::kept_in`), or the null link's zero.
-                row: core::ptr::with_exposed_provenance(row),
+                row,
                 // Written from a `u32` (`Self::kept_in`), so the word holds no more.
                 generation: generation as u32,
             },
             said: wz_session_core::face::SaidAt {
-                place,
+                place: place.addr(),
                 generation: said,
             },
         }
@@ -644,13 +644,11 @@ impl LinkReach {
         z_loaned_link_t {
             src: link
                 .src
-                // The word is the C struct's, an integer, so the pointer it is read back as
-                // (`Self::of`) has to be exposed here.
-                .with_words([
-                    self.engine.row.expose_provenance(),
-                    self.engine.generation as usize,
-                ]),
-            dst: link.dst.with_words([self.said.place, self.said.generation]),
+                .with_words((self.engine.row, self.engine.generation as usize)),
+            dst: link.dst.with_words((
+                core::ptr::without_provenance(self.said.place),
+                self.said.generation,
+            )),
             ..link
         }
     }
@@ -1662,7 +1660,7 @@ unsafe fn value_drop(obj: *mut u8, facts: &ValueFacts) {
         obj,
         Z_OK,
         usize::from(facts.size),
-        crate::abi::Live::Bytes,
+        crate::abi::Live::Parts,
         |obj| {
             if let Some(at) = facts.texts_at {
                 let texts = obj.add(usize::from(at)).cast::<ConnText>();
@@ -3381,6 +3379,11 @@ mod session_row_tests {
     /// debug build, by a close that lets a listener go under the session's lock, and by one that
     /// leaves a listener on the plane (its context released only by the session's drop).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn closing_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -3424,6 +3427,11 @@ mod session_row_tests {
     /// the session's lock, and by a handle whose undeclare leaves its row held (the background
     /// declare is then refused past the preset's one transport listener).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn dropping_a_session_lets_its_listeners_go_with_no_lock_held() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -3458,6 +3466,11 @@ mod session_row_tests {
     /// handle that holds a count of the engine (`write_handle` cloning the hold): the engine then
     /// stands past the session's drop.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_listener_kept_past_its_session_keeps_none_of_its_engine() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -3499,6 +3512,11 @@ mod session_row_tests {
     /// by a declare that holds listeners without bound (`Listeners::declare` past its quota), or
     /// keeps a refused closure.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_listener_past_the_sessions_limit_is_refused_and_released() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut session = listening_on_loopback();
@@ -3607,6 +3625,11 @@ mod session_row_tests {
     /// holding no sink. Turned red by sinks kept in the listeners' rows, where the two crowd each
     /// other out.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_sessions_listeners_and_sinks_keep_their_rows() {
         static DROPS: AtomicUsize = AtomicUsize::new(0);
         let mut alone = listening_on_loopback();
@@ -3646,6 +3669,11 @@ mod session_row_tests {
     /// Turned red by a link listener's block whose drop releases nothing (its type's facts naming
     /// no release), or by an undeclare that leaves its row held.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_link_listeners_undeclare_frees_its_row() {
         let mut session = listening_on_loopback();
         let mut held = Vec::new();
@@ -4507,7 +4535,7 @@ mod listener_door_tests {
         };
         // SAFETY: a listener's null value is all zero bits; it is filled with stale words.
         let mut listener: z_owned_transport_events_listener_t = unsafe { core::mem::zeroed() };
-        listener.handle = 0xAA as *mut c_void;
+        listener.handle = core::ptr::without_provenance_mut::<c_void>(0xAA);
         // SAFETY: a null session; a live block and closure of this frame.
         let rc = unsafe {
             z_declare_transport_events_listener(

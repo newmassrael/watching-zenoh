@@ -44,7 +44,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("scout-group-socket", &["core", "pico"]),
     ("scout-rx-verdicts", &["core", "pico"]),
     ("scout-wildcard-ask", &["core", "c"]),
-    ("zenoh-session-rules", &["core", "c"]),
+    ("zenoh-session-rules", &["core", "pico", "c"]),
     ("clock-source", &["core", "pico", "c"]),
     ("event-ring", &["core", "pico", "c"]),
     ("supervision", &["core", "pico", "c"]),

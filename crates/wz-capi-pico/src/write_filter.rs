@@ -86,6 +86,8 @@ pub(crate) fn session_mode(handle: &PicoSessionHandle) -> WhatAmI {
 ))]
 #[derive(Clone, Copy)]
 pub(crate) struct PicoSession<'a> {
+    /// The session's handle, which a door's declaration reads.
+    pub(crate) handle: &'a PicoSessionHandle,
     pub(crate) engine: &'a EngineHold,
     pub(crate) mode: WhatAmI,
     /// The session's `entity-key-declaration`, which an entity declared through it declares its
@@ -103,6 +105,7 @@ impl<'a> PicoSession<'a> {
     /// entities declare their keys by, where the handle keeps them.
     pub(crate) fn of(handle: &'a PicoSessionHandle) -> Self {
         Self {
+            handle,
             engine: crate::session::engine_held(handle),
             mode: handle.ext.mode,
             entity_keys: handle.ext.entity_keys(),
@@ -548,6 +551,11 @@ mod tests {
     /// keeps no count of the engine. Turned red by a view kept beside the drive (its engine at
     /// another address), or one that takes a count when it is made.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_door_borrows_the_view_its_session_was_opened_with() {
         let mut session = listening_on_loopback();
@@ -592,6 +600,11 @@ mod tests {
     /// record's, a loan or an id not written in the row (the session's loan and the facts' write
     /// there), or a filter declared matched.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_filtered_key_names_its_declaration_and_starts_held_back() {
         let mut session = listening_on_loopback();
@@ -599,12 +612,15 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) }
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
-        let filter = crate::pubsub::declare_publisher_part(
-            pico,
-            "demo/filtered",
-            (crate::pubsub::PicoLevels::pico_default(), None),
-            wz_session_core::link_restriction::EntityLinks::ANY,
-        )
+        // SAFETY: no options, zenoh-pico's defaults.
+        let filter = unsafe {
+            crate::pubsub::declare_publisher_part(
+                pico,
+                "demo/filtered",
+                (core::ptr::null(), None),
+                wz_session_core::link_restriction::EntityLinks::ANY,
+            )
+        }
         .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
         let loan = filter.loan;
         // SAFETY: the engine lent the key in the record's words, which stand until the filter is

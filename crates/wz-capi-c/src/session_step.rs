@@ -32,7 +32,8 @@ pub(crate) struct Stepped {
 /// The result code of a step: `Z_OK`, or why the session was not stepped.
 pub(crate) fn result_of(stepped: Result<(), StepRefused>) -> ZResult {
     match stepped {
-        Ok(()) => Z_OK,
+        // The other read serves the session, so a program's loop takes its step as made.
+        Ok(()) | Err(StepRefused::ReadUnderWay) => Z_OK,
         Err(StepRefused::Closed) => Z_ESESSION_CLOSED,
         Err(StepRefused::ReadTaskRuns) => WZ_CAPI_C_E_READ_TASK_RUNS,
         Err(StepRefused::Unsupported) => WZ_CAPI_C_E_UNSUPPORTED,
@@ -95,7 +96,12 @@ unsafe impl SizedOut for wz_capi_c_session_step_report_t {
 /// off the drive thread of a session the application drives; `WZ_CAPI_C_E_STEP_REENTERED` from
 /// inside a step or a call into the program's transport; `Z_ESESSION_CLOSED` for a closed session;
 /// `Z_ENULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short of the
-/// struct, the session not stepped then. `report` is written only with `Z_OK`.
+/// struct, the session not stepped then. `report` is written only with `Z_OK`. A step made while
+/// another thread's step reads the session, or from inside a callback, reads nothing and answers
+/// `Z_OK` at once, its report written.
+///
+/// `timeout_ms` bounds the step's wait, for input or for the answer to a dial under way. A step
+/// with 0 makes no wait and returns at once, a dial under way or not.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null; `report` is null or a struct of
@@ -224,6 +230,7 @@ mod tests {
             result_of(Err(StepRefused::ReadTaskRuns)),
             WZ_CAPI_C_E_READ_TASK_RUNS
         );
+        assert_eq!(result_of(Err(StepRefused::ReadUnderWay)), Z_OK);
         assert_eq!(
             result_of(Err(StepRefused::Unsupported)),
             WZ_CAPI_C_E_UNSUPPORTED

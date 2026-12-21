@@ -14,6 +14,67 @@ use wz_session_core::sink::SampleRef;
 use super::state::sn_follows;
 use crate::advanced_cache::records::{at, give, take, CacheTable, Chain, Record};
 
+/// A value of the heap kept by a pointer and given back as this drops. Not a `Box`: a box moved
+/// into its owner claims the value as its alone, which ends every pointer into it the owner's
+/// handles keep (a hold-back's into its share, a share's into its span).
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+pub(crate) struct Leaked<T>(NonNull<T>);
+
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+impl<T> Leaked<T> {
+    /// `value`, moved to the heap.
+    pub(crate) fn new(value: T) -> Self {
+        Self(NonNull::from(alloc::boxed::Box::leak(
+            alloc::boxed::Box::new(value),
+        )))
+    }
+
+    /// Where the value lies, for as long as this lives.
+    pub(crate) fn at(&self) -> NonNull<T> {
+        self.0
+    }
+}
+
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+impl<T> Drop for Leaked<T> {
+    fn drop(&mut self) {
+        // SAFETY: the value `Self::new` leaked, given back once, here.
+        drop(unsafe { alloc::boxed::Box::from_raw(self.0.as_ptr()) });
+    }
+}
+
+// SAFETY: the value is this one's alone, as a box's is.
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+unsafe impl<T: Send> Send for Leaked<T> {}
+// SAFETY: as for `Send`.
+#[cfg(any(
+    test,
+    feature = "callback-outlet",
+    feature = "cache-heap",
+    not(feature = "engine-host")
+))]
+unsafe impl<T: Sync> Sync for Leaked<T> {}
+
 /// The subscriber's hold-back: its arena, by its address, and where its blocks lie. A handle: every
 /// operation reaches the arena for itself alone and forms no reference that outlives it, so a host
 /// that reads a kept record with the state let go of reads it while a walk of the state takes and
@@ -50,7 +111,9 @@ impl Held {
     pub(crate) fn holds(&self, address: usize) -> bool {
         // SAFETY: `Self::over`'s; the arena's bounds, which no operation writes.
         let table = unsafe { self.table.as_ref() };
-        NonNull::new(address as *mut u8).is_some_and(|at| table.holds(at))
+        // The place is only compared with the area's bounds, never read through, so it is named
+        // by the area's provenance and not made of the bare number.
+        core::num::NonZeroUsize::new(address).is_some_and(|at| table.holds(self.area.with_addr(at)))
     }
 
     /// The arena, for one take or give.

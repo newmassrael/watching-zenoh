@@ -1155,7 +1155,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.links_of(row).admits(link)
             && self
                 .entity_row(row)
-                .is_none_or(|found| found.origin.get().allows_remote())
+                .is_none_or(|found| found.stated.origin.get().allows_remote())
     }
 
     /// What the face at `at`, whose link is `link`, is owed first, in the order a writer tells it:
@@ -1325,7 +1325,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             ToldTable::Entities => {
                 let found = self.subscriber(super::SubscriberHandle::from_bits(row.row)?)?;
                 let kind = found.callback().kind();
-                if !told_entity(kind, found.origin.get(), untold_entity(found)) {
+                if !told_entity(kind, found.stated.origin.get(), untold_entity(found)) {
                     return None;
                 }
                 self.entity_as(DeclaredTable::of_listener(kind), found, telling)
@@ -1375,7 +1375,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 continue;
             };
             let kind = row.callback().kind();
-            if told_entity(kind, row.origin.get(), untold_entity(row)) {
+            if told_entity(kind, row.stated.origin.get(), untold_entity(row)) {
                 continue;
             }
             let table = DeclaredTable::of_listener(kind);
@@ -1489,8 +1489,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             declared_kind(table)?,
             row.id,
             self.named(&row.key, telling),
-            row.complete.get(),
-            row.origin.get(),
+            row.stated.complete.get(),
+            row.stated.origin.get(),
         ))
     }
 

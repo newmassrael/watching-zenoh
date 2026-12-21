@@ -751,16 +751,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Route between the session's faces: the engine's router, made at the first call as a router
     /// of the session's zid, holds each face whose link is up now, by its row, and each look of a
     /// face from then on hands it the face's link once that comes up and takes it back once it goes
-    /// (`Self::hold_in_router`). Answers how many links it holds. Each face's read slot is taken in
-    /// turn, waited for while a read holds it, so this is called with nothing of the session held
-    /// and never from a callback a read makes.
+    /// (`Self::hold_in_router`). Answers how many links it holds. The walk is made in the reader's
+    /// seat, as a read's turns are, waited for while another sits there: it is called with nothing
+    /// of the session held, never from a callback a read makes, and not beside the read task of a
+    /// session with one reader, which sits for its run.
     pub fn route_faces(&self) -> usize {
         if self.router.get().is_none() && self.make_router() {
             self.host_session_entities();
             #[cfg(feature = "group")]
             self.route_groups();
         }
-        self.turned().filter(|face| self.route_face(face)).count()
+        let routed = {
+            let _seat = self.seat.sit_when_free(self);
+            self.turned().filter(|face| self.route_face(face)).count()
+        };
+        #[cfg(feature = "threads")]
+        self.hand_over_close();
+        routed
+    }
+
+    /// How many of the session's links the engine's router holds, read off the faces' rows with no
+    /// seat taken: what a test asks beside a read task.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn links_routed(&self) -> usize {
+        self.turned()
+            .filter(|face| face.routed().load(Ordering::Relaxed))
+            .count()
     }
 
     /// Hand the engine's router each group the session joined as a face of its own
@@ -978,7 +994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             engine.router_keys,
         )
         .with_drop_future_timestamp(node.drop_future_timestamp)
-        .with_limits(&engine.config.limits)
+        .with_limits(&engine.limits)
         .with_south_partition(node.south.clone());
         // A node's namespace is its session's face's, which its router decorates; its links
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the

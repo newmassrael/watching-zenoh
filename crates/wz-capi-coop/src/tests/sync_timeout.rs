@@ -53,12 +53,13 @@ fn synced_within(whatami: WhatAmI, zid: u8) -> crate::tests::Stated {
     limits
         .select_declaration_sync_final_timeout_ms(SYNC_MS as usize)
         .expect("a test build's domain holds every wait");
-    client_config().with(|config| CoopConfig {
-        whatami,
-        zid: config_zid(zid),
-        limits,
-        ..config
-    })
+    client_config()
+        .with(|config| CoopConfig {
+            whatami,
+            zid: config_zid(zid),
+            ..config
+        })
+        .under(limits)
 }
 
 /// The clock of `sim` in milliseconds.

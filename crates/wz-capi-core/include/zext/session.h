@@ -101,15 +101,19 @@ typedef struct zext_session_step_report_t {
  * timeout_ms milliseconds (0: only what is ready now; the session's own wait
  * on a quiet link bounds it as well), keeps each lease, dials a lost link
  * again, runs what is due, and hands what it read to the callbacks before the
- * call returns. The program picks it at the open: z_open with
- * auto_start_read_task false in its z_open_options_t, then a step each cycle
- * where the read task would run. In the single-threaded arm there is no read
- * task: the step is zp_spin_once with a bound on its wait and a report, and
- * the program may use either. Steps made from two threads at once each step
- * the session, and each sample is handed out once, in the multi-threaded arm
- * alone (the single-threaded arm takes one call at a time). report, when it is
- * not NULL, is written what the step did and left, only with Z_OK and no
- * further than its struct_size: set struct_size first, e.g.
+ * call returns. While a dial is under way the same timeout_ms bounds the wait
+ * for its answer, and a step with 0 returns at once. The program picks it at
+ * the open: z_open with auto_start_read_task false in its z_open_options_t,
+ * then a step each cycle where the read task would run. In the single-threaded
+ * arm there is no read task: the step is zp_spin_once with a bound on its wait
+ * and a report, and the program may use either. Of steps made from two threads
+ * at once, one steps the session and the other reads nothing and returns Z_OK
+ * at once, its report written, as a step made inside a callback does; under
+ * the concurrent-reads policy a step with a timeout_ms waits its turn and
+ * steps it too. Each sample is handed out once. The single-threaded arm takes
+ * one call at a time. report, when it is not NULL, is written what the step
+ * did and left, only with Z_OK and no further than its struct_size: set
+ * struct_size first, e.g.
  * zext_session_step_report_t r = {.struct_size = sizeof r};.
  *
  * Z_OK once the step ran; ZEXT_ERR_READ_TASK_RUNS while the session's read

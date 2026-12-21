@@ -30,13 +30,13 @@
 //! for as long as it runs. The program's `drop(context)` runs once, when the last of them goes.
 
 use core::ffi::c_void;
+use core::mem::ManuallyDrop;
 
 use wz_node_time::time_base::TimeBaseHold;
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::{guard_val, guarded};
-use crate::prelude::Box;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
 /// The program's read of its time: nanoseconds since an epoch of its choosing.
@@ -89,15 +89,15 @@ impl zext_owned_time_base_t {
     }
 }
 
-/// The hold behind a loan, or `None` for a null loan or a gravestone.
+/// The hold behind a loan, lent, or `None` for a null loan or a gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loan of a live owned time base.
-unsafe fn hold_of<'a>(this_: *const zext_loaned_time_base_t) -> Option<&'a TimeBaseHold> {
+unsafe fn hold_of(this_: *const zext_loaned_time_base_t) -> Option<ManuallyDrop<TimeBaseHold>> {
     if this_.is_null() || (*this_).handle.is_null() {
         return None;
     }
-    Some(&*((*this_).handle as *const TimeBaseHold))
+    Some(TimeBaseHold::lent((*this_).handle))
 }
 
 /// A time base over the program's calls in `time_base`, which are copied no further than its
@@ -128,13 +128,9 @@ pub unsafe extern "C" fn zext_time_base_new(
         };
         // The program's drop runs when the last hold goes: the program's, a config's or a
         // session's.
-        let hold = Box::new(wz_node_time::time_base::over_calls(
-            calls.context,
-            now_ns,
-            calls.drop,
-        ));
+        let hold = wz_node_time::time_base::over_calls(calls.context, now_ns, calls.drop);
         *this_ = zext_owned_time_base_t {
-            handle: Box::into_raw(hold) as *mut c_void,
+            handle: hold.into_raw(),
         };
         Z_OK
     })
@@ -160,7 +156,7 @@ pub unsafe extern "C" fn zext_config_set_time_base(
             return Z_ERR_NULL;
         };
         let state = &mut *((*config).handle as *mut ConfigState);
-        state.time_base = Some(hold.clone());
+        state.time_base = Some(TimeBaseHold::clone(&hold));
         Z_OK
     })
 }
@@ -224,7 +220,7 @@ pub unsafe extern "C" fn zext_time_base_drop(this_: *mut zext_moved_time_base_t)
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_time_base(handle: *mut c_void) {
-    drop(Box::from_raw(handle as *mut TimeBaseHold));
+    drop(TimeBaseHold::from_raw(handle));
 }
 
 crate::abi::impl_type_facts!(
@@ -283,7 +279,7 @@ pub(crate) unsafe fn hold_into(
         return Z_ERR_NULL;
     };
     *out = zext_owned_time_base_t {
-        handle: Box::into_raw(Box::new(hold.clone())) as *mut c_void,
+        handle: TimeBaseHold::clone(&hold).into_raw(),
     };
     Z_OK
 }
@@ -363,6 +359,7 @@ pub(crate) use wz_capi_coop::time_base::link_clock;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prelude::Box;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::abi::z_owned_config_t;
@@ -583,6 +580,11 @@ mod tests {
     /// exactly as far as the program's time does.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_session_opened_on_a_time_base_runs_on_the_programs_time() {
         let program = Program::default();
@@ -621,6 +623,11 @@ mod tests {
     /// Turned red by a time base that holds its waits and watches in a table of a fixed length.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_time_base_times_one_more_session_than_the_build_holds() {
         let program = Program::default();
@@ -656,6 +663,11 @@ mod tests {
     /// moves.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_session_given_no_time_base_runs_on_the_systems_clock() {
         unsafe {
@@ -678,8 +690,8 @@ mod tests {
     /// watches with is woken at each of the program's words that its time moved, the last named in
     /// place of an earlier, until the clock goes; no word of the program's after the open takes
     /// memory, as none of a session's opens does. CONTROL: a sleep of the time base made for an open
-    /// takes memory. Turned red by a clock that reads another, a watch the room has no slot for, or a
-    /// watch kept for a waker named before.
+    /// takes memory. Turned red by a clock that reads another, or a watch kept for a waker named
+    /// before.
     #[cfg(feature = "app-transport")]
     #[test]
     fn the_clock_of_a_sessions_links_is_its_time_base() {
@@ -694,9 +706,8 @@ mod tests {
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let clock = link_clock(Some(&time_base))
-            .expect("the heap gives the slot of the watch")
-            .expect("a session on a time base counts its waits on it");
+        let clock =
+            link_clock(Some(&time_base)).expect("a session on a time base counts its waits on it");
         program.now_ns.store(7 * STEP_NS, Ordering::SeqCst);
         assert_eq!(
             clock.now_ns(),
@@ -724,11 +735,6 @@ mod tests {
             ),
             (1, 1),
             "the waker named last is the one woken"
-        );
-        assert_eq!(
-            time_base.refused(),
-            0,
-            "the open set aside the watch's slot"
         );
 
         let boxed = crate::test_heap::allocations(|| {

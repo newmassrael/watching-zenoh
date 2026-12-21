@@ -1003,6 +1003,22 @@ mod sim_world_surface;
     feature = "time-base"
 ))]
 mod redial_world;
+// A session of the simulated world whose own lease is shorter than its peer's keep-alive period,
+// held for the peer's lease under `link-lease` = `peers`.
+#[cfg(all(
+    test,
+    feature = "zenoh-session-rules",
+    feature = "config-policy",
+    feature = "config-limits",
+    feature = "app-transport",
+    feature = "peer",
+    feature = "session-step",
+    feature = "config-drive",
+    feature = "multi-thread",
+    feature = "connectivity",
+    feature = "time-base"
+))]
+mod link_lease_world;
 // Writes of a client of the simulated world whose one link fails their send, or was told closed
 // before them: each answers the failed send.
 #[cfg(all(

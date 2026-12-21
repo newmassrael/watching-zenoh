@@ -25,10 +25,17 @@ tests;`) is test code, the tests of the module that declares it.
 
 A module that calls the host's C library, a foreign library or the processor's own instructions is
 left out by rule (`ffi`): the interpreter runs none of them. The signs are an extern block
-(`extern "C" { .. }`), a path into `libc`, `windows_sys`, `winapi` or a crate named `*_sys`, an
-assembly macro, a `#[link]` and `core::arch` or `std::arch`; a member named `*-sys` is all of it.
-A module of that kind the lane must read anyway (the host's lock, whose futex the interpreter has)
+(`extern "C" { .. }`), a path into `libc`, `windows_sys`, `winapi`, `libloading` (the host's
+dynamic loader) or a crate named `*_sys`, an assembly macro, a `#[link]` and `core::arch` or `std::arch`; a member named `*-sys` is all of it, and
+so is a procedural macro's library, which cargo builds for the host and the interpreter runs no test
+of. A module of that kind the lane must read anyway (the host's lock, whose futex the interpreter has)
 is a unit written in `scripts/lib/verify_plan.py`, which this file reads as covering what it runs.
+
+A module whose `cfg`s hold only in a build that sets a model checker's own `cfg` (`loom`,
+`MODEL_CFGS`) is left out by rule (`model`): that build makes the module's atomics the model's,
+and the interpreter's build sets none of those names, so no build of the lane compiles the module.
+The rule reads the `cfg`s, not a list of modules: one that holds without the name too
+(`any(loom, feature = "x")`) is judged as every other.
 
 ## What a unit runs
 
@@ -36,13 +43,18 @@ The tests of a module are each of its test-only modules (`<module>::<name>::`), 
 function of its own (`<module>::<function>`), as libtest filters. A test-only module of the root
 is named by its functions, since `tests::` alone is part of every other module's test path.
 
-A test is built where every `cfg` from the library's root down to it holds. The lane builds a
-unit with the crate's default features and the fewest more that make each hold
-(`--features`); the build is a test build on a 64-bit Linux host under the interpreter, so
-`test`, `miri`, `unix`, `target_os = "linux"` and their like hold and `windows` does not. A
+A test is built where every `cfg` from the library's root down to it, and its own, holds. The lane
+builds a unit with the crate's default features and the fewest more that make each hold
+(`--features`) and meet no `compile_error!` of the crate's, read by its `cfg` as a set of features
+the crate refuses to be built in; the build is a test build on a 64-bit Linux host under the
+interpreter, so `test`, `miri`, `unix`, `target_os = "linux"` and their like hold and `windows`
+does not. A
 `cfg` no added feature makes hold (a default feature it needs off, a feature the crate does not
 declare, a `cfg` only a build script sets, which this reads as unset) gives the test no form:
-it is not run, and counted.
+it is not run, and counted. A test its attributes ignore in the unit's build (`#[ignore]`, or a
+`cfg_attr` that says `ignore`, as one of a host call the interpreter has not says it under `miri`)
+is not run either, and a test-only module's filter is not where every test of it is ignored: a
+filter that ran no test fails its unit (`verify_plan.py`).
 
 The tests of one crate are as few units as hold them: a set of tests joins a unit when the union
 of the two's features keeps every `cfg` of both holding, so a crate is built once where its features
@@ -107,9 +119,9 @@ _MARK = re.compile(
     r"|\b(?:b\"|c\"|(?:r|br|cr)#*\"|b'"
     r"|unsafe\b|extern\b|impl\b|trait\b"
     r"|(?:mod|fn)\b[ \t\r\n]*(?:r#)?(?:[A-Za-z_][A-Za-z0-9_]*)?"
-    r"|(?:libc|windows_sys|winapi)[ \t\r\n]*::|[A-Za-z0-9_]*_sys[ \t\r\n]*::"
+    r"|(?:libc|windows_sys|winapi|libloading)[ \t\r\n]*::|[A-Za-z0-9_]*_sys[ \t\r\n]*::"
     r"|(?:core|std)[ \t\r\n]*::[ \t\r\n]*arch\b"
-    r"|(?:global_asm|naked_asm|asm)[ \t\r\n]*!)")
+    r"|(?:global_asm|naked_asm|asm|compile_error)[ \t\r\n]*!)")
 # Inside an attribute: every identifier and every punctuation mark it is made of.
 _ATTR_MARK = re.compile(
     r"//|/\*|\"|'"
@@ -227,10 +239,57 @@ TRUE_VALUES = {"target_os": {"linux"}, "target_family": {"unix"}, "target_arch":
                "target_vendor": {"unknown"}, "panic": {"unwind"}}
 #: The keys whose every value holds on the lane's host.
 ANY_VALUE = frozenset({"target_has_atomic"})
+#: The names a model checker's build sets, which the interpreter's never does.
+MODEL_CFGS = frozenset({"loom"})
 
 # A predicate: ("all", [..]), ("any", [..]), ("not", p), ("feature", name), ("test",), ("is", bool),
 # ("unset", what) for a name this reads as unset.
 Pred = tuple
+
+#: The `cfg`s a member's build script sets from one feature alone, read as that feature: (member,
+#: name) to the feature. A name a build script sets from anything else stays unset.
+SET_BY_FEATURE: dict[tuple[str, str], str] = {
+    # `table_policy` in crates/wz-capi-coop/build.rs: the tables take their memory on use.
+    ("wz-capi-coop", "wz_on_use"): "tables-on-use",
+}
+
+#: The members whose units run under permissive provenance, each with the library it links that
+#: strict provenance refuses: there a pointer made from an integer takes the provenance its address
+#: was exposed with, where strict provenance stops the run at the cast. A unit of one carries
+#: PERMISSIVE_ENV, which `scripts/verify.sh` reads as the flag.
+PERMISSIVE: dict[str, str] = {
+    # parking_lot_core's word lock keeps its queue's head in an integer (`word_lock.rs` @
+    # `(self & QUEUE_MASK) as *const ThreadData`), read by a thread that parks on any lock of the
+    # crate while another waits on the same bucket.
+    "wz-runtime-tokio": "parking_lot_core's word lock",
+    # The same word lock, under the session tables' locks a listener's threads wait on.
+    "wz-capi-core": "parking_lot_core's word lock",
+}
+PERMISSIVE_ENV = "WZ_MIRI_PROVENANCE=permissive"
+
+#: The units run without the weak memory emulation, each named by its member and a filter it holds,
+#: with why: the data race check stays, and only the stores a load may read are narrowed to the
+#: latest. A unit of one carries NO_WEAK_MEMORY_ENV, which `scripts/verify.sh` reads as the flag.
+NO_WEAK_MEMORY: dict[tuple[str, str], str] = {
+    ("wz-capi-pico", "drive_mode::world_tests::"):
+        "Miri panics in its weak memory emulation (an empty store buffer after an atomic write) on "
+        "a non-atomic write followed by an atomic store at tlsf write_free",
+    ("wz-capi-pico", "device_requires::against_the_open::"):
+        "the same panic of the weak memory emulation, met in the test of a name the reader hands on "
+        "to the resolver",
+}
+NO_WEAK_MEMORY_ENV = "WZ_MIRI_WEAK_MEMORY=off"
+
+
+def by_feature(crate: str, pred: Pred, table: dict[tuple[str, str], str] = SET_BY_FEATURE) -> Pred:
+    """`pred` with each name `crate`'s build script sets from one feature read as that feature."""
+    if pred[0] in ("all", "any"):
+        return (pred[0], [by_feature(crate, p, table) for p in pred[1]])
+    if pred[0] == "not":
+        return ("not", by_feature(crate, pred[1], table))
+    if pred[0] == "unset" and (crate, pred[1]) in table:
+        return ("feature", table[(crate, pred[1])])
+    return pred
 
 
 def parse_cfg(toks: list[str]) -> Pred:
@@ -341,6 +400,7 @@ class Member:
     lib: str  # the library's root source, relative to the root
     features: dict = field(hash=False, compare=False)  # each feature and what it turns on
     default: frozenset[str] = frozenset()  # the crate's own features its default build turns on
+    host: bool = False  # a procedural macro's library, built for the host and run by no test of it
 
     def closure(self, asked) -> frozenset[str]:
         """The crate's own features a build that asks `asked` turns on."""
@@ -389,11 +449,16 @@ def members(read: Reader) -> list[Member]:
         table = {k: [e for e in v if isinstance(e, str)] for k, v in (doc.get("features") or {}).items()
                  if isinstance(v, list)}
         member = Member(name, directory, f"{directory}/{lib}", table)
-        out.append(Member(name, directory, member.lib, table, member.closure(["default"])))
+        host = (doc.get("lib") or {}).get("proc-macro") is True
+        out.append(Member(name, directory, member.lib, table, member.closure(["default"]), host))
     return out
 
 
 # --- modules ----------------------------------------------------------------------------------
+
+#: The macro an item refuses a build with: its `cfg` is a set of features the crate does not build in.
+REFUSAL = "compile_error!"
+
 
 @dataclass
 class Test:
@@ -403,6 +468,9 @@ class Test:
     cfgs: tuple[Pred, ...]
     form: frozenset[str] | None = None  # the features past the default ones it is built with
     unset: tuple[str, ...] = ()  # the names its form reads as unset
+    # Where the build makes it hold, every test of the filter is ignored (`#[ignore]`, or a
+    # `cfg_attr` that says `ignore`): None where one of them runs in every build.
+    ignored: Pred | None = None
 
 
 @dataclass
@@ -413,6 +481,7 @@ class Module:
     cfgs: tuple[Pred, ...]
     unsafe: bool = False
     ffi: str | None = None  # the first sign of the rule's `ffi` its code holds
+    model: str | None = None  # the model checker's `cfg` the module is built under alone
     tests: list[Test] = field(default_factory=list)
 
 
@@ -433,9 +502,85 @@ def _attr_cfg(inner: list[str]) -> Pred | None:
     return None
 
 
+def _is_test(inner: list[str]) -> bool:
+    """Whether the attribute marks a test: `test`, or a path that ends in `test` (`tokio::test`),
+    with or without arguments."""
+    path = inner[:inner.index("(")] if "(" in inner else inner
+    return path == ["test"] or (len(path) >= 4 and path[-3:] == [":", ":", "test"])
+
+
+def _attr_ignore(inner: list[str]) -> Pred | None:
+    """Where the attribute ignores the test it marks: always for `ignore`, where its predicate holds
+    for a `cfg_attr` one of whose attributes is `ignore`; None for another attribute. ValueError
+    for a `cfg_attr` whose predicate this does not read."""
+    if inner[:1] == ["ignore"]:
+        return ("is", True)
+    if len(inner) < 3 or inner[:2] != ["cfg_attr", "("]:
+        return None
+    args = inner[2:_closing(inner, 1)]
+    depth, cut = 0, []
+    for j, tok in enumerate(args):
+        depth += tok in ("(", "[", "{")
+        depth -= tok in (")", "]", "}")
+        if tok == "," and depth == 0:
+            cut.append(j)
+    if not cut:
+        return None
+    heads = [args[a + 1] for a in cut if a + 1 < len(args)]
+    return parse_cfg(args[:cut[0]]) if "ignore" in heads else None
+
+
+def _test_fns(body: list[str]) -> list[tuple[str, tuple[Pred, ...], Pred | None]]:
+    """Each `#[test]` function of a test module's tokens: its name, the `cfg`s of its own attributes,
+    and where its attributes ignore it (None for nowhere)."""
+    out: list[tuple[str, tuple[Pred, ...], Pred | None]] = []
+    j = 0
+    while j < len(body):
+        if body[j] != "#":
+            j += 1
+            continue
+        inners: list[list[str]] = []
+        while j < len(body) and body[j] == "#":
+            nxt, inner = _attr(body, j)
+            inners.append(inner)
+            j = nxt
+        if any(map(_is_test, inners)):
+            fn = _Walk._fn_after(body, j, len(body))
+            if fn is not None:
+                cfgs = tuple(p for p in map(_attr_cfg, inners) if p is not None)
+                ignores = [p for p in map(_attr_ignore, inners) if p is not None]
+                out.append((fn, cfgs, ("any", ignores) if ignores else None))
+    return out
+
+
 def _attr_path(inner: list[str]) -> str | None:
     if len(inner) == 3 and inner[0] == "path" and inner[1] == "=" and is_string(inner[2]):
         return inner[2][1:]
+    return None
+
+
+def _set(pred: Pred, name: str) -> Pred:
+    """The predicate with the unset name `name` read as set."""
+    kind = pred[0]
+    if kind in ("all", "any"):
+        return (kind, [_set(p, name) for p in pred[1]])
+    if kind == "not":
+        return ("not", _set(pred[1], name))
+    return ("is", True) if pred == ("unset", name) else pred
+
+
+def _model_only(cfgs: tuple[Pred, ...]) -> str | None:
+    """The name of `MODEL_CFGS` the `cfg`s need set to hold at all, whatever the features (in a
+    test build or not); None where they hold without one, or hold with none."""
+    whole: Pred = ("all", list(cfgs))
+    try:
+        if clauses(whole) or clauses(whole, test=False):
+            return None
+        for name in sorted(MODEL_CFGS):
+            if clauses(_set(whole, name)):
+                return name
+    except ValueError:
+        return None
     return None
 
 
@@ -456,6 +601,8 @@ class _Walk:
         self.modules: list[Module] = []
         self.unread: list[str] = []
         self.seen: set[str] = set()
+        # The `cfg` of each item that refuses a build of the library (`REFUSAL`).
+        self.refusals: list[Pred] = []
 
     def file(self, path: str, modpath: tuple[str, ...], cfgs: tuple[Pred, ...], test: bool,
              owner: Module | None) -> None:
@@ -466,7 +613,7 @@ class _Walk:
             self.unread.append(f"{path}: declared and not found")
             return
         self.seen.add(path)
-        module = owner if test else Module(self.member.name, path, modpath, cfgs)
+        module = owner if test else Module(self.member.name, path, modpath, cfgs, model=_model_only(cfgs))
         # A source with no unsafe code and no module below it says nothing this reads: most of a
         # library, passed over without its tokens.
         if not _MOD_HINT.search(text) and (test or not _UNSAFE_HINT.search(text)):
@@ -492,27 +639,39 @@ class _Walk:
         while i < end:
             tok = toks[i]
             if tok == "#":
-                nxt, inner = _attr(toks, i)
-                inner_attr = i + 1 < len(toks) and toks[i + 1] == "!"
-                pred = _attr_cfg(inner)
-                if pred is not None:
-                    if inner_attr:
-                        cfgs = cfgs + (pred,)
-                        test = test or _requires_test(cfgs)
-                    else:
-                        pending.append(pred)
-                if inner and inner[0] == "link" and not test and module is not None \
-                        and module.ffi is None:
-                    module.ffi = "#[link]"
-                found_path = _attr_path(inner)
-                if found_path is not None:
-                    mod_path_attr = found_path
-                if inner == ["test"] and not inner_attr and module is not None:
-                    fn = self._fn_after(toks, nxt, end)
-                    if fn is not None and not test:
-                        self.own_test(module, modpath, fn, cfgs + tuple(pending))
-                i = nxt
+                # The attributes of one item, read together: a test's `cfg` and `ignore` may stand on
+                # either side of its `#[test]`.
+                marked, ignores = False, []
+                while i < end and toks[i] == "#":
+                    nxt, inner = _attr(toks, i)
+                    inner_attr = i + 1 < len(toks) and toks[i + 1] == "!"
+                    pred = _attr_cfg(inner)
+                    if pred is not None:
+                        if inner_attr:
+                            cfgs = cfgs + (pred,)
+                            test = test or _requires_test(cfgs)
+                        else:
+                            pending.append(pred)
+                    if inner and inner[0] == "link" and not test and module is not None \
+                            and module.ffi is None:
+                        module.ffi = "#[link]"
+                    found_path = _attr_path(inner)
+                    if found_path is not None:
+                        mod_path_attr = found_path
+                    if not inner_attr:
+                        marked = marked or _is_test(inner)
+                        ignore = _attr_ignore(inner)
+                        if ignore is not None:
+                            ignores.append(ignore)
+                    i = nxt
+                if marked and module is not None and not test:
+                    fn = self._fn_after(toks, i, end)
+                    if fn is not None:
+                        self.own_test(module, modpath, fn, cfgs + tuple(pending),
+                                      ("any", ignores) if ignores else None)
                 continue
+            if tok == REFUSAL and not test:
+                self.refusals.append(("all", list(cfgs + tuple(pending))))
             if tok == "mod" and i + 1 < end and is_ident(toks[i + 1]):
                 name = toks[i + 1]
                 inner_cfgs = cfgs + tuple(pending)
@@ -572,6 +731,8 @@ class _Walk:
     def facts(self, toks: list[str], i: int, module: Module) -> None:
         """What the token at `i` says of the module's own code: unsafe, and the rule's `ffi`."""
         tok = toks[i]
+        if tok == REFUSAL:
+            return
         if tok == "unsafe":
             nxt = toks[i + 1] if i + 1 < len(toks) else ""
             if nxt in ("{", "fn", "impl", "extern", "trait"):
@@ -593,23 +754,24 @@ class _Walk:
 
     def test_mod(self, module: Module, path: tuple[str, ...], cfgs: tuple[Pred, ...], file: str | None,
                  body: list[str] | None = None) -> None:
-        """A test-only module of `module`: one filter, or one per function at the library's root."""
-        if len(path) > 1:
-            module.tests.append(Test("::".join(path) + "::", cfgs))
-            return
+        """A test-only module of `module`: one filter, or one per function at the library's root. A
+        filter of the module's own is ignored where every test of it is."""
         if body is None:
             text = self.read(file) if file is not None else None
             body = tokens(text) if text is not None else []
-        for j, tok in enumerate(body):
-            if tok == "#" and j + 2 < len(body) and body[j + 1] == "[" \
-                    and body[j + 2] == "test":
-                fn = self._fn_after(body, j, len(body))
-                if fn is not None:
-                    module.tests.append(Test(f"{path[0]}::{fn}", cfgs))
+        fns = _test_fns(body)
+        if len(path) > 1:
+            ignores = [ignored for _, _, ignored in fns]
+            every = ("all", ignores) if ignores and None not in ignores else None
+            module.tests.append(Test("::".join(path) + "::", cfgs, ignored=every))
+            return
+        for fn, own, ignored in fns:
+            module.tests.append(Test(f"{path[0]}::{fn}", cfgs + own, ignored=ignored))
 
     @staticmethod
-    def own_test(module: Module, modpath: tuple[str, ...], fn: str, cfgs: tuple[Pred, ...]) -> None:
-        module.tests.append(Test("::".join(modpath + (fn,)), cfgs))
+    def own_test(module: Module, modpath: tuple[str, ...], fn: str, cfgs: tuple[Pred, ...],
+                 ignored: Pred | None = None) -> None:
+        module.tests.append(Test("::".join(modpath + (fn,)), cfgs, ignored=ignored))
 
 
 @dataclass
@@ -617,6 +779,8 @@ class Inventory:
     members: list[Member]
     modules: list[Module]
     unread: list[str]  # what was declared and could not be read, said
+    # Each member's `cfg`s of an item that refuses its build (`REFUSAL`).
+    refusals: dict[str, tuple[Pred, ...]] = field(default_factory=dict)
 
 
 def inventory(read: Reader) -> Inventory:
@@ -624,38 +788,58 @@ def inventory(read: Reader) -> Inventory:
     found = members(read)
     modules: list[Module] = []
     unread: list[str] = []
+    refusals: dict[str, tuple[Pred, ...]] = {}
     for member in found:
         walk = _Walk(member, read)
         walk.file(member.lib, (), (), False, None)
+        refusals[member.name] = tuple(by_feature(member.name, p) for p in walk.refusals)
         for module in walk.modules:
             if member.name.endswith("-sys") and module.ffi is None:
                 module.ffi = "a member named *-sys"
+            if member.host and module.ffi is None:
+                module.ffi = "a procedural macro's library"
             for test in module.tests:
-                test.form, test.unset = form(member, test.cfgs)
+                test.cfgs = tuple(by_feature(member.name, p) for p in test.cfgs)
+                if test.ignored is not None:
+                    test.ignored = by_feature(member.name, test.ignored)
+                test.form, test.unset = form(member, test.cfgs, refusals[member.name])
         modules += walk.modules
         unread += walk.unread
-    return Inventory(found, modules, unread)
+    return Inventory(found, modules, unread, refusals)
 
 
-def form(member: Member, cfgs: tuple[Pred, ...]) -> tuple[frozenset[str] | None, tuple[str, ...]]:
-    """The fewest features past the member's default ones that make every `cfg` hold, None where
-    none does; and the names read as unset on the way."""
+def form(member: Member, cfgs: tuple[Pred, ...], refusals: tuple[Pred, ...] = ()
+         ) -> tuple[frozenset[str] | None, tuple[str, ...]]:
+    """The fewest features past the member's default ones that make every `cfg` hold and no
+    refusal of the crate's (`REFUSAL`), None where none does; and the names read as unset on the
+    way."""
     unset = tuple(sorted({u for p in cfgs for u in _unset(p)}))
-    try:
-        options = clauses(("all", list(cfgs)))
-    except ValueError:
-        return None, unset
-    best: frozenset[str] | None = None
-    for on, off in options:
-        if not on <= set(member.features):
-            continue
-        built = member.closure(member.default | on)
-        if built & off:
-            continue
-        extra = frozenset(on - member.default)
-        if best is None or (len(extra), sorted(extra)) < (len(best), sorted(best)):
-            best = extra
-    return best, unset
+    # Only the refusals a build of the `cfg`s meets are read with them: each one more takes the
+    # conjunctions of the `cfg`s a factor of its own, and a crate states tens of them.
+    need: list[Pred] = list(cfgs)
+    while True:
+        try:
+            options = clauses(("all", need))
+        except ValueError:
+            return None, unset
+        best: frozenset[str] | None = None
+        met: list[Pred] = []
+        for on, off in options:
+            if not on <= set(member.features):
+                continue
+            built = member.closure(member.default | on)
+            if built & off:
+                continue
+            refused = [r for r in refusals if holds(r, built)]
+            if refused:
+                met += [("not", r) for r in refused if ("not", r) not in need + met]
+                continue
+            extra = frozenset(on - member.default)
+            if best is None or (len(extra), sorted(extra)) < (len(best), sorted(best)):
+                best = extra
+        if not met:
+            return best, unset
+        need += met
 
 
 def _unset(pred: Pred) -> list[str]:
@@ -684,6 +868,7 @@ class Made:
     crate: str
     args: tuple[str, ...]
     filters: tuple[str, ...]
+    env: tuple[str, ...] = ()
 
 
 def unit_name(extra: frozenset[str]) -> str:
@@ -704,13 +889,17 @@ def covered(member: Member, test: Test, written: list[Written]) -> bool:
     return False
 
 
-def assess(inv: Inventory, written: list[Written]) -> tuple[list[Made], list[tuple[Module, str]]]:
+def assess(inv: Inventory, written: list[Written], permissive: dict[str, str] | None = None,
+           no_weak_memory: dict[tuple[str, str], str] | None = None
+           ) -> tuple[list[Made], list[tuple[Module, str]]]:
     """The units the lane runs past the written ones, and each unread module with why."""
+    permissive = PERMISSIVE if permissive is None else permissive
+    no_weak_memory = NO_WEAK_MEMORY if no_weak_memory is None else no_weak_memory
     by_name = {m.name: m for m in inv.members}
     groups: dict[tuple[str, frozenset[str]], list[Test]] = {}
     unread: list[tuple[Module, str]] = []
     for module in inv.modules:
-        if not module.unsafe or module.ffi is not None:
+        if not module.unsafe or module.ffi is not None or module.model is not None:
             continue
         member = by_name[module.crate]
         if not module.tests:
@@ -721,25 +910,35 @@ def assess(inv: Inventory, written: list[Written]) -> tuple[list[Made], list[tup
             unset = sorted({u for t in module.tests for u in t.unset})
             unread.append((module, "no form" + (f" (unset: {', '.join(unset)})" if unset else "")))
             continue
-        for test in formed:
+        run = [t for t in formed
+               if t.ignored is None or not holds(t.ignored, member.closure(member.default | t.form))]
+        if not run:
+            unread.append((module, "every test ignored by the interpreter"))
+            continue
+        for test in run:
             if covered(member, test, written):
                 continue
             key = (module.crate, test.form)
             if all(t.filter != test.filter for t in groups.setdefault(key, [])):
                 groups[key].append(test)
     made = []
-    for crate, units in merged(by_name, groups):
+    for crate, units in merged(by_name, groups, inv.refusals):
         for extra, tests in units:
             args = ("--features", ",".join(sorted(extra))) if extra else ()
-            made.append(Made(unit_name(extra), crate, args, tuple(t.filter for t in tests)))
+            filters = tuple(t.filter for t in tests)
+            env = ((PERMISSIVE_ENV,) if crate in permissive else ()) + (
+                (NO_WEAK_MEMORY_ENV,) if any((crate, f) in no_weak_memory for f in filters) else ())
+            made.append(Made(unit_name(extra), crate, args, filters, env))
     return made, unread
 
 
-def merged(by_name: dict[str, Member], groups: dict[tuple[str, frozenset[str]], list[Test]]
+def merged(by_name: dict[str, Member], groups: dict[tuple[str, frozenset[str]], list[Test]],
+           refusals: dict[str, tuple[Pred, ...]] | None = None
            ) -> list[tuple[str, list[tuple[frozenset[str], list[Test]]]]]:
     """Each crate's tests in as few builds as hold them: a set of tests joins a unit of its crate when
-    the union of the two's features keeps every `cfg` of both holding, the sets with fewer features
-    first, so a crate is built once where its features allow it."""
+    the union of the two's features keeps every `cfg` of both holding and the crate refuses no
+    build of it, the sets with fewer features first, so a crate is built once where its features
+    allow it."""
     crates: dict[str, list[tuple[frozenset[str], list[Test]]]] = {}
     for (crate, extra), tests in sorted(groups.items(), key=lambda g: (len(g[0][1]), sorted(g[0][1]))):
         member = by_name[crate]
@@ -747,7 +946,8 @@ def merged(by_name: dict[str, Member], groups: dict[tuple[str, frozenset[str]], 
         for k, (have, held) in enumerate(units):
             union = have | extra
             built = member.closure(member.default | union)
-            if all(holds(p, built) for t in (*held, *tests) for p in t.cfgs):
+            if all(holds(p, built) for t in (*held, *tests) for p in t.cfgs) \
+                    and not any(holds(r, built) for r in (refusals or {}).get(crate, ())):
                 units[k] = (union, held + [t for t in tests if all(h.filter != t.filter for h in held)])
                 break
         else:
@@ -788,8 +988,9 @@ def check(root: Path, ceiling: int = UNREAD_CEILING, written: list[Written] | No
     made, unread = assess(inv, written_units() if written is None else written)
     unsafe = [m for m in inv.modules if m.unsafe]
     ffi = [m for m in unsafe if m.ffi is not None]
+    model = [m for m in unsafe if m.ffi is None and m.model is not None]
     said = [f"miri-inventory: {len(inv.members)} librar(ies), {len(inv.modules)} module(s), {len(unsafe)} of "
-            f"unsafe code, {len(ffi)} left out by rule (ffi); {len(made)} unit(s) made, "
+            f"unsafe code, {len(ffi)} left out by rule (ffi), {len(model)} (model); {len(made)} unit(s) made, "
             f"{sum(len(u.filters) for u in made)} filter(s); {len(unread)} unread"]
     if inv.unread:
         said.append(f"miri-inventory FAIL: {len(inv.unread)} source(s) not read, so no module of them is judged:")
@@ -831,6 +1032,7 @@ _FIXTURE = {
         "mod nostd;\nmod untested;\nmod safe;\nmod written;\n#[cfg(wz_custom)]\nmod custom;\n"
         "#[cfg(any(test, feature = \"extra\"))]\nmod support;\n#[cfg(windows)]\nmod elsewhere;\n"
         "#[cfg(not(feature = \"extra\"))]\nmod apart;\n#[cfg(feature = \"extra\")]\nmod more;\n"
+        "#[cfg(all(test, loom))]\nmod modelled;\n"
         "pub fn f() { unsafe {} }\n#[cfg(test)]\nmod tests;\n"),
     "crates/a/src/tests.rs": "#[test]\nfn root_case() {}\n",
     "crates/a/src/plain.rs": (
@@ -850,6 +1052,7 @@ _FIXTURE = {
     "crates/a/src/elsewhere.rs": "pub fn e() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
     "crates/a/src/apart.rs": "pub fn a() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
     "crates/a/src/more.rs": "pub fn m() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+    "crates/a/src/modelled.rs": "pub fn l() { unsafe {} }\n#[test]\nfn t() {}\n",
     "crates/b-sys/Cargo.toml": '[package]\nname = "b-sys"\n',
     "crates/b-sys/src/lib.rs": "pub fn b() { unsafe {} }\n",
     "crates/c/Cargo.toml": '[package]\nname = "c"\n',
@@ -865,8 +1068,8 @@ def selftest() -> int:
 
     # Red if a comment, a string or a character is read as code, or a raw string ends early.
     toks = tokens("unsafe /* b /* mod */ d */ \"e{\" r#\"f\"g\"# 'h' '{' 'a fn  x // mod\n{ libc :: y "
-                  "core::arch std::fs asm ! #[cfg(feature = \"a\")] }")
-    assert toks == ["unsafe", '"e{', '"f"g', "fn", "x", "{", "libc::", "core::arch", "asm!", "#", "[", "cfg", "(",
+                  "libloading::Library core::arch std::fs asm ! #[cfg(feature = \"a\")] }")
+    assert toks == ["unsafe", '"e{', '"f"g', "fn", "x", "{", "libc::", "libloading::", "core::arch", "asm!", "#", "[", "cfg", "(",
                     "feature", "=", '"a', ")", "]", "}"], toks
     cases += 1
 
@@ -894,18 +1097,29 @@ def selftest() -> int:
     assert not _requires_test((("is", False),))
     cases += 1
 
+    # Red if a module only a model checker's build compiles is judged as one the lane can build, or
+    # one that holds without the model's name, or under another unset name, is left out for it.
+    assert _model_only((("all", [("test",), ("unset", "loom")]),)) == "loom"
+    assert _model_only((("unset", "loom"), ("feature", "a"))) == "loom"
+    assert _model_only((("any", [("unset", "loom"), ("feature", "a")]),)) is None
+    assert _model_only((("all", [("test",), ("not", ("unset", "loom"))]),)) is None
+    assert _model_only((("unset", "wz_custom"),)) is None and _model_only(()) is None
+    cases += 1
+
     # Red if a module is misread: each of the fixture's modules is what its name says.
     inv = inventory(read(_FIXTURE))
     assert [m.name for m in inv.members] == ["wz-a", "b-sys"], inv.members
     assert inv.members[0].default == {"default", "std"}, inv.members[0].default
     assert not inv.unread, inv.unread
     mods = {"::".join(m.path) or "(root)": m for m in inv.modules if m.crate == "wz-a"}
-    assert sorted(mods) == ["(root)", "apart", "custom", "elsewhere", "ffi", "gated", "more", "nostd", "plain",
-                            "safe", "support", "untested", "written"], sorted(mods)
+    assert sorted(mods) == ["(root)", "apart", "custom", "elsewhere", "ffi", "gated", "modelled", "more", "nostd",
+                            "plain", "safe", "support", "untested", "written"], sorted(mods)
     assert [n for n, m in mods.items() if m.unsafe] == ["(root)", "plain", "ffi", "gated", "nostd", "untested",
                                                         "written", "custom", "support", "elsewhere", "apart",
-                                                        "more"], mods
+                                                        "more", "modelled"], mods
     assert mods["ffi"].ffi == "libc::" and mods["plain"].ffi is None and mods["gated"].ffi is None, mods
+    assert [n for n, m in mods.items() if m.model is not None] == ["modelled"], mods
+    assert mods["modelled"].model == "loom" and [t.filter for t in mods["modelled"].tests] == ["modelled::t"]
     assert [m.ffi for m in inv.modules if m.crate == "b-sys"] == ["a member named *-sys"]
     assert [t.filter for t in mods["(root)"].tests] == ["tests::root_case"], mods["(root)"].tests
     assert [(t.filter, t.form) for t in mods["gated"].tests] == [("gated::tests::", frozenset({"gated"}))], \
@@ -945,6 +1159,77 @@ def selftest() -> int:
     got, said = check(Path("."), 5, written, read(broken))
     assert got == 1 and "not read" in said[1] and any("missing" in s for s in said) \
         and any("lib.rs" in s and "predicate" in s for s in said), said
+    cases += 1
+
+    # Red if a test's own `cfg` is not read, a test the interpreter ignores is run (or a filter
+    # every test of which it ignores), a build the crate refuses is made, a procedural macro's
+    # library is made a unit, or a `compile_error!` is read as the rule's `ffi`.
+    more = dict(_FIXTURE)
+    more["Cargo.toml"] = '[workspace]\nmembers = ["crates/r", "crates/pm"]\n'
+    more.update({
+        "crates/r/Cargo.toml": '[package]\nname = "wz-r"\n[features]\nbase = []\nunstable = []\n'
+                               'internal = []\nplugins = []\nloader = ["plugins"]\nlone = []\n',
+        "crates/r/src/lib.rs": (
+            "#[cfg(all(feature = \"plugins\", not(all(feature = \"unstable\", feature = \"internal\"))))]\n"
+            "compile_error!(\"plugins need unstable and internal\");\n"
+            "#[cfg(all(feature = \"lone\", feature = \"plugins\"))]\ncompile_error!(\"no plugins alone\");\n"
+            "mod refused;\nmod ignored;\nmod partly;\nmod own;\nmod lone;\npub fn f() { unsafe {} }\n"
+            "#[cfg(test)]\nmod tests;\n"),
+        "crates/r/src/tests.rs": ("#[test]\n#[cfg(feature = \"unstable\")]\nfn root_gated() {}\n"
+                                  "#[cfg_attr(not(miri), ignore)]\n#[test]\nfn runs_under_miri() {}\n"),
+        "crates/r/src/refused.rs": ("pub fn r() { unsafe {} }\n#[cfg(all(test, feature = \"loader\"))]\n"
+                                    "mod tests {\n    #[test]\n    fn t() {}\n}\n"),
+        "crates/r/src/ignored.rs": ("pub fn i() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+                                    "    #[cfg_attr(miri, ignore = \"a host call\")]\n    fn t() {}\n"
+                                    "    #[ignore]\n    #[test]\n    fn u() {}\n}\n"),
+        "crates/r/src/partly.rs": ("pub fn p() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+                                   "    #[cfg_attr(miri, ignore)]\n    fn t() {}\n"
+                                   "    #[tokio::test(flavor = \"current_thread\")]\n    async fn u() {}\n}\n"),
+        "crates/r/src/own.rs": ("pub fn o() { unsafe {} }\n#[cfg_attr(miri, should_panic, ignore = \"x\")]\n"
+                                "#[test]\nfn own_ignored() {}\n#[test]\n#[cfg(feature = \"base\")]\nfn own_gated() {}\n"),
+        "crates/r/src/lone.rs": ("pub fn l() { unsafe {} }\n#[cfg(all(test, feature = \"lone\"))]\n"
+                                 "mod tests {\n    #[test]\n    fn t() {}\n}\n"),
+        "crates/pm/Cargo.toml": '[package]\nname = "wz-pm"\n[lib]\nproc-macro = true\n',
+        "crates/pm/src/lib.rs": "pub fn p() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+    })
+    inv = inventory(read(more))
+    assert not inv.unread, inv.unread
+    mods = {(m.crate, "::".join(m.path) or "(root)"): m for m in inv.modules}
+    assert mods[("wz-r", "(root)")].ffi is None and mods[("wz-r", "(root)")].unsafe, mods[("wz-r", "(root)")]
+    assert mods[("wz-pm", "(root)")].ffi == "a procedural macro's library", mods[("wz-pm", "(root)")]
+    assert [(t.filter, t.form) for t in mods[("wz-r", "(root)")].tests] == [
+        ("tests::root_gated", frozenset({"unstable"})), ("tests::runs_under_miri", frozenset())], \
+        mods[("wz-r", "(root)")].tests
+    assert [t.form for t in mods[("wz-r", "refused")].tests] == [frozenset({"internal", "loader", "unstable"})]
+    made, unread = assess(inv, [])
+    assert made == [Made(unit_name(frozenset({"base", "lone", "unstable"})), "wz-r",
+                         ("--features", "base,lone,unstable"),
+                         ("tests::runs_under_miri", "partly::tests::", "own::own_gated", "lone::tests::",
+                          "tests::root_gated")),
+                    Made(unit_name(frozenset({"internal", "loader", "unstable"})), "wz-r",
+                         ("--features", "internal,loader,unstable"), ("refused::tests::",))], made
+    assert [("::".join(m.path), why) for m, why in unread] == [
+        ("ignored", "every test ignored by the interpreter")], unread
+    cases += 1
+
+    # A name a build script sets from one feature is read as that feature, for its member alone.
+    gated = ("all", [("test",), ("unset", "wz_x"), ("not", ("unset", "wz_y"))])
+    assert by_feature("wz-a", gated, {("wz-a", "wz_x"): "x"}) == (
+        "all", [("test",), ("feature", "x"), ("not", ("unset", "wz_y"))])
+    assert by_feature("wz-b", gated, {("wz-a", "wz_x"): "x"}) == gated
+    cases += 1
+
+    # Red if a member named permissive makes a unit without the flag's variable, or one not named
+    # makes a unit with it.
+    made, _ = assess(inv, [], {"wz-r": "a library"})
+    assert made and all(u.env == (PERMISSIVE_ENV,) for u in made), made
+    made, _ = assess(inv, [], {"wz-other": "a library"})
+    assert made and all(u.env == () for u in made), made
+    cases += 1
+    # Red if the unit that holds a filter named in NO_WEAK_MEMORY lacks its variable, or one that
+    # holds none of them carries it.
+    made, _ = assess(inv, [], {}, {("wz-r", "refused::tests::"): "an interpreter panic"})
+    assert [u.env for u in made] == [(), (NO_WEAK_MEMORY_ENV,)], made
     cases += 1
 
     print(f"miri_inventory selftest: {cases} case(s) passed")

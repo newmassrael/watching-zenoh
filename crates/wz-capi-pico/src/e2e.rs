@@ -390,6 +390,11 @@ mod tests {
 
     #[cfg(feature = "replay-cache")]
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_key_expression_s_text_is_read_through_the_abi() {
         use crate::abi::z_view_keyexpr_t;
         use crate::keyexpr::{z_view_keyexpr_empty, z_view_keyexpr_from_str, z_view_keyexpr_loan};
@@ -413,6 +418,11 @@ mod tests {
 
     #[cfg(feature = "replay-cache")]
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn the_facts_of_no_session_are_the_interface_s_refusal() {
         // SAFETY: a null session.
         let read = unsafe { session_facts(core::ptr::null()) };

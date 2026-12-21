@@ -31,6 +31,7 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+use core::cell::UnsafeCell;
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use wz_capi_port::EngineCallbacks;
@@ -248,7 +249,7 @@ impl<W> Cell<W> {
 
 /// A hold of a row's cell, let go of as it drops: what keeps the row from another watch while a
 /// call of the last one, or an undeclarer that waits for it, is still out
-/// ([`Row::is_free`]). It counts nothing of the watches' memory: the cell lies in the session's
+/// ([`is_free`]). It counts nothing of the watches' memory: the cell lies in the session's
 /// watches, whose owner outlives every hold, as a hold lives within one call into the engine (a
 /// call handed and ended in one hand-out, a sink let go of by the undeclare or the close that took
 /// it, before it returns).
@@ -399,20 +400,34 @@ struct Watch {
     told: usize,
 }
 
-/// A row of the table: the watch it holds, if any, and the cell its sink lies in.
+/// A row: the watch it holds, if any, and the cell its sink lies in. The watch is the table's,
+/// reached with its lock held ([`Held`]); the cell lies outside the lock, as a call of the watch
+/// holds it past the lock, where the `&mut` of the table each hold of the lock makes would claim
+/// a cell inside it as its alone.
 struct Row<W> {
-    watch: Option<Watch>,
+    watch: UnsafeCell<Option<Watch>>,
     cell: Cell<W>,
 }
 
-impl<W> Row<W> {
-    /// Whether a new watch may take the row: it holds none, and no call of the last one is owed
-    /// nor waited for, each of which holds the cell. Holds are taken under the table's lock
-    /// alone, so one read as none stays none.
-    fn is_free(&self) -> bool {
-        self.watch.is_none() && self.cell.held.load(Ordering::Acquire) == 0
-    }
+// SAFETY: a row's watch is read and written only with its table's lock held (`Held`), so by one
+// thread at a time; its cell is shared as a `Cell` is.
+unsafe impl<W> Sync for Row<W>
+where
+    Cell<W>: Sync,
+    Option<Watch>: Send,
+{
 }
+
+/// Whether a new watch may take a row that holds `watch` and whose sink lies in `cell`: it holds
+/// none, and no call of the last one is owed nor waited for, each of which holds the cell. Holds
+/// are taken under the table's lock alone, so one read as none stays none.
+fn is_free<W>(watch: &Option<Watch>, cell: &Cell<W>) -> bool {
+    watch.is_none() && cell.held.load(Ordering::Acquire) == 0
+}
+
+/// The token of a table's lock: a field of the table alone, so a hold of the lock is the one way
+/// to it, and through it to the rows' watches ([`DeclWatches::each`]).
+struct Held(());
 
 /// The observers installed in the application layer for one kind of entity, by the ids that
 /// remove them again.
@@ -458,10 +473,10 @@ struct Hearing {
 }
 
 /// The watches and the observers they are told through.
-struct Table<W> {
-    /// A row for each watch the build holds at most, of which the session's limit admits the
-    /// first `most`.
-    rows: WatchRows<W>,
+struct Table {
+    /// The way to the rows' watches ([`DeclWatches::each`]), of which the session's limit admits
+    /// the first `most`.
+    held: Held,
     most: usize,
     observers: PlaneObservers,
     /// The number the last watch was given within its session ([`WATCH_NUMBER_BITS`]).
@@ -494,27 +509,21 @@ const fn rows_of<T, const N: usize>(_: core::marker::PhantomData<[T; N]>) -> usi
     N
 }
 
-impl<W> Table<W> {
+impl Table {
     /// The rows the table holds ([`WatchRows`]).
-    const ROWS: usize = rows_of(core::marker::PhantomData::<WatchRows<W>>);
+    const ROWS: usize = rows_of(core::marker::PhantomData::<WatchRows<()>>);
 
     /// Make a table of no watch at `at`, `most` of whose rows hold one (all of them when `most`
-    /// is more), each row's cell made where it stays.
+    /// is more).
     ///
     /// # Safety
     /// `at` is valid for writes of a table and aligned for it, nothing else reaches it, and the
     /// table is not moved from it until it is dropped there.
     unsafe fn init_at(at: NonNull<Self>, most: usize) {
         let at = at.as_ptr();
-        // SAFETY: the caller's contract; each field is written once, each row's in place, its
-        // place within the rows' array.
+        // SAFETY: the caller's contract; each field is written once.
         unsafe {
-            let rows = addr_of_mut!((*at).rows).cast::<Row<W>>();
-            for n in 0..Self::ROWS {
-                let row = rows.add(n);
-                addr_of_mut!((*row).watch).write(None);
-                Cell::init_at(NonNull::new_unchecked(addr_of_mut!((*row).cell)));
-            }
+            addr_of_mut!((*at).held).write(Held(()));
             addr_of_mut!((*at).most).write(most.min(Self::ROWS));
             addr_of_mut!((*at).observers).write(PlaneObservers::default());
             addr_of_mut!((*at).next_id).write(0);
@@ -524,11 +533,6 @@ impl<W> Table<W> {
             addr_of_mut!((*at).telling).write(false);
         }
     }
-
-    /// The watches the table holds.
-    fn watches(&self) -> impl Iterator<Item = &Watch> + '_ {
-        self.rows.iter().filter_map(|row| row.watch.as_ref())
-    }
 }
 
 /// The session's declaration watches: the table and the longest key a watch is taken on. Of the
@@ -537,7 +541,10 @@ impl<W> Table<W> {
 /// so a link's dispatch is handed them, and the engine and the observers installed for them reach
 /// them by handles that count nothing ([`PlacedRef`]), which neither outlives the owner's use.
 pub(super) struct DeclWatches<W> {
-    table: Mutex<Table<W>>,
+    table: Mutex<Table>,
+    /// A row for each watch the build holds at most: its watch reached with the table's lock held,
+    /// its cell outside the lock ([`Row`]).
+    rows: WatchRows<W>,
     /// The longest key a watch is taken on, the session's `MAX_KEYEXPR_BYTES` as its limits hold
     /// it: a key no row of the session holds is refused before the table is locked.
     longest_key: Quota,
@@ -546,6 +553,43 @@ pub(super) struct DeclWatches<W> {
 /// The hand-out of the watches' calls, claimed by one caller ([`DeclWatches::tell`]) and let go
 /// of as it drops, so a sink that unwinds lets it go too.
 pub(super) struct Telling<'a, W>(&'a DeclWatches<W>);
+
+impl<W> DeclWatches<W> {
+    /// The rows, each watch read through `held`, the token of the table's lock, which is held for
+    /// as long as the walk.
+    fn each<'s: 't, 't>(
+        &'s self,
+        _held: &'t Held,
+    ) -> impl Iterator<Item = (&'t Option<Watch>, &'s Cell<W>)> + 't {
+        self.rows
+            .iter()
+            .map(|row| -> (&'t Option<Watch>, &'s Cell<W>) {
+                // SAFETY: the table's lock is held for `'t` (`Held`), and a write of a watch borrows
+                // its token whole, so none is under way.
+                (unsafe { &*row.watch.get() }, &row.cell)
+            })
+    }
+
+    /// The rows, each watch written through `held`, the token of the table's lock, which is held
+    /// for as long as the walk: borrowed whole, so the walk is the one way to any watch.
+    fn each_mut<'s: 't, 't>(
+        &'s self,
+        _held: &'t mut Held,
+    ) -> impl Iterator<Item = (&'t mut Option<Watch>, &'s Cell<W>)> + 't {
+        self.rows
+            .iter()
+            .map(|row| -> (&'t mut Option<Watch>, &'s Cell<W>) {
+                // SAFETY: the table's lock is held for `'t` (`Held`), whose token the walk borrows
+                // whole, and it hands each row's watch once.
+                (unsafe { &mut *row.watch.get() }, &row.cell)
+            })
+    }
+
+    /// The watches the table holds, read through `held` ([`Self::each`]).
+    fn watches<'t>(&'t self, held: &'t Held) -> impl Iterator<Item = &'t Watch> + 't {
+        self.each(held).filter_map(|(watch, _)| watch.as_ref())
+    }
+}
 
 impl<W> Drop for Telling<'_, W> {
     fn drop(&mut self) {
@@ -780,18 +824,17 @@ fn heard<W>(
         return;
     };
     let reached = |watch: &Watch| !watch.catching_up && reaches(kind, plane, keyexpr, watch);
-    let Table { rows, room, .. } = &mut *table;
-    if !rows
-        .iter()
-        .filter_map(|row| row.watch.as_ref())
-        .any(reached)
-    {
+    let Table { held, room, .. } = &mut *table;
+    if !watches.watches(held).any(reached) {
         return;
     }
     if room.hold(plane, kind, id, keyexpr, peer) {
         return;
     }
-    for watch in rows.iter_mut().filter_map(|row| row.watch.as_mut()) {
+    for watch in watches
+        .each_mut(held)
+        .filter_map(|(watch, _)| watch.as_mut())
+    {
         if reached(watch) {
             watch.lost = watch.lost.saturating_add(1);
         }
@@ -820,6 +863,12 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         unsafe {
             let table = os::mutex_place_in(NonNull::new_unchecked(addr_of_mut!((*at).table)));
             Table::init_at(table, watches);
+            let rows = addr_of_mut!((*at).rows).cast::<Row<W>>();
+            for n in 0..caps::MAX_DECL_WATCHES {
+                let row = rows.add(n);
+                addr_of_mut!((*row).watch).write(UnsafeCell::new(None));
+                Cell::init_at(NonNull::new_unchecked(addr_of_mut!((*row).cell)));
+            }
             addr_of_mut!((*at).longest_key).write(longest_key);
         }
     }
@@ -918,14 +967,18 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         }
         let mut table = lock(&self.table);
         let Table {
-            rows,
+            held,
             most,
             observers,
             next_id,
             session,
             ..
         } = &mut *table;
-        let Some(free) = rows.iter_mut().take(*most).find(|row| row.is_free()) else {
+        let Some((free, cell)) = self
+            .each_mut(held)
+            .take(*most)
+            .find(|(watch, cell)| is_free(watch, cell))
+        else {
             return Err((Declined::TableFull, sink));
         };
         let Some(number) = next_id
@@ -951,12 +1004,12 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             }
         }
         *next_id = number;
-        *lock(&free.cell.slot) = Slot {
+        *lock(&cell.slot) = Slot {
             sink: Some(sink),
             gone: false,
             joined: false,
         };
-        free.watch = Some(Watch {
+        *free = Some(Watch {
             id,
             plane,
             key,
@@ -977,8 +1030,8 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         }
         // Read into a value before the guard goes: the walk's iterator borrows the table, and a
         // tail expression's temporaries outlive the guard.
-        let owed = table
-            .watches()
+        let owed = self
+            .watches(&table.held)
             .any(|watch| watch.catching_up || watch.lost != 0);
         drop(table);
         owed
@@ -1045,19 +1098,19 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
     {
         let mut table = lock(&self.table);
-        let Table { rows, room, .. } = &mut *table;
+        let Table { held, room, .. } = &mut *table;
         while let Some(heard) = room.first() {
             let (kind, plane, keyexpr) = (heard.told.kind, heard.plane, heard.told.event().keyexpr);
-            let reached = rows
-                .iter()
+            let reached = self
+                .each(held)
                 .enumerate()
                 .skip(room.row)
-                .find(|(_, row)| {
-                    row.watch.as_ref().is_some_and(|watch| {
+                .find(|(_, (watch, _))| {
+                    watch.as_ref().is_some_and(|watch| {
                         !watch.catching_up && reaches(kind, plane, keyexpr, watch)
                     })
                 })
-                .map(|(at, row)| (at, &row.cell));
+                .map(|(at, (_, cell))| (at, cell));
             let Some((at, cell)) = reached else {
                 room.handed();
                 continue;
@@ -1066,14 +1119,14 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
             room.row = at.saturating_add(1);
             return Some(WatchCall::begun(cell));
         }
-        for Row { watch, cell } in rows.iter_mut() {
+        for (watch, cell) in self.each_mut(held) {
             if let Some(watch) = watch.as_mut().filter(|watch| watch.lost != 0) {
                 told.set_lost(watch.lost);
                 watch.lost = 0;
                 return Some(WatchCall::begun(cell));
             }
         }
-        for Row { watch, cell } in rows.iter_mut() {
+        for (watch, cell) in self.each_mut(held) {
             let Some(watch) = watch.as_mut().filter(|watch| watch.catching_up) else {
                 continue;
             };
@@ -1109,13 +1162,15 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         joins: bool,
     ) -> Option<Gone<W>> {
         let mut table = lock(&self.table);
-        let row = table
-            .rows
-            .iter_mut()
-            .find(|row| row.watch.as_ref().is_some_and(|watch| watch.id == id))?;
-        let watch = row.watch.take()?;
-        let gone = leave(&row.cell, joins);
-        if !table.watches().any(|held| held.plane == watch.plane) {
+        let (slot, cell) = self
+            .each_mut(&mut table.held)
+            .find(|(watch, _)| watch.as_ref().is_some_and(|watch| watch.id == id))?;
+        let watch = slot.take()?;
+        let gone = leave(cell, joins);
+        if !self
+            .watches(&table.held)
+            .any(|held| held.plane == watch.plane)
+        {
             if let Some(observers) = table.observers.of(watch.plane).take() {
                 uninstall(app, observers);
             }
@@ -1132,11 +1187,14 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         let mut table = lock(&self.table);
         table.hearing = None;
         table.room.clear();
-        let gone: [Option<Gone<W>>; caps::MAX_DECL_WATCHES] = core::array::from_fn(|at| {
-            let row = table.rows.get_mut(at)?;
-            row.watch.take()?;
-            Some(leave(&row.cell, joins))
-        });
+        let gone: [Option<Gone<W>>; caps::MAX_DECL_WATCHES] = {
+            let mut rows = self.each_mut(&mut table.held);
+            core::array::from_fn(|_| {
+                let (watch, cell) = rows.next()?;
+                watch.take()?;
+                Some(leave(cell, joins))
+            })
+        };
         drop(table);
         gone.into_iter().flatten()
     }
@@ -1146,7 +1204,7 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     /// a watch is declared.
     pub(super) fn hear_link(&self, peer: impl FnOnce() -> Option<SessionZid>) {
         let mut table = lock(&self.table);
-        let watched = table.watches().next().is_some();
+        let watched = self.watches(&table.held).next().is_some();
         table.hearing = watched.then(|| Hearing { peer: named(peer) });
     }
 
@@ -1566,6 +1624,16 @@ mod tests {
             .is_ok());
     }
 
+    /// The cell of the one watch `watches` holds.
+    fn watch_cell(watches: &'static Watches) -> &'static Cell<DeclWatchSink> {
+        let table = lock(&watches.table);
+        let (_, cell) = watches
+            .each(&table.held)
+            .find(|(watch, _)| watch.is_some())
+            .expect("the watch's row");
+        cell
+    }
+
     /// A sink is out of its cell for its call: a watch undeclared then hands the undeclare no
     /// sink, and the call lets go of the sink as it returns, since the watch went.
     #[test]
@@ -1574,16 +1642,7 @@ mod tests {
         let mut app = SlotObserver::new();
         let (sink, log) = recording();
         let id = added(watches, &mut app, DeclPlane::Subscribers, sink);
-        let cell = {
-            let table = lock(&watches.table);
-            let row = table
-                .rows
-                .iter()
-                .find(|row| row.watch.is_some())
-                .expect("the watch's row");
-            // SAFETY: the watches are leaked, so the cell stays where it is for the test.
-            unsafe { NonNull::from(&row.cell).as_ref() }
-        };
+        let cell = watch_cell(watches);
         let out = lock(&cell.slot)
             .sink
             .take()
@@ -1647,16 +1706,7 @@ mod tests {
         let mut app = SlotObserver::new();
         let (sink, _log) = recording();
         let id = added(watches, &mut app, DeclPlane::Subscribers, sink);
-        let cell = {
-            let table = lock(&watches.table);
-            let row = table
-                .rows
-                .iter()
-                .find(|row| row.watch.is_some())
-                .expect("the watch's row");
-            // SAFETY: the watches are leaked, so the cell stays where it is for the test.
-            unsafe { NonNull::from(&row.cell).as_ref() }
-        };
+        let cell = watch_cell(watches);
         let out = lock(&cell.slot)
             .sink
             .take()
@@ -1781,16 +1831,15 @@ mod tests {
         );
     }
 
-    /// The watches keep no key's bytes of their own: a row is its sink's cell, a few words and the
-    /// count of the block its key lies in, which the session's store of keys holds, and the key of
-    /// an event lies in the watches' room. Turned red by a row that copies a key into itself.
+    /// The watches keep no key's bytes of their own: a row is a few words and the count of the
+    /// block its key lies in, which the session's store of keys holds, beside its sink's cell, and
+    /// the key of an event lies in the watches' room. Turned red by a row that copies a key into
+    /// itself.
     #[test]
     fn a_watch_row_holds_no_key() {
         assert!(
-            core::mem::size_of::<Row<DeclWatchSink>>()
-                <= core::mem::size_of::<Cell<DeclWatchSink>>()
-                    + 6 * core::mem::size_of::<u64>()
-                    + core::mem::size_of::<Option<RowKey>>()
+            core::mem::size_of::<Option<Watch>>()
+                <= 6 * core::mem::size_of::<u64>() + core::mem::size_of::<Option<RowKey>>()
         );
     }
 
@@ -1828,7 +1877,7 @@ mod tests {
         {
             let table = lock(&watches.table);
             assert!(table.observers.is_empty());
-            assert_eq!(table.watches().count(), 0, "no row is taken");
+            assert_eq!(watches.watches(&table.held).count(), 0, "no row is taken");
         }
         let (sink, _log) = recording();
         added(watches, &mut app, DeclPlane::Subscribers, sink);
@@ -1868,7 +1917,7 @@ mod tests {
         assert!(watches.undeclare(&mut app, id, false).is_some());
         let (third, _third_log) = recording();
         added(watches, &mut app, DeclPlane::Subscribers, third);
-        assert_eq!(lock(&watches.table).watches().count(), 1);
+        assert_eq!(watches.watches(&lock(&watches.table).held).count(), 1);
     }
 
     /// A watch past the last number of its session is refused, and installs nothing.
@@ -1904,7 +1953,11 @@ mod tests {
             0,
             "no observer installed"
         );
-        assert_eq!(lock(&watches.table).watches().count(), 0, "no row taken");
+        assert_eq!(
+            watches.watches(&lock(&watches.table).held).count(),
+            0,
+            "no row taken"
+        );
     }
 
     /// A seeded table numbers its watches above the floor it was seeded at: a watch's id names its

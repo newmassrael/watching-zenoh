@@ -888,7 +888,11 @@ mod tests {
         }
 
         let sink = watch_sink(
-            WatchClosure::uncounted(0x5a as *mut c_void, Some(on_event), Some(on_drop)),
+            WatchClosure::uncounted(
+                core::ptr::without_provenance_mut::<c_void>(0x5a),
+                Some(on_event),
+                Some(on_drop),
+            ),
             DeclPlane::Queryables,
         );
         for _ in 0..2 {
@@ -940,6 +944,11 @@ mod tests {
     /// closure.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_watchs_handle_holds_its_engine_and_its_row() {
         use crate::session::{

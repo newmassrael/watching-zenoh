@@ -178,6 +178,10 @@ mod tests {
     /// it populated, or by a reading of residency that counts pages not written.
     #[cfg(any(target_os = "linux", target_os = "android", windows))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "residency is the host's page table (`mincore`), which the interpreter has not"
+    )]
     fn a_page_of_a_block_is_resident_only_once_written() {
         const PAGES: usize = 64;
         let page = page_bytes();
@@ -204,6 +208,10 @@ mod tests {
     /// written, the last among them. Turned red by a reading that stops after its first batch.
     #[cfg(any(target_os = "linux", target_os = "android", windows))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "residency is the host's page table (`mincore`), which the interpreter has not"
+    )]
     fn a_reading_past_one_batch_counts_the_last_page_written() {
         const PAGES: usize = 1000;
         let page = page_bytes();
@@ -225,6 +233,10 @@ mod tests {
     /// write makes a whole huge page resident.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "residency is the host's page table (`mincore`), which the interpreter has not"
+    )]
     fn a_block_past_a_huge_page_written_once_holds_one_page() {
         const BYTES: usize = 8 << 20;
         let page = page_bytes();
@@ -246,6 +258,10 @@ mod tests {
     /// host's. Turned red by a mapping made without the advice.
     #[cfg(target_os = "linux")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter reads no host file, and maps a block unadvised"
+    )]
     fn a_blocks_mapping_is_marked_to_take_no_huge_page() {
         const BYTES: usize = 4 << 20;
         let base = reserve(BYTES).expect("the system has the pages");
@@ -286,6 +302,10 @@ mod tests {
     /// left to the system's setting.
     #[cfg(target_os = "linux")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter reads no host file, nor the host's page table"
+    )]
     fn the_advice_keeps_a_block_to_its_page_where_huge_pages_are_always_mapped() {
         use std::io::Write as _;
         const BYTES: usize = 8 << 20;

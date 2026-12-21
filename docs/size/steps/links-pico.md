@@ -211,10 +211,20 @@ the turn; `TxHalf` keeps its flag; the faces count writes nothing owes. Step 2a 
 guard nothing in the send-lock form: what a read sends (the KeepAlive, a Close, a step of the
 handshake) it sends under the lock the session's sends take (`EventSink::sends`), as
 `_zp_unicast_send_keep_alive` does, so it waits behind a send that waits. Where several links wait behind one lock that wait is
-`min(wait_before_close, lease, lease - 2 keep-alive intervals)` (`blocking_wait_us`), 3.334 s at the
-defaults, so a stalled link leaves another its KeepAlive within the lease. Not held by it: two
-stalled links wait one after the other and their sum may pass the lease, and a peer that takes a byte
-now and then gives its link the whole wait again, as zenoh-pico's `SO_SNDTIMEO` does.
+`min(wait_before_close, lease - 2 keep-alive intervals)`, 3.334 s at the defaults: a line that spoke
+just after its keep-alive's tick began is silent two intervals before its KeepAlive is due, and that
+KeepAlive waits behind one stalled send, so another link hears it within the lease. The relation is
+one function (`lease::lease_left_us`). A link reads it of the lease its peer may hold it for, the
+smaller of its own and its peer's (`SessionLinkActions::lease_left_us`, `paced_lease_ms`), and of its
+keep-alive's interval, and its own waits are bounded by that: its wait in place, `wait_before_close`
+and what the reader owes it. A wait where no one link is read uses the session's configuration
+(`KeepAliveConf::lease_left_us`, capi-coop `blocking_wait_us`).
+
+Residue `KA-SUM`, not held by the bound: two stalled links wait one after the other, and their sum
+may pass the lease. A wait bounded by its own link does not see a shorter lease that another link is
+held for. A peer that takes a byte now and then gives its link the whole wait again. zenoh-pico sets no send timeout on its sockets (no
+`SO_SNDTIMEO` under `src/link`), so its write and the KeepAlive behind its `_mutex_tx` wait as long as
+the peer reads nothing.
 
 `app_link.rs` implements the same traits and is another lane's: step 1 leaves the trait's calls as
 they are and changes what the IP link does in them. The stacks for Windows, Zephyr and lwIP write
@@ -263,6 +273,25 @@ images: 0 -> 38. A test whose promise differs between the two links states both
 (`cfg!(wz_runtime_link_owes)`). One leg of `wz-runtime-coop` runs `stream_link::tests::` without
 `keeps-rest`.
 
+### Step 2b, first part: a link's own messages in its ring record
+
+A KeepAlive and a Close are written in a record of the link's ring and committed as every frame is
+(`TxRoute::send_unframed` over `TxRoute::send_lent_on`), in a build whose batch is its link's ring
+record and that neither paces its fragments nor keeps a Close for its close. A ring of one record owes
+nothing past the call that hands its frame over, so `StreamFlow::write_owed` answers at once there, and a
+failed write ends the link in the receive as a failed read does.
+
+| head against base | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| `ad8ed2a56c` against `daa905e1a1` | -1,416 | -2,192 | -2,384 | -2,640 |
+
+The base holds none of the steps above, so the row is theirs with this one. Gone from both images, B of
+nostd / api: `LinkBody::send_blocking` 142 / 142, `LinkBody::tx_last` 131 / 131,
+`TransportTx::emit_on_link` 120 / 121, `StreamFlow::end_for_failed_write` 73 / 73,
+`StreamFlow::write_owed` 40 / 40. Still in them, of the row `LNK-2b`: `StreamFlow::wait_for_room_lent`
+263 / 255, `net::poll_writable` 142 / 142, `TxRegion::lend` 130 / 142, `TxRegion::discard` 89 / 138,
+`TxRegion::slotted` 70 / 70, `StreamFlow::tx_slot_abort` 40 / 72.
+
 ### What is left
 
 - A link that takes a byte now and then has its whole wait again at each byte, and a send to n links
@@ -276,19 +305,66 @@ images: 0 -> 38. A test whose promise differs between the two links states both
 - A build with `reader-never-waits` on does not have the spin of a read beside a stalled link.
 - A peer that states a shorter lease than the session's own is not in the wait's bound.
 
-### A reply its link let go is answered `Ok`: the next step
+### A reply its link let go is answered as failed
 
-In the images' link too, and on main since the link is kept (`e2f6c23d4c`; before it the link ended and
-the program was told that). Where `tx-expiry-keeps-session` is on and the stream takes no byte for the
-whole wait, the reply is dropped and `reply_query` answers `Ok`. zenoh-pico's client answers
-`_Z_ERR_TRANSPORT_TX_FAILED` (`vendor/zenoh-pico/src/net/primitives.c` @
+On main since the link is kept (`e2f6c23d4c`) a reply the stream took nothing of was dropped and answered
+`Ok`, in the images' link too, and the Final still went: a get ended as whole with a reply missing.
+zenoh-pico's client answers `_Z_ERR_TRANSPORT_TX_FAILED` (`vendor/zenoh-pico/src/net/primitives.c` @
 `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
-Seen by a probe on two forms, a client with a read task and one of one thread: one reply of 64 B, `Ok`
-once, none heard. `Session::send_reply` (`crates/wz-capi-coop/src/engine.rs`) reads no answer of
-`send_reply_or_err`, and `dispatch_reply_parts` (`crates/wz-session-core/src/session_actions.rs`)
-answers `Ok` for each refusal that is not the codec's. A reply waits for its Final in one frame, so the
-call that makes a small one cannot know yet that it is lost. Corrected before any other step of this
-note.
+
+- Every form whose sends end in their call: a reply, and an Err, its link let go of is refused to its
+  caller in that call (`ReplyError::NoRoom`). The Final goes.
+- A reply under zenoh-pico's queue is sent in the blocking class, as zenoh-pico sends each reply. Before,
+  a query of the droppable class had its replies dropped for congestion and answered `Ok`: of 200 of
+  1,024 B, 199 answered `Ok` and 70 heard. Such a reply now waits for room up to the send's limit. Under
+  zenoh's queue a droppable reply is still dropped and answered `Ok`, which is zenoh's contract.
+- A message that pushes out a batch its link then lets go of is not written behind it, as zenoh-pico's
+  overflow returns first.
+- `query-replies-with-final` on, no `reader-never-waits`: replies wait in one frame, so one answered
+  `Ok` can be lost later. Then no Final is sent and each later reply of the query is refused: the
+  requester learns of it by its own timeout. Letting a query go has no answer to give
+  (`z_query_drop` returns nothing). Forms with `reader-never-waits`, and the one-lock form, are as they
+  were. No image and no CI leg has this form; its test is run by hand
+  (`ends_in_the_call::no_final_follows_a_held_reply_that_was_lost`).
+
+A lost reply's sequence number is spent, as a put's is. Of a fragmented reply whose first fragment alone
+left, the stand-in hands on nothing, and it hears the replies after it.
+
+What each send answers where the stream takes nothing for the whole wait, then takes bytes again. Seen by
+a probe on `connectivity,push,query,queryable,std,threads`, the same at `46e13fafc7` for every row but
+the reply's. "Kept" is `tx-expiry-keeps-session` on:
+
+| send | client, kept | client, not kept | peer, kept | peer, not kept |
+|---|---|---|---|---|
+| put, blocking or droppable | `Expired` | `LinkLost` | `Expired` | `Ok(0)` |
+| get | `Unavailable` | `Unavailable` | `Unavailable` | `Ok(1)` |
+| declare a subscriber | `ExceedsCapacity`, the session closes | the same | `Ok`, not heard by the stand-in | the same |
+| undeclare it | `Retracted`, the session closes | the same | `Retracted` | the same |
+| reply, reply_err | `NoRoom` | not probed | not probed | not probed |
+| Final | no caller | no caller | no caller | no caller |
+
+Not looked into: a client's lost declaration named `ExceedsCapacity`, and whether the peer's link is taken
+down, its declaration then told by the next link's replay.
+
+Where an answer of a send is thrown away on the send path (`let _ =`, read in the code):
+
+| site | what is lost |
+|---|---|
+| `send_response_final` (`session_actions.rs`) | a Final not sent; no caller, as zenoh-pico |
+| `send_written_reply` (same) | nothing now: a reply kept above the link, heard `Ok` as it was kept, that its wait let go of marks its query short, which sends no Final and refuses its later replies. `reader-never-waits` and one-lock forms only |
+| `send_response`, `ResponseSink::send_reply_parts` (same) | a reply by a sink with no error to give; the engine's C reply does not use it |
+| `end_burst` (same) | a drain of a burst's window; each message was answered as it joined |
+| `run_block_first_job`, `send_deferred` (same) | a message queued and answered before its send |
+| `advertise` (`transport_tx.rs`) | a group's open batch, before a JOIN |
+| `send_declare_*_reply` (`pubsub.rs`, `query.rs`, `local_token.rs`, `replay.rs`) | an answer to a peer's Interest; no caller |
+| `GroupPush::reply`, `final_taken` (`engine/group.rs`) | a reply on a group; its program hears `Ok` |
+| `write_owed`, `send_owed_at`, `write_leg` (`direct.rs`) | nothing: what did not go stays owed or is read again |
+| `write_lane` in `own_after_take` (`engine.rs`) | nothing: the get reads each face's answer |
+
+One case is open in the images as in zenoh-pico: inside a window the program opened (`zp_batch_start`) a
+reply joins the batch, is answered `Ok`, and the batch may be lost after it. The loss is answered to the
+message that pushed the batch out, or to a client's own flush (a peer's hears `Ok`), and the Final still
+goes.
 
 ### Debt: one lock and a stream that keeps no rest
 
@@ -301,8 +377,10 @@ Run from `crates/`, at `d999d1e444`:
     WZ_COOP_VALUE_LOCKS=off cargo test -p wz-capi-coop --no-default-features \
       --features connectivity,push,query,queryable,std,threads --lib tests::
 
-725 pass, 13 fail. With `listen` added, 924 pass and 20 fail. Counted again once the reply's answer is
-corrected. The 13, of both:
+725 pass, 13 fail. With `listen` added, 924 pass and 20 fail. The same at `03c4f74667`, by name, so the
+reply's correction changes none of them. Since `36c441acc4` 14 and 21: the one more of both,
+`queryable::no_final_follows_a_held_reply_its_wait_let_go_of`, has the same root, its link keeping no
+frame where the test reads the one it keeps. The 13, of both:
 
 - `close_drain::a_close_writes_the_puts_it_accepted_in_either_dialect`
 - `queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`

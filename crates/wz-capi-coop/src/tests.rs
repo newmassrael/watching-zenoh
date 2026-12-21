@@ -2802,7 +2802,6 @@ fn client_config() -> Stated {
         groups: 0,
         clock_moves: None,
         node_clock: None,
-        limits: rejoined_after(u32::MAX as usize),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_final: crate::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
@@ -2912,7 +2911,7 @@ fn open_under(
     router: &Router,
     limits: wz_session_core::limits::SessionLimits,
 ) -> EngineHold<Engine> {
-    open_with(config(router).with(|config| CoopConfig { limits, ..config }))
+    open_with(config(router).under(limits))
 }
 
 /// Step `engine` until `done`, for at most five seconds.
@@ -3365,7 +3364,7 @@ fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
 /// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
 /// `told`), a put that names a held-back declaration (the told filter of
 /// `SessionTables::named_at`, which every link's put reads), or an entity told before its key
-/// (`SessionTables::declare_own`).
+/// (`SessionTables::declare`).
 #[test]
 #[cfg(feature = "push")]
 fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
@@ -7091,7 +7090,7 @@ fn hold_dropped(what: &'static str) {
 }
 
 /// A program's word that its clock moved on, whose drop is the session's let-go of its hold of the
-/// time base (the room the word is watched from, `time_base::clock_moves`): it writes its drop to
+/// time base (the watch of the word, `time_base::clock_moves`): it writes its drop to
 /// [`HOLD_DROPS`], and each watch of it, a watch of a waker that wakes nothing as "unwatched".
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
 struct WordWritesItsDrop;
@@ -7680,17 +7679,6 @@ fn the_opens_refusals_of_memory_are_the_values_its_steps_answered() {
     for refused in [over, heap_refused(40), ArenaRefused::TooLarge] {
         assert_eq!(OpenError::from(refused), OpenError::Arena(refused));
     }
-}
-
-/// The limits an open holds its tables to are read where the config holds them: every reader
-/// of them is handed the config's own, and no copy is made to read them. Turned red by a
-/// resolver that hands back limits of its own.
-#[test]
-fn the_open_reads_its_limits_where_the_config_holds_them() {
-    use crate::engine::resolve_limits;
-
-    let config = client_config();
-    assert!(core::ptr::eq(resolve_limits(&config), &config.limits));
 }
 
 /// A drawn zid is the source's sixteen bytes up to the last non-zero one, and sixteen zero bytes

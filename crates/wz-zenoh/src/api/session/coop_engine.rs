@@ -452,15 +452,13 @@ impl CoopSession {
         #[cfg(not(feature = "time-base"))]
         let clock = session_clock(config);
         // The program's word that its time moved on, which ends a wait of the session's reads
-        // beside its links; none for a session on the host's clock, which moves by itself. Its
-        // room is set aside here, so a heap that refuses it refuses the open.
+        // beside its links; none for a session on the host's clock, which moves by itself.
         #[cfg(feature = "time-base")]
         let clock_moves = wz_capi_coop::time_base::clock_moves(
             config
                 .time_base()
                 .map(crate::api::time_base::TimeBase::hold),
-        )
-        .map_err(|_| zerror!("the heap refused the room of the session's time base"))?;
+        );
         #[cfg(not(feature = "time-base"))]
         let clock_moves = None;
         let choices = CoopChoices {
@@ -513,6 +511,7 @@ impl CoopSession {
         let groups = plan.groups.clone();
         let PlannedOpen {
             config,
+            limits,
             policy,
             session,
             admin_space,
@@ -570,7 +569,7 @@ impl CoopSession {
             session_links,
             clock,
             host::entropy(),
-            wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views)
+            wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
                 .joining(&group_views),
             policy,
             key_ids,
@@ -803,10 +802,9 @@ impl CoopSession {
     /// Declare `keyexpr` on the session, as the tokio engine's session declares one: `None` once
     /// the engine has no entity id left, which names the key whole.
     pub(super) fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
-        match SessionApi::acquire_keyexpr(self.drive.engine_ref(), keyexpr) {
-            Ok(hold) => Ok(Some(PrefixHold {
-                // SAFETY: the hold was just taken of the engine, which stands for the call.
-                expr_id: unsafe { hold.mapping_id() },
+        match SessionApi::acquire_keyexpr_id(self.drive.engine_ref(), keyexpr) {
+            Ok((hold, expr_id)) => Ok(Some(PrefixHold {
+                expr_id,
                 row: hold.row().map(|row| row.to_bits()),
             })),
             Err(wz_capi_port::Refusal::NoEntityId) => Ok(None),

@@ -175,6 +175,14 @@ impl<T, R: RawMutex> Mutex<T, R> {
         self.value.get_mut()
     }
 
+    /// Where the value lies, with the lock not taken: for a caller that another guard of its own
+    /// keeps every other holder of the value out. The place is the caller's to read and write as the
+    /// value's one holder would; a guard made meanwhile reaches the same place.
+    #[inline]
+    pub fn data_ptr(&self) -> *mut T {
+        self.value.get()
+    }
+
     /// The raw lock, which a condition variable of its kind waits on with the lock held
     /// ([`MutexGuard::mutex`]), or which the module that handed it in unmade makes in place.
     ///

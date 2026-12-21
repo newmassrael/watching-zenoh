@@ -1981,6 +1981,7 @@
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d listen" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d push" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d query" = ""
+"wz-capi-coop:tests::ends_in_the_call:::34d2097d query-replies-with-final" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d queryable" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d std" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d threads" = ""
@@ -5141,18 +5142,6 @@
 "wz-capi-pico:files::link_facts_doors:::37120f9b object-pool" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b session-step" = ""
 "wz-capi-pico:files::link_facts_doors:::37120f9b time-base" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7" = "wz-capi-pico|hook|files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr|"
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 -default" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 app-transport" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 config-drive" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 link-tcp" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 link-udp" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 multi-thread" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 object-pool" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 os-host" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 peer" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 session-step" = ""
-"wz-capi-pico:files::listener_multipeer::declare_subscriber_rejects_a_pico_unsafe_keyexpr:95bb39c7 time-base" = ""
 
 # A publisher for its own session alone counted against a peer's subscriber, the listener and
 # its dialler driven by the program on its own time over streams of its transport: the option
@@ -5502,6 +5491,19 @@
 "wz-capi-pico:link_facts::world_tests:::d1afda0c link-facts" = ""
 "wz-capi-pico:link_facts::world_tests:::d1afda0c session-step" = ""
 "wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
+
+# A session whose own lease is shorter than its peer's keep-alive period, in the simulated world:
+# under `link-lease` = `peers`, which only a build with `zenoh-session-rules` holds, the link is
+# held for the lease its peer advertised, and under zenoh-pico's `dialler-adopts` it goes.
+"wz-capi-pico:link_lease_world:::41db8a19" = "wz-capi-pico|hook|link_lease_world::|"
+"wz-capi-pico:link_lease_world:::41db8a19 app-transport" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 config-drive" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 config-limits" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 config-policy" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 connectivity" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 session-step" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 time-base" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 zenoh-session-rules" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
 
@@ -8146,15 +8148,6 @@
 # and let go of by an undeclaration from inside a call (`face_listener_rows::tests::`).
 "wz-session-core:face_listener_rows::tests:::ee502be6" = "wz-session-core|hook|face_listener_rows::tests::|"
 "wz-session-core:face_listener_rows::tests:::ee502be6 face-listener-rows" = ""
-
-# A put read while it is kept again, under the model checker's sampled schedules and stores
-# (`wz-host-sync`'s `model`, through this crate's `model`); `codec-push` builds the prepared puts.
-"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a" = "wz-session-core|hook|filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again|"
-"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a codec-init-body" = ""
-"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a codec-push" = ""
-"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a codec-response-final" = ""
-"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a model" = ""
-"wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a session-unicast" = ""
 
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session

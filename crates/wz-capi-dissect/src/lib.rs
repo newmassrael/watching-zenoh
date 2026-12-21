@@ -7882,6 +7882,11 @@ mod tests {
     /// table behind it. A gate that read the table would be asserting that a
     /// constant equals itself; what a consumer receives is the document.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_header_and_the_library_agree_about_every_value_family() {
         const HEADER: &str = include_str!("../include/wz_dissect.h");
 
@@ -8756,6 +8761,11 @@ mod tests {
     /// the point: 1 025 distinct 5-tuples would evict once under
     /// `DissectionLimits::for_live_tap`, and here they all survive.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_drop_group_at_this_boundary_is_structurally_zero() {
         let file = capture_one_flow_past_the_tap_cap();
 
@@ -8874,6 +8884,11 @@ mod tests {
     /// the drop counters reach only the UNBOUNDED summary — which the exact
     /// string below refutes.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_bounded_door_reports_a_bound_that_bit() {
         let file = capture_one_flow_past_the_tap_cap();
 
@@ -8901,6 +8916,11 @@ mod tests {
     /// the two doors it joins do: its own bounded dissection is a reader that
     /// can bite, so its document carries `"dropped_by_limits"`.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_keyed_summary_reports_a_bound_that_bit() {
         let file = capture_one_flow_past_the_tap_cap();
         let keyed = |limits: c_int| {
@@ -9348,6 +9368,11 @@ mod tests {
     /// started printing a group of zeros, which is why the unbounded arm asserts
     /// the WHOLE group rather than a key from it.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_census_reports_what_its_caps_cost() {
         let file = capture_one_flow_past_the_tap_cap();
 
@@ -9411,6 +9436,11 @@ mod tests {
     /// avoid. So the arms are compared BYTE FOR BYTE against the doors they
     /// claim to subsume, off one capture the live-tap ceiling actually bites.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_limited_door_subsumes_the_three_named_census_doors() {
         let file = capture_one_flow_past_the_tap_cap();
 
@@ -9438,6 +9468,11 @@ mod tests {
     /// pass a single-sided assertion. The selector is held constant across
     /// them, so the difference is the ceiling and not the narrowing.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_narrowed_census_can_be_bounded_and_says_what_the_bound_cost() {
         let file = capture_one_flow_past_the_tap_cap();
         let sel = "kind == put";
@@ -9465,6 +9500,11 @@ mod tests {
     /// be handed an UNBOUNDED read while believing its memory was capped, and
     /// nothing in the document it got back would say otherwise.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn an_unknown_limit_preset_is_refused_rather_than_defaulted() {
         let file = capture_one_flow_past_the_tap_cap();
         for bad in [2, -1, i32::MAX] {
@@ -9517,6 +9557,11 @@ mod tests {
     /// document every other test in this file drives, so a change to the
     /// builder or to the verifier moves this arm.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_fixtures_this_file_builds_are_checksum_clean() {
         let file = capture_one_flow_past_the_tap_cap();
         let json = call_summary(&file).expect("the capture reads");
@@ -9612,6 +9657,11 @@ mod tests {
     /// that test — `dropped_by_limits` is in both — and would have silently
     /// swapped what a consumer asked for.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_bounded_census_is_a_census() {
         let bounded =
             call_census_bounded(&capture_one_flow_past_the_tap_cap()).expect("the capture reads");
@@ -10050,6 +10100,11 @@ mod tests {
     /// If that claim is wrong, the bounded arm and the narrowed arm are where
     /// it shows.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_live_census_equals_the_container_census_over_the_same_bytes() {
         for (what, file) in [
             ("every plane populated", census_capture()),
@@ -10390,6 +10445,11 @@ mod tests {
     /// here on the UNBOUNDED door on purpose: the group is structural, so it is
     /// present with every counter at zero when nothing was capped.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_field_document_carries_the_group_a_ceiling_would_speak_through() {
         let file = capture_one_flow_past_the_tap_cap();
         let doc = call_fields(&file, 0).expect("the capture reads");
@@ -10485,6 +10545,11 @@ mod tests {
     /// no bite. Two doors answering identically would mean the preset never
     /// reached the walk.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_field_layer_can_be_bounded_and_says_what_the_bound_cost() {
         let file = capture_one_flow_past_the_tap_cap();
 
@@ -10517,6 +10582,11 @@ mod tests {
     /// capture. "Three matched" and "three matched of the ones you were shown"
     /// are different sentences, and only one of them is true here.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_narrowed_field_document_can_be_bounded_and_says_what_the_bound_cost() {
         let file = capture_one_flow_past_the_tap_cap();
 
@@ -10568,6 +10638,11 @@ mod tests {
     /// The discriminating arm comes first. If the cap did not actually shorten
     /// the document, every claim below would be true of a call that ignored it.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_output_cap_and_the_memory_preset_leave_different_marks() {
         // Round 2042 (item 359) — the module's shared spelling, so this arm
         // cannot drift from the seven other places that pin the same object.
@@ -10666,6 +10741,11 @@ mod tests {
     /// and the ceiling — and so is the spelling of "no selector", because
     /// whitespace is the same selector as nothing.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_selector_field_door_asked_nothing_is_the_limited_field_door() {
         let file = census_capture();
         let rules = "demo/**=protobuf";
@@ -10735,6 +10815,11 @@ mod tests {
     /// subsumed without a witness is red here, in either direction, rather than
     /// being carried by a mark nobody measures.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn every_subsumed_door_has_a_witness_that_its_successor_answers_the_same_bytes() {
         let mut subsumed: Vec<(&str, &str)> = Vec::new();
         let mut door = Some(Door::FIRST);
@@ -11966,6 +12051,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn every_pcap_door_the_header_exports_says_whether_it_is_current() {
         const HEADER: &str = include_str!("../include/wz_dissect.h");
 
@@ -12520,6 +12610,11 @@ mod tests {
     /// that panics leaves the later ones unmeasured, and unmeasured must not
     /// read as passed.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn every_document_this_abi_builds_carries_its_revision_and_a_pinned_key_set() {
         use wz_capture::doc_revision as rev;
 
@@ -12740,6 +12835,11 @@ mod tests {
     /// `<document>` is not an identifier. Inherited from the `@values` gate,
     /// where that case was measured on its first run.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_header_and_the_library_agree_about_every_plane() {
         use wz_capture::doc_revision as rev;
         const HEADER: &str = include_str!("../include/wz_dissect.h");
@@ -13017,6 +13117,11 @@ mod tests {
     /// plane, so a shared total would stay large while that arm held over an
     /// empty set.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn every_top_level_null_is_a_declared_plane() {
         use wz_capture::doc_revision as rev;
 
@@ -13382,6 +13487,11 @@ mod tests {
 
     /// The door's sentences, its refusals, and its two argument errors.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_node_offers_its_sentence_through_the_door() {
         let docs = term_documents();
         assert!(
@@ -18207,6 +18317,11 @@ mod tests {
     /// places it shows: the held count at the cap, the scope at the cap, and the
     /// oldest instant past the messages that went.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_ceiling_that_bites_moves_the_window_and_the_door_says_where() {
         const CAP: usize = 10_000;
         const SENT: usize = 10_050;
@@ -19755,6 +19870,11 @@ mod tests {
     /// is judged too, and its record terms are `undecided`: it answers as the
     /// request it closes, which the capture does not hold. No row is unjudged.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_rows_and_the_census_count_the_same_queries_through_the_c_doors() {
         let capture = selector_capture();
         let handle = replay(&capture, WZ_DISSECT_LIMITS_NONE).expect("the replay opens");
@@ -20419,6 +20539,11 @@ mod tests {
     /// heads it holds back around every short flow must get the first one's
     /// document, at every step, including one that asks again from 0.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_flagged_door_leaves_out_only_the_heads_the_consumer_holds() {
         let flows = 12u16;
         let packets = many_flows_packets(flows, 9);
@@ -20980,6 +21105,11 @@ mod tests {
     /// run of pushes the numbered documents are the shorter even four rows at a
     /// time, each carrying its table.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_numbered_keys_flag_expands_to_the_document_without_it() {
         let typed = json_string(
             &from_proto_one("demo/sensor", "Reading", READING),
@@ -21413,6 +21543,11 @@ mod tests {
     /// longer than it was asked to be, and the last window ends at the highest number
     /// the handle issued.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_windows_of_a_handle_are_the_whole_documents_rows_each_once() {
         let packets = interleaved_packets();
         let file = pcap_prefix(&packets, packets.len());
@@ -21489,6 +21624,11 @@ mod tests {
     /// rows whose bytes went name no packet and inherit one from the rows before,
     /// which the window reads back from them.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_window_of_one_row_in_any_order_is_the_documents_row_and_visits_one() {
         use wz_session_core::json5::Json5Value as V;
         let interleaved = pcap_prefix(&interleaved_packets(), interleaved_packets().len());
@@ -21645,6 +21785,11 @@ mod tests {
     /// ANTI-VACUITY: the cuts are shorter than the chains and the captures hold many
     /// times the window, so most windows end inside a list and inside a chain.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn windows_visit_each_message_once_and_write_the_whole_documents_rows() {
         use wz_session_core::json5::Json5Value as V;
         let captures = [
@@ -21854,6 +21999,11 @@ mod tests {
     /// In both the walk goes on (few starts, each message visited about once) and
     /// every verdict is the whole document's.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn an_end_to_end_profile_goes_on_across_steps_and_a_shared_slot_begins_again() {
         let one_flow: Vec<(usize, u64)> =
             [5u64, 5, 6, 9, 9, 10, 11, 11, 12, 14, 15, 16, 16, 17, 18, 20]
@@ -22012,6 +22162,11 @@ mod tests {
     /// writes, byte for byte. The memory the stopped call was advancing is dropped, so
     /// nothing it folded is folded twice.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_stopped_census_leaves_a_handle_that_writes_the_census_of_one_never_stopped() {
         let file = long_capture(600);
         let (stopped, fresh) = (
@@ -22055,6 +22210,11 @@ mod tests {
     /// the figures never go down, `done` never passes `total`, it is asked more than
     /// once on a long capture, and the document is the one with no callback at all.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_callback_that_never_stops_sees_the_walk_advance_and_changes_nothing() {
         let file = long_capture(600);
         let (watched, plain) = (
@@ -22092,6 +22252,11 @@ mod tests {
     /// calls dropped and not half-advanced: the call after it writes the whole
     /// document a handle that was never stopped writes.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_stopped_field_document_leaves_a_handle_that_writes_the_whole_one() {
         let file = long_capture(600);
         let (stopped, fresh) = (
@@ -22372,6 +22537,11 @@ mod tests {
     /// it does not, in flows of both kinds, or the equality below is between two
     /// empty lists.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_rows_after_a_cursor_are_the_whole_documents_rows_after_it() {
         let packets = interleaved_packets();
         let handle = open_live(WZ_DISSECT_LIMITS_NONE).expect("opens");
@@ -22446,6 +22616,11 @@ mod tests {
     /// number never names two coordinates. Numbers issued to rows that appear later
     /// are larger than every number issued before — the property a cursor is.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_row_keeps_its_number_under_a_trimming_ceiling() {
         let packets = interleaved_packets();
         let limits = wz_capture::DissectionLimits {
@@ -22504,6 +22679,11 @@ mod tests {
     /// the since-door must not do is hand out a row whose record was drained
     /// earlier, or leave a new record with no row.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_since_row_joins_a_drained_record_on_the_same_four_keys() {
         let packets = interleaved_packets();
         let handle = open_live(WZ_DISSECT_LIMITS_NONE).expect("opens");
@@ -22601,6 +22781,11 @@ mod tests {
     /// THE CURSOR'S EDGES: zero is everything, the last number is nothing, a
     /// number from the future is nothing and is not an error.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_cursors_edges_are_everything_nothing_and_nothing() {
         let packets = interleaved_packets();
         let file = pcap_prefix(&packets, packets.len());
@@ -22665,6 +22850,11 @@ mod tests {
     /// write a reference row that carries the key the declaration bound. Without
     /// that the loop is an equality between two documents that never had the case.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_cursor_never_changes_what_a_later_row_resolves_to() {
         use wz_session_core::json5::Json5Value as V;
         let message_is =
@@ -22751,6 +22941,11 @@ mod tests {
     /// whole-document door and the since-door at cursor 0 walk every row and must
     /// say true.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_since_document_that_passed_a_row_says_its_payload_counts_are_a_floor() {
         use wz_session_core::json5::Json5Value as V;
         let rules = "demo/**=protobuf";
@@ -22819,6 +23014,11 @@ mod tests {
     /// row and write its completing row — or the equality is over rows whose
     /// identity could not have gone wrong.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_cursor_never_changes_a_chain_identity() {
         use wz_session_core::json5::Json5Value as V;
         let chain_of = |row: &V| -> Option<(u64, String)> {
@@ -22896,6 +23096,11 @@ mod tests {
     /// ANTI-VACUITY: the capture holds many times what the ceiling does, so the
     /// bounded handle trimmed on most of its calls.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_since_walk_goes_on_across_a_front_trim_and_a_chain_keeps_its_identity() {
         use wz_session_core::json5::Json5Value as V;
         let file = wz_capture::fixtures::stream_chain_sequence_capture(200);
@@ -23066,6 +23271,11 @@ mod tests {
     /// call. Before the planes were kept, every call walked and read the whole
     /// capture.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn the_live_selection_since_door_goes_on_from_the_last_cursor() {
         let file = wz_capture::fixtures::push_run_capture(
             600,
@@ -23640,6 +23850,11 @@ mod tests {
     /// cell; the list is derived from what a row's writer reads, and this is the
     /// measurement that tests the derivation over the states above.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn an_issued_row_changes_only_in_the_cells_the_header_names() {
         use wz_capture::fields_json::{names_row_cell, RETIRABLE_ROW_CELLS, REVISABLE_ROW_CELLS};
         let cells = |names: &[&str]| -> std::collections::BTreeSet<String> {
@@ -24131,6 +24346,11 @@ mod tests {
     /// declaration is decoded the reference is written with no key and a cause,
     /// after it the same row is written with the key the declaration bound.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_declaration_decoded_late_resolves_a_reference_written_before_it() {
         let file = wz_capture::fixtures::multilink_declaration_behind_a_gap(
             wz_capture::fixtures::GapFill::AfterTheReference,
@@ -25127,6 +25347,11 @@ mod tests {
     /// fixture with no mid-block cut, or no partially-decoded window, would
     /// satisfy the equality above by having nothing to get wrong.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn every_cut_of_a_container_yields_exactly_the_records_the_whole_of_it_does() {
         let file = straddling_container();
         let cuts: Vec<usize> = (0..=file.len()).collect();
@@ -25229,6 +25454,11 @@ mod tests {
     /// there" gets wrong while looking right: both halves are complete blocks,
     /// and the message between them belongs to neither.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_message_split_across_two_windows_is_decoded_exactly_once() {
         let file = straddling_container();
         // The offset after the second packet's block, found by asking the
@@ -25409,6 +25639,11 @@ mod tests {
     /// on the consumer, which is format knowledge outside this library — the
     /// thing the door exists to remove.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn a_prefix_ending_mid_block_is_legal_and_consumes_nothing_extra() {
         let packet = udp_packet([10, 0, 0, 1], 7447, [10, 0, 0, 2], 7447, &KEEPALIVE);
         let container = wz_capture::pcapng::write(
@@ -25609,6 +25844,11 @@ mod tests {
     /// truncation) and offsets it equals the cut (a block boundary), or the
     /// equality is over one kind of cut only.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test decodes whole captures many times over, which takes the interpreter \
+                  hours; the lighter tests of this module cross the same doors"
+    )]
     fn followed_names_the_prefix_that_was_read_where_a_capture_was_cut() {
         let packet = udp_packet([10, 0, 0, 1], 7447, [10, 0, 0, 2], 7447, &KEEPALIVE);
         let packets = vec![packet.clone(), packet.clone(), packet];

@@ -1346,10 +1346,13 @@ os_needs = []
 # zenoh's side of the policies below, one capability for all of them: each is a rule zenoh's
 # session follows and zenoh-pico's does not, and the two originals that follow one follow every
 # one. A build without it has zenoh-pico's side alone, so each is a constant of the build and no
-# rule of zenoh's is linked. The pico ABI does not have it: no session of zenoh-pico's follows one,
-# and a program of that ABI could state none before it.
+# rule of zenoh's is linked. The pico ABI has it off: no session of zenoh-pico's follows one, so
+# a build that names nothing is zenoh-pico's, and a package profile that turns it on states the
+# values its sessions run (a link held for the lease its peer advertised, `link-lease`).
 upstream_on = ["zenoh", "zenoh-c"]
-abis = ["core", "c"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = []
 help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
 

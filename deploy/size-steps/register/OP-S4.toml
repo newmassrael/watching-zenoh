@@ -1,0 +1,11 @@
+title = "a refused open closed by its caller, past the open's frame"
+design = "docs/size/steps/open-placement.md"
+section = "5.3"
+status = "withdrawn"
+reason = "the four images grew and no stack gain was read against them"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Replacement OP, stack step 4. Measured with OP-S1 on one tip, 016709a645 against main
+# d74ccb6889: nostd +64, pdef +16, api +224, ship +92, RAM +0; its commit is on probe/op3-refused-1221.
+estimate = [-1100, 0]

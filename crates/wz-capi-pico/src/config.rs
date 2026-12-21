@@ -142,6 +142,7 @@ pub const Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY: u8 = 0x5A;
 /// only its methods write the text: the invariant [`ConfigEntries::get`] reads by is theirs to
 /// keep and no other code of the crate's can break it.
 mod entries {
+    use core::cell::UnsafeCell;
     use core::ffi::c_char;
     use core::mem::MaybeUninit;
     use core::ptr::addr_of_mut;
@@ -234,17 +235,24 @@ mod entries {
         /// last: a replaced key's row last, and each value pushed in the order it was pushed.
         rows: [MaybeUninit<Row>; caps::CONFIG_ENTRIES],
         held: usize,
-        /// The values' places, from the start up to `end`.
-        text: [MaybeUninit<u8>; caps::CONFIG_TEXT_BYTES],
+        /// The values' places, from the start up to `end`. A cell, as the C side holds a value
+        /// it was lent across inserts of other keys: a pointer taken of shared bytes outside a
+        /// cell is one the next insert's `&mut self` leaves no longer valid.
+        text: UnsafeCell<[MaybeUninit<u8>; caps::CONFIG_TEXT_BYTES]>,
         end: usize,
     }
+
+    // SAFETY: the text is written only through `&mut self`, so a config shared between threads
+    // reads it as plain bytes; the cell is there for the borrow the C side holds, not for writes
+    // through `&self`.
+    unsafe impl Sync for ConfigEntries {}
 
     impl Default for ConfigEntries {
         fn default() -> Self {
             Self {
                 rows: [const { MaybeUninit::uninit() }; caps::CONFIG_ENTRIES],
                 held: 0,
-                text: [const { MaybeUninit::uninit() }; caps::CONFIG_TEXT_BYTES],
+                text: UnsafeCell::new([const { MaybeUninit::uninit() }; caps::CONFIG_TEXT_BYTES]),
                 end: 0,
             }
         }
@@ -298,9 +306,15 @@ mod entries {
             unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<Row>(), rows.len()) }
         }
 
+        /// The text's storage, read.
+        fn text_read(&self) -> &[MaybeUninit<u8>; caps::CONFIG_TEXT_BYTES] {
+            // SAFETY: every write of the text takes `&mut self`, so none runs while `&self` lives.
+            unsafe { &*self.text.get() }
+        }
+
         /// The text the values held lie in, dead text among it.
         fn written_text(&self) -> &[u8] {
-            let text = self.text.get(..self.end).unwrap_or(&[]);
+            let text = self.text_read().get(..self.end).unwrap_or(&[]);
             // SAFETY: the bytes before `end` are written (the invariant of the table), and a
             // `MaybeUninit<u8>` is laid out as a `u8`.
             unsafe { core::slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len()) }
@@ -365,8 +379,13 @@ mod entries {
 
         /// The value of `key` as the C string [`super::zp_config_get`] lends.
         pub(super) fn c_str(&self, key: u8) -> Option<*const c_char> {
-            self.stored(key)
-                .map(|stored| stored.as_ptr().cast::<c_char>())
+            // The borrow is taken of the text's cell, at the offset of the value found, and not of
+            // the shared slice the value is read as, which the next insert leaves no longer valid.
+            let text = self.text.get().cast::<u8>().cast_const();
+            self.stored(key).map(|stored| {
+                text.wrapping_add(stored.as_ptr().addr().wrapping_sub(text.addr()))
+                    .cast::<c_char>()
+            })
         }
 
         /// Keeps `value` under `key` in place of the value the key held last, or
@@ -413,6 +432,7 @@ mod entries {
             let start = self.end;
             let Some(place) = self
                 .text
+                .get_mut()
                 .get_mut(start..)
                 .and_then(|rest| rest.get_mut(..need))
             else {
@@ -495,7 +515,7 @@ mod entries {
             let text_fits = self
                 .end
                 .checked_add(need)
-                .is_some_and(|end| end <= self.text.len());
+                .is_some_and(|end| end <= caps::CONFIG_TEXT_BYTES);
             if rows > self.rows.len() || !text_fits {
                 return Z_ERR_CONFIG_FAILED_INSERT;
             }
@@ -505,7 +525,7 @@ mod entries {
                 if !writes.has(key) {
                     continue;
                 }
-                let Some(room) = self.text.get_mut(cursor..) else {
+                let Some(room) = self.text.get_mut().get_mut(cursor..) else {
                     return Z_ERR_CONFIG_FAILED_INSERT;
                 };
                 let mut sink = Place { room, len: 0 };
@@ -513,7 +533,9 @@ mod entries {
                     return Z_ERR_CONFIG_FAILED_INSERT;
                 }
                 let len = sink.len;
-                let Some(terminator) = cursor.checked_add(len).and_then(|at| self.text.get_mut(at))
+                let Some(terminator) = cursor
+                    .checked_add(len)
+                    .and_then(|at| self.text.get_mut().get_mut(at))
                 else {
                     return Z_ERR_CONFIG_FAILED_INSERT;
                 };
@@ -576,7 +598,7 @@ mod entries {
         /// written by [`Self::insert_each`]'s second step.
         #[cfg(feature = "config-document")]
         fn terminated_len(&self, start: usize, to: usize) -> usize {
-            let text = self.text.get(start..to).unwrap_or(&[]);
+            let text = self.text_read().get(start..to).unwrap_or(&[]);
             // SAFETY: the bytes between the end of the values held and `to` were written by the
             // step that wrote every value of the call, and a `MaybeUninit<u8>` is laid out as a
             // `u8`.

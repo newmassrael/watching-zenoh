@@ -57,13 +57,21 @@ const RESET_DESIGNCFG_DEBUG5: u32 = 0x518e_3744;
 /// A PHY on the management bus, and the controller in front of it.
 struct Model {
     start: usize,
+    /// The area as the driver reaches it, learned from the first address the
+    /// driver hands over inside it: the model reads and writes the area by that
+    /// pointer, as the controller reaches it by the address the driver programs.
+    area_at: Option<*mut u8>,
     regs: HashMap<usize, u32>,
     tx_idx: usize,
     rx_idx: usize,
     tx_halted: bool,
     /// Caller memory outside the DMA area that the controller can read:
     /// `(host address, length)`.
-    ext: Vec<(usize, usize)>,
+    ext: Vec<(*const u8, usize)>,
+    /// Each pointer the driver handed over inside a window of `ext`: the controller reaches
+    /// a window's bytes by the pointer the driver gave for them, which a window exposed by
+    /// its address alone (the pool's span) does not carry.
+    handed: Vec<*const u8>,
     /// Each transmit descriptor the driver published, and its second word at that
     /// moment, in order.
     desc_cleans: Vec<(usize, u32)>,
@@ -116,11 +124,13 @@ impl Model {
         ]);
         Self {
             start,
+            area_at: None,
             regs,
             tx_idx: 0,
             rx_idx: 0,
             tx_halted: false,
             ext: Vec::new(),
+            handed: Vec::new(),
             desc_cleans: Vec::new(),
             assembling: Vec::new(),
             assembling_first: None,
@@ -149,16 +159,42 @@ impl Model {
     }
 
     fn area(&self) -> *mut Area {
-        self.start as *mut Area
+        self.at(self.start).cast()
+    }
+
+    /// The area's byte at `addr`, by the pointer the driver reaches it by.
+    fn at(&self, addr: usize) -> *mut u8 {
+        match self.area_at {
+            Some(area) => area.with_addr(addr),
+            None => core::ptr::without_provenance_mut(addr),
+        }
+    }
+
+    /// Note how the driver reaches the area, from an address it hands over that
+    /// lies in the area and in no window the test exposed.
+    fn learn(&mut self, ptr: *const u8) {
+        let at = ptr.addr();
+        let outside = !self
+            .ext
+            .iter()
+            .any(|(start, len)| (start.addr()..start.addr() + *len).contains(&at));
+        if self.area_at.is_none() && at >= self.start && outside {
+            self.area_at = Some(ptr.cast_mut());
+        }
+        if !outside {
+            self.handed.retain(|known| known.addr() != at);
+            self.handed.push(ptr);
+        }
     }
 
     fn bus(&self, ptr: *const u8) -> u32 {
-        let at = ptr as usize;
+        let at = ptr.addr();
         // Memory the caller keeps outside the DMA area (a session's frame buffer,
         // read in place): each registered window has a bus range of its own, so the
         // model can tell the controller's own buffers from the caller's.
         for (i, (start, len)) in self.ext.iter().enumerate() {
-            if (*start..*start + *len).contains(&at) {
+            let start = start.addr();
+            if (start..start + *len).contains(&at) {
                 return EXT_BUS_BASE + i as u32 * EXT_BUS_STRIDE + (at - start) as u32;
             }
         }
@@ -169,24 +205,38 @@ impl Model {
         if bus >= EXT_BUS_BASE {
             let i = ((bus - EXT_BUS_BASE) / EXT_BUS_STRIDE) as usize;
             let off = ((bus - EXT_BUS_BASE) % EXT_BUS_STRIDE) as usize;
-            return (self.ext[i].0 + off) as *mut u8;
+            let window = self.ext[i].0;
+            let at = window.addr() + off;
+            let by = self
+                .handed
+                .iter()
+                .copied()
+                .filter(|known| (window.addr()..=at).contains(&known.addr()))
+                .max_by_key(|known| known.addr())
+                .unwrap_or(window);
+            return by.cast_mut().with_addr(at);
         }
-        (self.start + (bus - BUS_BASE) as usize) as *mut u8
+        self.at(self.start + (bus - BUS_BASE) as usize)
     }
 
     /// Make `buf` reachable by the controller, as system SRAM outside the DMA area
     /// is on the board.
     fn expose(&mut self, buf: &[u8]) {
-        self.ext.push((buf.as_ptr() as usize, buf.len()));
+        self.expose_at(buf.as_ptr(), buf.len());
+    }
+
+    /// [`expose`](Self::expose) `[at, at + len)`, reached by `at`.
+    fn expose_at(&mut self, at: *const u8, len: usize) {
+        self.ext.push((at, len));
     }
 
     /// Whether `[ptr, ptr + len)` lies inside one window the test exposed: caller
     /// memory the controller reaches. Anything else it cannot read in place.
     fn exposed(&self, ptr: *const u8, len: usize) -> bool {
-        let at = ptr as usize;
+        let at = ptr.addr();
         self.ext
             .iter()
-            .any(|(start, n)| at >= *start && at + len <= start + n)
+            .any(|(start, n)| at >= start.addr() && at + len <= start.addr() + n)
     }
 
     fn rx_desc(&self, i: usize) -> Slot {
@@ -513,7 +563,9 @@ impl Board for Gem {
     }
 
     fn bus_address(&self, ptr: *const u8) -> u32 {
-        self.0.borrow().bus(ptr)
+        let mut m = self.0.borrow_mut();
+        m.learn(ptr);
+        m.bus(ptr)
     }
 
     fn reads_in_place(&self, ptr: *const u8, len: usize) -> bool {
@@ -531,6 +583,7 @@ impl Board for Gem {
     /// of a frame's descriptors, and when its first is let go, is read from here.
     fn clean(&mut self, ptr: *const u8, _len: usize) {
         let mut m = self.0.borrow_mut();
+        m.learn(ptr);
         let base = m.tx_desc(0).0 as usize;
         let at = ptr as usize;
         if at >= base && at < base + TX * core::mem::size_of::<Descriptor>() {
@@ -1076,7 +1129,7 @@ fn the_chip_board_reads_in_place_only_inside_its_window() {
         "a piece that runs past the end"
     );
     assert!(!board.reads_in_place(past, 1), "a piece after it");
-    let before = (start as usize - 1) as *const u8;
+    let before = start.wrapping_sub(1);
     assert!(
         !board.reads_in_place(before, 2),
         "a piece that starts before it"
@@ -1568,8 +1621,8 @@ fn pooled_rig_on(expose: bool) -> PooledRig {
     let mut model = Model::new(start);
     let (pool, span) = generated_pool();
     if expose {
-        // SAFETY: the pool's slots, leaked for the test's life.
-        model.expose(unsafe { std::slice::from_raw_parts(span.0 as *const u8, span.1) });
+        let (at, len) = pool.span();
+        model.expose_at(at, len);
     }
     let model = Rc::new(RefCell::new(model));
     let mac = Cyt4bfMac::new_pooled(Gem(model.clone()), area, pool, &Config::new(MAC));
@@ -1608,6 +1661,12 @@ fn assert_every_slot_is_accounted_for(mac: &PooledMac, what: &str) {
 /// first byte, which is where the controller wrote it, and the descriptor it came
 /// from is armed again at once with another slot.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_pooled_ring_lends_a_frame_in_the_pool_slot_the_controller_wrote() {
     let (mut mac, model, span) = pooled_rig();
     assert_every_slot_is_accounted_for(&mac, "at bring-up");
@@ -1655,6 +1714,12 @@ fn a_pooled_ring_lends_a_frame_in_the_pool_slot_the_controller_wrote() {
 /// stops at a lent one, and a pooled ring takes a full lap of frames behind it,
 /// the lent frame untouched.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_frame_the_stack_holds_does_not_hold_the_pooled_ring() {
     let (mut mac, model, _) = pooled_rig();
     let first = frame(0x01, 90);
@@ -1699,6 +1764,12 @@ fn a_frame_the_stack_holds_does_not_hold_the_pooled_ring() {
 /// own bytes. When the stack gives them all back, every descriptor is armed again
 /// and reception carries on; at every step free, held and lent add up to the pool.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_burst_larger_than_the_pool_never_loses_a_slot_and_counts_its_refusals() {
     let (mut mac, model, span) = pooled_rig();
     let mut loans = Vec::new();
@@ -1763,6 +1834,12 @@ fn a_burst_larger_than_the_pool_never_loses_a_slot_and_counts_its_refusals() {
 /// The bytes a pooled ring lends are the bytes the copying ring hands up, frame
 /// for frame, across more than a lap of the ring.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_pooled_ring_hands_up_the_bytes_the_copying_ring_does() {
     let frames: Vec<Vec<u8>> = (0..RX * 3)
         .map(|i| frame(i as u8 * 7, 64 + i * 13))
@@ -1794,6 +1871,12 @@ fn a_pooled_ring_hands_up_the_bytes_the_copying_ring_does() {
 
 /// The copying door works on a pooled ring too, and its slot goes straight home.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_pooled_ring_copies_out_through_the_copying_door_and_keeps_no_slot() {
     let (mut mac, model, _) = pooled_rig();
     let f = frame(0x42, 300);
@@ -1809,6 +1892,12 @@ fn a_pooled_ring_copies_out_through_the_copying_door_and_keeps_no_slot() {
 /// A cookie that names no lent slot frees nothing: a second return, a slot the
 /// ring holds, and an index past the pool.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_pooled_ring_frees_nothing_for_a_stale_or_foreign_cookie() {
     let (mut mac, model, span) = pooled_rig();
     assert!(model.borrow_mut().inject_rx(&frame(0x09, 70)));
@@ -1831,6 +1920,12 @@ fn a_pooled_ring_frees_nothing_for_a_stale_or_foreign_cookie() {
 /// A frame that is not one buffer long is dropped on a pooled ring as on the
 /// other, its slot goes home, the descriptor is armed again, and it is counted.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the model writes a pool slot by the pointer the driver handed it, as the controller \
+              does, and the ring's later exclusive borrow of its whole pool ends that pointer \
+              under the interpreter's aliasing model"
+)]
 fn a_frame_that_is_not_whole_on_a_pooled_ring_returns_its_slot() {
     let (mut mac, model, _) = pooled_rig();
     {
@@ -1876,7 +1971,10 @@ fn a_pool_the_ring_cannot_use_is_refused_before_the_block_is_touched() {
             self.count
         }
         fn span(&self) -> (*const u8, usize) {
-            (self.start as *const u8, self.size * self.count)
+            (
+                core::ptr::without_provenance(self.start),
+                self.size * self.count,
+            )
         }
         fn arm_rx(&mut self) -> Option<(usize, *mut u8)> {
             None
@@ -2289,8 +2387,11 @@ fn the_dma_area_is_written_by_the_driver_and_not_trusted_to_the_loader() {
         // SAFETY: `i < words` of the area this test just allocated and owns.
         unsafe { base.add(i).write(STALE) };
     }
-    let model = Rc::new(RefCell::new(Model::new(base as usize)));
-    let _mac = Cyt4bfMac::new(Gem(model), area, &Config::new(MAC)).expect("a valid configuration");
+    let model = Rc::new(RefCell::new(Model::new(base.addr())));
+    let _mac =
+        Cyt4bfMac::new(Gem(model.clone()), area, &Config::new(MAC)).expect("a valid configuration");
+    // The driver holds the area now: it is read by the pointer the driver reaches it by.
+    let base = model.borrow().area().cast::<u32>();
 
     let stale = (0..words)
         // SAFETY: as above; the driver owns the area but this test only reads it.

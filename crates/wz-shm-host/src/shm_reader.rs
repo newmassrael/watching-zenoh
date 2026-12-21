@@ -313,6 +313,10 @@ mod tests {
     /// Turned red by a storage that keeps every segment it ever mapped (upstream's table, the
     /// debt this closes), or by one that unmaps a segment a buffer still points into.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn a_reader_maps_a_segment_while_a_buffer_of_it_is_held() {
         let storage = storage_retaining(0);
         let reader = ShmReaderResolver::new(Arc::clone(&storage));
@@ -352,6 +356,10 @@ mod tests {
     ///
     /// Turned red by a kept set that grows with every provider read.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn the_segments_kept_past_their_buffers_are_bounded() {
         let storage = storage_retaining(2);
         let reader = ShmReaderResolver::new(Arc::clone(&storage));

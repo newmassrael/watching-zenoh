@@ -80,6 +80,9 @@ pub(super) enum Sent {
     NoRoom,
     /// Its place holds another session than the one its query came on: it is let go of.
     Gone,
+    /// The link took it from the store and it reached no wire, let go of past its wait: it is let go
+    /// of, and its query is short of an answer its program was told went.
+    Lost,
 }
 
 /// The answers held, behind their lock. The replies are held in the order they came, the first

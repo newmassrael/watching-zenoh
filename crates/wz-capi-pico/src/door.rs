@@ -94,9 +94,15 @@ pub(crate) type FilterOf = for<'k> unsafe fn(
 pub(crate) enum AskOf {
     /// The moved closure, or nothing for a token: the kind's order.
     Listener(OrderOf),
-    /// What every write or get of the entity is sent with, its options' moved encoding first: the
-    /// kind's ask. Its handle keeps the loan of its key ([`FilterHandle`]).
-    Filter(FilterOf),
+    /// What every write or get of the entity is sent with: the kind's ask, and where its options
+    /// hold their moved encoding, which the door takes before anything else. Its handle keeps the
+    /// loan of its key ([`FilterHandle`]).
+    Filter {
+        /// The kind's ask.
+        ask: FilterOf,
+        /// The offset of the options' moved encoding ([`crate::option_fields::field_at`]).
+        encoding: usize,
+    },
 }
 
 /// What a kind whose handle is its row of the session's tables differs by: every such kind is
@@ -407,13 +413,13 @@ unsafe fn declare_with(
 /// `None` for NULL options and for none.
 ///
 /// # Safety
-/// `options` is null or valid options of a kind whose first field is its moved encoding.
-unsafe fn moved_encoding(options: *const c_void) -> Option<OwnedEncoding> {
+/// `options` is null or valid options of a kind whose moved encoding lies at `at`.
+unsafe fn moved_encoding(options: *const c_void, at: usize) -> Option<OwnedEncoding> {
     if options.is_null() {
         return None;
     }
-    // SAFETY: the caller's.
-    unsafe { crate::encoding::take_moved_encoding(options.cast::<*mut c_void>().read()) }
+    // SAFETY: the caller's: the field at `at` is the options' moved encoding.
+    unsafe { crate::encoding::take_moved_encoding(crate::option_fields::field(options, at)) }
 }
 
 /// The declaration of a door of a kind whose handle is its row: a filter's moved encoding taken
@@ -442,10 +448,9 @@ unsafe fn declare_entity(
 ) -> Result<(), ZResult> {
     let (encoding, on_closed) = match facts.ask {
         AskOf::Listener(_) => (None, crate::session::OnClosed::Refuse),
-        // SAFETY: the caller's: a filter's options lead with their moved encoding (the assertion
-        // beside each kind's facts).
-        AskOf::Filter(_) => (
-            unsafe { moved_encoding(options) },
+        // SAFETY: the caller's: a filter's options hold their moved encoding where its facts say.
+        AskOf::Filter { encoding: at, .. } => (
+            unsafe { moved_encoding(options, at) },
             crate::session::OnClosed::Declare,
         ),
     };
@@ -481,6 +486,51 @@ unsafe fn declare_entity(
             return Err(code);
         }
     };
+    // SAFETY: the caller's, for the facts' kind; `keyexpr` is a live loan.
+    unsafe {
+        declare_read(
+            facts,
+            handle,
+            key,
+            crate::keyexpr::declared_of(keyexpr),
+            (links, node),
+            callback,
+            options,
+            encoding.as_ref().map(OwnedEncoding::view),
+            out,
+            background,
+            #[cfg(feature = "publisher-metadata")]
+            stated,
+        )
+    }
+}
+
+/// The declaration of an entity of `facts`' kind on the session `handle` once its door read the
+/// session and the key `key` (`existing` when the caller's key is already a declaration), limited
+/// to `links` and addressed to `node`: the kind's order adopted from `callback`, or its ask made
+/// from `options` and `encoding`, then the entity declared ([`declare_by`]) and its handle written
+/// into `out`, none for a background door. A composite declares each publisher it keeps by it, on
+/// the set it took for its own key, as zenoh-pico's advanced publisher declares each by
+/// `z_declare_publisher`.
+///
+/// # Safety
+/// As [`declare`]'s, for a closure and options of the facts' kind.
+// Out of line where an advanced publisher declares the publishers it keeps by it beside the doors.
+#[cfg_attr(feature = "advanced", inline(never))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn declare_read(
+    facts: &EntityFacts,
+    handle: &PicoSessionHandle,
+    key: &str,
+    existing: Option<&DeclaredKeyexpr>,
+    (links, node): (EntityLinks, Option<SessionZid>),
+    callback: *mut c_void,
+    options: *const c_void,
+    encoding: Option<EncodingRef<'_>>,
+    out: *mut c_void,
+    background: bool,
+    #[cfg(feature = "publisher-metadata")] stated: Stated,
+) -> Result<(), ZResult> {
     let engine = crate::session::engine_held(handle);
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
@@ -493,14 +543,7 @@ unsafe fn declare_entity(
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's, for the facts' kind.
-        AskOf::Filter(ask_of) => unsafe {
-            ask_of(
-                options,
-                encoding.as_ref().map(OwnedEncoding::view),
-                handle,
-                node,
-            )
-        }?,
+        AskOf::Filter { ask: ask_of, .. } => unsafe { ask_of(options, encoding, handle, node) }?,
     };
     let keys = handle.ext.entity_keys();
     let declared = declare_by(
@@ -509,8 +552,7 @@ unsafe fn declare_entity(
         keys,
         Some(crate::write_filter::session_mode(handle)),
         key,
-        // SAFETY: the caller's: `keyexpr` is a live loan.
-        unsafe { crate::keyexpr::declared_of(keyexpr) },
+        existing,
         facts.announced_on_callers(keys),
         ask,
         links,
@@ -529,7 +571,7 @@ unsafe fn declare_entity(
             // (`TypeFacts::of_entity` holds every entity kind's block to it).
             unsafe { out.cast::<EntityHandle>().write(handle) };
         }
-        AskOf::Filter(_) => {
+        AskOf::Filter { .. } => {
             let filter = WriteFilter::declared(engine, declared);
             #[cfg(feature = "publisher-metadata")]
             if let Err(code) =
@@ -651,7 +693,8 @@ mod tests {
     }
 
     /// A stand-in for a live session: the kinds of these tests read only whether it is null.
-    const SESSION: *const z_loaned_session_t = 0x10 as *const z_loaned_session_t;
+    const SESSION: *const z_loaned_session_t =
+        core::ptr::without_provenance::<z_loaned_session_t>(0x10);
 
     const OWNED: DeclareRow = DeclareRow {
         takes_closure: true,
@@ -725,7 +768,7 @@ mod tests {
                         SESSION,
                         out.as_mut_ptr().cast(),
                         core::ptr::null(),
-                        0x20 as *mut c_void,
+                        core::ptr::without_provenance_mut::<c_void>(0x20),
                         core::ptr::null(),
                         links,
                     )
@@ -838,7 +881,7 @@ mod tests {
                     SESSION,
                     core::ptr::null_mut(),
                     core::ptr::null(),
-                    0x20 as *mut c_void,
+                    core::ptr::without_provenance_mut::<c_void>(0x20),
                     core::ptr::null(),
                 ),
                 declare(
@@ -873,7 +916,7 @@ mod tests {
                 SESSION,
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
-                0x20 as *mut c_void,
+                core::ptr::without_provenance_mut::<c_void>(0x20),
                 core::ptr::null(),
             )
         };
@@ -893,7 +936,7 @@ mod tests {
                 core::ptr::null(),
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
-                0x20 as *mut c_void,
+                core::ptr::without_provenance_mut::<c_void>(0x20),
                 core::ptr::null(),
             )
         };
@@ -980,7 +1023,7 @@ mod tests {
         for (row, out) in [(&owned, true), (&background, false)] {
             let drops = CLOSURE_DROPS.get();
             let mut closure = crate::abi::ClosureBlock {
-                context: 0x30 as *mut c_void,
+                context: core::ptr::without_provenance_mut::<c_void>(0x30),
                 call: never_called as unsafe extern "C" fn() as *const c_void,
                 drop: Some(count_drop),
             };
@@ -1016,6 +1059,11 @@ mod tests {
     /// declare the key anew, a count of one).
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn one_body_declares_each_kind_with_its_own_facts() {
         use crate::liveliness::z_liveliness_declare_subscriber;
@@ -1204,6 +1252,11 @@ mod tests {
     /// would leave the others' loans with no owner, a lending kind's would write one for the token.
     #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn each_kind_lends_its_key_by_its_own_facts() {
         use crate::liveliness::{

@@ -240,6 +240,11 @@ fn written_after_the_lease() -> Vec<Vec<u8>> {
 /// a build that carries `lease-expiry-close` and in one that does not. Turned red by an engine
 /// that writes the Close of a client's loss on a peer's expiry.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the test opens a session on the host's network, a free port and its \
+              sockets, which the interpreter does not have"
+)]
 fn a_peer_whose_lease_expired_is_let_go_with_nothing_on_the_wire() {
     let after = written_after_the_lease();
     assert!(

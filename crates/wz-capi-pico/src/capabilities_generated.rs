@@ -188,6 +188,7 @@ capabilities! {
     186 "unknown-retraction-count"
     187 "group-join-retry"
     188 "group-answer-resume"
+    189 "zenoh-session-rules"
 }
 
 retired_capabilities! {

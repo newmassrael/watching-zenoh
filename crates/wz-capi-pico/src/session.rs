@@ -3541,21 +3541,18 @@ const fn initial_final(policy: &SessionPolicy) -> wz_capi_coop::InitialFinal {
 
 /// The clock every wait of a session's links over the program's transport counts on: its time
 /// base, for a session on one (`time_base`), so an open the program has not reported up is given
-/// up when the program's time passes its bound. `Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap refuses
-/// the slot of the clock's watch, which the open sets aside in the time base.
+/// up when the program's time passes its bound.
 #[cfg(all(feature = "app-transport", feature = "time-base"))]
 fn app_clock(
     time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
-) -> Result<Option<wz_capi_coop::app_link::SharedClock>, ZResult> {
-    crate::time_base::link_clock(time_base).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)
+) -> Option<wz_capi_coop::app_link::SharedClock> {
+    crate::time_base::link_clock(time_base)
 }
 
 /// None: a session on the host's clock waits on the wall clock.
 #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-fn app_clock<T>(
-    _time_base: Option<&T>,
-) -> Result<Option<wz_capi_coop::app_link::SharedClock>, ZResult> {
-    Ok(None)
+fn app_clock<T>(_time_base: Option<&T>) -> Option<wz_capi_coop::app_link::SharedClock> {
+    None
 }
 
 /// The faces a session holds besides the one it dials: none for one that listens on nothing
@@ -4832,6 +4829,11 @@ mod preset_region_tests {
     /// in a build whose opens walk no plan, which refuse a session that selects another value.
     #[cfg(all(feature = "peer", feature = "config-policy"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_listener_opens_under_each_held_publish_drop_the_build_allows() {
         use super::{z_session_drop, z_session_move};
@@ -5007,6 +5009,11 @@ mod preset_region_tests {
     /// differs from the region's shape in a number the plan reads.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_listener_of_the_preset_reserves_the_arena_of_its_region() {
         use super::{
@@ -5555,7 +5562,7 @@ unsafe fn place_session(
     let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
-    // The limits are read where the snapshots hold them, and copied once, into the engine's config.
+    // The limits are read where the snapshots hold them, and written once, into the session.
     let limits = snapshots.limits();
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, limits);
     let link_rx = pico_link_rx(&policy, limits);
@@ -5626,11 +5633,7 @@ unsafe fn place_session(
     let clock = crate::coop_host::clock();
     // The word that the program's clock moved on, read before the clock is handed to the engine.
     #[cfg(feature = "time-base")]
-    let clock_moves = match crate::time_base::clock_moves(cfg.time_base.as_ref()) {
-        Ok(moves) => moves,
-        // The heap refused the room the open sets aside for the program's word.
-        Err(_) => return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
-    };
+    let clock_moves = crate::time_base::clock_moves(cfg.time_base.as_ref());
     #[cfg(not(feature = "time-base"))]
     let clock_moves: Option<wz_capi_coop::ClockMovesWord> = None;
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
@@ -5705,34 +5708,15 @@ unsafe fn place_session(
     #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
     let program_time = None::<&()>;
     #[cfg(feature = "app-transport")]
-    let app_transport = match app_transport {
-        Some(transport) => Some((transport, app_clock(program_time)?)),
-        None => None,
-    };
-    let links = session_links(LinkSources {
-        limits,
-        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        tls: host_tls,
-        #[cfg(feature = "link-dtls")]
-        dtls,
-        #[cfg(feature = "transport-link-quic")]
-        quic,
-        policy: &policy,
-        #[cfg(feature = "transport-link-ws")]
-        accept_pending,
-        #[cfg(feature = "app-transport")]
-        app_transport,
-        #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-        both_stacks: stacks == crate::link_settings::SessionStacks::Both,
-    });
+    let app_transport = app_transport.map(|transport| (transport, app_clock(program_time)));
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
-    let storage = match &links {
-        PicoLinks::Left(_) => PRESET_OPEN.over_host(),
-        PicoLinks::Right(_) => PRESET_OPEN.over_app(),
+    let storage = match &app_transport {
+        None => PRESET_OPEN.over_host(),
         #[cfg(feature = "link-settings")]
-        PicoLinks::Both(_) => PRESET_OPEN.over_both(),
+        Some(_) if stacks == crate::link_settings::SessionStacks::Both => PRESET_OPEN.over_both(),
+        Some(_) => PRESET_OPEN.over_app(),
     };
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
@@ -5799,7 +5783,24 @@ unsafe fn place_session(
     let entropy = crate::coop_host::entropy();
     let reconnect = pico_reconnect(&policy, limits, dial_whatami);
     let assembled = Engine::assemble(
-        links,
+        // Made as the argument itself, never a value of this frame that is read and then handed
+        // on: a value read once is copied where it is handed on by value.
+        session_links(LinkSources {
+            limits,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            tls: host_tls,
+            #[cfg(feature = "link-dtls")]
+            dtls,
+            #[cfg(feature = "transport-link-quic")]
+            quic,
+            policy: &policy,
+            #[cfg(feature = "transport-link-ws")]
+            accept_pending,
+            #[cfg(feature = "app-transport")]
+            app_transport,
+            #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+            both_stacks: stacks == crate::link_settings::SessionStacks::Both,
+        }),
         clock,
         entropy,
         wz_capi_coop::open_source::OpenInput {
@@ -5912,11 +5913,10 @@ unsafe fn place_session(
                 sample_judge: None,
                 // zenoh-pico keeps no transport counters.
                 stats: None,
-                // The session limits the config states, which the engine's tables are held to.
-                // Last, so they are copied once, from where the reading stated them into the
-                // config: a field read before a call that follows it is first copied aside.
-                limits: *limits,
             },
+            // The session limits the config states, which the engine's tables are held to, where
+            // the reading stated them: the open writes them once, into the session.
+            limits,
             endpoints: unicast_endpoints(&dial_views, &listen_text, groups),
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
@@ -7327,10 +7327,10 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 ///
 /// A session has one reader at a time. A `zp_read` made while another reads it (a second
 /// program thread's `zp_read` or step, or a read from inside a callback) reads nothing and
-/// answers `Z_OK`: it waits for the reader to finish for at most the session's wait for input
-/// (pico's socket timeout), so a program reading in a loop does not spin. zenoh-pico's read
-/// waits on its receive mutex with no bound; to a program that reads its session from one
-/// thread, as pico documents, the two are the same.
+/// answers as one that found no input does. Under the `concurrent-reads` policy it waits for the
+/// reader to finish instead, for at most the session's wait for input (pico's socket timeout).
+/// zenoh-pico's read waits on its receive mutex with no bound; to a program that reads its session
+/// from one thread, as pico documents, the two are the same.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read(
@@ -8933,6 +8933,11 @@ mod row_entity_id_tests {
     /// Turned red by a door that reads its id anywhere but its row, or a body that answers one
     /// entity's eid for the other's handle.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_subscriber_and_a_queryable_are_named_by_their_rows_through_one_body() {
         let mut session = listening_on_loopback();
         let key = "demo/row/id";
@@ -9016,6 +9021,11 @@ mod session_place_tests {
     /// as zenoh-pico closes a loan of no session; turned red by a `z_close` that reads the empty
     /// loan as a null pointer.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_kept_past_its_drop_is_refused_not_read() {
         // SAFETY: every pointer is to a live owned value of this frame, and the copy is read only
         // while the engine the test holds keeps the session's arena standing.
@@ -9060,6 +9070,11 @@ mod session_place_tests {
     /// same each time it is asked. Turned red by a hold that hands out an engine other than the one
     /// the session's entities keep.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_engine_held_for_a_call_is_the_one_its_entities_keep() {
         // SAFETY: the session is live and owned by this frame, and let go of once at the end.
         unsafe {
@@ -9086,6 +9101,11 @@ mod session_place_tests {
     /// closure's drop, or never.
     #[cfg(feature = "query")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_gets_callback_holds_its_session_until_after_its_closures_drop() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -9147,6 +9167,11 @@ mod session_place_tests {
     /// is refused with pico's code for a closed session.
     #[cfg(feature = "query")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_door_reads_an_open_session_and_refuses_a_closed_one() {
         // SAFETY: every pointer is to a live owned value of this frame.
         unsafe {
@@ -9171,6 +9196,11 @@ mod session_place_tests {
     /// before. Turned red by `declaration_prologue` judging the key before the close, or refusing
     /// a closed session for a door that leaves it to the declaration.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_declaration_reads_the_session_then_the_key() {
         use crate::abi::z_view_keyexpr_t;
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
@@ -9532,6 +9562,11 @@ mod session_holder_tests {
     /// that keeps the engine past it.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closures_hold_of_its_session_keeps_the_engine_until_let_go_of() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame until its drop below, and the hold
@@ -9568,6 +9603,11 @@ mod session_holder_tests {
     /// drop that ends the engine under the callback, or a hold let go of before it.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_session_dropped_inside_its_closures_callback_stands_until_the_closures_hold_goes() {
         struct Seen {
             session: z_owned_session_t,
@@ -9619,6 +9659,11 @@ mod session_holder_tests {
     /// does not hold, or a let-go that leaves the engine standing.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_second_drop_lets_go_of_nothing_and_the_last_hold_ends_the_engine() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame until its drops below; its copy is

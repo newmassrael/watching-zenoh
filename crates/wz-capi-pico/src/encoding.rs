@@ -202,8 +202,16 @@ impl HeldEncoding {
     /// held and that nothing else reads while this runs.
     #[inline(never)]
     unsafe fn write_at(at: *mut HeldEncoding, encoding: EncodingRef<'_>) -> Result<(), NoRoom> {
+        // A schema past the room is refused before the room is borrowed: a unique borrow of it ends
+        // the state's read of the schema it holds, which a refused set leaves as it was.
+        let bound = wz_session_core::bounded::room::<
+            { wz_session_core::caps::MAX_ENCODING_SCHEMA_BYTES },
+        >();
+        if encoding.schema.is_some_and(|schema| schema.len() > bound) {
+            return Err(NoRoom);
+        }
         // SAFETY: the caller's; a kept encoding has no drop, so its room is written over whatever
-        // it held, and is left holding a whole one or untouched.
+        // it held, and is left holding a whole one.
         let room = &mut *core::ptr::addr_of_mut!((*at).kept)
             .cast::<core::mem::MaybeUninit<BoundedEncoding>>();
         BoundedEncoding::write_into(room, encoding).map_err(|_| NoRoom)?;
@@ -673,12 +681,12 @@ pub unsafe extern "C" fn z_encoding_set_schema_from_substr(
             packed_id: with_schema_flag(packed_id, has_schema),
             schema: has_schema.then_some(bytes),
         };
-        if let Some(HandleWord::State(state)) = current {
+        if let Some(HandleWord::State(_)) = current {
             // An encoding of the pool: its state is the first field of its held encoding, which the
-            // handle uniquely owns, and the schema is written into its own room.
-            let held = (state as *const EncodingState)
-                .cast_mut()
-                .cast::<HeldEncoding>();
+            // handle uniquely owns, and the schema is written into its own room. The place is the
+            // handle word's, not the state's read: a pointer made of that shared read reaches the
+            // state alone, and only to read it.
+            let held = (*encoding).handle.cast::<HeldEncoding>();
             return match HeldEncoding::write_at(held, set) {
                 Ok(()) => Z_OK,
                 Err(no_room) => no_room.code(),

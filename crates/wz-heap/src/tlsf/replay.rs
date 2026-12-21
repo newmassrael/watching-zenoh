@@ -195,6 +195,9 @@ trait Arena {
 
 struct TlsfArena<const SLI: u32, const SHIFT: u32> {
     _memory: Vec<u128>,
+    // A place handed back is made from this pointer, which carries the span's provenance: one made
+    // from an address alone points into nothing.
+    base: NonNull<u8>,
     tlsf: Tlsf<SLI, SHIFT>,
     control: usize,
 }
@@ -206,6 +209,7 @@ impl<const SLI: u32, const SHIFT: u32> TlsfArena<SLI, SHIFT> {
         let tlsf = unsafe { Tlsf::<SLI, SHIFT>::new(at, bytes) }?;
         Some(Self {
             _memory: memory,
+            base: at,
             tlsf,
             control: Tlsf::<SLI, SHIFT>::control_bytes(bytes),
         })
@@ -219,7 +223,9 @@ impl<const SLI: u32, const SHIFT: u32> Arena for TlsfArena<SLI, SHIFT> {
     }
 
     fn give(&mut self, at: usize) {
-        let place = NonNull::new((self.tlsf.area_start() + at) as *mut u8).expect("a place");
+        let place = core::num::NonZeroUsize::new(self.tlsf.area_start() + at)
+            .map(|address| self.base.with_addr(address))
+            .expect("a place");
         // SAFETY: a block this arena handed out, given once.
         assert!(unsafe { self.tlsf.give(place) }.is_some());
     }
@@ -573,6 +579,10 @@ fn needed(shape: Shape, pattern: &Pattern, peak: usize) -> usize {
 /// The table of the measurement. Its assertions hold the replay itself: every block given back,
 /// a TLSF refusal exact, a run the same twice. The figures are read, not judged.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "a measurement over spans of 16 MiB: tlsf::tests read the same bodies under Miri"
+)]
 fn replay_the_programs_patterns_through_each_shape() {
     let patterns = [client(), multi(), sweep(), ring(), adversary()];
     std::println!(

@@ -1,0 +1,13 @@
+title = "one read, step 2c-2: a row's mark is its state, and an idle step reads the marks alone"
+design = "docs/design/one-read.md"
+section = "3.9"
+status = "branch"
+branch = "one-read-2c2"
+change = "If525bc7e005325a926ff27d79767d1f7efd01e8c"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# With one-read-2c-1, over main 1ff2802d48: nostd +0, pdef -32, api -64, ship -48; RAM +0 in each.
+# None of the four is of the program's transport, whose idle step this is for.
+deletes = ["app_link_table::ReadyRows", "rows::EVERY_ROW", "rows::ReadyWord::take", "AppTransport::take_ready", "AppTransport::ready_again", "AppDial::ready_in", "AppListener::ready_in", "Session::ask_dials_at_step", "DueInputs::handshakes"]
+after = ["one-read-2c-1"]

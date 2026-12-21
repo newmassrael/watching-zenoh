@@ -341,6 +341,12 @@ mod tests {
     use std::sync::atomic::AtomicU64;
     use wz_session_core::sample::Sample;
 
+    /// The engine a test names by a word: a pointer with no provenance, as a column keys its
+    /// engine by the address alone and reads nothing through it.
+    fn engine_at(word: usize) -> *const () {
+        core::ptr::without_provenance(word)
+    }
+
     /// The let-go of a test's place: counts its runs in the counter it names.
     unsafe fn count_let_go(at: *mut c_void) {
         // SAFETY: the node names a counter the test leaked.
@@ -410,7 +416,7 @@ mod tests {
         machine.handed.lock().unwrap().push(out);
         if first_tick {
             walk(
-                machine.engine as *const (),
+                engine_at(machine.engine),
                 machine.row,
                 Entry::GetEnd { tag: 1 },
                 || 15,
@@ -440,7 +446,7 @@ mod tests {
         // SAFETY: the machine and the let-go are leaked.
         assert!(unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 Deliveries::new(),
                 row,
                 column,
@@ -449,7 +455,7 @@ mod tests {
             )
         });
         walk(
-            engine as *const (),
+            engine_at(engine),
             row,
             Entry::Tick(wz_capi_port::column::Job::Periodic),
             || 10,
@@ -461,14 +467,14 @@ mod tests {
         );
         let sample = Sample::new_put("demo/c", b"1".to_vec());
         let lent = sample.record();
-        walk(engine as *const (), row, Entry::Sample(&lent), || 20);
+        walk(engine_at(engine), row, Entry::Sample(&lent), || 20);
         assert_eq!(
             machine.walked_ms.load(Ordering::Relaxed),
             20,
             "a walk is made at the engine's time it is given"
         );
         walk(
-            0x20 as *const (),
+            engine_at(0x20),
             row,
             Entry::Tick(wz_capi_port::column::Job::Periodic),
             || 30,
@@ -478,9 +484,9 @@ mod tests {
             ["tick", "end", "1"],
             "CONTROL: another engine's row of the same word walked nothing"
         );
-        detach(engine as *const (), row);
+        detach(engine_at(engine), row);
         walk(
-            engine as *const (),
+            engine_at(engine),
             row,
             Entry::Tick(wz_capi_port::column::Job::Periodic),
             || 40,
@@ -514,7 +520,7 @@ mod tests {
         // SAFETY: the machine and the let-goes are leaked.
         assert!(unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 Deliveries::new(),
                 row,
                 column,
@@ -527,7 +533,7 @@ mod tests {
         // SAFETY: as above.
         let refused = unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 Deliveries::new(),
                 row,
                 column,
@@ -543,7 +549,7 @@ mod tests {
         );
         assert!(other.lock().unwrap().is_none(), "and keeps nothing");
 
-        detach(engine as *const (), row);
+        detach(engine_at(engine), row);
         assert_eq!(
             runs.load(Ordering::SeqCst),
             0,
@@ -561,7 +567,7 @@ mod tests {
         // SAFETY: as above.
         let refused = unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 Deliveries::new(),
                 other_row,
                 column,
@@ -576,7 +582,7 @@ mod tests {
             "and its let-go is its caller's"
         );
         walk(
-            engine as *const (),
+            engine_at(engine),
             other_row,
             Entry::Tick(wz_capi_port::column::Job::Periodic),
             || 50,
@@ -635,7 +641,7 @@ mod tests {
         // SAFETY: the machine and the life are leaked.
         assert!(unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 Deliveries::new(),
                 row,
                 column,
@@ -644,7 +650,7 @@ mod tests {
             )
         });
         // SAFETY: `now_seventy` reads nothing, from any thread.
-        let router = unsafe { Router::new(engine as *const (), now_seventy) };
+        let router = unsafe { Router::new(engine_at(engine), now_seventy) };
         let side = router.subscriber_sink(SubscriberSink::column(row, Side::Heartbeat));
         let own = Arc::new(AtomicUsize::new(0));
         let called = Arc::clone(&own);
@@ -684,7 +690,7 @@ mod tests {
         }
         let handed = machine.handed.lock().unwrap().len();
 
-        detach(engine as *const (), row);
+        detach(engine_at(engine), row);
         drop(release.lock().unwrap().take());
         assert_eq!(
             runs.load(Ordering::SeqCst),
@@ -712,7 +718,7 @@ mod tests {
         // SAFETY: the machine and the life are leaked.
         assert!(unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 Deliveries::new(),
                 row,
                 column,
@@ -724,7 +730,7 @@ mod tests {
         let holds: Vec<_> = (0..threads)
             .map(|_| held_by(column.at()).expect("the column stands at its place"))
             .collect();
-        detach(engine as *const (), row);
+        detach(engine_at(engine), row);
         drop(release.lock().unwrap().take());
         assert_eq!(runs.load(Ordering::SeqCst), 0, "eight holds stand");
         let start = Arc::new(std::sync::Barrier::new(threads));
@@ -776,7 +782,7 @@ mod tests {
         // SAFETY: the machine and the life are leaked.
         assert!(unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 Deliveries::new(),
                 row,
                 column,
@@ -798,7 +804,7 @@ mod tests {
             Some(wz_capi_port::GetsOwner::of_place(column.at())),
             callback,
         );
-        detach(engine as *const (), row);
+        detach(engine_at(engine), row);
         drop(release.lock().unwrap().take());
         assert_eq!(
             runs.load(Ordering::SeqCst),
@@ -841,7 +847,7 @@ mod tests {
         // SAFETY: the machine and the life are leaked.
         assert!(unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 Deliveries::new(),
                 row,
                 column,
@@ -852,7 +858,7 @@ mod tests {
         // SAFETY: the job reads no owner, which is the column's place.
         let tick = unsafe { wz_capi_port::Tick::of_owner(tick_reads_runs, column.at().cast_mut()) };
         let job = crate::held_job::HeldJob::of(tick);
-        detach(engine as *const (), row);
+        detach(engine_at(engine), row);
         drop(release.lock().unwrap().take());
         assert!(job.run(), "the job runs after the row went");
         job.stop(true);
@@ -881,7 +887,7 @@ mod tests {
             .push((seen.mine.delivers_here(), seen.other.delivers_here()));
         let nested = seen.nested.lock().unwrap().take();
         if let Some((engine, row)) = nested {
-            walk(engine as *const (), row, Entry::GetEnd { tag: 1 }, || 0);
+            walk(engine_at(engine), row, Entry::GetEnd { tag: 1 }, || 0);
         }
     }
 
@@ -919,7 +925,7 @@ mod tests {
             // SAFETY: the machine and the let-go are leaked.
             let attached = unsafe {
                 attach(
-                    engine as *const (),
+                    engine_at(engine),
                     deliveries,
                     row,
                     column,
@@ -933,12 +939,7 @@ mod tests {
             !first.delivers_here() && !second.delivers_here(),
             "CONTROL: the test's thread delivers for neither"
         );
-        walk(
-            first_engine as *const (),
-            row,
-            Entry::GetEnd { tag: 1 },
-            || 0,
-        );
+        walk(engine_at(first_engine), row, Entry::GetEnd { tag: 1 }, || 0);
         assert_eq!(
             *outer.saw.lock().unwrap(),
             [(true, false)],
@@ -953,8 +954,8 @@ mod tests {
             !first.delivers_here() && !second.delivers_here(),
             "each delivery ended with its walk"
         );
-        detach(first_engine as *const (), row);
-        detach(second_engine as *const (), row);
+        detach(engine_at(first_engine), row);
+        detach(engine_at(second_engine), row);
     }
 
     /// The column of `row` of the engine at `engine`, whose deliveries `deliveries` are, retracted
@@ -971,7 +972,7 @@ mod tests {
         // SAFETY: the machine and the life are leaked.
         assert!(unsafe {
             attach(
-                engine as *const (),
+                engine_at(engine),
                 deliveries,
                 row,
                 column,
@@ -980,7 +981,7 @@ mod tests {
             )
         });
         let hold = held_by(column.at()).expect("the column stands at its place");
-        detach(engine as *const (), row);
+        detach(engine_at(engine), row);
         drop(release.lock().unwrap().take());
         assert_eq!(
             runs.load(Ordering::SeqCst),
@@ -1004,7 +1005,7 @@ mod tests {
         let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(11));
         let (joined, returned) = channel::<()>();
         let joining = std::thread::spawn(move || {
-            other.within(|| join_detached(engine as *const (), &mine));
+            other.within(|| join_detached(engine_at(engine), &mine));
             let _ = joined.send(());
         });
         assert_eq!(
@@ -1038,7 +1039,7 @@ mod tests {
         let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(12));
         let (joined, returned) = channel::<()>();
         std::thread::spawn(move || {
-            mine.within(|| join_detached(engine as *const (), &mine));
+            mine.within(|| join_detached(engine_at(engine), &mine));
             let _ = joined.send(());
         });
         returned
@@ -1062,7 +1063,7 @@ mod tests {
         let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(13));
         let (joined, returned) = channel::<()>();
         std::thread::spawn(move || {
-            mine.within(|| other.within(|| join_detached(engine as *const (), &mine)));
+            mine.within(|| other.within(|| join_detached(engine_at(engine), &mine)));
             let _ = joined.send(());
         });
         returned

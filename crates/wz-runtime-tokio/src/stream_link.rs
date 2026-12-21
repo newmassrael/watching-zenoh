@@ -2448,6 +2448,10 @@ mod ring_selection {
     /// payload one still passes — which is the pair saying the two assertions
     /// are not measuring one thing twice.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn a_descriptor_bearing_half_is_read_through_the_ring() {
         let (read, mut peer) = tcp_pair().await;
         let mut driver =
@@ -2470,6 +2474,10 @@ mod ring_selection {
     /// socket, so there is nothing to register, and the link must go on working
     /// exactly as it did.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test starts an io_uring ring, a call the interpreter does not have"
+    )]
     async fn a_half_with_no_descriptor_keeps_the_framed_body() {
         let (near, mut far) = tokio::io::duplex(64);
         let mut driver =
@@ -2495,6 +2503,10 @@ mod ring_selection {
     /// descriptor question is asked first, so no earlier test in this lane can
     /// have built one behind this test's back.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn a_descriptor_alone_does_not_put_a_link_on_a_ring() {
         let (read, mut peer) = tcp_pair().await;
         let mut driver =
@@ -2518,6 +2530,10 @@ mod ring_selection {
     /// reds, alone.
     #[cfg(feature = "transport-link-tls")]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a socket, which the interpreter refuses with its isolation on"
+    )]
     async fn an_expiring_link_keeps_the_framed_body() {
         let (read, mut peer) = tcp_pair().await;
         let mut driver =

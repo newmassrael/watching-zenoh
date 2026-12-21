@@ -83,6 +83,8 @@ use wz_session_core::text_out::FixedText;
 use wz_session_core::timestamp_visibility::ExposeTimestamp;
 
 use super::held::Held;
+#[cfg(any(test, feature = "cache-heap"))]
+use super::held::Leaked;
 use super::options::{AdvancedSubscriberOptions, PeriodicJobs};
 use super::plans::{
     heartbeat_number, parse_heartbeat_source, recovery_query_timeout_ms, AdvPublisherSource,
@@ -259,7 +261,7 @@ enum HoldOwner {
     Memory(CacheMemoryAt),
     /// A span of the heap the part keeps, freed with it.
     #[cfg(any(test, feature = "cache-heap"))]
-    Heap { _span: Box<PendingSpan> },
+    Heap { _span: Leaked<PendingSpan> },
 }
 
 /// The hold-back a subscriber's machine holds samples back in, read by its walks with the state
@@ -358,9 +360,8 @@ impl<E: SubscriberHost> Shared<E> {
                 }
                 #[cfg(any(test, feature = "cache-heap"))]
                 HoldFrom::Heap => {
-                    let mut span = Box::new(PendingSpan::empty());
-                    // The box's bytes stay where they are as the box moves into the part.
-                    let share = lent_table(PendingSpan::at(NonNull::from(&mut *span)));
+                    let span = Leaked::new(PendingSpan::empty());
+                    let share = lent_table(PendingSpan::at(span.at()));
                     (share, HoldOwner::Heap { _span: span })
                 }
             };
@@ -437,17 +438,11 @@ impl<E: SubscriberHost> Shared<E> {
         }
     }
 
-    /// Walk the machine with `entry` through the engine, as the column of the subscription's row:
-    /// what the walk hands on is handed with no lock of the engine held. Nothing before the row
-    /// stands, and nothing once it is retracted: the engine walks the column of a standing row
-    /// alone.
-    // Out of line: a sample, a reply, a get's end and every tick walk the column through this one
-    // body.
-    #[inline(never)]
-    fn walk(&self, entry: Entry<'_>) {
-        if let (Some(engine), Some(row)) = (E::upgrade(&self.engine), self.row()) {
-            engine.walk_column(row, entry);
-        }
+    /// What a walk of the machine goes through, read off the part before the walk: the engine and
+    /// the subscription's row, none before the row stands or once the engine went ([`walk`]).
+    fn walker(&self) -> Option<(E, EntityRow)> {
+        let engine = E::upgrade(&self.engine);
+        Some((engine?, self.row()?))
     }
 
     /// The hold-back the machine holds samples back in.
@@ -550,7 +545,7 @@ impl Finish {
 unsafe fn on_reply<E: SubscriberHost>(owner: *mut c_void, reply: &ReplyRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(owner) };
-    shared.walk(Entry::Reply { tag: 0, reply });
+    walk(shared.walker(), Entry::Reply { tag: 0, reply });
 }
 
 /// The get's end, its callback let go of with the tag its row kept: the finish the tag names is
@@ -560,7 +555,7 @@ unsafe fn on_reply<E: SubscriberHost>(owner: *mut c_void, reply: &ReplyRef<'_>) 
 /// As [`on_reply`]'s, called once, after the get's last call.
 unsafe fn end_get<E: SubscriberHost>(owner: *mut c_void, tag: u64) {
     // SAFETY: the caller's.
-    unsafe { held::<E>(owner) }.walk(Entry::GetEnd { tag });
+    walk(unsafe { held::<E>(owner) }.walker(), Entry::GetEnd { tag });
 }
 
 /// The subscription's callback, in the engine's raw form over the subscriber's part, which the
@@ -573,6 +568,22 @@ fn own_sink<E: SubscriberHost>(
     // SAFETY: the context is the part, which stands while the row's callback does (above); a
     // call reads it through a shared borrow, which it admits from any thread.
     unsafe { SampleOf::<E>::raw(call, shared.place(), None) }
+}
+
+/// Walk the machine with `entry` through the engine, as the column of the subscription's row
+/// ([`Shared::walker`]): what the walk hands on is handed with no lock of the engine held. Nothing
+/// before the row stands, and nothing once it is retracted: the engine walks the column of a
+/// standing row alone.
+///
+/// The part is read before the walk and not reached during it: the walk can end the column's last
+/// hold, whose let-go drops the part ([`let_go_part`]), so no reference to the part is an argument
+/// of a call that lasts across it.
+// Out of line: a sample, a reply, a get's end and every tick walk the column through this one body.
+#[inline(never)]
+fn walk<E: SubscriberHost>(walker: Option<(E, EntityRow)>, entry: Entry<'_>) {
+    if let Some((engine, row)) = walker {
+        engine.walk_column(row, entry);
+    }
 }
 
 /// The subscriber's part a callback's context names ([`Shared::place`]).
@@ -659,7 +670,7 @@ unsafe fn take_share_back<E: SubscriberHost>(shared: &Shared<E>) -> Option<Cache
 unsafe fn on_live<E: SubscriberHost>(context: *mut c_void, view: &SampleRef<'_>) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(context) };
-    shared.walk(Entry::Sample(view));
+    walk(shared.walker(), Entry::Sample(view));
 }
 
 /// A program's miss callback as a listener holds it: called by the column's walks alone
@@ -811,7 +822,7 @@ struct Rows<E: SubscriberHost> {
     /// The place of the subscriber's part, whose sources' periodic jobs are stopped first, while
     /// the subscription's column holds the part ([`stop_source_jobs`]): an address, read as the
     /// part only while that column stands. None where the machine asks for no job of its own.
-    source_jobs: Option<usize>,
+    source_jobs: Option<PartAt>,
     subscriber: Option<EntityRow>,
     periodic: Option<TickerId>,
     #[cfg(feature = "advanced-retention")]
@@ -827,6 +838,16 @@ struct Rows<E: SubscriberHost> {
     #[cfg(feature = "link-history-gate")]
     face_watch: Option<u64>,
 }
+
+/// The place of a subscriber's part as its rows keep it ([`Rows::source_jobs`]).
+#[derive(Clone, Copy)]
+struct PartAt(NonNull<c_void>);
+
+// SAFETY: an address, read as the part only while the column that holds it stands, by whichever
+// thread retracts the rows.
+unsafe impl Send for PartAt {}
+// SAFETY: as for `Send`; reading the address reads nothing of the part.
+unsafe impl Sync for PartAt {}
 
 impl<E: SubscriberHost> Rows<E> {
     /// No row yet, on `engine`.
@@ -890,7 +911,7 @@ impl<E: SubscriberHost> Rows<E> {
         if let Some(part) = self.source_jobs.take() {
             // SAFETY: the part the subscription's column holds, which stands until its row is
             // retracted below.
-            stop_source_jobs(engine, unsafe { held::<E>(part as *mut c_void) });
+            stop_source_jobs(engine, unsafe { held::<E>(part.0.as_ptr()) });
         }
         if let Some(row) = self.subscriber.take() {
             // The listeners first, while the row stands to walk them: from another thread the
@@ -1420,7 +1441,9 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
             (Some(period), PeriodicJobs::AtDeclare) => {
                 rows.periodic = Some(start_job(engine, shared, period, periodic_job::<E>)?);
             }
-            (Some(_), PeriodicJobs::PerSource) => rows.source_jobs = Some(shared.place() as usize),
+            (Some(_), PeriodicJobs::PerSource) => {
+                rows.source_jobs = Some(PartAt(NonNull::from(shared).cast::<c_void>()));
+            }
             (None, _) => {}
         }
 
@@ -1786,7 +1809,7 @@ fn issue_get<E: SubscriberHost>(
 /// A get's finish, walked through the machine unless the subscriber is closing: at once for a get
 /// that was not asked, as the engine walks the end of one it asked.
 fn finish_get<E: SubscriberHost>(shared: &Shared<E>, finish: Finish) {
-    shared.walk(Entry::GetEnd { tag: finish.tag() });
+    walk(shared.walker(), Entry::GetEnd { tag: finish.tag() });
 }
 
 /// A key written where its holder keeps it (a subscriber's own, or one get's): as long as the
@@ -2250,7 +2273,10 @@ fn start_job<E: SubscriberHost>(
 #[cfg(feature = "advanced-retention")]
 unsafe fn sweep_job<E: SubscriberHost>(owner: *mut c_void) -> bool {
     // SAFETY: the caller's.
-    unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Retention));
+    walk(
+        unsafe { held::<E>(owner) }.walker(),
+        Entry::Tick(Job::Retention),
+    );
     true
 }
 
@@ -2261,7 +2287,10 @@ unsafe fn sweep_job<E: SubscriberHost>(owner: *mut c_void) -> bool {
 /// As [`sweep_job`]'s.
 unsafe fn periodic_job<E: SubscriberHost>(owner: *mut c_void) -> bool {
     // SAFETY: the caller's.
-    unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Periodic));
+    walk(
+        unsafe { held::<E>(owner) }.walker(),
+        Entry::Tick(Job::Periodic),
+    );
     true
 }
 
@@ -2342,7 +2371,10 @@ fn stop_source_jobs<E: SubscriberHost>(engine: &E, shared: &Shared<E>) {
 /// As [`sweep_job`]'s.
 unsafe fn source_job<E: SubscriberHost>(owner: *mut c_void, word: u64) -> bool {
     // SAFETY: the caller's.
-    unsafe { held::<E>(owner) }.walk(Entry::Tick(Job::Source(word)));
+    walk(
+        unsafe { held::<E>(owner) }.walker(),
+        Entry::Tick(Job::Source(word)),
+    );
     true
 }
 
