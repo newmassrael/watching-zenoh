@@ -330,6 +330,13 @@ pub(crate) fn open_socket(
     if socket == winsock::INVALID_SOCKET {
         return Err(WindowsNetError::Socket(last_error()));
     }
+    // Told as its close is (`close_as`): the system gives a closed handle's value to the next
+    // socket it opens, so which socket a value names at a moment is read off these records.
+    wz_session_core::diag_debug!(
+        target: wz_session_core::diag::LINK_TARGET,
+        "socket {socket:#x} opened on thread {}",
+        thread_id()
+    );
     Ok(socket)
 }
 

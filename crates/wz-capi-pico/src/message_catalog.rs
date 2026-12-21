@@ -794,6 +794,11 @@ mod tests {
     /// any block of the pools is in the reason's JSON pointer. Turned red by writing the whole
     /// reason alone, which no block holds.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_catalog_refused_at_a_name_longer_than_a_block_leaves_a_reason() {
         use crate::bytes::{
             z_internal_string_check, z_string_data, z_string_drop, z_string_len, z_string_loan,

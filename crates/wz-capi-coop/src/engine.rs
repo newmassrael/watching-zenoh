@@ -3093,7 +3093,7 @@ pub struct Session<
     #[cfg(wz_owes_answers)]
     requests_kept: parked::KeptRequests,
     /// How long what the reader owes a link waits for the link's room before it is settled by the
-    /// session's expiry policy: a blocking message's wait (`blocking_wait_us`).
+    /// session's expiry policy, where no link's own is read (`blocking_wait_us`).
     #[cfg(wz_owes_answers)]
     owed_wait_us: u64,
     /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
@@ -3224,6 +3224,13 @@ pub struct Session<
     /// of the session's lock, so a session of another kind takes none for it.
     #[cfg(wz_window_waits)]
     waits_written: bool,
+    /// Whether a client's flush or stop whose link's stack failed the write answers the failed
+    /// send (`Self::written_or_wait`, `Self::batch_written`), as its `send-without-link` policy
+    /// answers every write its link failed (`wz_session_core::policy::SendWithoutLink::fails_unsent`):
+    /// under `accept` it is answered written, as a put is. Fixed at the open and read with no take
+    /// of the session's lock, as `waits_written` is.
+    #[cfg(wz_window_waits)]
+    fails_unwritten: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
     /// (`Self::has_transport`). False until the open's first turn of the groups.
@@ -5921,16 +5928,22 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 }
 
-/// The longest a message that may not be dropped waits for a link's room with nothing held:
-/// its `wait_before_close`, and never past the session's lease, by the end of which a link whose
-/// peer reads nothing is ended anyway.
+/// The longest a message that may not be dropped waits for a link's room where no one link's own
+/// is read: its `wait_before_close`, and never past what the session's lease `lease_ms` leaves its
+/// KeepAlive under `keep_alive` (`KeepAliveConf::lease_left_us`). A wait on one link reads that
+/// link's (`SessionLinkActions::blocking_wait_us`), and the link's own wait in place is bounded
+/// by the session core.
 #[cfg(wz_blocking_waits)]
-const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
-    let lease_us = lease_ms.saturating_mul(1_000);
-    if wait_before_close_us < lease_us {
+pub(crate) const fn blocking_wait_us(
+    wait_before_close_us: u64,
+    lease_ms: u64,
+    keep_alive: &KeepAliveConf,
+) -> u64 {
+    let left_us = keep_alive.lease_left_us(lease_ms);
+    if wait_before_close_us < left_us {
         wait_before_close_us
     } else {
-        lease_us
+        left_us
     }
 }
 
@@ -5962,17 +5975,56 @@ pub(crate) const ROOM_LOOK_MS: u64 = 1;
 
 #[cfg(test)]
 mod room_wait_tests {
-    /// A blocking message waits for room its `wait_before_close`, and never past the session's
-    /// lease. Turned red by a wait read off one of the two alone, or a lease read as
-    /// microseconds.
+    /// A blocking message waits for room its `wait_before_close`, and never past what the lease
+    /// leaves after two of the keep-alive's intervals, in the lease's own milliseconds; a lease two
+    /// intervals fill leaves no wait. Turned red by a wait read off one of the two alone, by a
+    /// bound of the lease whole, or by a lease read as microseconds.
     #[test]
     #[cfg(wz_blocking_waits)]
-    fn a_blocking_wait_ends_at_its_wait_or_the_lease_whichever_is_first() {
+    fn a_blocking_wait_ends_at_its_wait_or_what_the_lease_leaves_past_two_keep_alives() {
         use super::blocking_wait_us;
-        assert_eq!(blocking_wait_us(5_000_000, 10_000), 5_000_000);
-        assert_eq!(blocking_wait_us(5_000_000, 2_000), 2_000_000);
-        assert_eq!(blocking_wait_us(0, 2_000), 0);
-        assert_eq!(blocking_wait_us(u64::MAX, u64::MAX), u64::MAX);
+        use wz_session_core::session_init_params::KeepAliveConf;
+        let pico = &KeepAliveConf::PICO;
+        assert_eq!(blocking_wait_us(5_000_000, 10_000, pico), 3_334_000);
+        assert_eq!(blocking_wait_us(1_000_000, 10_000, pico), 1_000_000);
+        assert_eq!(blocking_wait_us(5_000_000, 60_000, pico), 5_000_000);
+        assert_eq!(
+            blocking_wait_us(5_000_000, 10_000, &KeepAliveConf::zenoh(4)),
+            5_000_000
+        );
+        assert_eq!(
+            blocking_wait_us(5_000_000, 2_000, &KeepAliveConf::pico(2)),
+            0
+        );
+        assert_eq!(blocking_wait_us(0, 2_000, pico), 0);
+        assert_eq!(blocking_wait_us(u64::MAX, u64::MAX, pico), u64::MAX);
+    }
+
+    /// At the session's default times, a line that spoke a microsecond after its keep-alive's
+    /// tick began, whose KeepAlive is then kept behind a blocking message's whole wait, is silent
+    /// for less than the lease. CONTROL: the default wait is longer than what the lease leaves past
+    /// two intervals. Turned red by a wait bounded by the lease alone, which leaves the line silent
+    /// for two intervals and five seconds, past a lease of ten.
+    #[test]
+    #[cfg(wz_blocking_waits)]
+    fn a_keep_alive_behind_a_blocking_wait_leaves_within_the_lease() {
+        use super::blocking_wait_us;
+        use wz_session_core::session_init_params::{KeepAliveConf, WAIT_BEFORE_CLOSE_US};
+        let lease_ms = wz_session_core::caps::PICO_LEASE_MS as u64;
+        let keep_alive = KeepAliveConf::default();
+        let interval_us = keep_alive.interval_ms(lease_ms, lease_ms) * 1_000;
+        assert!(
+            WAIT_BEFORE_CLOSE_US > lease_ms * 1_000 - 2 * interval_us,
+            "CONTROL"
+        );
+        let spoke_us = 1;
+        let due_us = 2 * interval_us;
+        let silent_us =
+            due_us - spoke_us + blocking_wait_us(WAIT_BEFORE_CLOSE_US, lease_ms, &keep_alive);
+        assert!(
+            silent_us < lease_ms * 1_000,
+            "silent {silent_us} us in a lease of {lease_ms} ms"
+        );
     }
 }
 
@@ -14149,18 +14201,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keep_alive: self.config.keep_alive,
             initial_sn: 0,
             cookie: Default::default(),
-            // Where the link waits for its room in place (`wz_links_wait`), a message
-            // that may not be dropped waits within the lease, by the end of which a link whose
-            // peer reads nothing is ended anyway, as a send that waits with nothing held does.
-            #[cfg(wz_links_wait)]
-            tx_queue: TxQueueConf {
-                wait_before_close_us: blocking_wait_us(
-                    self.config.tx_queue.wait_before_close_us,
-                    self.config.lease_ms,
-                ),
-                ..self.config.tx_queue
-            },
-            #[cfg(not(wz_links_wait))]
+            // A message that may not be dropped waits for its link's room within what the lease the
+            // link is held for leaves its KeepAlive, which the session core reads of the link
+            // (`SessionLinkActions::lease_left_us`).
             tx_queue: self.config.tx_queue,
             link_rx: self.config.link_rx,
             policy: self.policy,
@@ -15589,6 +15632,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let owed_wait_us = blocking_wait_us(
             core.engine.config.tx_queue.wait_before_close_us,
             core.engine.config.lease_ms,
+            &core.engine.config.keep_alive,
         );
         let held_drop = core.engine.config.tx_queue.held_drop;
         #[cfg(feature = "push")]
@@ -15633,7 +15677,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ) {
             // SAFETY: the word lies in the config, a field of the state declared before its wake,
             // and the watch it keeps returns from its drop once the time base holds no clone of
-            // the waker (`wz_node_time::time_base::MoveWatch`).
+            // the waker (`wz_node_time::time_base::TimeBaseWatch`).
             moves.watch(unsafe { wake.waker() });
         }
         // SAFETY: `Session::reader_wake` is let go of by the session's drop before the engine's
@@ -15667,6 +15711,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let joins_groups = core.engine.config.groups > 0;
         #[cfg(wz_window_waits)]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
+        #[cfg(wz_window_waits)]
+        let fails_unwritten = core
+            .engine
+            .policy
+            .send_without_link()
+            .fails_unsent(core.engine.config.whatami);
         #[cfg(not(wz_on_use))]
         let arena_bytes = core.holds.arena.bytes();
         // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
@@ -15701,6 +15751,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(wz_window_waits)]
             addr_of_mut!((*at).waits_written).write(waits_written);
+            #[cfg(wz_window_waits)]
+            addr_of_mut!((*at).fails_unwritten).write(fails_unwritten);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
             #[cfg(feature = "group")]
@@ -15871,6 +15923,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     joins_groups: _,
                 #[cfg(wz_window_waits)]
                     waits_written: _,
+                #[cfg(wz_window_waits)]
+                    fails_unwritten: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
                 #[cfg(feature = "group")]
@@ -20851,10 +20905,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no plan sends each reply at once under the hold the operation takes
         // (`Self::live_on_link`), where no wait may be made, so every writer of it keeps the reply
         // as the reader does, and one past the places held is refused to it.
-        // Where every send ends in its call it is sent here, the link's room waited for.
+        // Where every send ends in its call it is sent here, the link's room waited for, and one the
+        // link did not take is refused to its caller, as zenoh-pico's reply is
+        // (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`).
         #[cfg(wz_owes_answers)]
         let reads = !cfg!(wz_plans) || self.waits_for_no_room();
-        #[cfg(wz_owes_answers)]
         let unsent = core::cell::Cell::new(false);
         #[cfg(wz_owes_answers)]
         let to =
@@ -20867,11 +20922,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held.set(actions.hold_replies());
             }
             #[cfg(wz_owes_answers)]
-            if !self.reply_behind_owed(actions, to, parts, reads) {
+            let went = self.reply_behind_owed(actions, to, parts, reads);
+            // A reply after one told as sent was lost is refused, as the answer is not whole any more.
+            #[cfg(wz_holds_in_call)]
+            let whole = !answer.short && !actions.replies_lost();
+            #[cfg(not(any(wz_owes_answers, wz_holds_in_call)))]
+            let whole = true;
+            #[cfg(not(wz_owes_answers))]
+            let went = whole && actions.send_reply_or_err(parts).is_some();
+            #[cfg(wz_holds_in_call)]
+            if went {
+                self.plane
+                    .with_holds(|holds| holds.joined_held(generation, answer.rid));
+            }
+            if !went {
                 unsent.set(true);
             }
-            #[cfg(not(wz_owes_answers))]
-            let _ = actions.send_reply_or_err(parts);
             true
         };
         // A query that came in on a group is answered through the group's send part, under the
@@ -20897,7 +20963,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if held.get() {
             raised.set(true);
         }
-        #[cfg(wz_owes_answers)]
         if unsent.get() {
             return Err(ReplyError::NoRoom);
         }
@@ -21203,11 +21268,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         due: &dyn Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>),
     ) {
         let owes = core::cell::Cell::new(None);
+        // Whether a reply of the query waits in the hold, read before its row goes with its Final.
+        #[cfg(wz_holds_in_call)]
+        let held = core::cell::Cell::new(false);
         let end = |actions: &LinkActions<C, SinkOf<L>>| {
             if let Some(qos) = owes.take() {
-                actions.send_response_final(rid, qos);
+                #[cfg(wz_holds_in_call)]
+                let whole = !(held.get() && actions.replies_lost());
+                #[cfg(not(wz_holds_in_call))]
+                let whole = true;
+                if whole {
+                    actions.send_response_final(rid, qos);
+                }
             }
-            actions.release_replies(replies);
+            let _lost = actions.release_replies(replies);
+            #[cfg(wz_holds_in_call)]
+            if replies {
+                self.plane
+                    .with_holds(|holds| holds.end_held(generation, _lost));
+            }
             true
         };
         #[cfg(feature = "group")]
@@ -21220,6 +21299,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             },
         };
         let answered = self.write_at_query_place(generation, &end, &mut |_| {
+            #[cfg(wz_holds_in_call)]
+            held.set(
+                self.plane
+                    .with_holds(|holds| holds.has_held(generation, rid)),
+            );
             let (at, qos) = due();
             owes.set(qos);
             at
@@ -23088,6 +23172,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),
         )]);
+        #[cfg(wz_window_waits)]
+        let copies = copies.chain([(
+            "fails_unwritten",
+            self.fails_unwritten
+                == state
+                    .policy
+                    .send_without_link()
+                    .fails_unsent(state.config.whatami),
+        )]);
         #[cfg(wz_owes_answers)]
         let copies = copies.chain([(
             "owed_wait_us",
@@ -23095,6 +23188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 == blocking_wait_us(
                     state.config.tx_queue.wait_before_close_us,
                     state.config.lease_ms,
+                    &state.config.keep_alive,
                 ),
         )]);
         Some(copies.collect())
@@ -23664,7 +23758,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). A link whose stack failed the write is not waited
-    /// on, and is not written, at once, as zenoh-pico's flush answers its socket's write.
+    /// on, and is not written, at once, as zenoh-pico's flush answers its socket's write, where the
+    /// session answers a write its link failed so (`fails_unwritten`), and written otherwise.
     #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
     fn written_or_wait(&self, stepped: &WindowStepped, until_us: &mut Option<u64>) -> Option<bool> {
         // Only a client waits for its link's write: a session of another kind reads nothing of its
@@ -23673,7 +23768,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some(!self.closed.load(Ordering::Acquire));
         }
         let on = match stepped.owes {
-            Some(WindowOwes { failed: true, .. }) => return Some(false),
+            Some(WindowOwes { failed: true, .. }) => return Some(!self.fails_unwritten),
             Some(WindowOwes {
                 owing: true, on, ..
             }) => on,
@@ -23690,6 +23785,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             now_us.saturating_add(blocking_wait_us(
                 config.tx_queue.wait_before_close_us,
                 config.lease_ms,
+                &config.keep_alive,
             ))
         });
         drop(core);
@@ -23747,7 +23843,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes
     /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
-    /// A link whose stack failed the write is not waited on. A step that wrote each link's debt
+    /// A link whose stack failed the write is not waited on, and is not written where the session
+    /// answers a write its link failed so (`fails_unwritten`). A step that wrote each link's debt
     /// under the hold it stepped the link under (`WindowStepped::owes`) is answered from what
     /// that hold read, and only a link left owing is waited for.
     #[cfg(all(wz_window_waits, not(any(wz_face_places, wz_send_lock))))]
@@ -23758,7 +23855,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return !self.closed.load(Ordering::Acquire);
         }
         match stepped.owes {
-            Some(WindowOwes { failed: true, .. }) => return false,
+            Some(WindowOwes { failed: true, .. }) => return !self.fails_unwritten,
             Some(WindowOwes { owing: false, .. }) => return stepped.seen || self.has_transport(),
             Some(WindowOwes { owing: true, .. }) | None => {}
         }
@@ -23773,14 +23870,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 now_us.saturating_add(blocking_wait_us(
                     config.tx_queue.wait_before_close_us,
                     config.lease_ms,
+                    &config.keep_alive,
                 ))
             });
             let links = &core.0.engine.transport.links;
-            // A link whose stack failed the write writes nothing more of the step: it is not
-            // written, at once, as zenoh-pico's flush answers its socket's write, though the link
-            // stands until the session's read ends it.
+            // A link whose stack failed the write writes nothing more of the step: where the
+            // session answers a write its link failed so, it is not written, at once, as
+            // zenoh-pico's flush answers its socket's write, though the link stands until the
+            // session's read ends it.
             if links.write_owed_now(&core.0.faces).is_err() {
-                return false;
+                return !self.fails_unwritten;
             }
             // A client holds one face, so the first link that owes is the one.
             let owed = links.first_owed(&core.0.faces);
@@ -23946,7 +24045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let set = core.engine.entity_links(links);
             let mut evicted = None;
             let declared = key_step(core, |tables, usable, _| {
-                tables.declare_own(keyexpr, set, usable, &mut evicted)
+                tables.declare_keyexpr_on(keyexpr, set, false, usable, Some(&mut evicted))
             });
             if let Some(evicted) = evicted.as_ref().filter(|_| RETIRES) {
                 core.tell_key_gone(evicted, legs);
@@ -26484,6 +26583,10 @@ mod clock_moves_tests {
     /// before its bound. Turned red by a sleep the word cannot end, or a wake the word does not
     /// wake.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the host's wait is poll(2), which the interpreter does not make"
+    )]
     fn a_wait_for_the_next_dial_ends_at_the_word_that_the_clock_moved() {
         // Made before the word, so the word's clone of its waker goes first.
         let wake = host::Waits.wake().expect("the host makes a wake");
@@ -26515,6 +26618,10 @@ mod clock_moves_tests {
     /// a clock that moves by itself and no wake leave the wait as it was. Turned red by a wake
     /// left out of the wait, or a moved clock with no wake that waits on.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the host's wait is poll(2), which the interpreter does not make"
+    )]
     fn the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look() {
         let wake = host::Waits.wake().expect("the host makes a wake");
         assert_eq!(

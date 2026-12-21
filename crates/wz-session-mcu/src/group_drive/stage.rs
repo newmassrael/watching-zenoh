@@ -688,15 +688,38 @@ mod tests {
     /// before the transport does.
     struct Joined<D> {
         core: GroupTxCore<Rt, D>,
-        cell: alloc::boxed::Box<GroupLinkCell<Socket>>,
+        cell: Placed,
     }
 
     impl<D> Joined<D> {
         /// The handle on the transport the face and the session hold.
         fn link(&self) -> GroupLink<Socket> {
-            // SAFETY: the cell is boxed, so it does not move, and the transmit state that holds its
-            // sender is let go of first (the fields' order).
-            unsafe { GroupLink::at(core::ptr::NonNull::from(&*self.cell)) }
+            // SAFETY: the cell does not move, and the transmit state that holds its sender is let
+            // go of first (the fields' order).
+            unsafe { GroupLink::at(self.cell.at()) }
+        }
+    }
+
+    /// A transport's cell on the heap, held by the pointer its handles are made from: a box would
+    /// claim the cell whole each time it moved, and the handles reach it all the while.
+    struct Placed(core::ptr::NonNull<GroupLinkCell<Socket>>);
+
+    impl Placed {
+        fn new(socket: Socket) -> Self {
+            Self(core::ptr::NonNull::from(alloc::boxed::Box::leak(
+                alloc::boxed::Box::new(GroupLinkCell::new(socket)),
+            )))
+        }
+
+        fn at(&self) -> core::ptr::NonNull<GroupLinkCell<Socket>> {
+            self.0
+        }
+    }
+
+    impl Drop for Placed {
+        fn drop(&mut self) {
+            // SAFETY: the cell was boxed by `Placed::new` and is let go of once, here.
+            drop(unsafe { alloc::boxed::Box::from_raw(self.0.as_ptr()) });
         }
     }
 
@@ -708,9 +731,9 @@ mod tests {
         limits: &SessionLimits,
     ) -> Joined<GroupDriver<Socket, Host>> {
         let socket = Socket::join(wire).expect("the stack's table is free");
-        let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
-        // SAFETY: as for `Joined::link`: the box does not move and outlives the transmit state.
-        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        let cell = Placed::new(socket);
+        // SAFETY: as for `Joined::link`: the cell does not move and outlives the transmit state.
+        let mut link = unsafe { GroupLink::at(cell.at()) };
         let core = ReadyDriver::over(link, &params(), true, |link| Host {
             wire: Rc::clone(wire),
             link,
@@ -725,9 +748,9 @@ mod tests {
     #[cfg(feature = "fragment-pacing")]
     fn joined_paced(wire: &Rc<RefCell<Wire>>) -> Joined<GroupDriver<Socket, Host>> {
         let socket = Socket::join(wire).expect("the stack's table is free");
-        let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
-        // SAFETY: as for `Joined::link`: the box does not move and outlives the transmit state.
-        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        let cell = Placed::new(socket);
+        // SAFETY: as for `Joined::link`: the cell does not move and outlives the transmit state.
+        let mut link = unsafe { GroupLink::at(cell.at()) };
         let core = ReadyDriver::over(link, &params(), true, |link| Host {
             wire: Rc::clone(wire),
             link,
@@ -1139,20 +1162,26 @@ mod tests {
     }
 
     /// A reply is sent at once, and one the socket has no room for is not waited for: the driver
-    /// drops it once it has its number, which is the transport's drop, counted once there and not
-    /// again among the drops before a number. Turned red by a reply that waits on the host, a drop
-    /// the transport does not count, or one counted twice.
+    /// gives its datagram up once it has its number, which is the transport's drop, and the reply
+    /// is refused, not taken, so the group counts it dropped, and lost once, the send place leaving
+    /// it out of the messages of the datagram it gave up. The CONTROL is the first reply, which the
+    /// socket took. Turned red by a reply that waits on the host, a given-up reply answered taken
+    /// (`PlaceState::pushed`), a drop the transport does not count, or a message counted lost
+    /// twice (`BatchLoss::answered`).
     #[cfg(not(feature = "multicast-send-hold"))]
     #[test]
-    fn a_reply_the_socket_has_no_room_for_is_the_transports_drop() {
+    fn a_reply_the_socket_has_no_room_for_is_refused_and_counted_once() {
         let wire = wire(2);
         let stage_placed = joined(&wire, &SessionLimits::defaults());
         let stage = &stage_placed.core;
         stage.enqueue(put("first"));
+        assert_eq!(stage.drops_total(), 0, "CONTROL: the socket took the first");
         stage.enqueue(put("second"));
         assert_eq!(taken(&wire), ["join", "first"]);
         assert_eq!(wire.borrow().room, 0, "no wait freed room for the second");
-        assert_eq!(stage.drops_total(), 0, "no drop before a number");
+        assert_eq!(stage.drops_total(), 1, "the reply given up is refused");
+        #[cfg(feature = "link-loss-count")]
+        assert_eq!(stage.counts().messages_lost_this_life(), 1, "lost once");
         #[cfg(feature = "transport-stats")]
         assert_eq!(stage.stats().report().tx.n_dropped, 1);
     }

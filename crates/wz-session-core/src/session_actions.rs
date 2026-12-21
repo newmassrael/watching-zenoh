@@ -3460,7 +3460,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     }
 
     fn release_replies(&self, raised: bool) {
-        SessionLinkActions::release_replies(self, raised);
+        let _ = SessionLinkActions::release_replies(self, raised);
     }
 
     // The replies of a drain and the `Final` that ends them leave as one frame. The window is
@@ -3523,29 +3523,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send the reply of `parts` as [`ResponseSink::send_reply_parts`] does: what went to the link,
     /// the reply's own parts or, where its own bytes cannot be written, the Err in its place
-    /// ([`crate::reply_stage::ReplyParts::err_in_place`]); `None` where neither could be written.
-    /// The reply is counted ([`Self::unwritable_replies`]) once, whether an Err stands in its place
+    /// ([`crate::reply_stage::ReplyParts::err_in_place`]); `None` where nothing did: neither could be
+    /// written, or, where every send ends in its call (`SessionRuntime::SENDS_END_IN_CALL`), the link
+    /// did not take what was, which no one writes again. An unwritable reply is counted ([`Self::unwritable_replies`]) once, whether an Err stands in its place
     /// or not. A caller that holds a reply its link had no room for holds what this names. The
     /// parts stay the caller's: they are lent to the writers, and none of them is copied here.
     pub fn send_reply_or_err(
         &self,
         parts: &crate::reply_stage::ReplyParts<'_>,
     ) -> Option<SentReply> {
-        if self.dispatch_reply_parts(parts).is_ok() {
-            return Some(SentReply::Own);
+        if let Ok(went) = self.dispatch_reply_parts(parts) {
+            return went.then_some(SentReply::Own);
         }
         self.note_unwritable_reply(parts.rid);
         self.send_err_in_place(parts)
     }
 
-    /// Send the Err in the place of the reply of `parts`: `None` where there is none or its own
-    /// bytes cannot be written either. Out of line where the build writes one, so the Err's parts
+    /// Send the Err in the place of the reply of `parts`: `None` where there is none, its own bytes
+    /// cannot be written either, or it did not go. Out of line where the build writes one, so the Err's parts
     /// take no room in the frame every reply is sent from.
     #[cfg_attr(feature = "query-reply-err", inline(never))]
     fn send_err_in_place(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> Option<SentReply> {
         let err = parts.err_in_place()?;
-        self.dispatch_reply_parts(&err).ok()?;
-        Some(SentReply::ErrInPlace)
+        let went = self.dispatch_reply_parts(&err).ok()?;
+        went.then_some(SentReply::ErrInPlace)
     }
 
     /// One reply the session could not write, of the request `rid`: counted, and told.
@@ -3557,9 +3558,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // A reply is written as the codec's borrowed `Response` from the parts it was described
     // by and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
     // `dispatch_response` routes a response: on the band and with the express bit of the
-    // reply's own `ext_qos`, reliable, and an express reply drains the open batch. This
-    // surface has no error channel, so a transport-down reject drops the emit as the dead
-    // link would.
+    // reply's own `ext_qos`, reliable, and an express reply drains the open batch.
     //
     // The same writer serves both storage policies, and a reply the wire cannot carry is
     // refused under either: the owned path refuses the same replies (a reply that names no
@@ -3571,18 +3570,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // classify the reply off its parts, as they classify the owned record of the same parts.
     // Out of line: each reply a queryable writes where it is made sends through
     // this one body rather than a copy of the writer and the dispatch apiece. `Err` for a reply
-    // whose own bytes cannot be written, which [`ResponseSink::send_reply_parts`] answers.
+    // whose own bytes cannot be written, which [`ResponseSink::send_reply_parts`] answers, and
+    // otherwise whether it went ([`Self::reply_went`]).
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     #[inline(never)]
     fn dispatch_reply_parts(
         &self,
         parts: &crate::reply_stage::ReplyParts<'_>,
-    ) -> Result<(), UnwritableReply> {
+    ) -> Result<bool, UnwritableReply> {
         // A buffer of shared memory goes as its descriptor where the face can read it; the lent
         // writer below writes a reply's bytes.
         #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
-        if self.send_reply_as_descriptor(parts) {
-            return Ok(());
+        if let Some(sent) = self.send_reply_as_descriptor(parts) {
+            return Ok(Self::reply_went(sent));
         }
         // The parts as the wire carries them: an Err in the form the session's policy states.
         let wire = parts.with_err_form(crate::policy::ErrForm::of(&self.params.policy));
@@ -3593,8 +3593,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let response = crate::query::QueryReply::from_parts(&wire)
                 .into_response()
                 .map_err(|_| UnwritableReply)?;
-            self.send_response(response);
-            return Ok(());
+            return Ok(Self::reply_went(self.try_send_response(response)));
         }
         let Ok(writer) = crate::lent_response::ResponseWriter::new(wire) else {
             return Err(UnwritableReply);
@@ -3615,21 +3614,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // length), and the link lends a slot of this size. A reply the writer refuses is refused
         // by the encode below too.
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
-        let sent = self.dispatch_network_message_at(
+        let sent = self.dispatch_answer(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::reply(qos, true, size, class, &writer)
-                .on(self.reply_conduit(qos.priority(), true)),
+            crate::transport_tx::OutboundMessage::reply(qos, true, size, class, &writer),
         );
-        #[cfg(feature = "transport-batching")]
-        if qos.is_express() {
-            let _ = self.flush_express(qos.priority());
-        }
-        // A refusal of the reply's own bytes is the reply's; any other is the link's, which drops
-        // it as a dead link would.
+        // A refusal of the reply's own bytes is the reply's; any other is the link's.
         if matches!(sent, Err(SendWireError::Codec(_))) {
             return Err(UnwritableReply);
         }
-        Ok(())
+        let sent = sent.map(|_| ());
+        #[cfg(feature = "transport-batching")]
+        let sent = if qos.is_express() {
+            sent.and(self.flush_express(qos.priority()))
+        } else {
+            sent
+        };
+        Ok(Self::reply_went(sent))
+    }
+
+    /// Whether a reply `sent` so went: where every send ends in its call, one its link did not
+    /// take is on no wire and kept by no one, so its queryable is answered the failure, as
+    /// zenoh-pico's is (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `ret = _Z_ERR_TRANSPORT_TX_FAILED;`). Elsewhere its caller reads the link's refusal and holds
+    /// the reply for it ([`Self::take_room_refused`]).
+    fn reply_went(sent: Result<(), SendWireError>) -> bool {
+        !R::SENDS_END_IN_CALL || sent.is_ok()
     }
 }
 
@@ -5640,6 +5649,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             &write,
         ) {
             crate::transport_tx::Lend::Sent => Ok(()),
+            // A message the link let go of is lost as one lost on the wire is: the handshake's wait
+            // for its answer settles it.
+            #[cfg(wz_ring_place)]
+            crate::transport_tx::Lend::Dropped => Ok(()),
             crate::transport_tx::Lend::NoSlot | crate::transport_tx::Lend::Refused(_) => {
                 Err(self.tx.refuse(crate::link::LinkDropCause::NoTxSlot))
             }
@@ -9299,33 +9312,37 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// once the link took the frame, and given back by the reservation's drop when the policy
     /// denies the reply or the link refuses it.
     #[cfg(all(feature = "transport-shm", feature = "codec-response"))]
-    fn send_reply_as_descriptor(&self, parts: &crate::reply_stage::ReplyParts<'_>) -> bool {
+    fn send_reply_as_descriptor(
+        &self,
+        parts: &crate::reply_stage::ReplyParts<'_>,
+    ) -> Option<Result<(), SendWireError>> {
         let crate::reply_stage::PartsKind::Reply {
             body: crate::reply_stage::PartsBody::Shared(handle),
             ..
         } = &parts.kind
         else {
-            return false;
+            return None;
         };
         if !self.shm_admits(handle.protocol()) {
-            return false;
+            return None;
         }
         let Ok((response, reservation)) = crate::query::QueryReply::from_parts(parts)
             .into_response_shm(|protocol| self.shm_admits(protocol))
         else {
-            return true;
+            return Some(Ok(()));
         };
         // Asked before the send, which reports a denied reply as taken: the reservation is
         // dropped with a reply the policy denies.
         let Some(response) = self.reply_egress_verdict(response) else {
-            return true;
+            return Some(Ok(()));
         };
         #[cfg(feature = "shared-key-ids")]
         let response = self.mirror_reply_key(response);
-        if let (Ok(()), Some(reservation)) = (self.send_response_admitted(response), reservation) {
+        let sent = self.send_response_admitted(response);
+        if let (Ok(()), Some(reservation)) = (&sent, reservation) {
             reservation.commit();
         }
-        true
+        Some(sent)
     }
 
     /// transport-shm -- acknowledge one shared-memory slice this peer sent, of priority `band`,
@@ -10587,13 +10604,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// How long a message that may not be dropped waits for room on this session's link before
     /// the session is closed as unresponsive (`transport/link/tx/queue/congestion_control/
     /// wait_before_close`, R2924). A sender that holds such messages itself, in place of
-    /// waiting inside the send, owes the same deadline.
+    /// waiting inside the send, owes the same deadline: it holds nothing of the session while it
+    /// waits, so the link's KeepAlive does not wait behind it.
     pub fn wait_before_close(&self) -> core::time::Duration {
+        core::time::Duration::from_micros(self.close_wait_us())
+    }
+
+    /// How long a send that waits for room inside its call, holding what the link's KeepAlive is
+    /// written under, waits: [`Self::wait_before_close`], never past what the lease the peer holds
+    /// the link for leaves its KeepAlive ([`Self::lease_left_us`]).
+    pub fn blocking_wait_us(&self) -> u64 {
+        self.close_wait_us().min(self.lease_left_us())
+    }
+
+    /// [`Self::wait_before_close`] in microseconds: the wait this link's statement states where it
+    /// states one, else the session's.
+    fn close_wait_us(&self) -> u64 {
         #[cfg(feature = "link-times")]
         if let Some(wait_us) = self.stated_send_wait_us() {
-            return core::time::Duration::from_micros(wait_us);
+            return wait_us;
         }
-        core::time::Duration::from_micros(self.params.tx_queue.wait_before_close_us)
+        self.params.tx_queue.wait_before_close_us
     }
 
     /// R2923 — take the congestion close request, if one is standing.
@@ -11506,6 +11537,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             deadline
         };
+        // A message that may not be dropped holds the link's KeepAlive behind its wait.
+        let deadline = if droppable {
+            deadline
+        } else {
+            deadline.within_us(self.lease_left_us())
+        };
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let (of_group, deadline) = match stage {
             DispatchStage::OfGroup { waits: false } => {
@@ -11789,7 +11826,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // it before it writes (`vendor/zenoh-pico/src/transport/common/tx.c` @
             // `sn = _z_transport_tx_get_sn(ztc, reliability);`).
             Pushed::Written(Ok(PushOutcome::Lost))
-                if self.lost_for_room() && self.settle_blocking_expiry() == TxExpiry::Kept =>
+                if self.lost_for_room() && self.settle_lost() == TxExpiry::Kept =>
             {
                 Err(self.kept_expiry())
             }
@@ -12108,13 +12145,46 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         R::SENDS_END_IN_CALL && self.session_send_available()
     }
 
+    /// Settle a frame lost for want of room ([`Self::lost_for_room`]): where the face holds its
+    /// replies, one told as sent may have been in it, which the hold's end tells
+    /// ([`Self::release_replies`]).
+    #[cfg(wz_data_send)]
+    fn settle_lost(&self) -> TxExpiry {
+        #[cfg(all(feature = "transport-batching", feature = "query-replies-with-final"))]
+        if self.tx.conduits.replies_held() {
+            self.note_replies_lost();
+        }
+        self.settle_blocking_expiry()
+    }
+
+    #[cfg(all(feature = "transport-batching", feature = "query-replies-with-final"))]
+    fn note_replies_lost(&self) {
+        self.tx
+            .conduits
+            .set_window(crate::transport_tx::REPLIES_LOST, true);
+    }
+
+    /// Whether a link let go of a frame while the face held its replies, the hold standing still: a
+    /// reply told as sent may be on no wire, so no reply joins the hold and no query whose reply did
+    /// is ended as answered. A build that holds none answers `false`.
+    pub fn replies_lost(&self) -> bool {
+        #[cfg(feature = "transport-batching")]
+        {
+            crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_lost()
+        }
+        #[cfg(not(feature = "transport-batching"))]
+        {
+            false
+        }
+    }
+
     /// Settle a drain of the conduits that `lost` what they held, for want of room where it was
     /// ([`Self::lost_for_room`]): no message of it has a sender to settle it.
     #[cfg(feature = "transport-batching")]
     fn settle_drained(&self, lost: bool) -> bool {
         #[cfg(wz_data_send)]
         if lost && self.lost_for_room() {
-            self.settle_blocking_expiry();
+            self.settle_lost();
         }
         lost
     }
@@ -12143,11 +12213,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         false
     }
 
-    /// End the hold [`Self::hold_replies`] raised, when `raised`, and send what it held. Lowered
-    /// before the drain, so a reply racing the release joins no frame the drain has passed. A
-    /// window the caller or the link keeps open is theirs to drain, and the held frames, which
-    /// joined it, leave with it.
-    pub fn release_replies(&self, raised: bool) {
+    /// End the hold [`Self::hold_replies`] raised, when `raised`, and send what it held: whether the
+    /// link let go of a frame of it, then or before, where every send ends in its call
+    /// (`SessionRuntime::SENDS_END_IN_CALL`), which keeps no such frame. Lowered before the drain, so
+    /// a reply racing the release joins no frame the drain has passed. A window the caller or the link
+    /// keeps open is theirs to drain, and the held frames, which joined it, leave with it.
+    pub fn release_replies(&self, raised: bool) -> bool {
         #[cfg(feature = "transport-batching")]
         if crate::transport_tx::REPLIES_HOLD && raised {
             self.tx
@@ -12158,16 +12229,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     if !self.tx.conduits.caller_window_open()
                         && (!self.tx.conduits.is_auto() || self.tx.conduits.paced())
                     {
-                        self.flush_open_batch();
+                        let _lost = self.flush_open_batch();
+                        #[cfg(feature = "query-replies-with-final")]
+                        if _lost && R::SENDS_END_IN_CALL {
+                            self.note_replies_lost();
+                        }
                     }
                 });
+            return self
+                .tx
+                .conduits
+                .set_window(crate::transport_tx::REPLIES_LOST, false);
         }
-        #[cfg(not(feature = "transport-batching"))]
         let _ = raised;
+        false
     }
 
-    /// The conduit a reply (a `Response` or a `ResponseFinal`) is sent on: held in its open frame
-    /// while the face holds its replies ([`Self::hold_replies`]).
+    /// Send `message`, an answer to a query (a `Response` or a `ResponseFinal`), by its own QoS on
+    /// that QoS's conduit: held in the conduit's open frame while the face holds its replies
+    /// ([`Self::hold_replies`]), and in the class the queue sends every answer in
+    /// (`TxQueueConf::answers_block`), which the wire does not carry.
     #[cfg(any(
         feature = "codec-response-final",
         all(
@@ -12175,17 +12256,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             any(feature = "storage-profile", feature = "alloc")
         )
     ))]
-    fn reply_conduit(&self, priority: Priority, reliable: bool) -> Conduit {
+    fn dispatch_answer(
+        &self,
+        stage: DispatchStage,
+        mut message: crate::transport_tx::OutboundMessage<'_>,
+    ) -> Result<Dispatched, SendWireError> {
         #[cfg(feature = "transport-batching")]
         {
-            Conduit {
-                priority,
-                reliable,
-                held: crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_held(),
-            }
+            message.outbound.conduit.held =
+                crate::transport_tx::REPLIES_HOLD && self.tx.conduits.replies_held();
         }
-        #[cfg(not(feature = "transport-batching"))]
-        Conduit::new(priority, reliable)
+        if self.params.tx_queue.answers_block {
+            let qos = &mut message.outbound.qos;
+            *qos = qos.with_congestion(crate::qos::CongestionControl::Block);
+        }
+        self.dispatch_network_message_at(stage, message)
     }
 
     /// Open the batching window for good, because the link's writer pulls what the conduits
@@ -13064,7 +13149,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let priority = self.conduit_priority(priority);
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
-        let mut deadline = PushDeadline::new(false, &self.params.tx_queue);
+        let mut deadline =
+            PushDeadline::new(false, &self.params.tx_queue).within_us(self.lease_left_us());
         self.route()
             .room_within(reliability, priority, false, &mut deadline)
             != crate::link::LinkRoom::Congested
@@ -14074,18 +14160,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // was `Priority::DEFAULT` for every reply, so a `RealTime` query was
         // answered in the `Data` band. A non-QoS session still clamps the band
         // downstream.
+        #[cfg(feature = "transport-batching")]
         let qos = crate::declare_ext_qos::read_response_qos(response);
         let ended = crate::owned_send::response(response, reliable, class, |message| {
-            self.dispatch_network_message_at(
-                stage,
-                message.on(self.reply_conduit(qos.priority(), reliable)),
-            )
+            self.dispatch_answer(stage, message)
         })?;
         // Express drains the open batch window, as the Push arm does for an
         // express publish; only after a response that left.
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
-            let _ = self.flush_express(qos.priority());
+            self.flush_express(qos.priority())?;
         }
         Ok(ended)
     }
@@ -14117,12 +14201,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // arm's does, so a terminator rides the conduit its replies rode. A
         // final built with `QosLevel::DEFAULT` carries no ext and lands on the
         // DEFAULT band exactly as before.
-        let qos = crate::declare_ext_qos::read_response_final_qos(response_final);
         crate::owned_send::response_final(response_final, reliable, |message| {
-            self.dispatch_network_message_at(
-                stage,
-                message.on(self.reply_conduit(qos.priority(), reliable)),
-            )
+            self.dispatch_answer(stage, message)
         })
     }
 
@@ -16461,6 +16541,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.adopted_lease_ms().min(self.own_lease_ms())
     }
 
+    /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
+    /// its peer for ([`Self::paced_lease_ms`]), leaves past two of its keep-alive intervals
+    /// ([`Self::keepalive_interval_ms`]): the longest a message that may not be dropped keeps the
+    /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]).
+    pub fn lease_left_us(&self) -> u64 {
+        crate::lease::lease_left_us(self.paced_lease_ms(), self.keepalive_interval_ms())
+    }
+
     /// Reconstruct the full literal keyexpr that the peer reads from the wire's
     /// `(mapping_id, suffix)` carrier shape.
     ///
@@ -17596,26 +17684,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let len = crate::transport_tx::size_hint(|| {
                 crate::lent_control::response_final_len(request_id, qos)
             });
-            // Sent in the class the queue sends every Final in (`TxQueueConf::finals_block`),
-            // which the wire does not carry: a Final dropped for room leaves its requester's get
-            // waiting out its timeout.
-            let sent = if self.params.tx_queue.finals_block {
-                qos.with_congestion(crate::qos::CongestionControl::Block)
-            } else {
-                qos
-            };
-            let _ = self
-                .dispatch_network_message_at(
-                    DispatchStage::Fresh,
-                    crate::transport_tx::OutboundMessage::response_final(
-                        sent,
-                        true,
-                        len,
-                        &response_final,
-                    )
-                    .on(self.reply_conduit(sent.priority(), true)),
-                )
-                .map(|_| ());
+            // A Final its link did not take has no caller to tell, as zenoh-pico's: its requester's
+            // get waits out its timeout.
+            let _ = self.dispatch_answer(
+                DispatchStage::Fresh,
+                crate::transport_tx::OutboundMessage::response_final(
+                    qos,
+                    true,
+                    len,
+                    &response_final,
+                ),
+            );
         }
         #[cfg(not(feature = "codec-response-final"))]
         let _ = (request_id, qos);
@@ -17699,15 +17778,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// Send `bytes`, a reply [`Self::write_reply_parts`] wrote as `written` says, as
     /// [`ResponseSink::send_reply_parts`] sends one: on the band of the QoS it names, under the way
-    /// the caller asks for room (`Self::set_room_ask`).
+    /// the caller asks for room (`Self::set_room_ask`). What its dispatch answered: an error where
+    /// it reached no wire, its frame let go of past its wait among them.
     ///
     /// [`ResponseSink::send_reply_parts`]: crate::response_sink::ResponseSink::send_reply_parts
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-    pub fn send_written_reply(&self, written: &WrittenReply, bytes: &[u8]) {
+    pub fn send_written_reply(
+        &self,
+        written: &WrittenReply,
+        bytes: &[u8],
+    ) -> Result<(), SendWireError> {
         let qos = written.qos;
         let size = crate::transport_tx::size_hint(|| bytes.len());
-        let _ = self
-            .dispatch_network_message_at(
+        let sent = self
+            .dispatch_answer(
                 DispatchStage::Fresh,
                 crate::transport_tx::OutboundMessage::reply(
                     qos,
@@ -17715,14 +17799,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     size,
                     written.class,
                     &crate::tx_buf::kept_body(bytes),
-                )
-                .on(self.reply_conduit(qos.priority(), true)),
+                ),
             )
             .map(|_| ());
         #[cfg(feature = "transport-batching")]
         if qos.is_express() {
-            let _ = self.flush_express(qos.priority());
+            return sent.and(self.flush_express(qos.priority()));
         }
+        sent
     }
 
     /// R121j-5c-e2e — encode + dispatch an already-constructed

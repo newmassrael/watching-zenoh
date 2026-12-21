@@ -794,7 +794,12 @@ mod tests {
         // SAFETY: a live local, and a function with the right C signature.
         unsafe {
             assert_eq!(
-                task_spawn(&mut task, std::ptr::null_mut(), body, 0x5eed as *mut c_void),
+                task_spawn(
+                    &mut task,
+                    std::ptr::null_mut(),
+                    body,
+                    core::ptr::without_provenance_mut::<c_void>(0x5eed)
+                ),
                 Z_OK
             );
             assert!(!task.is_null());

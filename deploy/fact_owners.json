@@ -639,9 +639,9 @@
       "fact": "declaration-watches",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
       "sites": [
+        "DeclWatches.rows",
         "Room.heard",
-        "Table.room",
-        "Table.rows"
+        "Table.room"
       ]
     },
     {

@@ -6288,9 +6288,13 @@ impl SharedSession {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_on(&keyexpr, RowLinks::of(links), false, |id| {
-                self.mapping_id_free(id)
-            })
+            .declare_keyexpr_on(
+                &keyexpr,
+                RowLinks::of(links),
+                false,
+                |id| self.mapping_id_free(id),
+                None,
+            )
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
@@ -9852,6 +9856,10 @@ mod matching_aggregate_tests {
     /// nothing. Turned red by an `admit_entry` that records the entry when the count is full
     /// (holding nothing, or past the count).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test takes all 65,535 holds of one key, which the interpreter had not ended in 15 minutes"
+    )]
     fn a_declaration_whose_key_declaration_is_full_is_refused() {
         use wz_capi_port::Refusal;
 
@@ -14172,6 +14180,10 @@ mod declared_key_put_tests {
     /// (`Session::publish_shm_aliased_auto` in `SharedSession::publish_shm_handle_on_wire_all`).
     #[cfg(all(feature = "transport-shm", target_os = "linux"))]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter runs the put of a POSIX shared-memory segment past an hour: 1500 s on one core gave no progress report and held 5.3 GB, read as one large operation, not a wait loop"
+    )]
     async fn a_declared_shm_put_names_the_key_whole_to_a_face_whose_link_lacks_the_declaration() {
         use wz_shm_host::shm_buffer::IssuedBuffer;
         let (id, near, far) =

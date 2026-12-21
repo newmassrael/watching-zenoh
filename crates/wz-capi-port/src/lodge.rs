@@ -55,10 +55,13 @@ pub trait Counts {
     /// The value was dropped after its last count: the place's keep every count held together is
     /// let go of, which gives the place back when no keep is left.
     ///
+    /// The counts are named by a pointer, not a reference: the place may go back inside the call,
+    /// under which a reference would still be held.
+    ///
     /// # Safety
     /// Called once, after the value its last count let go of was dropped; nothing reads the
-    /// lodging after.
-    unsafe fn value_gone(&self);
+    /// lodging after. `this` is the lodging's counts.
+    unsafe fn value_gone(this: NonNull<Self>);
     /// One more keep of the place, made from a count or a keep held.
     ///
     /// # Safety
@@ -66,9 +69,12 @@ pub trait Counts {
     unsafe fn keep(&self);
     /// One keep of the place let go of; the last of them gives the place back.
     ///
+    /// Named by a pointer, as [`Self::value_gone`].
+    ///
     /// # Safety
-    /// The caller lets go of a keep it holds, once; nothing reads the lodging after.
-    unsafe fn let_go_keep(&self);
+    /// The caller lets go of a keep it holds, once; nothing reads the lodging after. `this` is
+    /// the lodging's counts.
+    unsafe fn let_go_keep(this: NonNull<Self>);
 
     /// How many counts of the value these counts hold.
     fn counted_now(&self) -> usize;
@@ -124,9 +130,9 @@ impl Counts for OwnCounts {
     }
 
     #[inline]
-    unsafe fn value_gone(&self) {
+    unsafe fn value_gone(this: NonNull<Self>) {
         // SAFETY: the caller's.
-        unsafe { own_release_place(self.word()) }
+        unsafe { own_release_place(this.as_ptr().cast::<c_void>()) }
     }
 
     #[inline]
@@ -136,9 +142,9 @@ impl Counts for OwnCounts {
     }
 
     #[inline]
-    unsafe fn let_go_keep(&self) {
+    unsafe fn let_go_keep(this: NonNull<Self>) {
         // SAFETY: the caller's.
-        unsafe { own_release_place(self.word()) }
+        unsafe { own_release_place(this.as_ptr().cast::<c_void>()) }
     }
 
     fn counted_now(&self) -> usize {
@@ -219,6 +225,16 @@ unsafe fn own_release_place(counted: *mut c_void) {
 }
 
 impl<T, C: Counts> Lodging<T, C> {
+    /// The counts of the lodging at `at`, named with no reference made, for a call that may
+    /// give the place back.
+    ///
+    /// # Safety
+    /// `at` is a lodging's place, held by the caller's count or keep.
+    unsafe fn counts_at(at: NonNull<Self>) -> NonNull<C> {
+        // SAFETY: the caller's: a field of the place `at` names.
+        unsafe { NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).counts)) }
+    }
+
     /// A place for one value, holding none.
     pub const fn vacant() -> MaybeUninit<Self> {
         MaybeUninit::uninit()
@@ -619,7 +635,7 @@ impl<T, C: Counts> Drop for Strong<T, C> {
         // count of the value held together, let go of after, and nothing reads it after that.
         unsafe {
             (*self.lodging().value.get()).assume_init_drop();
-            self.lodging().counts.value_gone();
+            C::value_gone(Lodging::counts_at(self.at));
         }
     }
 }
@@ -657,7 +673,7 @@ impl<T, C: Counts> Drop for WeakRef<T, C> {
     fn drop(&mut self) {
         // SAFETY: this keep holds the place and is let go of once, here; nothing reads the place
         // after it.
-        unsafe { self.at.as_ref().counts.let_go_keep() };
+        unsafe { C::let_go_keep(Lodging::counts_at(self.at)) };
     }
 }
 
@@ -1056,5 +1072,24 @@ mod tests {
             2,
             "the last count gave the place back"
         );
+    }
+
+    /// A boxed place goes back inside the call that lets go of its last keep, whichever let go
+    /// last: the value's last count with no weak count held, or the last weak count after the
+    /// value went. Under the interpreter, turned red by counts that give their place back while a
+    /// reference to them is still an argument of the call that does.
+    #[test]
+    fn a_boxed_place_goes_back_with_whichever_count_lets_go_last() {
+        let only = Strong::new_at(Lent::try_boxed().expect("the test's heap"), 7u32);
+        assert_eq!(*only, 7);
+        drop(only);
+        let count = Strong::new_at(Lent::try_boxed().expect("the test's heap"), 9u32);
+        let weak = Strong::downgrade(&count);
+        drop(count);
+        assert!(
+            weak.upgrade().is_none(),
+            "the value went with its last count"
+        );
+        drop(weak);
     }
 }

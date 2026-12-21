@@ -1346,10 +1346,13 @@ os_needs = []
 # zenoh's side of the policies below, one capability for all of them: each is a rule zenoh's
 # session follows and zenoh-pico's does not, and the two originals that follow one follow every
 # one. A build without it has zenoh-pico's side alone, so each is a constant of the build and no
-# rule of zenoh's is linked. The pico ABI does not have it: no session of zenoh-pico's follows one,
-# and a program of that ABI could state none before it.
+# rule of zenoh's is linked. The pico ABI has it off: no session of zenoh-pico's follows one, so
+# a build that names nothing is zenoh-pico's, and a package profile that turns it on states the
+# values its sessions run (a link held for the lease its peer advertised, `link-lease`).
 upstream_on = ["zenoh", "zenoh-c"]
-abis = ["core", "c"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = []
 help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
 
@@ -4065,20 +4068,6 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A peer session whose policy of the same name is on tells every link it meets a peer on, its first transport too, the end of the session's initial declarations (the DeclareFinal of the initial interest), as zenoh's peer tells every new face (wz-own in the pico preset). Off, that policy is off alone: the first transport is told none, as zenoh-pico pushes nothing to it, and every other peer link is told it."
-
-[[capability]]
-id = "congestion-control-check"
-kconfig = "WZ_CAP_CONGESTION_CONTROL_CHECK"
-# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico judges no congestion
-# control a program states, and sends one its enum does not name as DROP
-# (`vendor/zenoh-pico/src/net/primitives.c` @
-# `_z_qos_t qos = _z_n_qos_make(is_express, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, priority);`).
-default = "off"
-os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-implies = []
-help = "A session whose policy of the same name is on refuses a put, a delete, a get and the declaration of a publisher, a querier or an advanced publisher whose options state a congestion control zenoh-pico's enum does not name (Z_EINVAL, wz-own in the pico preset). Off, that policy is off alone: such a value is taken and sent as DROP, as zenoh-pico sends it."
 
 [[capability]]
 id = "lease-expiry-close"
@@ -12424,6 +12413,11 @@ id = "held-payload-pieces"
 kconfig = "WZ_POLICY_HELD_PAYLOAD_PIECES"
 reason = "a session's own held pieces are always lent unflattened"
 
+[[retired_policy]]
+id = "congestion-control-check"
+kconfig = "WZ_POLICY_CONGESTION_CONTROL_CHECK"
+reason = "every door refuses an option value its enum does not name, in every build"
+
 [[policy]]
 id = "keyexpr-canonical-only"
 kind = "bool"
@@ -12939,32 +12933,6 @@ has only off.
 # zenoh-pico pushes nothing to its first transport
 # (`vendor/zenoh-pico/src/session/interest.c` @
 # `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`).
-zenoh-pico = "off"
-
-[[policy]]
-id = "congestion-control-check"
-kind = "bool"
-kconfig = "WZ_POLICY_CONGESTION_CONTROL_CHECK"
-default = "off"
-capability = "congestion-control-check"
-upstream = "zenoh-pico judges no congestion control a program states: a value its enum does not name is sent as DROP (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_qos_t qos = _z_n_qos_make(is_express, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK, priority);`)."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-# `wire` is visible: a put of such a value reaches the peers, or is refused and sent to none.
-wire = "visible"
-since = 2
-help = '''
-What a function does with a congestion control its options state that
-zenoh-pico's enum does not name. Off, as zenoh-pico, it is taken and the message is sent as
-DROP. On, a put, a delete, a get and the declaration of a publisher, a querier
-or an advanced publisher, its cache's replies included, are refused as an
-invalid argument before anything is sent or declared. A build without the
-congestion-control-check capability has only off.
-'''
-
-[policy.original_default]
-# zenoh-pico sends it as DROP (`upstream` above).
 zenoh-pico = "off"
 
 [[policy]]
@@ -13513,7 +13481,6 @@ entity-key-declaration = "zenoh-pico"
 close-tells-peers = "off"
 initial-final-every-peer-link = "off"
 endpoint-pair-rule = "pico"
-congestion-control-check = "off"
 peer-asks-peers-entities = "when-a-router"
 peer-ends-asks-on-peers = "always"
 
@@ -13642,7 +13609,6 @@ entity-key-declaration = "zenoh-pico"
 close-tells-peers = "on"
 initial-final-every-peer-link = "on"
 endpoint-pair-rule = "pico"
-congestion-control-check = "on"
 peer-asks-peers-entities = "when-a-router"
 peer-ends-asks-on-peers = "always"
 

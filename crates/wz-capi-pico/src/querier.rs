@@ -424,17 +424,11 @@ unsafe fn querier_asks<'k>(
     let mut asked = QueryAsk::PLAIN;
     // SAFETY: the caller's: `options` is null or valid querier options.
     match unsafe { options.as_ref() } {
-        Some(options) => crate::get::state_query!(&mut asked, options),
+        Some(options) => crate::get::state_query!(&mut asked, options)?,
         None => crate::get::state_defaults(&mut asked),
     }
     let word = FilterFacts::query_word(&asked, encoding.map(|encoding| encoding.packed_id))
         .ok_or(Z_EINVAL)?;
-    #[cfg(feature = "congestion-control-check")]
-    crate::qos::congestion_admitted(
-        // SAFETY: the caller's.
-        unsafe { options.as_ref() }.map(|options| options.congestion_control),
-        &handle.ext.policy,
-    )?;
     Ok(crate::write_filter::filter_ask(
         crate::write_filter::session_mode(handle),
         Plane::Queryables {
@@ -711,13 +705,13 @@ mod tests {
         let mut defaults = QueryAsk::PLAIN;
         crate::get::state_defaults(&mut defaults);
         let mut read = QueryAsk::PLAIN;
-        crate::get::state_query!(&mut read, &options);
+        crate::get::state_query!(&mut read, &options).expect("values the enums name");
         assert_eq!(shape(&read), shape(&defaults));
         options.timeout_ms = 77;
         options.target = crate::get::Z_QUERY_TARGET_ALL_COMPLETE;
         options.is_express = true;
         let mut set = QueryAsk::PLAIN;
-        crate::get::state_query!(&mut set, &options);
+        crate::get::state_query!(&mut set, &options).expect("values the enums name");
         assert_eq!(set.parts.timeout_ms, 77);
         assert_eq!(
             set.parts.target,
@@ -746,6 +740,10 @@ mod handle_tests {
     /// entity (`entity_id_of`'s null arm).
     #[cfg(all(feature = "link-tcp", feature = "query", feature = "unstable-api"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its sockets, which the interpreter does not have"
+    )]
     fn a_queriers_id_is_its_rows_and_null_once_its_session_is_gone() {
         use crate::session::z_querier_id;
         let mut session = listening_on_loopback();
@@ -796,6 +794,11 @@ mod handle_tests {
     /// declaration each names on the wire covers whole. Turned red by a door that judges or
     /// rewrites the text where it is declared.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_key_not_in_canon_form_is_declared_and_lent_as_given() {
         use crate::pubsub::{
@@ -870,6 +873,11 @@ mod handle_tests {
     /// anywhere but the row's words or names no declaration, a lend that reads past a close
     /// (`FilterHandle::loaned_keyexpr`), or a block that counts the engine (`EntityHandle::of`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queriers_lent_key_lies_in_its_filters_row_and_its_block_counts_no_engine() {
         let mut session = listening_on_loopback();
@@ -970,6 +978,11 @@ mod handle_tests {
     /// Turned red by a declaration that keeps the shape anywhere but the row (the word
     /// `querier_asks` makes of it), or a schema the row is not handed.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queriers_gets_ask_with_what_its_row_keeps() {
         use crate::encoding::{
@@ -1034,7 +1047,7 @@ mod handle_tests {
         options.priority = 2;
         options.is_express = true;
         let mut stated = QueryAsk::PLAIN;
-        crate::get::state_query!(&mut stated, &options);
+        crate::get::state_query!(&mut stated, &options).expect("values the enums name");
         // SAFETY: a zeroed block is a null querier.
         let mut owned: z_owned_querier_t = unsafe { core::mem::zeroed() };
         // SAFETY: every pointer is live; the options' encoding is moved into the declaration.
@@ -1072,6 +1085,11 @@ mod handle_tests {
     /// (`EngineHold::weak` in `EntityHandle::of`): the engine then stands past the session's
     /// drop.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_querier_kept_past_its_session_keeps_none_of_its_engine() {
         use crate::matching::z_matching_status_t;
@@ -1134,6 +1152,11 @@ mod handle_tests {
     /// own filter and leaves the other standing. Turned red by a declaration body that hands both
     /// entities one filter, or an undeclaration that leaves its filter's row behind.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn each_filtered_entity_declares_with_its_own_filter() {
         use crate::pubsub::{
@@ -1263,7 +1286,7 @@ mod declare_row_tests {
     };
     use crate::result::Z_ERR_NULL;
 
-    const STALE: *mut c_void = 0xAA as *mut c_void;
+    const STALE: *mut c_void = core::ptr::without_provenance_mut::<c_void>(0xAA);
 
     /// An owned encoding a refused door is handed moved.
     fn moved_encoding() -> crate::encoding::z_owned_encoding_t {

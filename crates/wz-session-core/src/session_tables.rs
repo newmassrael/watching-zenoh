@@ -4452,7 +4452,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
             #[cfg(feature = "storage-profile")]
-            held: crate::reply_hold::HeldChain::default(),
+            held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -4476,15 +4476,6 @@ pub trait KeyIdRule {
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
     fn admits(&self, id: ExprId) -> bool {
         self(id)
-    }
-}
-
-/// A rule lent to the steps that ask it more than once ([`KeyIdRule`]), one type for each.
-pub(crate) struct LentRule<'r, R>(pub(crate) &'r R);
-
-impl<R: KeyIdRule> KeyIdRule for LentRule<'_, R> {
-    fn admits(&self, id: ExprId) -> bool {
-        self.0.admits(id)
     }
 }
 
@@ -5304,7 +5295,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         apart: bool,
         usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
-        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable)
+        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable, None)
     }
 
     /// [`Self::declare_keyexpr_where`] told to the links of `links` alone: the declaration the
@@ -5312,6 +5303,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// key on other links, or on none, is not taken for it. So a declaration on a set is never
     /// taken for one on every link, which would name the key by an id the links outside the set
     /// were never told.
+    ///
+    /// Where the caller hands `evicted`, a full table makes room of a declaration the session keeps
+    /// for the peers until its close, written there, whose retraction the caller tells before
+    /// anything else of the declaration, refused or not; without it a full table refuses the key.
+    // Out of line: the program's declaration of a key and every entity's own are this body.
     #[inline(never)]
     pub fn declare_keyexpr_on(
         &mut self,
@@ -5319,11 +5315,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         links: RowLinks,
         apart: bool,
         usable: impl KeyIdRule,
+        evicted: Option<&mut Option<KeyexprGone>>,
     ) -> Result<KeyexprDeclared, RegisterError> {
         // Find, then insert: the key the text is kept as already is looked up, taking no room, and
         // the declaration found by it; a key is made only once the table has room for its row, so
         // a refusal is counted where the caller is refused for it alone.
-        let lookup = KeyMaker::lookup(&self.keys, key);
+        let mut lookup = KeyMaker::lookup(&self.keys, key);
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction removes the row it emptied, and a count that holds none even so takes no
@@ -5363,7 +5360,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
             None => {}
         }
-        self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full())?;
+        let mut room = self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full());
+        if let Some(evicted) =
+            evicted.filter(|_| RETIRES && matches!(room, Err(RegisterError::TableFull)))
+        {
+            *evicted = self.evict_retired_keyexpr();
+            if evicted.is_some() {
+                // The row taken out let go of its key: the text is looked up again.
+                lookup = KeyMaker::lookup(&self.keys, key);
+                room = self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full());
+            }
+        }
+        room?;
         // A key longer than its row can state is refused as one longer than a row keeps.
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
@@ -7518,7 +7526,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
-            &mut self.held.lend(held).of(&mut row.held),
+            &mut self.held.lend(held).of(row.held.get_mut()),
             reply,
             &mut |_| {},
         );
@@ -7603,7 +7611,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
-        let mut held = row.held;
+        let mut held = row.held.get();
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }

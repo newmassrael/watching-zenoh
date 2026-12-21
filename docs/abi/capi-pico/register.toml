@@ -2304,6 +2304,55 @@ second store took the bound's bytes of memory for every link of the transport an
 frame into it; a ring as large as the bound would cost the same memory again.
 '''
 
+[[revision]]
+revision = 129
+major = 1
+records = ["pico-zenoh-session-rules"]
+summary = '''
+A capability joins the pico C ABI, off in a build that names nothing, as zenoh-pico's own build
+has it not: `zenoh-session-rules`, under which each policy of the rules zenoh's session follows
+and zenoh-pico's does not (`link-lease` and the others the capability names) holds zenoh's value
+beside zenoh-pico's, so a package profile that turns it on states the value its sessions run, a
+link held for the lease its peer advertised among them. With nothing stated each policy holds
+zenoh-pico's value. No signature, type or layout changes.
+'''
+
+[[revision]]
+revision = 130
+major = 1
+records = ["congestion-control-check-capability", "congestion-control-check-policy", "enum-options-refused"]
+summary = '''
+A congestion control an option states that zenoh-pico's enum does not name is refused with
+`Z_EINVAL` by every door in every build, so the capability `congestion-control-check`, which made
+that refusal a choice of the session, is retired: `ZEXT_CAP_CONGESTION_CONTROL_CHECK` and
+`ZEXT_FEATURE_CONGESTION_CONTROL_CHECK` are gone, its id is never given again, and
+`zext_capability_present` answers false for it.
+A break, approved by the owner, 2026-12-21: A value no enumerator names is a program's error, and a library that took it and sent it as DROP
+sent what the program never stated. A refusal at the door, before anything is sent or declared,
+holds in every build, so no build has a check to carry or leave out.
+
+The session policy `congestion-control-check` is retired with the capability it switched: every
+session refuses a congestion control zenoh-pico's enum does not name, so there is nothing for the
+policy to turn on or off. A program that states it by name, through `zext_config_set_policy` or in a
+config document, is answered as for any policy the library does not know,
+`_Z_ERR_CONFIG_INVALID_VALUE`, for `on` and for `off`, and the config is left as it was. Its name
+is never given to another policy.
+A break, approved by the owner, 2026-12-21: A policy whose `off` took a value the library now refuses in every build would promise a behaviour
+no door has, and one whose `on` answered `Z_OK` would choose nothing.
+
+Each QoS option of a C enum is read once, where the call is made, into the value it names, and a
+value the enum does not name refuses the call with `Z_EINVAL` before anything is sent, declared or
+recorded: the congestion control, the priority (1 to 7) and the reliability of `z_put`,
+`z_delete`, `z_declare_publisher` and `ze_declare_advanced_publisher` (its cache's replies
+included); the target, the consolidation, the replies accepted, the congestion control and the
+priority of `z_get` and `z_declare_querier`; and the locality of every option that states one. A
+publisher's options are read where it is declared, so `z_publisher_put` and
+`z_publisher_delete` read none. Values the enums name are read as before.
+A change of meaning, approved by the owner, 2026-12-21: zenoh-pico takes any value and sends it as the nearest it names, so a program's error reached its
+peers as a statement it never made. A value the enum does not name is refused where it is stated, as
+an invalid argument, in every build.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3915,6 +3964,7 @@ since = 110
 id = 174
 name = "congestion-control-check"
 since = 111
+retired = 130
 
 [[capability]]
 id = 175
@@ -3985,3 +4035,8 @@ since = 123
 id = 188
 name = "group-answer-resume"
 since = 127
+
+[[capability]]
+id = 189
+name = "zenoh-session-rules"
+since = 129

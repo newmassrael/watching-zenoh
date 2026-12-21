@@ -3166,10 +3166,13 @@ fn send_owed<C: ClockSource + 'static, D: ?Sized + DynSink>(
     let before = actions.set_room_ask(ask);
     // A refusal before this send was another send's, which its owner read or never will.
     let _ = actions.take_room_refused();
-    actions.send_written_reply(written, bytes);
+    let sent = actions.send_written_reply(written, bytes);
     let took = !actions.take_room_refused();
     actions.set_room_ask(before);
-    sent_of(took)
+    match sent {
+        Err(_) if took => super::owed::Sent::Lost,
+        _ => sent_of(took),
+    }
 }
 
 /// What a send of an owed answer came to, by whether its link `took` it.
@@ -13467,14 +13470,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
         let chains_ms = read.rx().chains_due_ms();
         // The wait of what the link owes, read while the pump is not lent.
-        #[cfg(all(wz_owes_answers, feature = "link-times"))]
+        #[cfg(wz_owes_answers)]
         let owed_wait_us = if debts.owes() {
             self.owed_wait_on(read)
         } else {
             self.owed_wait_us
         };
-        #[cfg(all(wz_owes_answers, not(feature = "link-times")))]
-        let owed_wait_us = self.owed_wait_us;
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
         let pump = unsafe { LinkRx::link_mut(&mut read.rx_mut().held) };
@@ -13787,19 +13788,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .is_some_and(|face| face.words.owes.owes())
     }
 
-    /// How long what the link read by `read` owes waits for its room: as long as its statement
-    /// says where it states one (`SessionLinkActions::stated_send_wait_us`), else the session's.
+    /// How long what the link read by `read` owes waits for its room: the link's own wait, within
+    /// what the lease its peer holds it for leaves its KeepAlive
+    /// (`SessionLinkActions::blocking_wait_us`), else the session's.
     #[cfg(wz_owes_answers)]
     fn owed_wait_on(&self, read: &RowRead<L, C, Abi>) -> u64 {
-        #[cfg(feature = "link-times")]
-        if let Some(wait_us) =
-            records_of(read).and_then(|records| records.actions.stated_send_wait_us())
-        {
-            return wait_us;
-        }
-        #[cfg(not(feature = "link-times"))]
-        let _ = read;
-        self.owed_wait_us
+        records_of(read).map_or(self.owed_wait_us, |records| {
+            records.actions.blocking_wait_us()
+        })
     }
 
     /// Whether the read of a link whose face owes `debts` stops before its next record, the
@@ -13993,7 +13989,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
                 sent
             } else {
+                // A query short of a reply its program was told went is ended with no Final, so its
+                // requester waits out its get rather than take the answer for whole.
+                let short = self.plane.with_holds(|holds| holds.is_short(&of));
                 let sent = match on {
+                    Some(_) if short => owed::Sent::Lost,
                     Some(OwedOn::Link(actions)) => {
                         sent_of(send_final_reserved(actions, of.rid(), of.qos(), asked))
                     }
@@ -14017,6 +14017,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             match sent {
                 owed::Sent::NoRoom => return false,
                 owed::Sent::Gone => self.plane.note_stale(),
+                owed::Sent::Lost => {
+                    self.plane.with_holds(|holds| holds.fall_short(&of));
+                    if asked == RoomAsk::Spent {
+                        self.answers_owed.count_expired();
+                    }
+                }
                 owed::Sent::Took if asked == RoomAsk::Spent => self.answers_owed.count_expired(),
                 owed::Sent::Took => {}
             }
@@ -14041,6 +14047,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         use wz_session_core::session_actions::SentReply;
 
+        // A reply after one its program was told went and that was lost is refused.
+        if self.plane.with_holds(|holds| holds.is_short(&to)) {
+            return false;
+        }
         let owes = self.direct.get(to.place()).map(|face| &face.words.owes);
         let hold = |sent: SentReply| match owes {
             Some(owes) => self
@@ -14066,10 +14076,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         }
         // What went to the link is held: the reply, or the Err in the place of a reply whose own
-        // bytes cannot be written. One neither of which could be written was counted, and nothing
-        // of it is held.
+        // bytes cannot be written. One neither of which could be written was counted, nothing of it is
+        // held, and its caller is told it did not go.
         let Some(sent) = actions.send_reply_or_err(parts) else {
-            return true;
+            return false;
         };
         // Read here, the refusal is the reply's own: a reader holds the reply and its write finds
         // none to write again; a writer that waits for room comes back with it.

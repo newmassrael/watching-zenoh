@@ -576,8 +576,10 @@ impl Future for Wait {
         // SAFETY: the variant's wait is pinned structurally: it is never moved out of a pinned
         // `Wait`, which has no `Drop` of its own and is never written to once made.
         match unsafe { self.get_unchecked_mut() } {
-            Wait::Program(program) => std::pin::Pin::new(program).poll(cx),
-            // SAFETY: as above, the wall wait stays where it is for as long as `self` is pinned.
+            // SAFETY: as above, the program's wait stays where it is for as long as `self` is
+            // pinned.
+            Wait::Program(program) => unsafe { std::pin::Pin::new_unchecked(program) }.poll(cx),
+            // SAFETY: as above.
             Wait::Wall(wall) => unsafe { std::pin::Pin::new_unchecked(wall) }.poll(cx),
         }
     }

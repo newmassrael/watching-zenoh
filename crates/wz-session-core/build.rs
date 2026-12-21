@@ -383,11 +383,17 @@ fn main() {
     }
 
     // Whether a transport hands its link a frame beside a ring's records
-    // (`transport_tx::TransportTx::emit_on_link`): a KeepAlive and a Close everywhere, and the
-    // handshake's messages and the batches where the link lends no ring.
+    // (`transport_tx::TransportTx::emit_on_link`): the handshake's messages and the batches where
+    // the link lends no ring, and a KeepAlive and a Close but where they are written in the ring's
+    // record as every frame is (`transport_tx::TxRoute::send_unframed`), which a link that paces
+    // its fragments or keeps a Close for its close does not.
     println!("cargo:rustc-check-cfg=cfg(wz_emits_bytes)");
     let ends_or_keeps = on("CARGO_FEATURE_CODEC_CLOSE") || on("CARGO_FEATURE_TRANSPORT_KEEPALIVE");
-    if (session_unicast && (ends_or_keeps || (handshake && !ring_place)))
+    let ends_in_records = ring_place
+        && handshake
+        && !on("CARGO_FEATURE_FRAGMENT_PACING")
+        && !on("CARGO_FEATURE_CARRIES_CLOSE_TELLS_PEERS");
+    if (session_unicast && ((ends_or_keeps && !ends_in_records) || (handshake && !ring_place)))
         || (data_send && !ring_place)
     {
         println!("cargo:rustc-cfg=wz_emits_bytes");

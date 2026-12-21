@@ -30,6 +30,24 @@
 /// `SessionLinkActions::keepalive_interval_ms`.
 pub const LEASE_EXPIRE_FACTOR: u64 = 3;
 
+/// How long, in microseconds, a message that may not be dropped may keep a link's KeepAlive
+/// behind its wait for room: what the lease `lease_ms` the peer holds the link for leaves past two
+/// keep-alive intervals of `interval_ms`. A line that spoke just after its keep-alive's tick began
+/// is silent two intervals before its KeepAlive is due, as zenoh-pico's keep-alive task wakes every
+/// share of the lease and sends where nothing left since its last wake
+/// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @
+/// `return _z_fut_fn_result_wake_up_after((unsigned long)ztu->_common._lease / Z_TRANSPORT_LEASE_EXPIRE_FACTOR);`),
+/// and a message that holds the session for its wait keeps that KeepAlive behind it: the two
+/// together stay inside the lease. A lease two intervals fill leaves nothing. The one relation of
+/// the two: a link reads it of its own lease and intervals
+/// (`SessionLinkActions::lease_left_us`), a session's configuration of its own
+/// (`KeepAliveConf::lease_left_us`).
+pub const fn lease_left_us(lease_ms: u64, interval_ms: u64) -> u64 {
+    lease_ms
+        .saturating_sub(interval_ms.saturating_mul(2))
+        .saturating_mul(1_000)
+}
+
 /// R311ku — encode-side lease wire-unit projection, the one home for the
 /// `_Z_FLAG_T_*_T` rule both transports' encoders consume (OPEN and the
 /// multicast JOIN carry the same flag semantics). zenoh-pico parity: every

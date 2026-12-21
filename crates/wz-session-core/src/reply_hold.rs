@@ -473,11 +473,65 @@ const _: () = assert!(
 /// The replies one get holds back: the first and the last of its rows in the session's hold,
 /// linked through the rows. A column of the gets' table, kept in the get's row, so the get's row
 /// names its replies and a get let go of hands its rows back whole ([`HeldView::let_go`]). All
-/// zero bytes are a get that holds none.
+/// zero bytes are a get that holds none. Its links lie in the order [`HeldChain::word`] packs them,
+/// so its cell lends it in place ([`HeldChainCell::get_mut`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
 pub struct HeldChain {
     first: u16,
     last: u16,
+}
+
+impl HeldChain {
+    /// The chain as one word, its two links in their order in memory.
+    const fn word(self) -> u32 {
+        let [a, b] = self.first.to_ne_bytes();
+        let [c, d] = self.last.to_ne_bytes();
+        u32::from_ne_bytes([a, b, c, d])
+    }
+
+    /// The chain [`Self::word`] made `word` of.
+    const fn of_word(word: u32) -> Self {
+        let [a, b, c, d] = word.to_ne_bytes();
+        Self {
+            first: u16::from_ne_bytes([a, b]),
+            last: u16::from_ne_bytes([c, d]),
+        }
+    }
+}
+
+/// A get's [`HeldChain`] as the get's row keeps it, written through a shared reference to the row:
+/// a call of the get's callback names the whole row while it runs, and a reference that may change
+/// the whole row, made to take the chain, would end the call's own. Every access is made with the
+/// tables held, which orders it, so the word is read and written relaxed.
+#[derive(Debug, Default)]
+pub struct HeldChainCell(core::sync::atomic::AtomicU32);
+
+impl HeldChainCell {
+    /// The chain.
+    pub fn get(&self) -> HeldChain {
+        HeldChain::of_word(self.0.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Keep `chain` in place of the one kept.
+    pub fn set(&self, chain: HeldChain) {
+        self.0
+            .store(chain.word(), core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The chain, lent in place to one who holds the cell alone.
+    pub fn get_mut(&mut self) -> &mut HeldChain {
+        // SAFETY: `HeldChain` is two `u16`s laid as `word` packs them, of the word's size and of
+        // no stricter alignment, and every bit pattern of the word is a chain.
+        unsafe { &mut *core::ptr::from_mut(self.0.get_mut()).cast::<HeldChain>() }
+    }
+
+    /// The chain, the cell left holding none.
+    pub fn take(&self) -> HeldChain {
+        let chain = self.get();
+        self.set(HeldChain::default());
+        chain
+    }
 }
 
 /// The replies a get held, its chain lent out of the hold whole for one delivery

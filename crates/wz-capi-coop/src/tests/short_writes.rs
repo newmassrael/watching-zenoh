@@ -1646,3 +1646,72 @@ fn a_stream_that_ends_inside_a_batch_hands_none_of_it_on() {
         }
     });
 }
+
+/// Blocking puts of chains of fragments made one after another into a stream that takes part of a
+/// write and then nothing, on a session its program drives, each refused put made again once the
+/// stream takes bytes again and the session is stepped, in the order they were first made: the
+/// peer hears every put once, each whole and in order, and its session stands. A session its
+/// program drives waits for no room, so a put is refused at the fragment its link has no room
+/// for, and the same put made again goes on from there; a put made between the two that its link
+/// has no room for either is refused and leaves that chain to go on. CONTROL: a put of the burst is
+/// refused. Turned red by a put made again that goes on from another fragment than the one it was
+/// refused at, which the peer joins to what it staged of the chain into a message past the put's
+/// own length.
+#[cfg(feature = "app-transport")]
+#[test]
+fn chains_refused_on_a_full_stream_are_heard_whole_once_put_again_after_steps() {
+    const CHAINS: u8 = 6;
+    const AGAIN_AT_MOST: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = stand_in(&sim, STAND_IN_AT, ROUTER_ZID);
+        let publisher = sim.open_ip_begun(publisher_config(&sim));
+        sim.steps_until(&publisher, 0, "the driven peer's link to come up", || {
+            publisher.faces_up() == 1
+        });
+        sim.rest(&publisher);
+        let warm = payload(0, 0, PAYLOAD);
+        put_with_room(&sim, &publisher, &warm);
+        let chains: Vec<Vec<u8>> = (0..CHAINS).map(|n| payload(7, n, CHAIN)).collect();
+        let put_chain = |chain: &[u8]| {
+            publisher
+                .publish_on_wire_all(
+                    KEY,
+                    &WireKey::literal(),
+                    chain,
+                    &put(CongestionControl::Block),
+                )
+                .is_ok()
+        };
+        sim.cut_the_next_write(STAND_IN_AT, 194);
+        let first: Vec<bool> = chains.iter().map(|chain| put_chain(chain)).collect();
+        assert!(
+            first.iter().any(|sent| !sent),
+            "CONTROL: seed {seed:#x}: a put of the burst is refused: {first:?}"
+        );
+        room_again(STAND_IN_AT);
+        let mut again = 0_usize;
+        for (chain, sent) in chains.iter().zip(&first) {
+            let mut sent = *sent;
+            while !sent {
+                sim.rest(&publisher);
+                again += 1;
+                assert!(
+                    again < AGAIN_AT_MOST,
+                    "seed {seed:#x}: {again} puts made again, first answered {first:?}"
+                );
+                sent = put_chain(chain);
+            }
+        }
+        sim.rest(&publisher);
+        let mut expected = vec![warm];
+        expected.extend(chains);
+        assert_heard(
+            &heard(&peer),
+            &expected,
+            &format!("seed {seed:#x}: the peer hears each put once, whole and in order"),
+        );
+        assert!(!peer.ended(), "seed {seed:#x}: the peer's session ended");
+        assert_eq!(publisher.faces_up(), 1, "seed {seed:#x}: the face is down");
+    });
+}

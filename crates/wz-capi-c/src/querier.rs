@@ -363,7 +363,10 @@ pub(crate) unsafe fn declare_querier_stated(
             QueryOptions::default()
         } else {
             // SAFETY: the caller's contract.
-            querier_base(unsafe { &*options })
+            match querier_base(unsafe { &*options }) {
+                Ok(base) => base,
+                Err(refusal) => return refusal,
+            }
         };
         // A querier that states no timeout asks with the session's, as upstream's
         // (`zenoh-c/src/querier.rs` @ `if options.timeout_ms != 0 {`).
@@ -437,39 +440,24 @@ unsafe fn hand_out(querier: *mut z_owned_querier_t, declared: QuerierState) {
 }
 
 /// Fold a `z_querier_options_t` into the query bundle every `z_querier_get`
-/// on the handle starts from.
+/// on the handle starts from, or `Z_EINVAL` for a value of an enum field the enum does not name.
 ///
-/// R2947 — lifted out of `z_declare_querier` so the fold is testable without a
-/// session; the body is unchanged apart from the locality it now also folds.
-fn querier_base(o: &z_querier_options_t) -> QueryOptions {
-    let mut base = QueryOptions::default();
-    {
-        // SATURATE rather than wrap — a wrapped huge timeout becomes a tiny
-        // one and expires every get immediately.
-        base = base.with_timeout_ms(o.timeout_ms.min(u32::MAX as u64) as u32);
-        if let Some(target) = crate::get::query_target_of(o.target) {
-            base = base.with_target(target);
-        }
-        if let Some(mode) = crate::get::consolidation_of(o.consolidation.mode) {
-            base = base.with_consolidation(mode);
-        }
-        // R311y551 — the request-side QoS trio, previously accepted and
-        // ignored here exactly as on `z_get`. Declared ONCE on the querier
-        // and inherited by every `z_querier_get`, which is upstream's shape:
-        // `z_querier_get_options_t` carries no QoS fields at all, so the
-        // per-get call has nothing to override them with.
-        base = base
-            .with_priority(crate::publisher::priority_from_c(o.priority))
-            .with_congestion_control(crate::publisher::congestion_from_c(o.congestion_control))
-            .with_express(o.is_express)
-            // R2947 — and the destination locality, declared once here as
-            // upstream's `z_declare_querier` does
-            // (`zenoh-c/src/querier.rs` @ `.allowed_destination(options.allowed_destination.into())`).
-            // Every `z_querier_get` then reaches `issue_get`, whose
-            // local/remote split already honours it for `z_get`.
-            .with_allowed_destination(crate::put::locality_from_c(o.allowed_destination));
+/// Read by the body a get's options are read through, once, at the declaration: the levels and
+/// the destination are inherited by every `z_querier_get`, which is upstream's shape
+/// (`zenoh-c/src/querier.rs` @ `.allowed_destination(options.allowed_destination.into())`):
+/// `z_querier_get_options_t` carries none of them, so the per-get call has nothing to override
+/// them with.
+fn querier_base(o: &z_querier_options_t) -> Result<QueryOptions, ZResult> {
+    crate::get::QueryFields {
+        timeout_ms: o.timeout_ms,
+        target: o.target,
+        consolidation: o.consolidation.mode,
+        priority: o.priority,
+        congestion_control: o.congestion_control,
+        is_express: o.is_express,
+        allowed_destination: o.allowed_destination,
     }
-    base
+    .stated(QueryOptions::default())
 }
 
 /// Borrow a querier (zenoh-c `z_querier_loan`).
@@ -857,11 +845,48 @@ mod tests {
             unsafe { z_querier_options_default(&mut o) };
             o.allowed_destination = c_value;
             assert_eq!(
-                querier_base(&o).allowed_destination,
+                querier_base(&o)
+                    .expect("values the enums name")
+                    .allowed_destination,
                 expected,
                 "z_querier_options_t.allowed_destination = {c_value}",
             );
         }
+    }
+
+    /// A querier's options that state a value an enum field does not name are refused,
+    /// `Z_EINVAL`, field by field, at its declaration, by the body a get's are read through; the
+    /// CONTROL is the defaults. Turned red by a field read through a conversion that takes every
+    /// value.
+    #[test]
+    fn a_queriers_options_outside_their_enums_are_refused() {
+        use crate::result::Z_EINVAL;
+        let read = |change: &dyn Fn(&mut z_querier_options_t)| {
+            // SAFETY: a struct of plain integers, for which zeroes are a value.
+            let mut o: z_querier_options_t = unsafe { std::mem::zeroed() };
+            // SAFETY: a live, writable local.
+            unsafe { z_querier_options_default(&mut o) };
+            change(&mut o);
+            querier_base(&o).map(|_| ())
+        };
+        assert_eq!(read(&|_| ()), Ok(()), "CONTROL: the defaults");
+        assert_eq!(read(&|o| o.target = 3), Err(Z_EINVAL), "target");
+        assert_eq!(
+            read(&|o| o.consolidation.mode = 3),
+            Err(Z_EINVAL),
+            "consolidation"
+        );
+        assert_eq!(read(&|o| o.priority = 0), Err(Z_EINVAL), "priority");
+        assert_eq!(
+            read(&|o| o.congestion_control = 7),
+            Err(Z_EINVAL),
+            "congestion control"
+        );
+        assert_eq!(
+            read(&|o| o.allowed_destination = 3),
+            Err(Z_EINVAL),
+            "destination"
+        );
     }
 
     /// The two options structs default to what upstream's do, and both timeouts
@@ -977,6 +1002,11 @@ mod engine_tests {
 
     /// The querier holds the session's own engine, and its id names the engine's zid.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_querier_holds_its_sessions_engine() {
         // SAFETY: a session and a querier this test declares, loaned for each call.
         unsafe {
@@ -1015,6 +1045,11 @@ mod engine_tests {
     /// to lend from), by an accessor that answers a copy of its own (another address), or by a
     /// record left past the querier.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn every_querier_is_recorded_and_lends_its_key_from_the_record() {
         // SAFETY: a session and queriers this test declares, loaned for each call.
         unsafe {
@@ -1059,6 +1094,11 @@ mod engine_tests {
     /// Turned red by an accessor that reads the record of an open session alone (null past the
     /// close under `keep`), or one that answers a key past the close under `take`.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_queriers_key_past_the_close_is_lent_where_the_close_keeps_it() {
         use crate::session::{z_close, z_session_drop, z_session_loan_mut};
 
@@ -1094,6 +1134,11 @@ mod engine_tests {
 
     /// A closed session refuses a querier whatever it asks, and the slot stays the gravestone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closed_session_declares_no_querier() {
         for destination in [
             crate::publisher::ZC_LOCALITY_ANY,
@@ -1131,6 +1176,11 @@ mod engine_tests {
     /// `local-queryable`.
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_querier_is_matched_only_where_it_asks() {
         matched_only_where_it_asks("peer");
     }
@@ -1142,6 +1192,11 @@ mod engine_tests {
         feature = "router-node"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_querier_is_matched_only_where_it_asks() {
         matched_only_where_it_asks("router");
     }

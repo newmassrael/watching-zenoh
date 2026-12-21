@@ -1310,7 +1310,7 @@ mod tests {
         let mut closure = told.map(closure_of);
         let text = alloc::ffi::CString::new(segments).expect("no NUL");
         let mut owned = zext_owned_transfer_receiver_t {
-            handle: 0x10 as *mut c_void,
+            handle: core::ptr::without_provenance_mut::<c_void>(0x10),
         };
         let mut refusal: z_owned_string_t = core::mem::zeroed();
         let code = zext_transfer_receiver_new_in(
@@ -1483,6 +1483,11 @@ mod tests {
     /// message, and the counts and the phase follow. Turned red by a payload joined from the
     /// wrong bytes, a completed message not handed back, or an outcome mapped to another value.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn the_segments_of_a_message_join_into_it_and_the_closure_is_told() {
         let told = Told::default();
         let mut storage = vec![0u8; 66];
@@ -1553,6 +1558,11 @@ mod tests {
     /// received, and the closure is told before anything completes. A reset lets the next one
     /// go the same way. Turned red by an ending left out of the receipt or the closure.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_transfer_let_go_is_named_in_the_receipt_and_told() {
         let told = Told::default();
         let mut storage = vec![0u8; 66];
@@ -1596,6 +1606,11 @@ mod tests {
     /// the protection does not have each answer without joining anything, the first two counted.
     /// Turned red by a damaged frame's payload joined, or a payload of the wrong mark joined.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn what_is_not_an_intact_segment_joins_nothing() {
         let mut storage = vec![0u8; 66];
         let mut sending = Sending::new(3);
@@ -1681,6 +1696,11 @@ mod tests {
     /// A segment that does not fit the shape is refused with its reason in the receipt and
     /// counted. Turned red by a refusal mapped to another value.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_segment_the_shape_refuses_is_answered_with_its_reason() {
         let mut storage = vec![0u8; 2 * 12];
         let small = zext_transfer_shape_t {
@@ -1712,6 +1732,11 @@ mod tests {
     /// not the profile's and the protection's, storage short of the shape, and null arguments.
     /// Turned red by a refusal that leaves a handle, or that keeps the closure.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_receiver_is_refused_what_its_parts_cannot_carry() {
         let told = Told::default();
         let mut storage = vec![0u8; 66];
@@ -1758,7 +1783,7 @@ mod tests {
             assert_eq!(code, Z_EINVAL);
 
             let mut owned = zext_owned_transfer_receiver_t {
-                handle: 0x10 as *mut c_void,
+                handle: core::ptr::without_provenance_mut::<c_void>(0x10),
             };
             let text = alloc::ffi::CString::new(SEGMENTS).expect("no NUL");
             let code = zext_transfer_receiver_new_in(
@@ -1815,6 +1840,11 @@ mod tests {
     /// within it is not. Turned red by a poll that reads another clock, or a limit not applied.
     #[cfg(feature = "time-base")]
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_silent_transfer_is_let_go_by_the_poll() {
         use crate::time_base::{
             zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
@@ -1889,6 +1919,11 @@ mod tests {
     /// door that reads the pointer.
     #[cfg(not(feature = "time-base"))]
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_time_base_in_a_build_without_one_is_refused() {
         let mut storage = vec![0u8; 66];
         let mut judge = protection();

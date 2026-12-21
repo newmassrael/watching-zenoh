@@ -345,6 +345,11 @@ mod tests {
     /// again for a null block.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_handle_names_its_row_and_its_release_undeclares_it_once() {
         use crate::pubsub::{
@@ -414,6 +419,11 @@ mod tests {
     /// engine (the engine outlives the session's drop), or a release that reaches a gone engine.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_entity_kept_past_its_session_keeps_none_of_its_engine() {
         use crate::pubsub::{
@@ -475,6 +485,11 @@ mod tests {
     /// the session stores, which every build makes.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_refused_declaration_leaves_the_block_null() {
         use crate::session::{listening_on_loopback, z_session_drop, z_session_move};
@@ -502,6 +517,11 @@ mod tests {
     /// written anywhere but the row, or a loan lent past its entity.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_key_loan_stands_while_its_row_does() {
         use crate::pubsub::{

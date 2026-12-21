@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 128,
+ "revision": 130,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -368,6 +368,15 @@
    "breaks": [
     "macro ZEXT_CAP_OUTBOUND_KEY_CANON removed",
     "macro ZEXT_FEATURE_OUTBOUND_KEY_CANON removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 130,
+   "reason": "congestion-control-check-capability: A break, approved by the owner, 2026-12-21: A value no enumerator names is a program's error, and a library that took it and sent it as DROP\nsent what the program never stated. A refusal at the door, before anything is sent or declared,\nholds in every build, so no build has a check to carry or leave out.; congestion-control-check-policy: A break, approved by the owner, 2026-12-21: A policy whose `off` took a value the library now refuses in every build would promise a behaviour\nno door has, and one whose `on` answered `Z_OK` would choose nothing.",
+   "breaks": [
+    "macro ZEXT_CAP_CONGESTION_CONTROL_CHECK removed",
+    "macro ZEXT_FEATURE_CONGESTION_CONTROL_CHECK removed"
    ]
   }
  ],
@@ -2685,7 +2694,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 128",
+  "ZEXT_ABI_REVISION": "= 130",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2713,7 +2722,6 @@
   "ZEXT_CAP_CONFIG_PLAN": "= 129",
   "ZEXT_CAP_CONFIG_POLICY": "= 74",
   "ZEXT_CAP_CONFORMANCE_DIGEST": "= 75",
-  "ZEXT_CAP_CONGESTION_CONTROL_CHECK": "= 174",
   "ZEXT_CAP_CONNECTIVITY": "= 27",
   "ZEXT_CAP_CONNECT_JOINS_GROUP": "= 179",
   "ZEXT_CAP_DECLARATIONS_SYNCED_EVENT": "= 23",
@@ -2870,6 +2878,7 @@
   "ZEXT_CAP_UNHELD_TOKEN_RETRACTION": "= 150",
   "ZEXT_CAP_UNKNOWN_RETRACTION_COUNT": "= 186",
   "ZEXT_CAP_UNSTABLE_API": "= 26",
+  "ZEXT_CAP_ZENOH_SESSION_RULES": "= 189",
   "ZEXT_CHANNEL_FULL_DROP_OLDEST": "= 1",
   "ZEXT_CHANNEL_FULL_REFUSE": "= 0",
   "ZEXT_CLOCK_HOLDOVER_EXPIRED": "= 2",
@@ -3034,7 +3043,6 @@
   "ZEXT_FEATURE_CONFIG_PLAN": "= 0",
   "ZEXT_FEATURE_CONFIG_POLICY": "= 0",
   "ZEXT_FEATURE_CONFORMANCE_DIGEST": "= 0",
-  "ZEXT_FEATURE_CONGESTION_CONTROL_CHECK": "= 0",
   "ZEXT_FEATURE_CONNECT_JOINS_GROUP": "= 0",
   "ZEXT_FEATURE_DECLARATIONS_SYNCED_EVENT": "= 0",
   "ZEXT_FEATURE_DECLARATION_REFUSAL_EXCLUDES": "= 0",
@@ -3176,6 +3184,7 @@
   "ZEXT_FEATURE_UDP_LISTEN": "= 0",
   "ZEXT_FEATURE_UNHELD_TOKEN_RETRACTION": "= 0",
   "ZEXT_FEATURE_UNKNOWN_RETRACTION_COUNT": "= 0",
+  "ZEXT_FEATURE_ZENOH_SESSION_RULES": "= 0",
   "ZEXT_GET_ANSWERED": "= 0",
   "ZEXT_GET_CANCELLED": "= 2",
   "ZEXT_GET_CLOSED": "= 3",

@@ -34,6 +34,12 @@ impl<T> Placed<T> {
         unsafe { self.at.as_mut() }
     }
 
+    /// Where the value lies, as this owner reaches it: what the holder of its memory gives back
+    /// once the owner is dropped, which a pointer read from a borrow of the value cannot.
+    pub fn lies_at(&self) -> NonNull<T> {
+        self.at
+    }
+
     /// A handle of the value that counts nothing: a shared borrow of it whose lifetime the caller
     /// answers for, where the compiler cannot.
     ///

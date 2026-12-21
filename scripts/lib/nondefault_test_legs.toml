@@ -1981,6 +1981,7 @@
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d listen" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d push" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d query" = ""
+"wz-capi-coop:tests::ends_in_the_call:::34d2097d query-replies-with-final" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d queryable" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d std" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d threads" = ""
@@ -3909,7 +3910,6 @@
 "wz-capi-pico:*:24b1f6a5 config-limits" = ""
 "wz-capi-pico:*:24b1f6a5 config-policy" = ""
 "wz-capi-pico:*:24b1f6a5 conformance-digest" = ""
-"wz-capi-pico:*:24b1f6a5 congestion-control-check" = ""
 "wz-capi-pico:*:24b1f6a5 connect-joins-group" = ""
 "wz-capi-pico:*:24b1f6a5 connectivity" = ""
 "wz-capi-pico:*:24b1f6a5 declaration-refusal-excludes" = ""
@@ -4109,7 +4109,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 config-limits" = ""
 "wz-capi-pico:--test-target=it:80ccec16 config-policy" = ""
 "wz-capi-pico:--test-target=it:80ccec16 conformance-digest" = ""
-"wz-capi-pico:--test-target=it:80ccec16 congestion-control-check" = ""
 "wz-capi-pico:--test-target=it:80ccec16 connect-joins-group" = ""
 "wz-capi-pico:--test-target=it:80ccec16 connectivity" = ""
 "wz-capi-pico:--test-target=it:80ccec16 declaration-refusal-excludes" = ""
@@ -5490,6 +5489,19 @@
 "wz-capi-pico:link_facts::world_tests:::d1afda0c link-facts" = ""
 "wz-capi-pico:link_facts::world_tests:::d1afda0c session-step" = ""
 "wz-capi-pico:link_facts::world_tests:::d1afda0c time-base" = ""
+
+# A session whose own lease is shorter than its peer's keep-alive period, in the simulated world:
+# under `link-lease` = `peers`, which only a build with `zenoh-session-rules` holds, the link is
+# held for the lease its peer advertised, and under zenoh-pico's `dialler-adopts` it goes.
+"wz-capi-pico:link_lease_world:::41db8a19" = "wz-capi-pico|hook|link_lease_world::|"
+"wz-capi-pico:link_lease_world:::41db8a19 app-transport" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 config-drive" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 config-limits" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 config-policy" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 connectivity" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 session-step" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 time-base" = ""
+"wz-capi-pico:link_lease_world:::41db8a19 zenoh-session-rules" = ""
 "wz-capi-pico:link_peer:::59875b29" = "wz-capi-pico|hook|link_peer::|"
 "wz-capi-pico:link_peer:::59875b29 link-peer" = ""
 
@@ -8504,7 +8516,6 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-time-grammar" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-close-tells-peers" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-concurrent-reads" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-congestion-control-check" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-holds-endpoint" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""

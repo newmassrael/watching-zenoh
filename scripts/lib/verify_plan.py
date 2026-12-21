@@ -59,6 +59,8 @@ passed under it (`--filtered`): a filter of tests the build left out reads nothi
                          interpreter's lane reads the tree's sources for its made units): each unit
                          as `<unit>.<crate>` and, for a sanitizer's lane, its legs `programs` and
                          `upstream`, whose names no unit has (`runci_plan.VERIFY_PARTED`)
+    --shard K/N          with --parts, the parts shard K of N runs, those whose position is K modulo N:
+                         the hosted jobs one lane is split over
     --library-features   the C library's capabilities without its engine, comma separated: the list
                          `scripts/pico-c-program.sh` takes beside `WZ_PICO_ENGINE=coop`
     --library-env        the limits and policies the C library's build is run with, one `NAME=value`
@@ -199,7 +201,7 @@ UNITS: tuple[Unit, ...] = (
          filters=("slot_map::tests::a_paged_", "on_use::tests::a_page_holds_")),
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
-    Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::lane::", "tests::arena::")),
+    Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::arena::",)),
     # The same tables in the one-lock form (`wz_one_lock`: a read task beside the program's calls,
     # no lock of a value's own), where every link's values lie under the session's one lock and a
     # link's transmit half, batching as every build of the engine does, resolves its link through
@@ -244,7 +246,7 @@ UNITS: tuple[Unit, ...] = (
          lanes=MIRI, filters=("seat::",)),
     # A watch of a time base dropped while another thread wakes its waker, and one dropped from
     # inside its own wake: the order the time base's wake section forces, read by the interpreter.
-    Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base"), lanes=MIRI,
+    Unit("time-base-watch", "wz-node-time", "args", ("--features", "time-base,threads"), lanes=MIRI,
          filters=("time_base::tests::an_unwatch_", "time_base::tests::a_watch_dropped_")),
 )
 
@@ -291,7 +293,8 @@ def lane_units(lane: str) -> tuple[Unit, ...]:
         made = miri_inventory.made_units(ROOT)
     except (ValueError, miri_inventory.TomlError) as error:
         raise Refused(f"the interpreter's units were not made: {error}") from error
-    return UNITS + tuple(Unit(m.unit, m.crate, "args", m.args, lanes=MIRI, filters=m.filters) for m in made)
+    return UNITS + tuple(Unit(m.unit, m.crate, "args", m.args, lanes=MIRI, filters=m.filters, env=m.env)
+                         for m in made)
 
 
 def units_of(lane: str, units: tuple[Unit, ...] | None = None) -> list[Unit]:
@@ -320,6 +323,19 @@ def parts_of(lane: str, units: tuple[Unit, ...] | None = None) -> list[str]:
         if out.count(part) > 1 or (part not in SANITIZER_LEGS and part.count(PART_SEP) != 1):
             raise Refused(f"lane {lane}: part {part} does not name one unit")
     return out
+
+
+def shard_of(parts: list[str], shard: str) -> list[str]:
+    """The parts shard `K/N` of a lane runs (`--shard`): those whose position is congruent to K
+    modulo N, so that the N shards of one count hold every part once. Refused for a shard that is
+    not K of N with N at least 2, and for one that holds no part."""
+    m = re.fullmatch(r"(0|[1-9][0-9]*)/([1-9][0-9]*)", shard)
+    if m is None or int(m.group(2)) < 2 or int(m.group(1)) >= int(m.group(2)):
+        raise Refused(f"shard {shard!r} is not K/N with N at least 2 and K below N")
+    held = parts[int(m.group(1))::int(m.group(2))]
+    if not held:
+        raise Refused(f"shard {shard} of {len(parts)} part(s) holds none")
+    return held
 
 
 def parse_profile_args(text: str) -> tuple[str, ...]:
@@ -567,6 +583,27 @@ def selftest() -> int:
             cases += 1
         else:
             raise AssertionError(f"{twice} were given parts")
+    # The shards of one count hold every part once, in its order within each, and a shard that is
+    # not one of its count, or holds nothing, is refused rather than run as none.
+    five = ["a.c", "b.c", "c.c", "d.c", "e.c"]
+    assert (shard_of(five, "0/2"), shard_of(five, "1/2")) == (["a.c", "c.c", "e.c"], ["b.c", "d.c"])
+    assert sorted(p for k in range(3) for p in shard_of(five, f"{k}/3")) == five
+    cases += 1
+    for bad in ("2/2", "0/1", "1", "a/2", "01/2", "-1/2", "1/-2"):
+        try:
+            shard_of(five, bad)
+        except Refused as error:
+            assert "is not K/N" in str(error), str(error)
+            cases += 1
+        else:
+            raise AssertionError(f"shard {bad!r} was dealt")
+    try:
+        shard_of(["a.c"], "1/2")
+    except Refused as error:
+        assert "holds none" in str(error), str(error)
+        cases += 1
+    else:
+        raise AssertionError("a shard of no part was dealt")
 
     # The profile's arguments: the shape wz_config prints, the engine, and the list without it.
     args = parse_profile_args("--no-default-features --features os-host,peer,query\n")
@@ -743,9 +780,12 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--held", nargs="+", metavar="LOG_THEN_TARGET")
     mode.add_argument("--filtered", nargs="+", metavar="LOG_THEN_FILTER")
     mode.add_argument("--executables", type=Path, metavar="FILE")
+    ap.add_argument("--shard", metavar="K/N")
     args = ap.parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.shard is not None and args.parts is None:
+        ap.error("--shard takes --parts")
     try:
         if args.units is not None:
             resolver = Resolver()
@@ -755,7 +795,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.crates is not None:
             print("\n".join(crates_of(args.crates)))
         elif args.parts is not None:
-            print("\n".join(parts_of(args.parts)))
+            parts = parts_of(args.parts)
+            print("\n".join(parts if args.shard is None else shard_of(parts, args.shard)))
         elif args.library_features:
             print(library_features(Resolver().profile()))
         elif args.library_env:

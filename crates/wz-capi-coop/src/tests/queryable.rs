@@ -2621,6 +2621,116 @@ fn what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy() {
     }
 }
 
+/// A reply held above a link that takes no bytes, answered `Ok` as it was held, is let go of once its
+/// wait for room is spent under the policy that keeps the session: its query is then short of a reply
+/// its program was told went, so no Final of it follows once the link takes bytes again, and its
+/// requester learns of the loss by its own timeout, a query its program kept and lets go of later
+/// too, and a reply made to it after the loss is refused. The query after it is answered whole.
+/// CONTROL: the first reply is the one frame the link keeps, and reaches the router. Turned red by a
+/// Final sent behind a reply its wait let go of, or a reply taken after it.
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+#[test]
+fn no_final_follows_a_held_reply_its_wait_let_go_of() {
+    for keeps_query in [false, true] {
+        each_seed(|seed| short_of_a_reply_its_wait_let_go_of(seed, keeps_query));
+    }
+}
+
+#[cfg(feature = "queryable")]
+#[cfg(wz_owes_answers)]
+fn short_of_a_reply_its_wait_let_go_of(seed: u64, keeps_query: bool) {
+    use wz_session_core::session_init_params::TxQueueConf;
+    const WAIT_US: u64 = 50_000;
+    let blocking = wz_session_core::sample::QosLevel::from_parts(
+        wz_session_core::qos::Priority::Data,
+        wz_session_core::qos::CongestionControl::Block,
+        false,
+    );
+    {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+        let base = sim.config();
+        let engine = sim.open_ip(
+            base.with(|config| CoopConfig {
+                zid: config_zid(0xf4),
+                tx_queue: TxQueueConf {
+                    sizes: [1; wz_session_core::qos::Priority::NUM],
+                    wait_before_close_us: WAIT_US,
+                    expiry_keeps_session: true,
+                    ..config.tx_queue
+                },
+                ..config
+            })
+            .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let into = told.clone();
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/short/**", move |engine, query, row| {
+            if keeps_query && query.keyexpr.ends_with('a') {
+                *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+            }
+            for payload in [&b"one"[..], b"two", b"three"] {
+                let answer = reply_own(engine, query, row, payload);
+                into.lock().unwrap().push(answer.is_ok());
+            }
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        sim.rest(&engine);
+        sim.withhold_room(STAND_IN_AT);
+        router.send(Command::QueryOf(45, "demo/short/a", blocking));
+        sim.steps_until(&engine, 0, "the query's replies to be made", || {
+            told.lock().unwrap().len() == 3
+        });
+        sim.steps_with_time(&engine, 5, "the wait for room to be spent", || {
+            engine.answers_expired() >= 1 || SessionDrive::is_closed(&*engine)
+        });
+        assert!(!SessionDrive::is_closed(&*engine), "the session is kept");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        if let Some(row) = kept.lock().unwrap().take() {
+            let late = engine.reply_query(
+                row,
+                "demo/short/a",
+                &AnswerParts::keyed("demo/short/a", b"late").into(),
+                wz_session_core::query_sink::ReplyFrom::default(),
+            );
+            assert_eq!(late, Err(ReplyError::NoRoom), "a reply after the loss");
+            engine.release_query(row);
+            sim.rest(&engine);
+        }
+        router.send(Command::QueryOf(46, "demo/short/b", blocking));
+        sim.rest(&engine);
+        let of = |rid: u32| {
+            router.seen(|s| {
+                let mine = |kind: &str| {
+                    s.answers
+                        .iter()
+                        .zip(&s.answer_ids)
+                        .filter(|(answer, id)| **answer == kind && **id == rid)
+                        .count()
+                };
+                (mine("reply"), mine("final"))
+            })
+        };
+        let told = told.lock().unwrap()[..3].iter().filter(|ok| **ok).count();
+        let (heard, finals) = of(45);
+        assert!(
+            heard >= 1,
+            "CONTROL: the reply the link kept (seed {seed:#x})"
+        );
+        assert!(
+            heard == told || finals == 0,
+            "{heard} of {told} replies told as sent heard, and {finals} Final (seed {seed:#x})"
+        );
+        assert_eq!(of(46), (3, 1), "the query after it (seed {seed:#x})");
+    }
+}
+
 /// A query's replies go out as its callback makes them, more of them than the build's
 /// `MAX_PENDING_REPLIES`, as nothing stages them; one whose payload is past the session's
 /// `MAX_REPLY_PAYLOAD_BYTES` is refused to the callback and not sent, and the Final follows the

@@ -90,8 +90,8 @@ unsafe fn token_order(
     _options: *const c_void,
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Order {
-    crate::session::Order::token(())
+) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
+    Ok(crate::session::Order::token(()))
 }
 
 /// A token's facts. R2959 — pico declares the whole key, announces the token on that declaration,
@@ -128,7 +128,7 @@ pub(crate) fn declare_token(
     crate::door::declare_by(
         &TOKEN_FACTS,
         session.engine,
-        session.entity_keys,
+        session.handle.ext.entity_keys(),
         Some(session.mode),
         keyexpr,
         existing,
@@ -374,13 +374,16 @@ unsafe fn liveliness_subscriber_order(
     options: *const c_void,
     _engine: &EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Order {
+) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { crate::pubsub::adopt_sample_closure(callback.cast()) };
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     // SAFETY: the caller's: null or liveliness subscriber options.
     let history = !options.is_null() && unsafe { (*options).history };
-    crate::session::Order::liveliness_subscriber(history, liveliness_sink(closure, then))
+    Ok(crate::session::Order::liveliness_subscriber(
+        history,
+        liveliness_sink(closure, then),
+    ))
 }
 
 /// A liveliness subscriber's facts. R2959 — pico declares the WHOLE key for a liveliness
@@ -697,7 +700,7 @@ mod tests {
     /// the closure's.
     #[test]
     fn a_liveliness_rows_callback_calls_the_c_closure_it_holds_and_drops_it_once() {
-        let context = 0x5c_usize as *mut c_void;
+        let context = core::ptr::without_provenance_mut::<c_void>(0x5c);
         let closure = crate::pubsub::CClosure::uncounted(context, Some(noted), Some(dropped));
         let sink = liveliness_sink(closure, None);
         wz_session_core::callbacks::LivelinessCallback::hand(
@@ -764,6 +767,11 @@ mod tests {
     /// take over (a count of three).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_tokens_door_declares_its_whole_key_and_its_record_holds_it_once() {
         use crate::session::{
@@ -822,6 +830,11 @@ mod tests {
     /// standing, a block that counts the engine, or a block that holds anything but the handle.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_tokens_block_holds_its_row_and_its_undeclaration_retracts_it_once() {
         use crate::entity_handle::entity_of;

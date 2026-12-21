@@ -1164,10 +1164,6 @@ close-tells-peers = [
 # the session's value (`src/session.rs`, `initial_final`); a build without `peer` has no peer
 # link to tell.
 initial-final-every-peer-link = ["wz-session-core/carries-initial-final-every-peer-link"]
-# `congestion-control-check`: a session whose policy of the same name is on refuses a write, a get
-# and a declaration whose options state a congestion control zenoh-pico's enum does not name. Off,
-# or with the policy off, such a value is taken and sent as DROP, as zenoh-pico sends it.
-congestion-control-check = ["wz-session-core/carries-congestion-control-check"]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, and the bytes a body's fields leave over
@@ -1877,6 +1873,16 @@ gossip = [
     "dep:wz-router-core",
     "wz-router-core/gossip",
 ]
+# `zenoh-session-rules`: the rules of a session that zenoh's transport and session follow and
+# zenoh-pico's does not, each a value of a policy of its own (`link-lease`, `open-initial-sn` and
+# the others deploy/wz-config.toml names), which the build's domain then holds beside zenoh-pico's
+# value; the engine runs each under its policy (`wz-capi-coop`'s `zenoh-session-rules`). Off in a
+# build that names nothing and in the zenoh-pico preset, whose sessions hold zenoh-pico's value of
+# each; a package profile turns it on and states the values its sessions run.
+zenoh-session-rules = [
+    "wz-capi-coop?/zenoh-session-rules",
+    "wz-session-core/carries-zenoh-session-rules",
+]
 # `multi-thread` (`Z_FEATURE_MULTI_THREAD`, on as upstream's is): which of pico's two header arms
 # this library is the drop-in for. On: the read and lease task doors (`zp_start_read_task`, ...),
 # the host mutex, condvar and task (`z_mutex_*`, `z_condvar_*`, `z_task_*`), the three-field
@@ -2107,7 +2113,6 @@ pinning-lock = [
     "lease-expiry-close",
     "close-tells-peers",
     "initial-final-every-peer-link",
-    "congestion-control-check",
     "ext-body-rules",
     "scouting-ext-read-past",
     "config-limits",
@@ -2197,6 +2202,7 @@ pinning-lock = [
     "task-attributes",
     "task-deadlines",
     "gossip",
+    "zenoh-session-rules",
     "multi-thread",
     "single-thread",
     "model",

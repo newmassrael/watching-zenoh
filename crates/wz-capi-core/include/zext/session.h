@@ -212,11 +212,13 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  *                same put made again after a step goes on from that
  *                fragment, so a sample past the ring is sent whole once
  *                over the steps it takes. Any other message of the session
- *                lets the cut one go. The close offers its Close
- *                once. In a build without app-transport the session's links
- *                are the system's sockets, whose room the system makes: a
- *                put waits for it, and a DROP one is dropped, as in a
- *                session the library drives.
+ *                the ring has room for lets the cut one go; one it has no
+ *                room for either is refused and leaves the cut one to go
+ *                on. The close offers its Close once. In a build without
+ *                app-transport the session's links are the system's
+ *                sockets, whose room the system makes: a put waits for it,
+ *                and a DROP one is dropped, as in a session the library
+ *                drives.
  *   before the   session holds a transport (a link up, a listener that
  *   transport    listens, or a group joined), a declaration is kept and
  *                declared once a link comes up, and nothing of a write is

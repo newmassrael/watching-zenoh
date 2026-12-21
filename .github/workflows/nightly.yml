@@ -1963,12 +1963,24 @@ jobs:
         with:
           name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
 
+  # TWO SHARDS. Run 50408341024 spent the whole budget with 27 of the lane's parts not started, so
+  # the parts are dealt over two jobs by position (`verify_plan.py --parts miri --shard K/N`), each
+  # with the budget and the limit the one job had.
+  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_VMIRI_SHARDS-1]
+  # (`shard_matrix_binding`): a shard left out is parts no job runs.
   verify-miri:
-    name: the modules of unsafe code under Miri (Layer Vmiri)
+    name: the modules of unsafe code under Miri (Layer Vmiri, shard ${{ matrix.shard }}/2)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'verify-miri')) }}
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    env:
+      WZ_VMIRI_SHARDS: "2"
+      WZ_VMIRI_SHARD: ${{ matrix.shard }}
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -1993,7 +2005,7 @@ jobs:
           exit 1
 
       - name: Layer Vmiri — the units under the interpreter
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'verify-miri/Vmiri') }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), format('verify-miri/Vmiri/{0}', matrix.shard)) }}
         # Past this many seconds of scripts/verify.sh no further part starts, and the parts left are
         # named as a red with no verdict for them, inside the job's limit: the 20 minutes left hold
         # the steps before it and the part last started.

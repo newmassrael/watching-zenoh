@@ -449,12 +449,12 @@ fn encoding_hint_from_wire(
 unsafe fn reply_marshal<'a>(this_: *const z_loaned_reply_t) -> Option<&'a ReplyMarshal> {
     // SAFETY: the caller's contract — the first word at `this_` is the marshal's address,
     // whether `this_` is the marshal or the owned value that holds it (`crate::loan_at`).
-    let at = unsafe { crate::loan_at::state_addr(this_ as *const c_void) };
-    if at == 0 {
+    let at = unsafe { crate::loan_at::state_at(this_ as *const c_void) };
+    if at.is_null() {
         return None;
     }
     // SAFETY: as above.
-    Some(unsafe { &*(at as *const ReplyMarshal) })
+    Some(unsafe { &*at.cast::<ReplyMarshal>() })
 }
 
 /// Escape a borrowed reply onto the heap, bound at its final address — what a
@@ -918,7 +918,7 @@ pub unsafe extern "C" fn z_reply_take_from_loaned(
     match unsafe { crate::loan_at::take_slot(src as *mut c_void, z_owned_reply_t::null_value()) } {
         Some(handle) => {
             // SAFETY: the caller's contract — `dst` is writable. The word moved is not followed.
-            unsafe { *dst = z_owned_reply_t::from_handle(handle as Handle) }
+            unsafe { *dst = z_owned_reply_t::from_handle(handle) }
         }
         // SAFETY: the caller's contract, delegated.
         None => unsafe { z_reply_clone(dst, src as *const z_loaned_reply_t) },
@@ -1185,7 +1185,8 @@ pub(crate) fn with_session_timeout(opts: QueryOptions, session_ms: u32) -> Query
 /// A token a get was handed, one count of the token both C ABIs share.
 pub(crate) type CancelToken = Strong<CancellationToken>;
 
-/// Turn a `z_get_options_t` into wz [`QueryOptions`].
+/// Turn a `z_get_options_t` into wz [`QueryOptions`], or `Z_EINVAL` for a value of an enum field
+/// the enum does not name.
 ///
 /// A NULL pointer is upstream's "defaults", not an error.
 ///
@@ -1196,22 +1197,17 @@ pub(crate) type CancelToken = Strong<CancellationToken>;
 /// # Safety
 /// `options` must be null or a valid get options struct; its `payload` and
 /// `attachment` are CONSUMED.
-unsafe fn get_options(options: *mut z_get_options_t) -> (QueryOptions, crate::bytes::ValueChunk) {
+unsafe fn get_options(
+    options: *mut z_get_options_t,
+) -> (Result<QueryOptions, ZResult>, crate::bytes::ValueChunk) {
     let mut opts = QueryOptions::default();
     if options.is_null() {
-        return (opts, None);
+        return (Ok(opts), None);
     }
     // SAFETY: the caller's contract.
     let o = unsafe { &mut *options };
-    // wz's timeout field is a `u32`; SATURATE rather than wrap, because a
-    // wrapped huge timeout becomes a tiny one and expires the get immediately.
-    opts = opts.with_timeout_ms(o.timeout_ms.min(u32::MAX as u64) as u32);
-    if let Some(target) = query_target_of(o.target) {
-        opts = opts.with_target(target);
-    }
-    if let Some(mode) = consolidation_of(o.consolidation.mode) {
-        opts = opts.with_consolidation(mode);
-    }
+    // The owned fields are taken whatever the enum fields read, so a refused get consumes them as
+    // a sent one does; the fields are read last, by the body a querier's are read through.
     // SAFETY: the caller's contract — both are moved values this consumes.
     let (value_bytes, value_chunk) = unsafe { crate::bytes::take_query_value(o.payload) };
     if let Some(payload) = value_bytes {
@@ -1249,52 +1245,85 @@ unsafe fn get_options(options: *mut z_get_options_t) -> (QueryOptions, crate::by
     if let Some(info) = taken_source_info {
         opts = opts.with_source_info(info);
     }
-    // R311y551 — the request-side QoS trio. Until this round all three were
-    // "accepted and ignored": `QueryOptions` had no slot to put them in, so a
-    // program that asked for express delivery at `Z_PRIORITY_REAL_TIME` was
-    // correct about the API and sent an ordinary Data-priority query. They ride
-    // ONE packed byte (the Request outer ext `_Z_MSG_EXT_ENC_ZINT | 0x01`), so
-    // all three are set unconditionally rather than each behind an
-    // is-it-non-default test: the suppression of a fully-default byte belongs
-    // at the single wire seam in `build_request_query_with_meta`, not smeared
-    // across three call sites that cannot see each other's contribution.
-    opts = opts
-        .with_priority(crate::publisher::priority_from_c(o.priority))
-        .with_congestion_control(crate::publisher::congestion_from_c(o.congestion_control))
-        .with_express(o.is_express);
-    // R311y554 — `allowed_destination` is HONOURED. The default was already
-    // `Locality::Any` on the wz side, so the pre-y554 code did not merely ignore
-    // this field: it ignored a caller who wrote REMOTE and ran the in-process
-    // fan anyway. `fan_get` is what keeps the local half from running once per
-    // face.
-    opts = opts.with_allowed_destination(crate::put::locality_from_c(o.allowed_destination));
-    (opts, value_chunk)
+    let stated = QueryFields {
+        timeout_ms: o.timeout_ms,
+        target: o.target,
+        consolidation: o.consolidation.mode,
+        priority: o.priority,
+        congestion_control: o.congestion_control,
+        is_express: o.is_express,
+        allowed_destination: o.allowed_destination,
+    }
+    .stated(opts);
+    (stated, value_chunk)
 }
 
-/// zenoh-c's target constant as a wz target. An unknown value is `None`, which
-/// leaves the wire byte elided and the peer reading its own default — the same
-/// outcome as `BEST_MATCHING`, and better than mapping garbage onto `ALL`.
-pub(crate) fn query_target_of(target: c_int) -> Option<wz_session_core::query_mode::QueryTarget> {
-    use wz_session_core::query_mode::QueryTarget;
-    match target {
-        1 => Some(QueryTarget::All),
-        2 => Some(QueryTarget::AllComplete),
-        _ => None,
+/// The fields of a get's or a querier's options that state the query, as their C values.
+pub(crate) struct QueryFields {
+    pub(crate) timeout_ms: u64,
+    pub(crate) target: c_int,
+    pub(crate) consolidation: c_int,
+    pub(crate) priority: crate::publisher::z_priority_t,
+    pub(crate) congestion_control: crate::publisher::z_congestion_control_t,
+    pub(crate) is_express: bool,
+    pub(crate) allowed_destination: crate::publisher::zc_locality_t,
+}
+
+impl QueryFields {
+    /// `opts` with what the fields state, each enum field read once into the value it names, or
+    /// `Z_EINVAL` for one the enum does not name: the one body a get's and a querier's options
+    /// are read through.
+    pub(crate) fn stated(self, opts: QueryOptions) -> Result<QueryOptions, ZResult> {
+        // wz's timeout field is a `u32`; SATURATE rather than wrap, because a
+        // wrapped huge timeout becomes a tiny one and expires the get immediately.
+        let mut opts = opts.with_timeout_ms(self.timeout_ms.min(u32::MAX as u64) as u32);
+        if let Some(target) = query_target_of(self.target)? {
+            opts = opts.with_target(target);
+        }
+        if let Some(mode) = consolidation_of(self.consolidation)? {
+            opts = opts.with_consolidation(mode);
+        }
+        // The request-side QoS trio rides ONE packed byte (the Request outer ext
+        // `_Z_MSG_EXT_ENC_ZINT | 0x01`), so all three are set unconditionally rather than each
+        // behind an is-it-non-default test: the suppression of a fully-default byte belongs at
+        // the single wire seam in `build_request_query_with_meta`. The destination keeps the
+        // local half of `fan_get` from running when a caller wrote REMOTE.
+        Ok(opts
+            .with_priority(crate::publisher::priority_of(self.priority)?)
+            .with_congestion_control(crate::publisher::congestion_of(self.congestion_control)?)
+            .with_express(self.is_express)
+            .with_allowed_destination(crate::put::locality_of(self.allowed_destination)?))
     }
 }
 
-/// zenoh-c's consolidation constant as a wz mode. `AUTO` (-1) is `None`: the
-/// wire byte is elided and the peer applies its own default, which is what AUTO
-/// means.
-pub(crate) fn consolidation_of(
+/// zenoh-c's target constant as a wz target, or `Z_EINVAL` for a value the enum does not name.
+/// `BEST_MATCHING` is `None`, which leaves the wire byte elided and the peer reading its own
+/// default.
+pub(crate) const fn query_target_of(
+    target: c_int,
+) -> Result<Option<wz_session_core::query_mode::QueryTarget>, ZResult> {
+    use wz_session_core::query_mode::QueryTarget;
+    match target {
+        Z_QUERY_TARGET_BEST_MATCHING => Ok(None),
+        1 => Ok(Some(QueryTarget::All)),
+        2 => Ok(Some(QueryTarget::AllComplete)),
+        _ => Err(Z_EINVAL),
+    }
+}
+
+/// zenoh-c's consolidation constant as a wz mode, or `Z_EINVAL` for a value the enum does not
+/// name. `AUTO` (-1) is `None`: the wire byte is elided and the peer applies its own default,
+/// which is what AUTO means.
+pub(crate) const fn consolidation_of(
     mode: c_int,
-) -> Option<wz_session_core::query_mode::ConsolidationMode> {
+) -> Result<Option<wz_session_core::query_mode::ConsolidationMode>, ZResult> {
     use wz_session_core::query_mode::ConsolidationMode;
     match mode {
-        0 => Some(ConsolidationMode::None),
-        1 => Some(ConsolidationMode::Monotonic),
-        2 => Some(ConsolidationMode::Latest),
-        _ => None,
+        Z_CONSOLIDATION_MODE_AUTO => Ok(None),
+        0 => Ok(Some(ConsolidationMode::None)),
+        1 => Ok(Some(ConsolidationMode::Monotonic)),
+        2 => Ok(Some(ConsolidationMode::Latest)),
+        _ => Err(Z_EINVAL),
     }
 }
 
@@ -1428,6 +1457,10 @@ pub(crate) unsafe fn get_with_selector(
         // R2949 — the token too, on the same every-path line.
         // SAFETY: the caller's contract.
         let token = unsafe { take_get_token(options) };
+        let opts = match opts {
+            Ok(opts) => opts,
+            Err(refusal) => return refusal,
+        };
         let stated = match stated {
             Ok(stated) => stated,
             Err(refusal) => return refusal,
@@ -1559,12 +1592,15 @@ mod tests {
         );
 
         let mut o: z_get_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable local.
+        unsafe { z_get_options_default(&mut o) };
         let mut moved = z_moved_bytes_t {
             _this: chunk_payload,
         };
         o.payload = &mut moved;
         // SAFETY: a live local whose other owned pointer fields are null.
         let (opts, chunk) = unsafe { get_options(&mut o) };
+        let opts = opts.expect("the defaults are values the enums name");
         assert!(
             opts.payload.is_none(),
             "a chunk is not copied into the options"
@@ -1584,6 +1620,7 @@ mod tests {
         o.payload = &mut moved;
         // SAFETY: as above.
         let (opts, chunk) = unsafe { get_options(&mut o) };
+        let opts = opts.expect("the defaults are values the enums name");
         assert_eq!(opts.payload.as_deref(), Some(&b"plain"[..]));
         assert!(chunk.is_none(), "plain bytes are not a chunk");
 
@@ -1696,9 +1733,13 @@ mod tests {
             (crate::publisher::ZC_LOCALITY_REMOTE, Locality::Remote),
         ] {
             let mut o: z_get_options_t = unsafe { std::mem::zeroed() };
+            // SAFETY: a live, writable local.
+            unsafe { z_get_options_default(&mut o) };
             o.allowed_destination = c_value;
             // SAFETY: a live local whose owned pointer fields are all null.
-            let resolved = unsafe { get_options(&mut o) }.0;
+            let resolved = unsafe { get_options(&mut o) }
+                .0
+                .expect("values the enums name");
             assert_eq!(
                 resolved.allowed_destination, expected,
                 "z_get_options_t.allowed_destination = {c_value} -> {expected:?}",
@@ -1749,7 +1790,9 @@ mod tests {
         // No encoding set: the slot stays empty, so the assertion below cannot
         // pass on a build that hard-codes one.
         // SAFETY: a live local.
-        let bare = unsafe { get_options(&mut opts) }.0;
+        let bare = unsafe { get_options(&mut opts) }
+            .0
+            .expect("values the enums name");
         assert!(
             bare.encoding.is_none(),
             "an unset encoding must not synthesise one"
@@ -1766,7 +1809,9 @@ mod tests {
         let mut moved = crate::abi::z_moved_encoding_t { _this: owned };
         opts.encoding = &mut moved as *mut crate::abi::z_moved_encoding_t;
         // SAFETY: a live local.
-        let resolved = unsafe { get_options(&mut opts) }.0;
+        let resolved = unsafe { get_options(&mut opts) }
+            .0
+            .expect("values the enums name");
         let carried = resolved
             .encoding
             .expect("a set encoding reaches QueryOptions");
@@ -1825,7 +1870,9 @@ mod tests {
             cancellation_token: std::ptr::null_mut(),
         };
         // SAFETY: a live local.
-        let resolved = unsafe { get_options(&mut opts) }.0;
+        let resolved = unsafe { get_options(&mut opts) }
+            .0
+            .expect("values the enums name");
         let qos = resolved.qos.expect("the QoS trio reaches QueryOptions");
         assert_eq!(qos.priority(), Priority::RealTime, "priority");
         assert_eq!(qos.congestion(), CongestionControl::Drop, "congestion");
@@ -1840,7 +1887,9 @@ mod tests {
         // SAFETY: a live local.
         unsafe { z_get_options_default(&mut opts) };
         // SAFETY: a live local.
-        let defaulted = unsafe { get_options(&mut opts) }.0;
+        let defaulted = unsafe { get_options(&mut opts) }
+            .0
+            .expect("values the enums name");
         let default_qos = defaulted
             .qos
             .expect("the options-default QoS reaches QueryOptions too");
@@ -1856,20 +1905,20 @@ mod tests {
     #[test]
     fn the_default_get_and_querier_options_ask_at_the_presets_request_qos() {
         use crate::publisher::{
-            congestion_from_c, z_internal_congestion_control_default_push,
+            congestion_of, z_internal_congestion_control_default_push,
             z_internal_congestion_control_default_request,
         };
         use crate::querier::{z_querier_options_default, z_querier_options_t};
         use wz_session_core::qos::CongestionControl;
 
-        let contract = CongestionControl::DEFAULT_REQUEST;
+        let contract = Ok(CongestionControl::DEFAULT_REQUEST);
         assert_eq!(
-            congestion_from_c(z_internal_congestion_control_default_push()),
-            CongestionControl::Drop,
+            congestion_of(z_internal_congestion_control_default_push()),
+            Ok(CongestionControl::Drop),
             "CONTROL: a put's default drops"
         );
         assert_eq!(
-            congestion_from_c(z_internal_congestion_control_default_request()),
+            congestion_of(z_internal_congestion_control_default_request()),
             contract
         );
         // SAFETY: each struct is zeroed, live and writable, and filled by its own door.
@@ -1880,9 +1929,9 @@ mod tests {
             z_querier_options_default(&mut querier);
             (get, querier)
         };
-        assert_eq!(congestion_from_c(get.congestion_control), contract, "z_get");
+        assert_eq!(congestion_of(get.congestion_control), contract, "z_get");
         assert_eq!(
-            congestion_from_c(querier.congestion_control),
+            congestion_of(querier.congestion_control),
             contract,
             "z_querier"
         );
@@ -1911,7 +1960,9 @@ mod tests {
             // Non-null, so `z_get_options_default` writing the null back is a
             // real observation rather than a value that was already there.
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            cancellation_token: 99 as *mut crate::cancellation::z_moved_cancellation_token_t,
+            cancellation_token: core::ptr::without_provenance_mut::<
+                crate::cancellation::z_moved_cancellation_token_t,
+            >(99),
         };
         // SAFETY: `opts` is a live local.
         unsafe { z_get_options_default(&mut opts) };
@@ -1932,10 +1983,50 @@ mod tests {
     #[test]
     fn auto_consolidation_is_negative_and_elides_the_wire_byte() {
         assert_eq!(Z_CONSOLIDATION_MODE_AUTO, -1);
-        assert!(consolidation_of(Z_CONSOLIDATION_MODE_AUTO).is_none());
-        assert!(consolidation_of(0).is_some());
-        assert!(query_target_of(Z_QUERY_TARGET_BEST_MATCHING).is_none());
-        assert!(query_target_of(2).is_some());
+        assert_eq!(consolidation_of(Z_CONSOLIDATION_MODE_AUTO), Ok(None));
+        assert!(matches!(consolidation_of(0), Ok(Some(_))));
+        assert_eq!(query_target_of(Z_QUERY_TARGET_BEST_MATCHING), Ok(None));
+        assert!(matches!(query_target_of(2), Ok(Some(_))));
+    }
+
+    /// A target, a consolidation, a priority, a congestion control or a destination zenoh-c's
+    /// enum does not name is refused, `Z_EINVAL`, by the body a get's and a querier's options
+    /// are read through; the CONTROL is the defaults, which are read. Turned red by a field read
+    /// through a conversion that takes every value.
+    #[test]
+    fn a_gets_options_outside_their_enums_are_refused() {
+        assert_eq!(query_target_of(3), Err(Z_EINVAL));
+        assert_eq!(query_target_of(-1), Err(Z_EINVAL));
+        assert_eq!(consolidation_of(3), Err(Z_EINVAL));
+        assert_eq!(consolidation_of(-2), Err(Z_EINVAL));
+        let read = |change: &dyn Fn(&mut z_get_options_t)| {
+            // SAFETY: a live, writable local whose owned fields the default leaves null.
+            let mut o: z_get_options_t = unsafe { std::mem::zeroed() };
+            // SAFETY: as above.
+            unsafe { z_get_options_default(&mut o) };
+            change(&mut o);
+            // SAFETY: as above.
+            unsafe { get_options(&mut o) }.0.map(|_| ())
+        };
+        assert_eq!(read(&|_| ()), Ok(()), "CONTROL: the defaults");
+        assert_eq!(read(&|o| o.target = 3), Err(Z_EINVAL), "target");
+        assert_eq!(
+            read(&|o| o.consolidation.mode = 3),
+            Err(Z_EINVAL),
+            "consolidation"
+        );
+        assert_eq!(read(&|o| o.priority = 0), Err(Z_EINVAL), "priority");
+        assert_eq!(read(&|o| o.priority = 8), Err(Z_EINVAL), "priority");
+        assert_eq!(
+            read(&|o| o.congestion_control = 7),
+            Err(Z_EINVAL),
+            "congestion control"
+        );
+        assert_eq!(
+            read(&|o| o.allowed_destination = 3),
+            Err(Z_EINVAL),
+            "destination"
+        );
     }
 
     /// A reply whose Response names `responder` in its responder extension and whose sample

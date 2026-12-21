@@ -306,10 +306,10 @@ pub enum ReplyError {
     /// The writer the reply is handed to has no room for it now (a node's one buffer of
     /// admin replies, while another reply is in it). Counted where the writer counts.
     StagingFull,
-    /// The query's link had no room for the reply, asked by a send that may not wait for it: a
-    /// reply made by the thread that reads the session's links, which a wait would keep from
-    /// reading the very peer whose reads make room. Nothing was sent, the link is kept, and the
-    /// query's Final still leaves.
+    /// The query's link did not take the reply: asked for room by a send that may not wait for it (a
+    /// reply made by the thread that reads the session's links, which a wait would keep from reading
+    /// the very peer whose reads make room), or, where every send ends in its call, still with none
+    /// once the reply's wait was spent, or lost. Nothing was sent and the query's Final still leaves.
     NoRoom,
     /// The query the reply names has no route to answer on: no callback of it runs on the calling
     /// thread and no program keeps it, or its row was let go of already.
