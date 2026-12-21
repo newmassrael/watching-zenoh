@@ -1,4 +1,4 @@
-title = "the words a step reads with no hold lie beside the table: the drive's binding and every link's mark"
+title = "the mark word a step reads with no hold lies beside the table, and marks every link"
 design = "docs/design/pass-cost.md"
 section = "8.1"
 status = "branch"
@@ -9,10 +9,11 @@ cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "pc6-1221"
 # Counted at 85a32d5185 (note 8): 9 holds of the transport's table a put to 4, about -150 to -200 Ir
 # a put on the driven form. Item 1 first, as the fix of the heap word read through a reach a later
-# hold ended: RAM 0 (the table -16 B, the transport +16 B, Rows the same size). Item 2 (change
+# hold ended (the drive's binding moved by main's 9b1487e072): Rows the same size, the transport
+# +4 B (8 with its alignment), once a program. Item 2 (change
 # I6e37cdb992b4e6db2ef9e02e3758765b9b43dabf) marks every link in the transport's one word on a bit
 # its handle's count names: no row is asked of the table for want of a word, and the session's waits
 # lose 16 B and its lease 8 B; a link and a run head stay their size.
 estimate = [-100, 50]
-deletes = ["AppLinkTable's drive and drive_binders fields", "AppLinkTable::is_bound", "AppLinkTable::bind_drive", "AppLinkTable::release_drive", "AppLinkTable::may_call", "AppLinkTable::heap_ready_word", "Rows's heap_ready word", "AppTransport::waits_are_looks's hold", "AppTransport::in_program_call's hold", "AppTransport::may_call's hold", "AppTransport::marks's hold", "Held::holds_input's hold", "Run::ready and Run::ready_word", "ReadyWord::marked_in and MarkedIn", "Rows::heap_word, Rows::word_of and Rows::ready_of", "AppLinkTable::ready_word", "LinkMarks", "ReadyAt", "RowsLease::ready", "AppTransport::marks", "AppWaits::told", "the marks fields of Held and AppWaits", "the table's answer for a row no word marks"]
+deletes = ["Rows's heap_ready word", "AppTransport::marks's hold", "Held::holds_input's hold", "Run::ready and Run::ready_word", "ReadyWord::marked_in and MarkedIn", "Rows::heap_word, Rows::word_of and Rows::ready_of", "AppLinkTable::ready_word", "LinkMarks", "ReadyAt", "RowsLease::ready", "AppTransport::marks", "AppWaits::told", "the marks fields of Held and AppWaits", "the table's answer for a row no word marks"]
 after = ["rest-3"]

@@ -347,15 +347,15 @@ runs too).
 
 The structure:
 
-1. **The table's words lie beside the table, in its transport** (`TableWords`: the drive's
-   binding, the count of the sessions that bound it and the heap's mark word), in the memory the
-   transport and its table already share, which stands for as long as the table: no allocation of
-   its own. Each word is written in a hold of the table alone, so the holds keep their order, and
-   read with none: `AppTransport::is_bound`, `AppTransport::waits_are_looks` and
-   `AppTransport::in_program_call` read the binding, `AppTransport::marks` takes the heap word's
-   place. The binding is the transport's (`AppTransport::bind_drive_to`), which the table never
-   read but through its callers; the table holds the heap word's place (`Rows`), written at the
-   start of every hold from the transport the hold is made through (`AppTransport::with`).
+1. **The mark word lies beside the table, in its transport** (`AppTransport`'s `ready`), in the
+   memory the transport and its table already share, which stands for as long as the table: no
+   allocation of its own. It is written in a hold of the table alone, so the holds keep their
+   order, and read with none (`AppTransport::marked`); the table holds its place (`Rows`),
+   written at the start of every hold from the transport the hold is made through
+   (`AppTransport::with`). The drive's binding left the table for the transport on main by
+   another lane (`9b1487e072`, its word `AppTransport`'s `drive`, its binders counted in the
+   table), which this step's first form also moved and gave way to in the merge.
+
 2. **Every link is marked in the transport's one word, and its read asks its mark whether it
    holds more** (`Held::holds_input`, `AppTransport::marked`). A link's bit is named by the count
    in its handle, and the table names each link by a count whose bit no link open beside it holds
@@ -373,21 +373,18 @@ The structure:
    in the hold whose read leaves it nothing (`Link::lower_if_read`). A mark raised by room
    alone answers once, and the read after it lowers it.
 
-Deletes: `AppLinkTable`'s `drive` and `drive_binders` fields and its `is_bound`,
-`bind_drive`, `release_drive` and `may_call` (the binding is the transport's), `Rows`'s
-`heap_ready` word (its place stays), `AppLinkTable::heap_ready_word`, the holds of
-`AppTransport::waits_are_looks`, `AppTransport::in_program_call`, `AppTransport::may_call`,
-`AppTransport::marks` (item 1); the hold of `Held::holds_input`, the run head's word
-(`Run::ready`, `Run::ready_word`), `ReadyWord::marked_in` and `MarkedIn`, `Rows::heap_word`,
-`Rows::word_of`, `Rows::ready_of`, `AppLinkTable::ready_word`, `LinkMarks`, `ReadyAt`,
-`RowsLease::ready`, `AppTransport::marks`, `AppWaits::told` and the marks fields of `Held`
-and `AppWaits` (item 2).
+Deletes: `Rows`'s `heap_ready` word (its place stays) and the hold of `AppTransport::marks`
+(item 1); the hold of `Held::holds_input`, the run head's word (`Run::ready`,
+`Run::ready_word`), `ReadyWord::marked_in` and `MarkedIn`, `Rows::heap_word`, `Rows::word_of`,
+`Rows::ready_of`, `AppLinkTable::ready_word`, `LinkMarks`, `ReadyAt`, `RowsLease::ready`,
+`AppTransport::marks`, `AppWaits::told` and the marks fields of `Held` and `AppWaits` (item 2).
 
-Estimate: 9 holds a put to 4 (the gate, the answer, the hand-in, the read); a hold is the
-platform's lock taken and let go and the call it makes, about 30 to 40 instructions, so about
--150 to -200 Ir a put on this form. RAM: the table loses its binding and count (16 bytes) and its
-heap word gives way to that word's place (`Rows` stays 56 bytes, its padding taken); the
-transport gains the three words (16 bytes): 0. Item 2 takes 16 bytes off every session's waits
-(`AppWaits`, each clone of them included) and 8 off its lease, adds nothing to a link, and leaves
-the run head its size (the word lay in its padding): below 0. It does not close the gap
+Estimate: 9 holds a put to 4 (the gate, the answer, the hand-in, the read), the four of
+`AppTransport::waits_are_looks` by main's `9b1487e072` and the one of `Held::holds_input` by
+item 2; a hold is the platform's lock taken and let go and the call it makes, about 30 to 40
+instructions, so about -30 to -40 Ir a put on this form for this step, -150 to -200 with main's. RAM: the table's heap word gives way to that word's place
+(`Rows` stays 56 bytes, its padding taken) and the transport gains the word (4 bytes, 8 with
+its alignment, once a program). Item 2 takes 16 bytes off every session's waits (`AppWaits`,
+each clone of them included) and 8 off its lease, adds nothing to a link, and leaves the run head
+its size (the word lay in its padding): below 0 from the first session on. It does not close the gap
 section 1 reads: what this form still pays beyond zenoh-pico is in the turn's bodies (`PC-4`).
