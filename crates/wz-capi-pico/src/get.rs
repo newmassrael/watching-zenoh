@@ -1134,8 +1134,7 @@ type MovedBytes = Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>;
 /// once, at the querier's declaration, whose write filter's row keeps it for every get through it
 /// ([`state_query`]).
 ///
-/// `Z_QUERY_TARGET_BEST_MATCHING`, and a value pico does not name, is the default the query leaves
-/// unset; a target set is the get's own, kept with it as pico keeps `pq->_target`, and its
+/// `Z_QUERY_TARGET_BEST_MATCHING` is the default the query leaves unset; a target set is the get's own, kept with it as pico keeps `pq->_target`, and its
 /// Request carries none where the session's form omits it (`request-target`). Accepting replies
 /// on any key is not a wire field: pico transmits it by APPENDING `_anyke` to the parameter list
 /// (`src/net/primitives.c:575-578` + `codec/message.c:413-425`), which [`write_query`] does. The
@@ -1143,6 +1142,8 @@ type MovedBytes = Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>;
 /// `_z_n_qos_t` (`vendor/zenoh-pico/src/api/api.c` @
 /// `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
 /// Out of line: a get of the session and a querier's declaration read it alike, one body for both.
+/// A value an enum field does not name is `Z_EINVAL`, every field read before the one judgement and
+/// none written into `query`.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(crate) fn stated_by(
@@ -1156,24 +1157,31 @@ pub(crate) fn stated_by(
     is_express: bool,
     destination: Locality,
 ) -> Result<(), ZResult> {
-    query.parts.target = match target {
-        Z_QUERY_TARGET_BEST_MATCHING => None,
-        Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
-        Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
-        _ => return Err(Z_EINVAL),
+    let target = match target {
+        Z_QUERY_TARGET_BEST_MATCHING => Ok(None),
+        Z_QUERY_TARGET_ALL => Ok(Some(QueryTarget::All)),
+        Z_QUERY_TARGET_ALL_COMPLETE => Ok(Some(QueryTarget::AllComplete)),
+        _ => Err(Z_EINVAL),
     };
-    query.parts.consolidation = consolidation_of(consolidation)?;
+    let anyke = match accept_replies {
+        crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY => Ok(true),
+        crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY => Ok(false),
+        _ => Err(Z_EINVAL),
+    };
+    let (Ok(target), Ok(consolidation), Ok(anyke), Ok(priority), Ok(congestion_control)) = (
+        target,
+        consolidation_of(consolidation),
+        anyke,
+        crate::qos::priority_of(priority),
+        crate::qos::congestion_of(congestion_control),
+    ) else {
+        return Err(Z_EINVAL);
+    };
+    query.parts.target = target;
+    query.parts.consolidation = consolidation;
     query.parts.timeout_ms = get_timeout_ms(timeout_ms);
-    query.parts.anyke = match accept_replies {
-        crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY => true,
-        crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY => false,
-        _ => return Err(Z_EINVAL),
-    };
-    query.parts.qos = QosLevel::from_parts(
-        crate::qos::priority_of(priority)?,
-        crate::qos::congestion_of(congestion_control)?,
-        is_express,
-    );
+    query.parts.anyke = anyke;
+    query.parts.qos = QosLevel::from_parts(priority, congestion_control, is_express);
     query.allowed_destination = destination;
     Ok(())
 }

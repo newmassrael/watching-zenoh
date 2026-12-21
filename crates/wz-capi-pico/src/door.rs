@@ -74,10 +74,14 @@ impl Retraction {
 /// A kind's order of the engine, the one move typed by the kind: the moved closure adopted (null
 /// for a kind that takes none), the options read where they lie (null for pico's defaults), the
 /// session's engine, and for a background door the hold its session's close waits on, which the
-/// order's callback lets go of after the closure; or the code of an option the kind refuses
-/// (`Z_EINVAL` for a value its enum does not name), the closure let go of and nothing declared.
-pub(crate) type OrderOf =
-    unsafe fn(*mut c_void, *const c_void, &EngineHold, Option<LetGo>) -> Result<Order, ZResult>;
+/// order's callback lets go of after the closure; or the refusal of a locality option the enum does
+/// not name (`crate::locality::FieldRefusal`), the closure let go of and nothing declared.
+pub(crate) type OrderOf = unsafe fn(
+    *mut c_void,
+    *const c_void,
+    &EngineHold,
+    Option<LetGo>,
+) -> Result<Order, crate::locality::FieldRefusal>;
 
 /// A publisher's and a querier's ask of the engine, the one move typed by the kind: the options
 /// read where they lie (null for pico's defaults), the encoding taken from them, the session's
@@ -945,7 +949,7 @@ mod tests {
         _options: *const c_void,
         _engine: &EngineHold,
         _then: Option<LetGo>,
-    ) -> Result<Order, ZResult> {
+    ) -> Result<Order, crate::locality::FieldRefusal> {
         unreachable!("a refused session asks the kind for no order")
     }
 

@@ -1222,7 +1222,7 @@ unsafe fn queryable_order(
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::result::ZResult> {
+) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
     // SAFETY: the caller's: a valid moved query closure, nulled once adopted, as pico nulls it.
     let closure = unsafe {
         let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
@@ -1249,7 +1249,7 @@ unsafe fn queryable_order(
 /// `options` null or a queryable's options.
 unsafe fn queryable_asks(
     options: *const z_queryable_options_t,
-) -> Result<(bool, wz_session_core::locality::Locality), crate::result::ZResult> {
+) -> Result<(bool, wz_session_core::locality::Locality), crate::locality::FieldRefusal> {
     if options.is_null() {
         Ok((false, crate::locality::default_locality!("local-queryable")))
     } else {
@@ -1471,7 +1471,7 @@ unsafe fn history_queryable_order(
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> Result<crate::session::Order, crate::result::ZResult> {
+) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
     // SAFETY: the caller's, which are `queryable_order`'s.
     unsafe { queryable_order(callback, options, engine, then) }
         .map(crate::session::Order::history_cache)

@@ -42,6 +42,29 @@ pub const Z_LOCALITY_SESSION_LOCAL: z_locality_t = 1;
 /// pico `Z_LOCALITY_REMOTE`: remote traffic only.
 pub const Z_LOCALITY_REMOTE: z_locality_t = 2;
 
+/// What reading a locality option field can refuse: `Z_EINVAL` in a build whose options carry a
+/// locality field, and nothing in one whose options carry none, which then keeps no refusal it can
+/// never answer.
+#[cfg(any(feature = "locality-options-sub", feature = "locality-options-query"))]
+pub(crate) type FieldRefusal = crate::result::ZResult;
+/// What reading a locality option field can refuse: `Z_EINVAL` in a build whose options carry a
+/// locality field, and nothing in one whose options carry none, which then keeps no refusal it can
+/// never answer.
+#[cfg(not(any(feature = "locality-options-sub", feature = "locality-options-query")))]
+pub(crate) type FieldRefusal = NoField;
+
+/// The refusal of a build whose options carry no locality field: there is none.
+#[cfg(not(any(feature = "locality-options-sub", feature = "locality-options-query")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoField {}
+
+#[cfg(not(any(feature = "locality-options-sub", feature = "locality-options-query")))]
+impl From<NoField> for crate::result::ZResult {
+    fn from(never: NoField) -> Self {
+        match never {}
+    }
+}
+
 /// A caller's `z_locality_t` as wz's [`Locality`], whose values agree numerically, or `Z_EINVAL`
 /// for a value pico's enum does not name. Only an arm with a locality field, or the doors that
 /// read a locality a program states, has a value to read.
@@ -78,7 +101,8 @@ macro_rules! default_locality {
 /// Give `$ty` a method `$field()` answering the struct's locality field as a
 /// [`Locality`](wz_session_core::locality::Locality) where the layout `$layout` gives the
 /// struct the field, `Z_EINVAL` for a value the enum does not name ([`locality_of`]), and
-/// [`default_locality`] of the delivery `$delivery` where it does not.
+/// [`default_locality`] of the delivery `$delivery` where it does not, which refuses nothing
+/// ([`FieldRefusal`]).
 macro_rules! locality_option_field {
     ($ty:ty, $field:ident, $layout:literal, $delivery:literal) => {
         impl $ty {
@@ -86,7 +110,7 @@ macro_rules! locality_option_field {
             #[inline]
             pub(crate) fn $field(
                 &self,
-            ) -> Result<wz_session_core::locality::Locality, crate::result::ZResult> {
+            ) -> Result<wz_session_core::locality::Locality, crate::locality::FieldRefusal> {
                 crate::locality::locality_of(self.$field)
             }
 
@@ -94,7 +118,7 @@ macro_rules! locality_option_field {
             #[inline]
             pub(crate) fn $field(
                 &self,
-            ) -> Result<wz_session_core::locality::Locality, crate::result::ZResult> {
+            ) -> Result<wz_session_core::locality::Locality, crate::locality::FieldRefusal> {
                 Ok(crate::locality::default_locality!($delivery))
             }
         }

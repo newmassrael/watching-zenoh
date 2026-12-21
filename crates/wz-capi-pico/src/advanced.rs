@@ -474,12 +474,19 @@ unsafe fn advanced_publisher_options<'a>(
         // `Z_CONGESTION_CONTROL_BLOCK` is 1 where zenoh-c's is 0, so the sibling ABI's mapping
         // would invert the meaning. pico applies these per reply itself
         // (`vendor/zenoh-pico/src/collections/advanced_cache.c`). A value an enum does not name
-        // refuses the declaration, `Z_EINVAL`.
+        // refuses the declaration, `Z_EINVAL`; both are read before one judgement, so the refusal
+        // is one path.
+        let (Ok(priority), Ok(congestion_control)) = (
+            crate::qos::priority_of((*options).cache.priority),
+            crate::qos::congestion_of((*options).cache.congestion_control),
+        ) else {
+            return Err(crate::result::Z_EINVAL);
+        };
         out.cache = Some(CacheConfig {
             max_samples: (*options).cache.max_samples.max(1),
             replies_config: RepliesConfig {
-                priority: crate::qos::priority_of((*options).cache.priority)?,
-                congestion_control: crate::qos::congestion_of((*options).cache.congestion_control)?,
+                priority,
+                congestion_control,
                 is_express: (*options).cache.is_express,
             },
         });
