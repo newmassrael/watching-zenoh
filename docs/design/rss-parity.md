@@ -409,9 +409,16 @@ When a, b and c are in, no Linux build reads the committed list, and one Windows
 | nostd, pdef, api | the layout's alignment alone, read by the size verdict | 0 (no image is built by the matrix's tools) | 0 (the size gate's cases are a's) | 0 |
 | ship (Windows) | 0 | 0 | 0 | 0 |
 
-The steps land in the order b, a, c: the matrix's tool builds its arms as the size gate builds
-their cases and its selftest holds a release case to the committed configuration, so a waits for
-b, and c deletes what b stops calling. Step a is the one that can move an image, by the padding between `.text.run` and `.text`; its
+The steps land in the order b, the tracer's declaration, a, c: the matrix's tool builds its arms
+as the size gate builds their cases and its selftest holds a release case to the committed
+configuration, so a waits for b, and c deletes what b stops calling. c is the step that refuses a
+package build without the tracer, so the lanes that build a Linux package ask for it before c:
+C1st and C1sp name `valgrind` among the programs they need (`runci_plan.py` `LANE_COMMANDS`), so
+bx places them only on a machine that answers it, and the census names the hosted job that
+installs it for them (`capi-c-arms`, which installs it for C1cc already). It is a program a lane
+needs and not a tool of bx's store, as valgrind is for C1cc and `pico-opcount`: no plan reads its
+version (`plan_key` keys the library's bytes and the trace's words), since callgrind counts the
+guest's own instructions, and a pinned build would hold every tracer of the matrix to it as well. Step a is the one that can move an image, by the padding between `.text.run` and `.text`; its
 verdict is read before c starts, and a growth is paid in a, not carried. The packages of the Linux
 lanes cost a trace each (a short run of three transports under callgrind) and the build of the
 zenoh-pico reference the probe needs, once for each first link, which the store keeps.
