@@ -351,11 +351,10 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// single seam every send of a session funnels through (the reliability-routed data send and
     /// the per-link keepalive and close), so every TX path stamps the link it actually used.
     ///
-    /// What the link made of the frame, or `None` where a frame in `lent` could not begin yet
-    /// ([`crate::tx_lease::TxLease::offer`]), the slot still the lease's, or one handed over as
-    /// bytes to begin only now ([`Handover::Offered`]) could not: nothing of it read or counted.
-    /// Where the sender's place gives up a frame let go for want of room (`gives_up_room`), that
-    /// frame is its sender's to count ([`Self::told`]).
+    /// What the sender's place makes of what the link made of the frame ([`Self::told`]), or
+    /// `None` where a frame in `lent` could not begin yet ([`crate::tx_lease::TxLease::offer`]),
+    /// the slot still the lease's, or one handed over as bytes to begin only now
+    /// ([`Handover::Offered`]) could not: nothing of it read or counted.
     ///
     /// R311y516 — the establishment codecs are ROLE-CONJOINED: both funnels into this seam are
     /// themselves role-gated, so an establishment codec with neither unicast role reaches it from
@@ -375,8 +374,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
-        gives_up_room: GivesUpRoom,
-    ) -> Option<crate::link::LinkSendOutcome> {
+        group: RouteGroup,
+    ) -> Option<crate::send_place::PlaceOffer> {
         // ARCHITECTURE section 9.1 — when the caller encoded the frame into a
         // slot THIS link lent (`lent`), the frame IS that slot's bytes, `bytes`
         // is empty, and the slot is handed to the link instead of a copy of it.
@@ -416,9 +415,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return Some(crate::link::LinkSendOutcome::Dropped(
-                crate::link::LinkDropCause::NoTxSlot,
-            ));
+            return Some(crate::send_place::PlaceOffer::Failed);
         }
         #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
         if link.compresses_batches() {
@@ -437,15 +434,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                     crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
                 }
             };
-            self.told(
-                link,
-                wrapped.len(),
-                outcome,
-                reliability,
-                priority,
-                gives_up_room,
-            );
-            return Some(outcome);
+            return Some(self.told(link, wrapped.len(), outcome, reliability, priority, group));
         }
         let wire_len = lent.as_ref().map_or(bytes.len(), |slot| slot.wire_len());
         let outcome = match lent {
@@ -463,22 +452,15 @@ impl<R: SessionRuntime> TransportTx<R> {
                 }
             },
         };
-        self.told(
-            link,
-            wire_len,
-            outcome,
-            reliability,
-            priority,
-            gives_up_room,
-        );
-        Some(outcome)
+        Some(self.told(link, wire_len, outcome, reliability, priority, group))
     }
 
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
     /// outcome puts it, the line's speech marked for the keepalive's tick, and a link whose writer
-    /// went closed to the sends behind. A frame let go for want of room by a link whose sender's
-    /// place gives it up (`gives_up_room`) is charged message by message, by the sender its push
-    /// answers congested and by the place for the rest, so one message is one drop.
+    /// went closed to the sends behind. What the sender's place makes of it: sent, lost to the
+    /// link, or, let go for want of room on a group's route ([`RouteGroup::gives_up_room`]), given
+    /// up as one the place found no room for, which is charged message by message, by the sender
+    /// its push answers congested and by the place for the rest, so one message is one drop.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     fn told(
         &self,
@@ -487,8 +469,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         outcome: crate::link::LinkSendOutcome,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
-        gives_up_room: GivesUpRoom,
-    ) {
+        group: RouteGroup,
+    ) -> crate::send_place::PlaceOffer {
         // The keepalive asks whether the LINE spoke in its tick ([`LinkTx::speaks`]).
         #[cfg(feature = "transport-keepalive")]
         if link.speaks(reliability, priority) {
@@ -496,14 +478,14 @@ impl<R: SessionRuntime> TransportTx<R> {
         }
         #[cfg(not(feature = "transport-keepalive"))]
         let _ = (reliability, priority);
+        let given_up = group.gives_up_room()
+            && outcome == crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoRoom);
         #[cfg(feature = "transport-stats")]
-        if !(gives_up_room.holds()
-            && outcome == crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoRoom))
-        {
+        if !given_up {
             self.count_wire(link, wire_len, outcome);
         }
         #[cfg(not(feature = "transport-stats"))]
-        let _ = (wire_len, gives_up_room);
+        let _ = wire_len;
         // R2423 (open-debt item 688) — a REFUSED write also has a LIVENESS
         // meaning, and until this round nothing read it. `WriterGone` is
         // produced by SEVEN production drivers — five tokio pipelines
@@ -540,7 +522,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         // proof that either arm fires).
         {
             let crate::link::LinkSendOutcome::Dropped(cause) = outcome else {
-                return;
+                return crate::send_place::PlaceOffer::Sent;
             };
             // Every cause is a frame the link did not write, whatever it means for the link.
             #[cfg(feature = "link-loss-count")]
@@ -590,6 +572,11 @@ impl<R: SessionRuntime> TransportTx<R> {
                 // closing the gate would turn one full buffer into a dead session.
                 crate::link::LinkDropCause::NoRoom => {}
             }
+        }
+        if given_up {
+            crate::send_place::PlaceOffer::NoRoom
+        } else {
+            crate::send_place::PlaceOffer::Failed
         }
     }
 
@@ -1331,47 +1318,62 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
     }
 }
 
-/// Whether a route's send places give up a frame their link let go for want of room, as one the
-/// place found no room for (`send_place::PlaceOffer::NoRoom`), which the push that sent it
-/// answers congested and its sender counts, and the place charges each other message of it: a
-/// group's send does, which never closes for room. A unicast session's frame is lost to its link
-/// instead, its loss settled by its session. A build that sends to no group has no route that gives
-/// one up: the value holds nothing there and every reading of it is the constant `false`, so
-/// nothing of a give-up is compiled into its sends.
-#[cfg(any(wz_emits_bytes, wz_ring_place))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GivesUpRoom {
+/// What a route's frames are to a group: none of a group's (a unicast session's, the default), a
+/// group's sent by its own drive ([`Self::GROUP`]), or a group's message dispatched under its own
+/// place alone, whose link waits for its room in place whatever the runtime's links do
+/// (`DispatchStage::OfGroup`, [`Self::of_message`]). A group's send place gives up a frame its
+/// link let go for want of room, as one it found no room for (`send_place::PlaceOffer::NoRoom`),
+/// which the push that sent it answers congested and its sender counts, and the place charges each
+/// other message of it: a group's send never closes for room. A unicast session's frame is lost to
+/// its link instead, its loss settled by its session. A build that sends to no group holds nothing
+/// here, and every reading of it is the constant `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct RouteGroup {
     #[cfg(feature = "session-multicast")]
-    on: bool,
+    of: GroupSend,
 }
 
-#[cfg(any(wz_emits_bytes, wz_ring_place))]
-impl GivesUpRoom {
-    /// A route whose frames are lost to their link: a unicast session's.
-    pub(crate) const NO: Self = Self {
-        #[cfg(feature = "session-multicast")]
-        on: false,
-    };
+/// The ways a group's frames go out ([`RouteGroup`]); the numbers are the route's one byte, a
+/// group's message made of whether it is one.
+#[cfg(feature = "session-multicast")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+enum GroupSend {
+    #[default]
+    Not = 0,
+    #[cfg(all(feature = "alloc", wz_data_send))]
+    InPlace = 1,
+    AtOnce = 2,
+}
 
-    /// A group's route; one that gives up nothing in a build that sends to no group.
-    #[cfg(wz_data_send)]
+impl RouteGroup {
+    /// A group's route, its sends made by its own drive; one that is nothing to a group in a
+    /// build that sends to none.
     pub(crate) const GROUP: Self = Self {
         #[cfg(feature = "session-multicast")]
-        on: true,
+        of: GroupSend::AtOnce,
     };
 
-    /// [`Self::GROUP`] where `group`, else [`Self::NO`].
+    /// The route of a message dispatched as a group's where `group`, else a unicast session's.
     #[cfg(all(feature = "session-multicast", feature = "alloc", wz_data_send))]
-    pub(crate) const fn of(group: bool) -> Self {
-        Self { on: group }
+    pub(crate) const fn of_message(group: bool) -> Self {
+        Self {
+            of: if group {
+                GroupSend::InPlace
+            } else {
+                GroupSend::Not
+            },
+        }
     }
 
-    /// Whether the route gives a frame up.
+    /// Whether the route's send places give up a frame their link let go for want of room: a
+    /// group's do.
+    #[cfg(any(wz_emits_bytes, wz_ring_place))]
     #[inline(always)]
-    pub(crate) const fn holds(self) -> bool {
+    pub(crate) const fn gives_up_room(self) -> bool {
         #[cfg(feature = "session-multicast")]
         {
-            self.on
+            !matches!(self.of, GroupSend::Not)
         }
         #[cfg(not(feature = "session-multicast"))]
         {
@@ -1396,14 +1398,8 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// (`TxRoute::select_link`); empty while the session drives one link.
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     pub links: &'a crate::session_actions::LinkSet<R>,
-    /// Whether the link waits for a frame's room in place whatever the runtime's links do: a
-    /// group's send, made under its own place alone (`DispatchStage::OfGroup`).
-    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-    pub waits_in_place: bool,
-    /// Whether a frame its link let go for want of room is given up by its send place
-    /// ([`GivesUpRoom`]).
-    #[cfg(wz_data_send)]
-    pub(crate) gives_up_room: GivesUpRoom,
+    /// What the route's frames are to a group, if anything ([`RouteGroup`]).
+    pub(crate) group: RouteGroup,
     /// What a link that paces its fragments is told the time by, and the state whose due its
     /// next fragment is held in: a unicast session's, whose own link is established as one that
     /// paces; `None` for every other route.
@@ -1466,37 +1462,15 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
-    ) -> Option<crate::link::LinkSendOutcome> {
+    ) -> Option<crate::send_place::PlaceOffer> {
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
             if link.speaks(reliability, priority) {
                 link.stamp_sent(clock.now_ms());
             }
         }
-        self.tx.emit_on_link(
-            link,
-            bytes,
-            lent,
-            reliability,
-            priority,
-            hand,
-            self.gives_up_room(),
-        )
-    }
-
-    /// Whether this route's send places give up a frame their link let go for want of room (its
-    /// field of the name); none does in a build that sends no data.
-    #[cfg(any(wz_emits_bytes, wz_ring_place))]
-    #[inline(always)]
-    pub(crate) fn gives_up_room(&self) -> GivesUpRoom {
-        #[cfg(wz_data_send)]
-        {
-            self.gives_up_room
-        }
-        #[cfg(not(wz_data_send))]
-        {
-            GivesUpRoom::NO
-        }
+        self.tx
+            .emit_on_link(link, bytes, lent, reliability, priority, hand, self.group)
     }
 
     /// Tell `driver`, the held driver of `link`, the time, where the route paces and the link
@@ -1773,7 +1747,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
-    ) -> Option<crate::link::LinkSendOutcome> {
+    ) -> Option<crate::send_place::PlaceOffer> {
         // R311y205 (transport-multilink IMPL-2b-iii) — reliability-routed data
         // send: an AGGREGATING session (`select_link` -> Some) emits on the
         // reliability-pref link (else first alive = failover) from the shared
@@ -1907,7 +1881,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
             #[cfg(feature = "fragment-pacing")]
             self.hold_own_paced_due();
-            sent == Some(crate::link::LinkSendOutcome::Sent)
+            sent == Some(crate::send_place::PlaceOffer::Sent)
         }
     }
 
@@ -2258,7 +2232,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 
     /// Commit `record`, `len` bytes of a frame written in it, to the binding's link `driver` is, or
-    /// leave it in its ring for the batches behind it where `parks`. What the link made of it.
+    /// leave it in its ring for the batches behind it where `parks`. What the place makes of what
+    /// the link made of it ([`TransportTx::told`]).
     #[cfg(wz_ring_place)]
     #[inline(never)]
     fn commit_record(
@@ -2269,7 +2244,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         parks: bool,
-    ) -> crate::link::LinkSendOutcome {
+    ) -> crate::send_place::PlaceOffer {
         let link = self.own;
         // The compressed copy of a frame has no heap to be built on here: the frame is refused.
         #[cfg(feature = "transport-compression")]
@@ -2282,7 +2257,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoTxSlot);
+            return crate::send_place::PlaceOffer::Failed;
         }
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
@@ -2296,36 +2271,24 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         if parks {
             let outcome =
                 crate::link::BoxedLinkDriver::ring_park(driver, record, len, reliability, priority);
-            self.tx.told(
-                link,
-                len,
-                outcome,
-                reliability,
-                priority,
-                self.gives_up_room(),
-            );
-            return outcome;
+            return self
+                .tx
+                .told(link, len, outcome, reliability, priority, self.group);
         }
         let outcome =
             crate::link::BoxedLinkDriver::ring_commit(driver, record, len, reliability, priority);
-        self.tx.told(
-            link,
-            len,
-            outcome,
-            reliability,
-            priority,
-            self.gives_up_room(),
-        );
-        outcome
+        self.tx
+            .told(link, len, outcome, reliability, priority, self.group)
     }
 
     /// Whether the link a frame of this route leaves by waits for its room in place: as the
-    /// runtime's links do, or as its one send does (`waits_in_place`).
+    /// runtime's links do, or as a group's message dispatched under its own place does
+    /// ([`RouteGroup`]).
     #[cfg(wz_data_send)]
     #[inline(always)]
     pub(crate) fn links_wait(&self) -> bool {
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        if self.waits_in_place {
+        if self.group.of == GroupSend::InPlace {
             return true;
         }
         R::LINKS_WAIT_FOR_ROOM
@@ -3136,10 +3099,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             own: &self.link,
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             links: &self.no_links,
-            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-            waits_in_place: false,
-            #[cfg(wz_data_send)]
-            gives_up_room: GivesUpRoom::GROUP,
+            group: RouteGroup::GROUP,
             // A group's link paces in its own stage, on the clock its engine lends it.
             #[cfg(feature = "fragment-pacing")]
             pacing: None,
@@ -3392,7 +3352,7 @@ impl<R: SessionRuntime> GroupTx<R> {
         // The group's walk is the unicast one, whose wire tells a loss, and a group's sender counts
         // what it handed its socket as sent, as a group's own wire tells none
         // (`send_place::PlaceWire::TELLS_LOSS`); one its socket let go for want of room the place
-        // answers congested (`TxRoute::gives_up_room`).
+        // answers congested (`RouteGroup::gives_up_room`).
         pushed.map(|outcome| match outcome {
             PushOutcome::Lost => PushOutcome::Pushed,
             outcome => outcome,
@@ -5283,19 +5243,27 @@ mod group_conduit_tests {
         assert_eq!(limits(true).conduit_of(Priority::DataHigh), expected);
     }
 
-    /// Only a group's route gives up a frame its link let go for want of room, and a build that
-    /// sends to no group holds no byte of the answer, which reads `false` for every route there:
-    /// nothing of a give-up is compiled into its sends. Turned red by an answer a unicast session's
-    /// route gives, or one a build with no group holds or reads `true`.
+    /// Only a group's route gives up a frame its link let go for want of room, a group's message
+    /// dispatched in place as much as its own drive's, and a build that sends to no group holds no
+    /// byte of what a route is to a group, which reads `false` for every route there: nothing of a
+    /// give-up is compiled into its sends. Turned red by a unicast session's route that gives one
+    /// up, a group's that does not, or a build with no group that holds the answer.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     #[test]
     fn only_a_group_gives_up_a_frame_its_link_let_go_for_room() {
-        use super::GivesUpRoom;
+        use super::RouteGroup;
+        assert!(!RouteGroup::default().gives_up_room());
+        assert_eq!(
+            RouteGroup::GROUP.gives_up_room(),
+            cfg!(feature = "session-multicast")
+        );
+        #[cfg(all(feature = "session-multicast", feature = "alloc", wz_data_send))]
+        {
+            assert!(RouteGroup::of_message(true).gives_up_room());
+            assert_eq!(RouteGroup::of_message(false), RouteGroup::default());
+        }
         let groups = cfg!(feature = "session-multicast");
-        assert!(!GivesUpRoom::NO.holds());
-        #[cfg(wz_data_send)]
-        assert_eq!(GivesUpRoom::GROUP.holds(), groups);
-        assert_eq!(core::mem::size_of::<GivesUpRoom>(), usize::from(groups));
+        assert_eq!(core::mem::size_of::<RouteGroup>(), usize::from(groups));
     }
 }
 

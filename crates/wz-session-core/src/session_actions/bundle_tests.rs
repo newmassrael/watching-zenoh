@@ -1051,7 +1051,7 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
             Reliability::Reliable,
             crate::qos::Priority::Data,
             crate::transport_tx::Handover::Queued,
-            crate::transport_tx::GivesUpRoom::NO,
+            crate::transport_tx::RouteGroup::default(),
         );
     };
     emit();
@@ -10467,7 +10467,7 @@ mod link_stamps {
                 class,
                 priority,
                 crate::transport_tx::Handover::Queued,
-                crate::transport_tx::GivesUpRoom::NO,
+                crate::transport_tx::RouteGroup::default(),
             );
             actions.link.tx.transmitted.spoke()
         };

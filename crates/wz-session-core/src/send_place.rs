@@ -84,7 +84,7 @@ pub enum PlaceOffer {
 }
 
 /// Whether a place of the build may give up a datagram its link let go for want of room
-/// ([`PlaceOffer::NoRoom`]): a group's send place does (`TxRoute::gives_up_room`), which a build
+/// ([`PlaceOffer::NoRoom`]): a group's send place does (`RouteGroup::gives_up_room`), which a build
 /// that sends to no group has none of.
 const ROOM_LET_GO: bool = cfg!(feature = "session-multicast");
 
@@ -97,7 +97,7 @@ impl PlaceOffer {
     }
 
     /// Whether the place gave up a datagram its link let go for want of room ([`Self::NoRoom`]):
-    /// only a group's route gives one up (`TxRoute::gives_up_room`), so in a build that sends to
+    /// only a group's route gives one up (`RouteGroup::gives_up_room`), so in a build that sends to
     /// no group this is the constant `false`.
     #[inline(always)]
     const fn let_go_for_room(self) -> bool {

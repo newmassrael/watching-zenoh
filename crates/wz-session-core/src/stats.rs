@@ -120,7 +120,7 @@
 //! driver-level hook, and `n_dropped` is charged from it.
 //!
 //! One message is one drop. A group's frame its link let go for want of room is
-//! given up by the group's send place (`transport_tx::TxRoute::gives_up_room`):
+//! given up by the group's send place (`transport_tx::RouteGroup::gives_up_room`):
 //! the message whose push sent it is answered congested and its sender charges
 //! it, as the message that found no room, and the place charges each other
 //! message the frame held, once (`send_place::PlaceWire::dropped_for_room`);

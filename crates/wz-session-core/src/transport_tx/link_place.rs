@@ -71,22 +71,6 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
         }
     }
 
-    /// What the place makes of `outcome`, what the link made of a datagram handed to it: a
-    /// datagram the link let go for want of room is given up as one the place found no room for
-    /// where the route gives it up (`TxRoute::gives_up_room`), and lost to the link otherwise, as
-    /// is one the link never answered for.
-    pub(super) fn offered(&self, outcome: Option<crate::link::LinkSendOutcome>) -> PlaceOffer {
-        match outcome {
-            Some(crate::link::LinkSendOutcome::Sent) => PlaceOffer::Sent,
-            Some(crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoRoom))
-                if self.route.gives_up_room().holds() =>
-            {
-                PlaceOffer::NoRoom
-            }
-            Some(crate::link::LinkSendOutcome::Dropped(_)) | None => PlaceOffer::Failed,
-        }
-    }
-
     /// Whether the send put its chain down for its sender to send again with a wait
     /// ([`PlaceWire::admit_chain`]): nothing of it left, and no number was taken.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
@@ -100,7 +84,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
 
     /// Handed to the link the conduit routes to: a datagram the link did not write is lost and
     /// counted there, but one it let go for want of room on a route that gives such a datagram up
-    /// (`Self::offered`), and one whose writer went closes the link's send gate. Where the link
+    /// (`TransportTx::told`), and one whose writer went closes the link's send gate. Where the link
     /// cannot begin it now ([`crate::link::BoxedLinkDriver::tx_offer_copied`]) it is
     /// [`PlaceOffer::Full`], nothing of it taken, for the place to keep and offer again with the
     /// batches its conduits keep (`TxRoute::offer_kept`), as upstream's batch waits in
@@ -124,7 +108,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
                 self.route.tx.conduits.keeps_batch();
                 return PlaceOffer::Full;
             }
-            self.offered(sent)
+            sent.unwrap_or(PlaceOffer::Failed)
         }
         #[cfg(feature = "tx-lend-only")]
         {
@@ -1010,7 +994,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
     /// link that records it: as the slot where the conduit still routes to that link, and copied
     /// into `own` otherwise ([`Led::Moved`]), for the caller to hand to the link it routes to,
     /// except in a build with no heap, where it is lost and the refusal counted. What the place
-    /// makes of what a link made of it (`Self::offered`), and which link; or, `Err`, the slot
+    /// makes of what a link made of it (`TransportTx::told`), and which link; or, `Err`, the slot
     /// back where the lender cannot begin it yet ([`crate::tx_lease::TxLease::offer`]), recorded on it for the
     /// conduit again and the transport told that a place keeps a batch
     /// ([`super::TxRoute::offer_kept`]).
@@ -1057,7 +1041,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                 #[cfg(feature = "fragment-pacing")]
                 self.route.hold_paced_due(link, &*driver);
                 return match sent {
-                    Some(sent) => Ok((self.offered(Some(sent)), Led::ByLender)),
+                    Some(offered) => Ok((offered, Led::ByLender)),
                     // Only an offered frame is left unbegun.
                     #[cfg(not(wz_link_keeps))]
                     None => Ok((PlaceOffer::Failed, Led::ByLender)),
@@ -1160,7 +1144,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         #[cfg(feature = "fragment-pacing")]
         self.route.hold_paced_due(link, &*driver);
         WholeFrame::Handed {
-            offered: self.offered(sent),
+            offered: sent.unwrap_or(PlaceOffer::Failed),
             len,
         }
     }

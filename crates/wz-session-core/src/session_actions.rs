@@ -5589,10 +5589,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             own: &self.link.tx,
             #[cfg(feature = "transport-multilink")]
             links: &self.links,
-            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-            waits_in_place: false,
-            #[cfg(wz_data_send)]
-            gives_up_room: crate::transport_tx::GivesUpRoom::NO,
+            group: crate::transport_tx::RouteGroup::default(),
             #[cfg(feature = "fragment-pacing")]
             pacing: self
                 .link
@@ -11692,8 +11689,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let route = self.route();
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
-            waits_in_place: of_group,
-            gives_up_room: crate::transport_tx::GivesUpRoom::of(of_group),
+            group: crate::transport_tx::RouteGroup::of_message(of_group),
             ..route
         };
         let pushed = route.push(
