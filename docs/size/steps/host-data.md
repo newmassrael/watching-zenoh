@@ -105,6 +105,30 @@ static BUCKETS: [AtomicPtr<Slot>; CHAINS]
 - **Measured.** `ship`: 2,048 B of static RAM (section 1). No case of the ledger builds the
   Windows port.
 
+### 5.1 The step taken (one step)
+
+- **The look.** A slot is already the session's: its run is made at the session's open, on pages
+  of its own, one slot for each link the session may hold (`Port::keep_slots`). The look by
+  handle reads those runs: `RUNS`, one word, heads the list of every run made (`Run::next_made`),
+  and `find` reads each run's slots for the handle (`Run::holding`). A session's port looks in its
+  own run alone (`Port::found`, for `held_key`, `holds` and `tells_room`, the calls a wait makes
+  for each socket), so a wait reads as many slots as its session has links, as zenoh-pico's select
+  reads the session's sockets (`src/system/windows/network.c:45-83`). An owner's port, which keeps
+  no run, and the calls that hold only a handle (`Posted::slot` once, `wait_room`, the owner
+  sets) read every run.
+- **The record.** The handle stays where it was, `Slot::socket`: written under `SLOTS`' lock as
+  the port associates the socket and set to the invalid handle as it lets it go, which is what took
+  the slot out of the chains before. No second record of it is kept.
+- **RAM.**
+  - Static: -2,048 B (`BUCKETS`) +8 B (`RUNS`): -2,040 B, whether or not a session opens.
+  - Each session: +8 B in its run's head (`next_made`). A slot loses `next_held` (8 B), but its
+    256 B alignment keeps it 512 B on x64 (768 B with `owner-ports`), read from its fields'
+    sizes, not measured.
+  - No table sized by anything but the session's links.
+- **Deleted.** `BUCKETS`, `CHAINS`, `chain_of`, the chain walk of `find_in`, `index`,
+  `unindex`, `Slot::next_held`.
+- **Measured.** Not yet: the ship image's `.data` is read by the next size verdict.
+
 ## 6. The process statics RL-6 does not name (PS-1)
 
 - `snapshot::PROCESS` (88 B) and the TLS port's `ARENA` (32 B) and `MADE` lists (64 B) are
@@ -131,4 +155,4 @@ static BUCKETS: [AtomicPtr<Slot>; CHAINS]
 | `out/wz-codecs` | the code generator's: a change is an SCE request (RL-7) |
 | `posted.rs` | the Windows port's |
 
-The register's owner of `WSI-1` and `PS-1` is left for the coordinator to name.
+The register's owner of `PS-1` is left for the coordinator to name; `WSI-1` is one-owner's.
