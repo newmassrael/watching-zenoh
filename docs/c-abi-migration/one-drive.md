@@ -1,8 +1,14 @@
-# The driver area: one cooperative drive, read against zenoh-pico's (driver-1129)
+# The driver area: one cooperative drive against zenoh-pico's
 
-Lane `driver-1129` (from `int-1128n` at `1a462b7ffa`). Nothing in this document was built or
-measured by this lane: every byte figure is a reading named in section 1, "est." marks an estimate
-with its basis beside it.
+Status: reference, 2026-12-22.
+
+Why wz's driver area costs more than zenoh-pico's, read by line on both sides (sections 1 to 3), the
+one drive it was built toward (sections 4 and 15) and the steps as built: the allocator's one body
+(sections 7 and 13), the link held behind its facts (11), the read's one turn, one wait set and one
+face table (16 to 23). Section 24 says where the lane ended; what the driver area still costs past
+zenoh-pico is other lanes' (the group's link and drive, the hand-out's lock takes, the link stack's
+two drivers). Every byte figure is a reading named in section 1; "est." marks an estimate with its
+basis beside it. `docs/design/one-drive.md` is a later, separate lane of the read.
 
 ## 1. Readings
 
@@ -11,8 +17,8 @@ with its basis beside it.
 | main's per-feature reading of 11-29 (`pico-api-coop-nostd` over `pico-client-coop-nostd`) | the driver area of the twin 83,755 B against zenoh-pico's 26,087 (3.2x); the client's 21,948 against 16,049; each step's driver increment (multicast-transport +17,843, peer +12,869, multi-thread +4,768, advanced +4,531, connectivity +3,924, scout +3,469) |
 | main's `size_ledger_gate.py --explain` of both cases on `int-1128m` `cd4e64b41a` (schema 6, zenoh-pico `6a881c21dad1`) | every body by symbol, area, owner and source line; the driver area of the twin by owner (section 3) |
 | main's whole-body sizes of 11-29 (the twin's and the client's symbol tables of the later tree) | the read's bodies as they stand after the 11-28 trims (`run_body` 6,008, `link_wait` 3,948, `face_turn` 4,161 in the twin; `face_turn` 3,328, `wait_on_faces` 1,146 in the client) |
-| `twin-budget.md` section 3.0 (branch `twin-budget-1128`) | the ruling this lane builds to |
-| `twin-driver.md`, `twin-sessions.md`, `capi-c-engine.md`, `advanced-as-kind.md`, `entity-machine.md` (each on its lane branch) | what the neighbouring lanes own (section 6) |
+| `twin-budget.md` section 3.0 | the ruling this lane builds to |
+| `twin-driver.md`, `twin-sessions.md`, `capi-c-engine.md`, `advanced-as-kind.md`, `entity-machine.md` | what the neighbouring lanes own (section 6) |
 
 ## 2. zenoh-pico's drive, read by line
 
@@ -162,9 +168,9 @@ against zenoh-pico's 3,900: the stream and the datagram drivers, their storage a
 
 | step | commit | what | test | expected |
 |---|---|---|---|---|
-| D1 | (this branch, after this document) | `CHeap`'s and `ProcessHeap`'s `alloc`, `alloc_zeroed`, `dealloc` and `realloc` out of line (`#[inline(never)]`): one body each, called from every site | `os::no_std_host::tests`: the blocks' alignment, a zeroed block, a grown block keeping its bytes (as before); the size gate's per-area reading is the line that turns red on the attribute removed | twin driver -2,900 to -3,700, client -550 to -750 |
+| D1 | landed, then reworked (section 13) | `CHeap`'s and `ProcessHeap`'s `alloc`, `alloc_zeroed`, `dealloc` and `realloc` out of line (`#[inline(never)]`): one body each, called from every site | `os::no_std_host::tests`: the blocks' alignment, a zeroed block, a grown block keeping its bytes (as before); the size gate's per-area reading is the line that turns red on the attribute removed | twin driver -2,900 to -3,700, client -550 to -750 |
 
-## 8. Verification (the main session's)
+## 8. Verification
 
 - `cargo test -p wz-capi-pico --features os-host --lib os::no_std_host`
 - the size gate on both cases: the driver area of each below the figure of section 5 and no other
