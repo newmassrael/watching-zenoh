@@ -7584,6 +7584,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.make_owed_calls();
     }
 
+    fn now_us(&self) -> u64 {
+        self.owners_now_us()
+    }
+
     fn own_pass(
         &self,
         member: usize,
@@ -16277,7 +16281,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Note the site of each take of the session's lock from here (`on`), or no more, keeping
-    /// what was noted: what the listener's measurement of its fan-in reads (`listen_host`).
+    /// what was noted: what the listener's measurements of its fan-in read (`tests::listen`,
+    /// `tests::listen_host`).
     #[cfg(all(
         test,
         feature = "std",
@@ -17023,7 +17028,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
-    // Read only by the face-locks form's cost of a round trip (`tests::listen_host`, `std`), so
+    // Read only by the face-locks form's costs of a round trip (`tests::listen`, `std`), so
     // compiled where it is.
     #[cfg(all(
         test,

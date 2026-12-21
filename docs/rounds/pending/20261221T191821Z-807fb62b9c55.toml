@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+det-par lands: each world team turns only its own pool owners, so a close no longer hangs on another team; the deterministic layer reads an owned team seat as its read task and holds the tests wall clock lines by a ratchet.
+'''
+changes = '''
+coop owners turn per team pool; session clock read under the pool own lock; tests: listen split, sim world teams, host guard module, two-callback meeting without its own bound; a world team pool expects the build to hold its width; gate deterministic_test_layer counts each lib test module clock lines against wall-clock-lines.tsv (1340 lines in 168 modules).
+'''
+verification = '''
+wz-capi-coop --all-features --lib on the merge with main: 2252 passed, 14 known failures, 0 new; clippy wz-capi-coop --all-features --lib --tests 0; land-forms 7 of 7; size 0 on nostd, pdef, api, ship; RAM 0.
+'''
+carry = '''
+Deterministic tests lane: step 6 moves the remaining wall clock tests outside owners.rs; the clock-count test of the read step joins the move list.
+'''

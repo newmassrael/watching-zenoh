@@ -8760,6 +8760,16 @@ mod listen_locators;
 ))]
 #[cfg(feature = "push")]
 mod listen_host;
+// The one place a test whose subject is the host's threads reads the wall clock or sleeps: the
+// guard against a hang its waits share.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+#[cfg(feature = "push")]
+mod host_guard;
 // A jump of a client's reliable channel under `reliable-gap-reconnect`'s
 // `until-declarations-synced`, before and after its peer ended its initial declarations.
 #[cfg(all(
