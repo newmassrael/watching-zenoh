@@ -11691,7 +11691,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 lean,
             },
             crate::transport_tx::FrameEmit {
-                reliable,
+                reliability: wire_reliability,
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload,

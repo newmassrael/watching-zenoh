@@ -2798,9 +2798,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
                 let mut spent = left.get();
-                let reliability =
-                    crate::reliability::Reliability::from_reliable_bool(emit.reliable);
-                let room = self.room_within(reliability, on.priority, false, &mut spent);
+                let room = self.room_within(emit.reliability, on.priority, false, &mut spent);
                 left.set(spent);
                 match room {
                     crate::link::LinkRoom::Free => {}
@@ -2808,7 +2806,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                         return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested));
                     }
                     crate::link::LinkRoom::Gone => {
-                        return Pushed::Written(Err(self.writer_gone(reliability, on.priority)));
+                        return Pushed::Written(Err(
+                            self.writer_gone(emit.reliability, on.priority)
+                        ));
                     }
                 }
                 spin_loop();
@@ -2870,7 +2870,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // is the conduit's, which the links of an aggregated session share. An aggregated
         // session chooses that link once for the message, and its frames are handed to the link
         // chosen (`ChosenLink`).
-        let class = crate::reliability::Reliability::from_reliable_bool(emit.reliable);
+        let class = emit.reliability;
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
         let (target, choosing);
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
@@ -2901,7 +2901,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let wire = LinkWire::new(route);
         let message = PlaceMessage {
             priority,
-            reliable: emit.reliable,
+            reliable: class == crate::reliability::Reliability::Reliable,
             #[cfg(not(feature = "transport-qos"))]
             express: on.express,
             #[cfg(feature = "transport-qos")]
@@ -3701,7 +3701,9 @@ impl<R: SessionRuntime> GroupTx<R> {
                 lean: false,
             },
             FrameEmit {
-                reliable: message.conduit.reliable,
+                reliability: crate::reliability::Reliability::from_reliable_bool(
+                    message.conduit.reliable,
+                ),
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload: message.size,
@@ -5363,7 +5365,7 @@ pub(crate) enum Pushed {
 #[derive(Clone, Copy)]
 pub(crate) struct FrameEmit {
     /// Reliable vs best-effort — selects the channel, the frame's R flag and the class's budget.
-    pub(crate) reliable: bool,
+    pub(crate) reliability: crate::reliability::Reliability,
     /// R2926 — the message's congestion deadline, what is left of it after the
     /// ask for the first frame's room: a fragment chain asks again before each
     /// further fragment, against the same deadline.
