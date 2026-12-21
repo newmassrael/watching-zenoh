@@ -3254,17 +3254,24 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
+        Self::made(outbound, class, false, body)
+    }
+
+    /// [`Self::new`], its sender told that its link failed it where `told` (`Self::told`): made
+    /// whole, so no message is made and then copied to set the flag.
+    #[inline(always)]
+    fn made(
+        outbound: Outbound,
+        class: crate::stats::NetworkStatsClass,
+        told: bool,
+        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    ) -> Self {
         Self {
             outbound,
             count: TxCount::new(class),
-            told: false,
+            told,
             body,
         }
-    }
-
-    /// The message, its sender told that its link failed it where `told` (`Self::told`).
-    fn telling(self, told: bool) -> Self {
-        Self { told, ..self }
     }
 
     /// A publication: on the band its publisher chose and its channel, by its own QoS.
@@ -3276,12 +3283,12 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
-        Self::new(
+        Self::made(
             Outbound::publication(priority, reliable, qos, size),
             class,
+            true,
             body,
         )
-        .telling(true)
     }
 
     /// A query, on the band its own QoS names.
@@ -3292,7 +3299,7 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
-        Self::new(Outbound::own_band(qos, reliable, size), class, body).telling(true)
+        Self::made(Outbound::own_band(qos, reliable, size), class, true, body)
     }
 
     /// A reply to a query, on the band its own QoS names.
@@ -3303,7 +3310,7 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
-        Self::new(Outbound::own_band(qos, reliable, size), class, body).telling(true)
+        Self::made(Outbound::own_band(qos, reliable, size), class, true, body)
     }
 
     /// The final of a query's replies, on the band of the query's QoS as its replies ride: a pure
@@ -3346,12 +3353,12 @@ impl<'a> OutboundMessage<'a> {
         size: SizeHint,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
-        Self::new(
+        Self::made(
             Outbound::control(qos, reliable, size),
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Interest),
+            once,
             body,
         )
-        .telling(once)
     }
 
     /// An OAM: on the Control band, zenoh's `QoSType::OAM`.
