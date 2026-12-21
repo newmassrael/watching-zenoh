@@ -585,3 +585,71 @@ A `match` over a closed set of policies is the selector D2 names: the compiler l
 table of offsets from the table itself in a library built position-independent, so nothing in it is
 relocated. A policy whose capability the build does not carry has no field, no arm and no
 `PolicyField` (`carried_cfg`), so the build links none of its readers, as it linked no row of it.
+
+## 10. The pages an open writes
+
+The judge machine's perf run (`PERF_MEM`, median of three) reads the resident set of the release
+library above the reference by about 108 KiB in the publish cell, 92 in the subscribe cell and 44
+in the ping cell. Its smaps reading puts the difference in two places: the anonymous pages of the
+two reservations an open maps (`wz_host_sync::pages::reserve`, fresh pages, `MADV_NOHUGEPAGE`),
+and the libc code the dial's address reading reaches (`getaddrinfo`), which a numeric address no
+longer reaches (`wz-runtime-posix` `net::resolve`). This section reads the first.
+
+### 10.1 Reservations are not resident; the pages an open writes are
+
+| reservation | where | sized by |
+|---|---|---|
+| the process's region, 9,859,072 B | `wz-capi-pico` `process_pool`: `Reserved::region`, `build_memory`, `arena_memory`, the first config's `z_config_default` | the build's bounds: the context, every pool of `open_plan(&Held::BUILD)`, the payload arena (`HELD_PAYLOAD_BYTES`), the instruments' tail |
+| a session's block, 3,260,416 B | `wz-capi-coop` `image::take_block` under `open::region::lend_session`, from `z_open` | the image head (`ImageHead`: the session's state and the build's tables) and the rows the open's limits lay out (`ArenaPlan`) |
+
+A page of either is resident once written and not before, so the size of a reservation is no part
+of the resident set: a block of 452,000 B and one of 13.6 MB, opened alike, both held 68 to 92 KiB.
+What the resident set counts is how many pages the open's writes fall on.
+
+### 10.2 Reading
+
+`crates/wz-capi-pico/tests/region_pages.rs`, `a_listening_sessions_resident_pages_measured`, run
+with `--ignored --nocapture` in the form of the release library's Linux twin (its features with
+`object-pool,session-memory`, the limits `WZ_LIMIT_PICO_FRAG_MAX_BYTES=300000`,
+`WZ_LIMIT_MAX_PENDING_QUERIES=10000`, `WZ_LIMIT_HELD_SAMPLES=800`,
+`WZ_LIMIT_HELD_PAYLOAD_BYTES=6106304`). Each held page is listed with the bytes on it that are
+not zero; a row's page is where the rows before it in the report end.
+
+A listening session, open, no face (written bytes by page):
+
+| part | pages | bytes written |
+|---|---|---:|
+| the image head: the state and the build's tables (bytes 0 to 2,200,576) | 0 (297), 3 (733), 4 (947), 6 (189) | 2,166 |
+| link rooms, runtime state, the ABI's place records | 537 (137) | 137 |
+| the advanced caches' place record | 543 (3) | 3 |
+| endpoint texts; the links' receive heads and transmit record | 546 (160), 547 (2) | 162 |
+| the reassembly record | 553 (4) | 4 |
+| the peers' alias pool | 773 (405) | 405 |
+| read waits, port rows, the first face row | 781 (631), 782 (883) | 1,514 |
+| the block | 12 pages, 48 KiB | 4,391 |
+| the process's region | 0 (262), 88 (19), 92 (5), 93 (2), 914 (0), 915 (280), 2406 (3): 7 pages, 28 KiB | 571 |
+
+A second session of the same process (dialling the first): its own block 13 pages, 5,118 B; the
+region unchanged, 7 pages, 573 B; the first session's block one page more for the face (783).
+A dialling session in a process of its own: block 13 pages, 4,936 B; region 7 pages, 573 B. Ten
+faces: the listener's block 30 pages, 25,475 B, a face row about 1,500 B over its 5,520 B, the
+transmit slots 44 B a page.
+
+So the open writes 4,962 B of the two reservations and holds 19 pages for them: 76 KiB where
+2 pages would hold the bytes. The bytes are few; they are scattered, one table's head to a page.
+
+### 10.3 The structure
+
+Allocation stays at the open, once, at the build's bounds (the owner's ruling of 2026-12-19). What
+changes is where in each reservation the bytes the open writes lie: all of them together at its
+front, the bodies the open does not write after them.
+
+| step | what | the pages of the open, one listener | removes |
+|---|---|---|---|
+| C1 | the block's rows: each table's head (its record, flags, free head) and each small row the open writes in one head section, first in the arena; the bodies after it, the face rows first | 8 to 3 (-20 KiB) | the record-then-entries span of each table as the open lays it, and the plan's one cursor |
+| C2 | the image head: the state's fields the open writes first in it | 4 to 1 (-12 KiB) | the field order that scatters them |
+| C3 | the process's region: the context, each pool's head, the payload allocator's control and the instruments' head at its front | 7 to 1 (-24 KiB) | the region's layout of each pool's head beside its slots |
+
+Each step is judged by the run of section 5 (`PERF_MEM`, the median of three) and by this test's
+pages, its images and static RAM at 0 or less. C2 first reads which fields of the state lie on the
+pages 0, 3, 4 and 6 (`-Zprint-type-sizes` of the twin's build).
