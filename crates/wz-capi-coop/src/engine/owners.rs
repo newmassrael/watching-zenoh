@@ -926,9 +926,8 @@ impl OwnerPool {
     #[cfg(all(test, feature = "listen", feature = "query", feature = "queryable"))]
     pub(crate) fn holding(&'static self, session: usize) -> usize {
         let state = self.lock();
-        (0..MOST_OWNERS)
-            .filter(|&member| holds_of(&state, member, |reg| reg.session == session))
-            .count()
+        let holding = holders(&state, |reg| reg.session == session);
+        holding.iter().filter(|&&holds| holds).count()
     }
 
     /// Refuse the pool's threads from here on, or give them again.
@@ -1123,10 +1122,9 @@ impl OwnerPool {
     /// its links' end) is read by each once its wait ends.
     pub(crate) fn wake_session(&'static self, session: usize) {
         let state = self.lock();
-        for member in 0..MOST_OWNERS {
-            if holds_of(&state, member, |reg| reg.session == session) {
-                self.wake(member);
-            }
+        let holding = holders(&state, |reg| reg.session == session);
+        for (member, _) in holding.iter().enumerate().filter(|(_, &holds)| holds) {
+            self.wake(member);
         }
     }
 
@@ -1676,7 +1674,11 @@ impl OwnerPool {
     pub(crate) fn holds_session(&'static self, session: usize) -> bool {
         let of = |reg: &Registered| reg.session == session;
         let state = self.lock();
-        for member in (0..MOST_OWNERS).filter(|&member| holds_of(&state, member, of)) {
+        for (member, _) in holders(&state, of)
+            .iter()
+            .enumerate()
+            .filter(|(_, &holds)| holds)
+        {
             self.tell(member);
         }
         state.register.iter().flatten().any(of)
@@ -1748,9 +1750,7 @@ impl OwnerPool {
         let mut ended = true;
         loop {
             unmarked(&mut state.register, &mut unheld, of);
-            let holding: Vec<usize> = (0..MOST_OWNERS)
-                .filter(|&member| holds_of(&state, member, of))
-                .collect();
+            let holding = holders(&state, of);
             // A face its owner let go of is counted off its run once the seat has it back
             // (`Self::leave`): the run registered still is a give-back under way.
             let giving_back = state.register.iter().flatten().any(of);
@@ -1758,10 +1758,10 @@ impl OwnerPool {
                 .owed
                 .iter()
                 .any(|owed| owed.session == session && owed.by.is_some_and(|by| Some(by) != me));
-            if holding.is_empty() && !giving_back && !making {
+            if !holding.contains(&true) && !giving_back && !making {
                 break;
             }
-            for member in holding {
+            for (member, _) in holding.iter().enumerate().filter(|(_, &holds)| holds) {
                 self.tell(member);
             }
             #[cfg(not(feature = "task-deadlines"))]
@@ -1817,14 +1817,21 @@ fn held_counts(state: &State) -> [usize; MOST_OWNERS] {
     held
 }
 
-/// Whether the owner `member` holds a face of a session's run `of` names.
-fn holds_of(state: &State, member: usize, of: impl Fn(&Registered) -> bool) -> bool {
-    state
-        .register
-        .iter()
-        .flatten()
-        .filter(|reg| of(reg))
-        .any(|reg| (0..MAX_FACE_SETS).any(|at| reg.reach.owners().owns(at, member, reg.run)))
+/// Which owners hold a face of a session's run `of` names: one read of those runs' marks.
+fn holders(state: &State, of: impl Fn(&Registered) -> bool) -> [bool; MOST_OWNERS] {
+    let mut holders = [false; MOST_OWNERS];
+    for reg in state.register.iter().flatten().filter(|reg| of(reg)) {
+        let owners = reg.reach.owners();
+        for at in 0..MAX_FACE_SETS {
+            if let Some(holds) = owners
+                .marked_by(at, reg.run)
+                .and_then(|member| holders.get_mut(member))
+            {
+                *holds = true;
+            }
+        }
+    }
+    holders
 }
 
 /// Whether a row of the run registered as `reg` is marked an owner of the pool's.
