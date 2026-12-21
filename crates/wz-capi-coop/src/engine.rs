@@ -3224,6 +3224,13 @@ pub struct Session<
     /// of the session's lock, so a session of another kind takes none for it.
     #[cfg(wz_window_waits)]
     waits_written: bool,
+    /// Whether a client's flush or stop whose link's stack failed the write answers the failed
+    /// send (`Self::written_or_wait`, `Self::batch_written`), as its `send-without-link` policy
+    /// answers every write its link failed (`wz_session_core::policy::SendWithoutLink::fails_unsent`):
+    /// under `accept` it is answered written, as a put is. Fixed at the open and read with no take
+    /// of the session's lock, as `waits_written` is.
+    #[cfg(wz_window_waits)]
+    fails_unwritten: bool,
     /// Whether a group of the session is joined (`groups_up`), as the last look at a group's life
     /// left it (`Session::look`): what the session's transport is read by with no take of its lock
     /// (`Self::has_transport`). False until the open's first turn of the groups.
@@ -15705,6 +15712,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let joins_groups = core.engine.config.groups > 0;
         #[cfg(wz_window_waits)]
         let waits_written = core.engine.config.whatami == WhatAmI::Client;
+        #[cfg(wz_window_waits)]
+        let fails_unwritten = core
+            .engine
+            .policy
+            .send_without_link()
+            .fails_unsent(core.engine.config.whatami);
         #[cfg(not(wz_on_use))]
         let arena_bytes = core.holds.arena.bytes();
         // SAFETY: `this` is where the `Shared` the open places lays the engine, which is
@@ -15739,6 +15752,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).joins_groups).write(joins_groups);
             #[cfg(wz_window_waits)]
             addr_of_mut!((*at).waits_written).write(waits_written);
+            #[cfg(wz_window_waits)]
+            addr_of_mut!((*at).fails_unwritten).write(fails_unwritten);
             #[cfg(feature = "group")]
             addr_of_mut!((*at).groups_joined).write(AtomicBool::new(false));
             #[cfg(feature = "group")]
@@ -15909,6 +15924,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     joins_groups: _,
                 #[cfg(wz_window_waits)]
                     waits_written: _,
+                #[cfg(wz_window_waits)]
+                    fails_unwritten: _,
                 #[cfg(feature = "group")]
                     groups_joined: _,
                 #[cfg(feature = "group")]
@@ -23152,6 +23169,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             "waits_written",
             self.waits_written == (state.config.whatami == WhatAmI::Client),
         )]);
+        #[cfg(wz_window_waits)]
+        let copies = copies.chain([(
+            "fails_unwritten",
+            self.fails_unwritten
+                == state
+                    .policy
+                    .send_without_link()
+                    .fails_unsent(state.config.whatami),
+        )]);
         #[cfg(wz_owes_answers)]
         let copies = copies.chain([(
             "owed_wait_us",
@@ -23729,7 +23755,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/transport/manager.c` @ `_z_socket_set_blocking(_z_link_get_socket(zl), false)`)
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). A link whose stack failed the write is not waited
-    /// on, and is not written, at once, as zenoh-pico's flush answers its socket's write.
+    /// on, and is not written, at once, as zenoh-pico's flush answers its socket's write, where the
+    /// session answers a write its link failed so (`fails_unwritten`), and written otherwise.
     #[cfg(all(wz_window_waits, any(wz_face_places, wz_send_lock)))]
     fn written_or_wait(&self, stepped: &WindowStepped, until_us: &mut Option<u64>) -> Option<bool> {
         // Only a client waits for its link's write: a session of another kind reads nothing of its
@@ -23738,7 +23765,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Some(!self.closed.load(Ordering::Acquire));
         }
         let on = match stepped.owes {
-            Some(WindowOwes { failed: true, .. }) => return Some(false),
+            Some(WindowOwes { failed: true, .. }) => return Some(!self.fails_unwritten),
             Some(WindowOwes {
                 owing: true, on, ..
             }) => on,
@@ -23813,7 +23840,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and its step drops what they did not take, which wz writes later whole
     /// (`docs/upstream-parity.md` section 7). The wait is the stack's wait for room where it makes
     /// one (`LinkWaits::waits_for_room`), and the session's sleep of a look where it makes none.
-    /// A link whose stack failed the write is not waited on. A step that wrote each link's debt
+    /// A link whose stack failed the write is not waited on, and is not written where the session
+    /// answers a write its link failed so (`fails_unwritten`). A step that wrote each link's debt
     /// under the hold it stepped the link under (`WindowStepped::owes`) is answered from what
     /// that hold read, and only a link left owing is waited for.
     #[cfg(all(wz_window_waits, not(any(wz_face_places, wz_send_lock))))]
@@ -23824,7 +23852,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return !self.closed.load(Ordering::Acquire);
         }
         match stepped.owes {
-            Some(WindowOwes { failed: true, .. }) => return false,
+            Some(WindowOwes { failed: true, .. }) => return !self.fails_unwritten,
             Some(WindowOwes { owing: false, .. }) => return stepped.seen || self.has_transport(),
             Some(WindowOwes { owing: true, .. }) | None => {}
         }
@@ -23843,11 +23871,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ))
             });
             let links = &core.0.engine.transport.links;
-            // A link whose stack failed the write writes nothing more of the step: it is not
-            // written, at once, as zenoh-pico's flush answers its socket's write, though the link
-            // stands until the session's read ends it.
+            // A link whose stack failed the write writes nothing more of the step: where the
+            // session answers a write its link failed so, it is not written, at once, as
+            // zenoh-pico's flush answers its socket's write, though the link stands until the
+            // session's read ends it.
             if links.write_owed_now(&core.0.faces).is_err() {
-                return false;
+                return !self.fails_unwritten;
             }
             // A client holds one face, so the first link that owes is the one.
             let owed = links.first_owed(&core.0.faces);
