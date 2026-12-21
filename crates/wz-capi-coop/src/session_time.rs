@@ -211,9 +211,12 @@ where
     // copy of the open's input among them. The input comes first, so a caller that builds it in
     // its argument builds it before the clock and the links' parts, which are then made beside
     // it alone rather than held while it is built.
+    // The input is written where it was handed, never bound anew: a new binding is a second
+    // place of it in the caller's frame, which the copy into it fills.
     #[inline(always)]
+    #[cfg_attr(not(feature = "time-base"), allow(unused_mut))]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
-        input: OpenInput<'_>,
+        mut input: OpenInput<'_>,
         clocked: Clocked<'_, H, M>,
         entropy: <L as LinksEntropy>::Source,
         policy: SessionPolicy,
@@ -230,8 +233,6 @@ where
             parts,
         } = clocked;
         // The word goes into the config the ABI built; a build without `time-base` has none to give.
-        #[cfg(feature = "time-base")]
-        let mut input = input;
         #[cfg(feature = "time-base")]
         {
             input.config.clock_moves = crate::time_base::clock_moves(time_base);
