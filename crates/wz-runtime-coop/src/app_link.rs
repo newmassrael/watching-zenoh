@@ -2623,12 +2623,12 @@ where
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
         let rx = self.group_rx.buffer()?;
-        let joined = AppGroupTransport::join(&self.transport, &self.waits, endpoint, rx)?;
+        let halves = AppGroupTransport::join(&self.transport, &self.waits, endpoint, rx)?;
         // The port as named: one the program gives a group named on port 0 is not told here.
         if first {
             joined.keep(udp.group().port());
         }
-        Ok(joined)
+        Ok(halves)
     }
 
     // The group's send half as a dial's datagram link is held. It claims no receive buffer: the
