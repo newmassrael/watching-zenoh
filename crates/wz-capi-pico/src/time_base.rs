@@ -341,7 +341,6 @@ pub(crate) use wz_capi_coop::time_base::link_clock;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prelude::Box;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::abi::z_owned_config_t;
@@ -708,7 +707,8 @@ mod tests {
             let waker = core::task::Waker::from(second.clone());
             let mut cx = core::task::Context::from_waker(&waker);
             // SAFETY: the sleep is polled and dropped here, while `time_base` stands.
-            let mut sleep = Box::pin(unsafe { time_base.time() }.sleep_until(u64::MAX));
+            let mut sleep =
+                crate::prelude::Box::pin(unsafe { time_base.time() }.sleep_until(u64::MAX));
             assert!(core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending());
         });
         assert!(boxed > 0, "CONTROL: a sleep made for an open takes memory");
