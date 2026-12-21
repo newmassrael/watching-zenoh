@@ -1,5 +1,7 @@
 # Tool memory budgets
 
+Status: reference, 2026-12-22.
+
 Every python tool of `scripts/lib` has a memory budget, written once in
 `scripts/lib/tool_budgets.toml`, held by the tool itself while it runs, and measured
 on the tool's representative input by a gate. A tool that starts to grow with its input
@@ -78,8 +80,8 @@ run's table, and holds the tool to its `mem_mb`, or to 15/16 of the line its cgr
 at where that is less (`memory.max` of each level, less what others there hold). A bx grant
 (`BX_GRANT_MEM_MB`) is what bx planned the run with and no line (bx RFC 0007):
 
-* **Its own process and its forks.** What the tool holds is summed as proportional anonymous
-  memory and swap (`Pss_Anon` + `SwapPss`), each page once. A program it runs (git, cmake,
+* **Its own process and its forks.** What the tool holds is summed as `mem_mb` counts it (the
+  table, above). A program it runs (git, cmake,
   cargo) is not counted: what a build holds is its compilers' and its job count's, and a
   budget that counted it stopped `fixtures.py` at 517 of 512 MB in the middle of a CMake
   build that did nothing wrong. A tool a tool runs holds itself. What bounds a run whole,
@@ -151,8 +153,8 @@ that analyses no tree is budgeted by its own measurement (`red_lanes.py --check`
 budget of the first kind run where the second is meant holds back every tool beside it on the
 machine's share, which serialised Layer C0 on a hosted runner. Its pool of forked workers was sized by cores and by the
 machine's free memory, not by what the tool may hold; it is now also sized by the room its
-budget leaves (`tool_memory.pool_size`, `_WORKER_MB` a worker, measured at 260 MB and taken
-twice), and the parent freezes what it made before the fork (`gc.freeze`), so the workers'
+budget leaves (`tool_memory.pool_size`, `_WORKER_MB` a worker, which `wz_jobs.WORKER_MB`
+holds), and the parent freezes what it made before the fork (`gc.freeze`), so the workers'
 collections do not copy the parent's pages. What remains is the parent's own growth across
 commits: its caches by commit and by text are unbounded, and a run over many commits holds
 every one; bounding them by commit is the next step, each one a pure function of its full key

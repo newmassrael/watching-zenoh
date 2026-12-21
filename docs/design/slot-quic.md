@@ -1,5 +1,7 @@
 # A QUIC link of fixed memory for the slot profile
 
+Status: design, 2026-12-17.
+
 An image of the slot profile, and an MCU image, carry no `quic/` link today
 (`docs/design/tokio-engine-exit.md`, 3.8, the debt "`quic/` on an image"):
 `quic_link` is built without `session-slot` alone

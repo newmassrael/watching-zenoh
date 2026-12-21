@@ -202,7 +202,7 @@ tasks +1,822, unicast +1,615, collections +1,480 (the list and the buffers), doo
 +1,081, `api.c` +582, `executor.h` +494, `accept.c` 339, `session.c` +322, `lease.c` +226.
 
 **The structure.** wz's client is the table of one row (`docs/size/steps/peer-rows.md` P13, and the
-one face table of `docs/design/l3-one-session-body.md` section 3 on its lane): one read function
+one face table of `docs/design/one-session-body.md` section 3 on its lane): one read function
 over the rows, one wait over a set that stands, one open, one close, the row's state as data. Then
 the `peer` step adds only what a peer does that a client does not:
 
@@ -238,8 +238,8 @@ same job, and which way it moves the cost of a message. The step ids are the reg
 
 ### 5.1 One read over the face table (read-turn, peers, lease, the read's share of rest)
 
-Owner: l3-readturn-1215 (`docs/design/l3-one-session-body.md` sections 3, 4, 8.4 and 9;
-`docs/design/f8-one-read-turn.md`). Step **WP-1** registers its reach in this image.
+Owner: l3-readturn-1215 (`docs/design/one-session-body.md` sections 3, 4, 8.4 and 9;
+`docs/design/face-read-turn-and-link-life.md`). Step **WP-1** registers its reach in this image.
 
 - **Goes**: the peer-only read bodies `session_turn`, the second face table (`PumpRows`,
   `LentOnceRows`, `FaceSlots`, their holds `hold_face`, `any_awake`, `set_rests`), the
@@ -479,7 +479,7 @@ array of `pollfd`), keeps a set of what it found, and carries the duties it deci
 
 The structure, three parts:
 
-1. **The standing set** (l3-readturn-1215, `docs/design/l3-one-session-body.md` section 9, with
+1. **The standing set** (l3-readturn-1215, `docs/design/one-session-body.md` section 9, with
    `peer-proportion`'s F5 folded into it): an entry a row, written by the row's own step when what
    it waits for changes; the wait reads it with nothing held.
 2. **The joined wake written once a wait** (pp-wait-1216's branch): a sender rings the session's

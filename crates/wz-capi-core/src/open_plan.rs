@@ -2120,7 +2120,7 @@ mod tests {
     #[cfg(all(feature = "router-node", feature = "time-base"))]
     #[test]
     fn a_node_refuses_a_time_base_it_is_not_timed_by() {
-        use wz_runtime_tokio::time_base::{ProgramTime, TimeBaseHold};
+        use wz_runtime_tokio::time_base::{ProgramTime, TimeBaseHold, TimeBaseStorage};
 
         struct Stopped;
         impl ProgramTime for Stopped {
@@ -2151,7 +2151,13 @@ mod tests {
             groups_report_shm: false,
         });
         assert_eq!(arguments.router_refusal(), None, "CONTROL: none handed");
-        arguments.stance.time_base = Some(TimeBaseHold::new(Box::new(Stopped)));
+        arguments.stance.time_base = Some(
+            TimeBaseHold::new(
+                Box::leak(Box::new(TimeBaseStorage::new())),
+                Box::new(Stopped),
+            )
+            .expect("a storage of its own"),
+        );
         assert_eq!(
             arguments.router_refusal(),
             Some("a time base the program supplies")

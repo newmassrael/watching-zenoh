@@ -46,7 +46,7 @@
 # that move that unit. A row goes when the unit passes at a tip that carries a commit saying
 # `Repays: <unit>`, and no other way. At a tip where the API twin's lane (Layer C1tw) passed,
 # the same commit carries the size ledger's job ceilings lowered to its reading
-# (docs/design/twin-reading-per-landing.md). The same clone pends the names the tip's layers ran,
+# (docs/design/api-twin-reading-per-landing.md). The same clone pends the names the tip's layers ran,
 # from the logs its receipts keep (`test_sets.py --pend-kept`), in a landing of their own, so a
 # layer's test record fills from the tier's runs with no one to remember it (`keep_tests`). Any
 # other clone judges and writes no row.

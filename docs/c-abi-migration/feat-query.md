@@ -1,4 +1,6 @@
-# Feature cost lane (feat-query): `query` and `queryable` against zenoh-pico
+# `query` and `queryable` against zenoh-pico
+
+Status: in progress, 2026-12-22.
 
 The size ledger's per-feature reading (`scripts/lib/size_ledger_gate.py --per-feature`, on the
 `size-per-feature` branch) steps the API twin `pico-api-coop-nostd` up from the client case
@@ -8,15 +10,16 @@ that feature answers. Two steps cost wz the most over zenoh-pico after the trans
 zenoh-pico compiles for each of the two with what wz compiles for it, says for each pair whether
 the bytes differ because the work differs (a contract or preset decision) or because of its form
 (layers that overlap, generic copies, inline copies, gates and structures wider than the role),
-and states the steps that take the form's share out. The first step landed with this note; the
-owner's ruling of 2026-11-27 makes each item of section 4 a switch.
+and states the steps that take the form's share out (section 3: Q1 to Q5 and the responder's half of
+Q7 landed; Q6, Q8 and the contract half of Q7 open). The owner's ruling of 2026-11-27 makes each
+item of section 4 a switch; `contract-switches.md` (C14 to C16) carries them as rows.
 
 ## 1. Where the readings come from
 
 | reading | what | how |
 |---|---|---|
 | ledger steps | `pico-api-coop-nostd` per-feature JSON, tree `079c7a2a0a`, zenoh-pico `6a881c21dad1`, cc 13.3.0, cmake 4.4.2, 2026-11-27 | areas by line table (the ledger's own attribution) |
-| symbol steps | the libraries that run shipped for each step (`<case>+<features>/libwz_capi_pico.so`) and the zenoh-pico reference built for it (`libzenohpico.so`) | `nm -C -S --defined-only`, text symbols, each name's bytes, the step's difference by name |
+| symbol steps | the libraries that run built for each step (`<case>+<features>/libwz_capi_pico.so`) and the zenoh-pico reference built for it (`libzenohpico.so`) | `nm -C -S --defined-only`, text symbols, each name's bytes, the step's difference by name |
 
 The ledger gives the areas; the per-feature JSON names no bodies, and `--explain` reads one case at
 a time and has no reading of the API twin yet. The rows below are by symbol, which places an inlined
@@ -38,7 +41,7 @@ the ledger's; the totals agree to within 1.2 %:
 | transport | +2,298 | 0 | +2,298 | +876 | 0 | +876 |
 | keyexpr, unclassified | +209 | +129 | +80 | +961 | +198 | +763 |
 
-Two things to read before the rows:
+Read before the rows:
 
 - **zenoh-pico's codec for these messages is in its base.** `_z_request_encode`, `_z_query_encode`,
   the Response, Reply, Err and ResponseFinal decoders and encoders are compiled whatever
@@ -48,10 +51,6 @@ Two things to read before the rows:
   is the codec rows below, which name zenoh-pico's base functions: 5,065 bytes for the four codecs
   (Request encode 1,403, Request decode 1,210, Response decode 1,184, Response encode 1,268) against
   wz's rows Q-d, Q-e, Q-f and R-a.
-- **The tree read is 41 commits behind the main this note is written on.** Between the two the
-  monomorphization lane landed its steps M1 and M2 (`docs/c-abi-migration/arch-mono.md`): the group
-  item's closures (`multicast_tx_item_body`, 1,133 bytes of the `query` step) are one writer on
-  main already. `engine/queries.rs`, which step Q1 changes, is the same file in both trees.
 
 ## 2. The same work, side by side
 
@@ -107,22 +106,18 @@ bytes): Q3 and Q4 together take 10,474, not their sum.
 
 ## 3. Steps
 
-| step | change | bytes, expected | client case | receive Ir (about 3,066 a message) | held by |
-|---|---|---|---|---|---|
-| **Q1 (landed)** | `hand_query`'s callback loop moves out of the face-kind generic into `CoopEngine::call_queryables`, generic over the engine's links and clock alone: one loop for a link's face and a group's | `pico-api-coop-nostd` -1,150 to -1,300 (one loop of 1,266 or 1,282 bytes, less the call's arguments); `pico-peer-coop` 0 (no `queryable`) | 0: `engine/queries.rs` is compiled under `queryable` | none: the client has no queryable; on a queryable's path the loop was an out-of-line closure and stays one, called once a query | `tests::direct_receive::a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free` (a link's face: two queryables in order, the session free, the Final after both replies, two calls counted); `tests::group::asked::a_get_of_the_group_is_answered_by_a_members_queryable_and_ends_with_its_final` (a group's face) |
-| **Q2 (landed)** | the rest of the walk out of the face kind: the lent query's pin, its owned projection and the first queryable's pin in engine methods, the face kind keeping the three calls that read it (`hold_replies`, `owe_final`, `release_replies`) and `owe_finals`' loop over the registry's Finals | -1,500 to -2,500 | 0 | none: the read's dispatch of a record that is not a Request is not touched | the two tests of Q1; `tests::queryable`'s Final tests |
-| **Q3 (landed)** | arch-mono M5 for these messages: a reply's length from the direct layout for every reply (the window writer writes a timestamp, an attachment and a source info too, and `GENERIC_REACHABLE` is `transport-fragmentation` alone), a Request counted by `RequestWriter::measured` alone | -4,000 to -8,300 | 0 | none: nothing of the receive changes, and a reply's count is arithmetic where it was a pass of the encoder | `lent_response`'s direct-against-generic tests, which keep `encode_generic` as their reference |
-| **Q4 (landed)** | one form of each sent message: the group's reply stage writes through the lent `ResponseWriter`, as a link's does, and no path of a cooperative build sends an owned `Request`; the owned encoders over `Heap` stay the tests' reference | -4,000 to -5,800 (the 5,791 of owned forms, less what the stage's window writer adds) | 0: the client's own `MsgPutWire::write_source::<MsgPutIn<Heap>, TxSink>` is its put's and stays | none: a put does not take the stage's path | `tests::group::asked` (both tests); `lent_response`'s owned-against-lent tests |
-| **Q5 (landed)** | one Put body reader: a Reply's Put and Del, and a Request's, read by the reader a Push's body is read with (`network_message/body_read.rs`), as zenoh-pico's `_z_reply_decode` and `_z_request_decode` call `_z_push_body_decode`; the Response and the Request read by readers of their own that judge each chain as they read it (section 3.1) | -1,500 to -3,000, to measure: `MsgPutView::read_with`, `ReplyView::read_with`, the generated envelopes and the admission's walks after the read, less the two readers and their instances of the chain and Put readers | 0 bytes and 0 Ir: no `codec-request` or `codec-response` there | none on a Push: its instances of the body readers keep their one caller each, and `read_key` is held in place | `network_message::response_read::tests` and `network_message::request_read::tests` (every shape, a reused binding, every cut and every damaged byte against the generated decode and its admission; a Reply's Put against a Push's of the same bytes), and `push_read`'s tests as before |
-| Q6 | gates by role: `query` alone does not turn on `declare-queryable`, the Query half of the Request's reader (pending O3) or the group's reply stage; `codec-request` and `codec-response` split into a read and a write half; the get's cancellation fan under `unstable-api` | `pico-api-coop-nostd` 0 (every role is on); a build that only asks (`query` without `queryable`, zenoh-pico's `Z_FEATURE_QUERY` 1 and `Z_FEATURE_QUERYABLE` 0) -12,000 to -16,000 | 0 | none | the C1h feature matrix compiling each half alone; a requester-only build's test that a peer's Query is answered as O3 decides |
-| **Q7 (the responder's half landed)** | one reply method: `ReplyOut` takes one record of the reply's parts (key, payload, encoding, timestamp, attachment, source info, Put or Del) where it has a method for each combination, the C doors filling the record as zenoh-pico's fill `_z_send_reply`'s arguments. Landed: the responder's reply methods are one staging body (`QueryResponder::stage`), each method naming only its record (section 3.1); not landed: the contract itself | -3,000 to -4,500 for both halves; the responder's half -1,500 to -3,000, to measure (the admission, the clock's stamp and the staged reply's envelope once, where each of 14 methods held them) | 0 | none: a reply is built once a call either way; a queryable's reply takes one direct call more | `query::tests::a_keyed_reply_the_query_refuses_takes_no_time_of_the_clock` (the staging body admits before it stamps), the responder's stamp tests, `query_sink::reply_out_contract_covers_del_err_and_responder_roundtrip` and the doors' reply tests |
-| Q8 | read the unread rows (Q-a, Q-i, R-b's doors, R-c) body by body from the line tables, as arch-mono read `run`, on the API twin's explain report once `--explain pico-api-coop-nostd` reads one | none | | | |
+| step | change | held by |
+|---|---|---|
+| **Q1 (landed)** | `hand_query`'s callback loop moves out of the face-kind generic into `CoopEngine::call_queryables`, generic over the engine's links and clock alone: one loop for a link's face and a group's | `tests::direct_receive::a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free` (a link's face: two queryables in order, the session free, the Final after both replies, two calls counted); `tests::group::asked::a_get_of_the_group_is_answered_by_a_members_queryable_and_ends_with_its_final` (a group's face) |
+| **Q2 (landed)** | the rest of the walk out of the face kind: the lent query's pin, its owned projection and the first queryable's pin in engine methods, the face kind keeping the three calls that read it (`hold_replies`, `owe_final`, `release_replies`) and `owe_finals`' loop over the registry's Finals | the two tests of Q1; `tests::queryable`'s Final tests |
+| **Q3 (landed)** | arch-mono M5 for these messages: a reply's length from the direct layout for every reply (the window writer writes a timestamp, an attachment and a source info too, and `GENERIC_REACHABLE` is `transport-fragmentation` alone), a Request counted by `RequestWriter::measured` alone | `lent_response`'s direct-against-generic tests, which keep `encode_generic` as their reference |
+| **Q4 (landed)** | one form of each sent message: the group's reply stage writes through the lent `ResponseWriter`, as a link's does, and no path of a cooperative build sends an owned `Request`; the owned encoders over `Heap` stay the tests' reference | `tests::group::asked` (both tests); `lent_response`'s owned-against-lent tests |
+| **Q5 (landed)** | one Put body reader: a Reply's Put and Del, and a Request's, read by the reader a Push's body is read with (`network_message/body_read.rs`), as zenoh-pico's `_z_reply_decode` and `_z_request_decode` call `_z_push_body_decode`; the Response and the Request read by readers of their own that judge each chain as they read it (section 3.1) | `network_message::response_read::tests` and `network_message::request_read::tests` (every shape, a reused binding, every cut and every damaged byte against the generated decode and its admission; a Reply's Put against a Push's of the same bytes), and `push_read`'s tests as before |
+| Q6 | gates by role: `query` alone does not turn on `declare-queryable`, the Query half of the Request's reader (pending O3) or the group's reply stage; `codec-request` and `codec-response` split into a read and a write half; the get's cancellation fan under `unstable-api`; expected -12,000 to -16,000 in a build that only asks (`query` without `queryable`, zenoh-pico's `Z_FEATURE_QUERY` 1 and `Z_FEATURE_QUERYABLE` 0), 0 in the API twin | the C1h feature matrix compiling each half alone; a requester-only build's test that a peer's Query is answered as O3 decides |
+| **Q7 (the responder's half landed)** | one reply method: `ReplyOut` takes one record of the reply's parts (key, payload, encoding, timestamp, attachment, source info, Put or Del) where it has a method for each combination, the C doors filling the record as zenoh-pico's fill `_z_send_reply`'s arguments. Landed: the responder's reply methods are one staging body (`QueryResponder::stage`), each method naming only its record (section 3.1); not landed: the contract itself | `query::tests::a_keyed_reply_the_query_refuses_takes_no_time_of_the_clock` (the staging body admits before it stamps), the responder's stamp tests, `query_sink::reply_out_contract_covers_del_err_and_responder_roundtrip` and the doors' reply tests |
+| Q8 | read the unread rows (Q-a, Q-i, R-b's doors, R-c) body by body from the line tables, as arch-mono read `run`, on the API twin's explain report once `--explain pico-api-coop-nostd` reads one | none |
 
-### 3.1 What the lane after Q1 landed, and how it differs from the rows above
-
-The steps were taken by size, the largest first: Q3 and Q4, then the switch of O2 (section 4),
-then Q2. Nothing of them was built in the lane that wrote them; the bytes below are the rows'
-estimates, to be read by the cost gate.
+### 3.1 The shapes the landed steps took
 
 - **Q3** went one step past its row. Every reply is written by the direct layout, a timestamp, an
   attachment and a source info included (`BodyExtras` in `lent_response.rs`), and counted by it:
@@ -132,10 +127,8 @@ estimates, to be read by the cost gate.
   `write_reply`, `write_response`, `write_err`) is compiled for the tests alone, as their
   reference: neither a counting nor a writing copy of it is in any build. A get is counted by
   `RequestWriter::encoded_len`, off the layout its writer writes, on a link (`send_get_parts`)
-  and on a group (`multicast_tx_request`). Expected: `pico-api-coop-nostd` -6,000 to -9,000
-  (the counting copies of family 2, and the writing copy of the reply's encoder over parts).
-- **Q4**: on the tree this lane started from, a group's staged reply was already written by the
-  lent `ResponseWriter` (`GroupTxStage::enqueue_reply_parts`). What still reached the owned
+  and on a group (`multicast_tx_request`).
+- **Q4**: a group's staged reply was already written by the lent `ResponseWriter` (`GroupTxStage::enqueue_reply_parts`). What still reached the owned
   forms was the Final and the declaration replies: the Final went through the stage's owned item
   path (`admit_reply`: `multicast_tx_bytes` and `ItemBody`, which match every kind of item and
   so link the owned `Request` and `Response` encoders and their counts), and a declaration reply
@@ -145,11 +138,11 @@ estimates, to be read by the cost gate.
   `enqueue_declare_reply`, `GroupKeyexprAnswers::take_declare_answers`). The stage's override of
   the declaration reply is under `wz-session-mcu`'s `liveliness-token`, the one name that crate
   has for a declaration reply: a group build with `queryable` and without `liveliness` keeps the
-  default path. Expected: `pico-api-coop-nostd` -3,000 to -5,800.
+  default path.
 - **Q2** landed as a trait object: `QueryFace` (`engine/queries.rs`) carries the face, its
   generation and the five calls that read its kind (the key forms a query names, the staged Finals,
   the query's Final, the hold of the replies and its release); the pins and the walk are the
-  engine's, once. Expected: -1,500 to -2,500.
+  engine's, once.
 - **Q5** went one record past its row. Every build with `query` or `queryable` turns on
   `request-put-del` (`wz-capi-coop/Cargo.toml`), whose Request the generated `RequestView` reads
   with `MsgPutView::read_with` too, so a Reply's Put read by the Push's reader alone would have
@@ -165,8 +158,7 @@ estimates, to be read by the cost gate.
   reference now); in come the two readers and one instance each of `read_chain` and `read_put`
   for them. Their sink (`body_read::InPlace`) is a type of its own, so the Push's instances keep
   the one caller each has, and `read_key` is held in place in every reader: the walk of a Push
-  is compiled as before. Expected: `pico-api-coop-nostd` -1,500 to -3,000, to measure;
-  `pico-client-coop-nostd` byte for byte.
+  is compiled as before.
 - **Q7** landed its responder's half. Each of `QueryResponder`'s 14 staging methods held its own
   copy of the key's admission, the clock's stamp and the staged reply's envelope; they are one
   body now (`QueryResponder::stage`), handed what each reply names (`Asked`: the key, a QoS that
@@ -193,7 +185,7 @@ links none of it. The send's four behaviours are the first such switches (`tx-pr
 them, one switch each. A switch is a behaviour of every session and no door, so `host-peer-ext`
 keeps each on, as it keeps the send's. `host-peer` kept them too, and `pico-api-coop-nostd` was
 read with them on, until D-API-1 (`api-size.md` section 4.1, 2026-11-28): the twin is now read
-with them off, as the zenoh-pico preset is, and each one the release keeps is a row of its own
+with them off, as the zenoh-pico preset is, and each one a profile keeps on is a row of its own
 over it.
 
 | item | switch | on: what wz does | off: what the build does, as zenoh-pico does | bytes (`query` / `queryable` steps) | lands |
@@ -206,7 +198,7 @@ A build with a switch off states nothing it would read: a test of each switch ho
 without it to the zenoh-pico behaviour (the get that ends at its last Final, the reply that leaves
 before its Final), as the send's switches are held (`scripts/lib/nondefault-tests-gate.sh`).
 
-### 4.1 What the lane that landed Q5 found of O1 and O3
+### 4.1 What O1 and O3 need
 
 Neither is landed; each is read here far enough to say what its step is.
 
@@ -223,47 +215,10 @@ Neither is landed; each is read here far enough to say what its step is.
   (`wz-capi-coop/src/engine.rs`'s legs, `wz-capi-pico/src/get.rs`'s `leg_callback`) reading
   it: the step of the row's last column, a lane of its own, which builds and measures each half.
 - **O3** lands with Q6, as the row says: until Q6 leaves the Query half of the Request's reader
-  out of a build without `queryable`, the switch removes nothing, and this lane does not take Q6.
+  out of a build without `queryable`, the switch removes nothing.
   What decides the Final today is `DispatchOutcome::owes_final` (`wz-session-core/src/query.rs`)
   under the `query-unanswerable-final` policy (`QueryPeer::answers_unresolved_queries`); a build
   without `queryable` reaches it through `Registry::dispatch` with no queryables' table
   (`QueryablePresence = Absent`, `wz-capi-coop/src/engine.rs`). Q5's reader of a Request
   (`network_message/request_read.rs`) reads the Query by the codec's `QueryView` in one arm of
   its own, which is the arm Q6 gates.
-
-## 5. Verification (the main session's)
-
-- Build and clippy of `wz-capi-coop` with `queryable`, with `queryable,group,app-transport,threads`
-  and without `queryable` (where `engine/queries.rs` is absent).
-- `cargo test -p wz-capi-coop --lib --features query,queryable a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free`: 1 test.
-- `cargo test -p wz-capi-coop --lib --features query,queryable tests::queryable`: the module's tests, as before.
-- `cargo test -p wz-capi-coop --lib --features group,app-transport,query,queryable tests::group::asked`: 2 tests.
-- The cost gate's `pico-api-coop-nostd`: lower by Q1; in its library one
-  `call_queryables::{closure#0}` body and no `hand_query::<_>::{closure#0}` (`nm -C -S`).
-  `pico-client-coop-nostd` and `pico-peer-coop` byte for byte as before.
-- The perf matrix's arm W: receive Ir a message of `pico-client-coop-nostd` as its last reading.
-- Q3: `cargo test -p wz-session-core --lib --features alloc lent_response::` (the direct layout
-  against the owned path and the codec's encoder, every reply shape) and
-  `cargo test -p wz-session-core --lib --features alloc lent_request::` (the count of a get against
-  its bytes and its refusals); both again with `pubsub-timestamp,pubsub-attachment,reply-source-info,pubsub-encoding,query-reply-err,transport-fragmentation`.
-- Q4: `cargo test -p wz-session-mcu --lib --features group,codec-response,codec-response-final,liveliness-token group_drive::stage::`
-  (`a_final_and_a_declaration_reply_written_where_they_lie_are_framed_as_owned_items`), and
-  `cargo test -p wz-session-core --lib multicast_reply_sink::`; in the library, no
-  `multicast_tx_item_body` or `ItemBody` body reached from the group's stage.
-- Q2: the Q1 tests, and `tests::group::asked`.
-- O2: `wz_config.py --write` then `--check`; `cargo test -p wz-session-core --lib --features transport-batching,action-trace the_reply_hold_is_raised_only_with_its_switch`
-  and the row of `nondefault-tests-gate.sh` that builds the session core without the switch.
-- Q5: `cargo test -p wz-session-core --lib --features codec-push,codec-request,codec-response network_message::`
-  (the Push's, the Request's and the Response's readers against the codec), and again with
-  `--no-default-features --features codec-push,codec-request,codec-response,request-put-del,rx-push,rx-response`;
-  clippy of `wz-session-core` with `--no-default-features` and each of `codec-response,rx-response,session-unicast`,
-  `codec-request,request-put-del,session-unicast`, `codec-request,session-unicast` and
-  `codec-push,rx-push,session-unicast` (each reader alone, and the Request without `request-put-del`),
-  and `--no-default-features --features alloc,codec-response --all-targets`. In the library of
-  `pico-api-coop-nostd`, no `MsgPutView::read_with` or `ReplyView::read_with` body.
-- Q7: `cargo test -p wz-session-core --lib --features query-queryable,query-attachment,query-selector-parameters,query-reply-err,pubsub-timestamp query::tests::`
-  (the responder's stamp, key and refusal tests, the new one among them), and
-  `cargo test -p wz-session-core --lib --features query-queryable query_sink::`; clippy of
-  `wz-session-core` with and without `query-reply-err` and `pubsub-timestamp`.
-- `pico-api-coop-nostd` lower by the steps' sums; `pico-client-coop-nostd` byte for byte and its
-  receive Ir as before (no step reaches the client's put or its receive).

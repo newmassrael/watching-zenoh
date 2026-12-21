@@ -5019,11 +5019,11 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: PackedNames<53, { packed_len(&CAPACITY_LIMIT_IDS) }> =
+pub static CAPACITY_LIMITS: PackedNames<54, { packed_len(&CAPACITY_LIMIT_IDS) }> =
     PackedNames::new(CAPACITY_LIMIT_IDS);
 
 /// The words [`CAPACITY_LIMITS`] packs, in its order.
-const CAPACITY_LIMIT_IDS: [&str; 53] = [
+const CAPACITY_LIMIT_IDS: [&str; 54] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "LINK_TX_BATCHES",
@@ -5051,6 +5051,7 @@ const CAPACITY_LIMIT_IDS: [&str; 53] = [
     "MAX_ADMIN_SESSION_LINKS",
     "MAX_TASKS",
     "MAX_TIMERS",
+    "MOST_RECEIVE_OWNERS",
     "MAX_TICKERS",
     "MAX_GATED_PUBLISHERS",
     "MAX_GATED_LINKS",

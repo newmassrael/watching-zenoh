@@ -926,6 +926,7 @@ static struct pt_link pt_links[PT_MAX_LINKS];
 static struct {
     pthread_mutex_t lock;
     zext_owned_transport_t transport;
+    zext_transport_storage_t storage; // where the transport lies
     const char *name;
     int listen_fd;
     zext_link_t listener;
@@ -1259,7 +1260,7 @@ static int pt_attach(z_owned_config_t *config, const char *name, unsigned slots)
     calls.send = pt_send;
     calls.close = pt_close;
     calls.drained = pt_drained;
-    if (zext_transport_new(&pt.transport, &calls) != Z_OK) return -1;
+    if (zext_transport_new(&pt.transport, &pt.storage, &calls) != Z_OK) return -1;
     return zext_config_set_transport(z_config_loan_mut(config), pt_loan()) == Z_OK ? 0 : -1;
 }
 

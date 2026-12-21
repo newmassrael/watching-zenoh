@@ -453,6 +453,34 @@ program's error reached its peers as a statement it never made. It is refused wh
 as an invalid argument, in every build.
 '''
 
+[[revision]]
+revision = 33
+major = 1
+records = ["capi-c-time-base-storage", "capi-c-transport-storage"]
+summary = '''
+A time base the program supplies lies in storage the program gives: `wz_capi_c_time_base_new`
+takes a `wz_capi_c_time_base_storage_t *storage` between its handle and its calls, of
+`WZ_CAPI_C_TIME_BASE_STORAGE_SIZE` bytes on every target, and making a time base takes no memory
+of the library's. The storage is all zero when first given and is never freed nor used for
+anything else while the program runs, since a session may read the time base after its last
+reference went; once the time base's `drop(context)` ran, the program may give it to
+`wz_capi_c_time_base_new` again. A NULL storage is refused with `Z_ENULL` and a storage whose
+time base a reference still holds with `Z_EINVAL`, the handle left null.
+A break, approved by the owner, 2026-12-21: A time base was a block of the library's heap, taken from a pool the library kept for as long as
+the process ran. The program now gives the place, and the library keeps no pool: a storage the
+program gives again is the reuse.
+
+A transport the program supplies lies in storage the program gives: `wz_capi_c_transport_new`
+takes a `wz_capi_c_transport_storage_t *storage` between its handle and its calls, of
+`WZ_CAPI_C_TRANSPORT_STORAGE_SIZE` bytes on every target, and making a transport takes no memory
+of the library's. The storage needs no initial value; the program keeps it where it is and uses it
+for nothing else until the transport's `drop(context)` ran, and from that call on it is the
+program's again. A NULL storage is refused with `Z_ENULL`, the handle left null and the storage
+untouched.
+A break, approved by the owner, 2026-12-21: A transport was a block of the library's heap, its references counted in it. The program now gives
+the place, and the count lies beside the transport in that place.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

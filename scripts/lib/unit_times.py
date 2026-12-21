@@ -23,7 +23,7 @@ median of each (unit, machine)'s last KEEP runs, the factors held to a geometric
 unit's expected time is its reference time r(u), its time on an average machine of the fleet; a
 unit the model has no row for with a machine is the median of its last KEEP runs wherever they
 were (`unit_secs`, bx's `fanout_cmd.rs`). This module computes the same, so a number it prints is
-the one bx schedules by. bx has no command that prints them; `two-tier-verification.bx-request.md`
+the one bx schedules by. bx has no command that prints them; `bx-request-readable-estimates.md`
 asks for one, and this copy goes when it lands.
 
 ## The wall time

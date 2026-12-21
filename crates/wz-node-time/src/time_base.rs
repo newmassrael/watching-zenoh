@@ -57,11 +57,11 @@
 //! goes when the last of them does. An engine
 //! whose clock is a copyable value reads it through a [`TimeBaseRef`], beside a hold it keeps for
 //! as long as its session is and lets go of after the last reading of the clock. The time base
-//! itself is never freed: when its last hold goes it returns to a pool a later one is taken from,
-//! so a reference never dangles, and a reference read after the last of the holds it was taken
-//! under went reads the time base as past every deadline. Whatever still waits on it then ends, and
-//! nothing reads another program's time through it. The pool is a list threaded through the time
-//! bases, so the last hold's going takes no memory, whichever hold that is.
+//! lies in storage the program gives ([`TimeBaseStorage`]) and is never freed: when its last hold
+//! goes, the program may give the storage again for a later lease, so a reference never dangles,
+//! and a reference read after the last of the holds it was taken under went reads the time base as
+//! past every deadline. Whatever still waits on it then ends, and nothing reads another program's
+//! time through it. Neither the time base nor the last hold's going takes memory of the library's.
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
@@ -75,7 +75,7 @@ use core::task::{Context, Poll, Waker};
 
 use alloc::boxed::Box;
 
-use wz_host_sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use wz_host_sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "threads")]
 use wz_host_sync::Condvar;
 use wz_host_sync::{Mutex, MutexGuard};
@@ -482,7 +482,8 @@ impl Sleepers {
     }
 }
 
-/// One time base, never freed (see "Holding").
+/// One time base, lying in the program's storage ([`TimeBaseStorage`]), which is never freed
+/// (see "Holding").
 struct TimeBase {
     /// The epoch the program is installed under: odd while one is, and that value is its lease;
     /// even once the lease is retired. An install and a retirement each move it on by one.
@@ -507,9 +508,6 @@ struct TimeBase {
     /// The watch linked last, which links the one before it; null when none is. Read and written
     /// inside `waking` alone.
     watches: UnsafeCell<*const UnsafeCell<Link>>,
-    /// The next time base of the pool's list while this one is in it, null at the list's end;
-    /// read and written under the pool's lock alone ([`Pool`]).
-    next_free: AtomicPtr<TimeBase>,
 }
 
 // SAFETY: every field but `program` and `watches` is `Sync`. `watches` is read and written inside
@@ -520,37 +518,67 @@ struct TimeBase {
 // the epoch moved and reads nothing. Between the two, readings on any thread share it by `&`.
 unsafe impl Sync for TimeBase {}
 
-// SAFETY: every field but `watches` is `Send`; the watches it links are read and written inside
-// the section alone, from whichever thread is in it, and a waker may be woken and let go of from
-// any thread.
-unsafe impl Send for TimeBase {}
+/// The bytes of the storage a time base lies in ([`TimeBaseStorage`]): one size on every target,
+/// the largest a time base takes.
+pub const TIME_BASE_STORAGE_BYTES: usize = 120;
 
-/// The time bases no hold has, which the next one made is taken from: a list threaded through
-/// them, so a return writes a link in the time base itself and takes no memory, though the hold
-/// that went may be a session's that took none once it opened.
-struct Pool {
-    free: Option<&'static TimeBase>,
+/// Where a time base lies: the program's, and the program's for as long as it runs. A reference
+/// may read the time base after its last hold went ("Holding"), so the storage is never freed: once
+/// the program's drop ran, it may be given again, to lie a time base of a later lease in, and to
+/// nothing else. It is all zero when it is first given (`Self::new`, or a C program's static).
+#[repr(C)]
+pub struct TimeBaseStorage {
+    words: UnsafeCell<[u64; TIME_BASE_STORAGE_BYTES / 8]>,
 }
 
-impl Pool {
-    /// A time base no hold has: the first of the list, or one made now.
-    fn take(&mut self) -> &'static TimeBase {
-        let Some(base) = self.free else {
-            return Box::leak(Box::new(TimeBase::new()));
-        };
-        self.free = base.next_free();
-        base
+// SAFETY: the storage is written only through the time base laid in it, which is `Sync`, and once,
+// at its first lease, before any hold of it exists.
+unsafe impl Sync for TimeBaseStorage {}
+
+// The time base lies at the first address of its own alignment in the storage, which a C program
+// may align no further than its words (four bytes on a 32-bit target): the storage holds it from
+// there on.
+const _: () = assert!(
+    size_of::<TimeBase>() + align_of::<TimeBase>() - align_of::<TimeBaseStorage>()
+        <= TIME_BASE_STORAGE_BYTES,
+    "the storage does not hold a time base"
+);
+
+impl TimeBaseStorage {
+    /// Storage no time base lay in yet.
+    pub const fn new() -> Self {
+        Self {
+            words: UnsafeCell::new([0; TIME_BASE_STORAGE_BYTES / 8]),
+        }
     }
 
-    /// Put `base`, whose last hold went, first in the list.
-    fn give_back(&mut self, base: &'static TimeBase) {
-        base.set_next_free(self.free);
-        self.free = Some(base);
+    /// The time base the storage holds for a new lease: one laid in it now when none ever was, or
+    /// the one whose last lease was retired; `None` while a hold of it stands.
+    fn base(&'static self) -> Option<&'static TimeBase> {
+        let words = self.words.get().cast::<u8>();
+        let at = words
+            .wrapping_add(words.align_offset(align_of::<TimeBase>()))
+            .cast::<TimeBase>();
+        // SAFETY: the epoch lies within the storage, at an address aligned for it (above); the
+        // storage is zero when first given, and a zero word is an epoch.
+        let epoch = unsafe { &*ptr::addr_of!((*at).epoch) }.load(Ordering::Acquire);
+        if epoch & 1 == 1 {
+            return None;
+        }
+        if epoch == 0 {
+            // SAFETY: never laid in: no reference reads the storage, which holds a time base.
+            unsafe { at.write(TimeBase::new()) };
+        }
+        // SAFETY: a time base lies there, for as long as the storage, which is `'static`.
+        Some(unsafe { &*at })
     }
 }
 
-/// The pool of every time base made.
-static POOL: Mutex<Pool> = Mutex::new(Pool { free: None });
+impl Default for TimeBaseStorage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock()
@@ -567,25 +595,7 @@ impl TimeBase {
             told: AtomicU64::new(0),
             waking: WakeSection::new(),
             watches: UnsafeCell::new(ptr::null()),
-            next_free: AtomicPtr::new(core::ptr::null_mut()),
         }
-    }
-
-    /// The time base after this one in the pool's list. Under the pool's lock, which orders it
-    /// after the link's write.
-    fn next_free(&self) -> Option<&'static TimeBase> {
-        let next = self.next_free.load(Ordering::Relaxed);
-        // SAFETY: the link is null or was written by `set_next_free` from a `&'static TimeBase`,
-        // and no time base is ever freed.
-        unsafe { next.as_ref() }
-    }
-
-    /// Link `next` after this time base in the pool's list. Under the pool's lock.
-    fn set_next_free(&self, next: Option<&'static TimeBase>) {
-        let next = next.map_or(core::ptr::null_mut(), |next| {
-            core::ptr::from_ref(next).cast_mut()
-        });
-        self.next_free.store(next, Ordering::Relaxed);
     }
 
     /// Install `program` under a new lease, for its first hold; the lease. The time base is new or
@@ -688,9 +698,11 @@ impl TimeBase {
         true
     }
 
-    /// End the lease, at its last hold's drop: the program's read goes, with no lock of the time
-    /// base held while its own drop runs, and every wait still linked is woken to read the time
-    /// base as past its deadline. No watch is linked: each is a hold, unlinked before it lets go.
+    /// End the lease, at its last hold's drop: every wait still linked is woken to read the time
+    /// base as past its deadline, and then the program's read goes, with no lock of the time base
+    /// held while its own drop runs. No watch is linked: each is a hold, unlinked before it lets go.
+    /// The program's drop is the last of the retirement, so a program that gives the storage to a
+    /// later lease once it ran finds the time base touched by this one no more.
     fn retire(&self) {
         // Every reading of the lease was made before the last hold's drop, which this is; one made
         // after the drop returns finds the epoch moved and reads nothing.
@@ -699,11 +711,11 @@ impl TimeBase {
         // SAFETY: no hold stands, so no reading reaches `program` (above), which holds the read the
         // install wrote: one retirement follows each install.
         let program = unsafe { (*self.program.get()).assume_init_read() };
+        self.wake(u64::MAX);
         if let Some(let_go) = program.drop {
             // SAFETY: the program's drop of its context, once, after the last reading of its lease.
             unsafe { let_go(program.context) };
         }
-        self.wake(u64::MAX);
     }
 }
 
@@ -715,14 +727,19 @@ pub struct TimeBaseHold {
 }
 
 impl TimeBaseHold {
-    /// A time base that reads `program`, and the first hold of it.
-    pub fn new<P: ProgramTime + 'static>(program: Box<P>) -> Self {
-        Self::over(Program::of(program))
+    /// A time base that reads `program`, lying in `storage`, and the first hold of it; `None`,
+    /// `program` dropped, while a hold of the time base `storage` holds stands.
+    pub fn new<P: ProgramTime + 'static>(
+        storage: &'static TimeBaseStorage,
+        program: Box<P>,
+    ) -> Option<Self> {
+        let base = storage.base()?;
+        Some(Self::over(base, Program::of(program)))
     }
 
-    /// A time base that reads `program`, a Rust program's or a door's calls, and its first hold.
-    fn over(program: Program) -> Self {
-        let base = locked(&POOL).take();
+    /// The first hold of `base`, which no hold has, reading `program`, a Rust program's or a
+    /// door's calls.
+    fn over(base: &'static TimeBase, program: Program) -> Self {
         let lease = base.install(program);
         Self { base, lease }
     }
@@ -880,14 +897,7 @@ impl Clone for TimeBaseHold {
 
 impl Drop for TimeBaseHold {
     fn drop(&mut self) {
-        let_go_of(self.base);
-    }
-}
-
-/// Let go of a hold of `base`: the last retires its lease and gives it back to the pool.
-fn let_go_of(base: &'static TimeBase) {
-    if base.let_go() {
-        locked(&POOL).give_back(base);
+        self.base.let_go();
     }
 }
 
@@ -1133,9 +1143,19 @@ mod tests {
         }
     }
 
+    /// Storage of the test's own, which no other test gives.
+    fn storage() -> &'static TimeBaseStorage {
+        Box::leak(Box::new(TimeBaseStorage::new()))
+    }
+
+    /// A time base reading `program`, in storage of its own, and its first hold.
+    fn held<P: ProgramTime + 'static>(program: Box<P>) -> TimeBaseHold {
+        TimeBaseHold::new(storage(), program).expect("a storage of its own")
+    }
+
     fn time_at(ns: u64) -> (Arc<AtomicU64>, TimeBaseHold) {
         let now = Arc::new(AtomicU64::new(ns));
-        let hold = TimeBaseHold::new(Box::new(SetTime(now.clone())));
+        let hold = held(Box::new(SetTime(now.clone())));
         (now, hold)
     }
 
@@ -1232,7 +1252,7 @@ mod tests {
     #[test]
     fn the_programs_read_goes_with_the_last_hold_and_ends_what_still_waits() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let hold = TimeBaseHold::new(Box::new(CountsDrops(drops.clone())));
+        let hold = held(Box::new(CountsDrops(drops.clone())));
         let other = hold.clone();
         assert_eq!(hold, other);
         let time = time_of(&hold);
@@ -1270,7 +1290,7 @@ mod tests {
     #[test]
     fn a_hold_kept_as_one_word_is_the_hold_it_was() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let hold = TimeBaseHold::new(Box::new(CountsDrops(drops.clone())));
+        let hold = held(Box::new(CountsDrops(drops.clone())));
         let before = allocations();
         let word = hold.clone().into_raw();
         assert_eq!(allocations(), before, "the word took memory");
@@ -1404,7 +1424,7 @@ mod tests {
     #[test]
     fn a_watch_holds_its_time_base_until_it_is_dropped() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let hold = TimeBaseHold::new(Box::new(CountsDrops(drops.clone())));
+        let hold = held(Box::new(CountsDrops(drops.clone())));
         let (_woken, waker) = wakes();
         let watch = watching(&hold, waker);
         let time = time_of(&hold);
@@ -1672,42 +1692,90 @@ mod tests {
         assert_eq!(ended.0.load(Ordering::SeqCst), many, "every wait due, once");
     }
 
-    /// The last hold of a time base goes with no memory taken, however many go at once: the pool
-    /// is a list through the bases. Turned red by a pool that grows as a base comes back to it.
+    /// The read of a C program's, kept in a cell of the test's.
+    unsafe extern "C" fn read_cell(context: *mut c_void) -> u64 {
+        // SAFETY: the test's own cell, alive while the time base reads it.
+        unsafe { (*context.cast::<AtomicU64>()).load(Ordering::SeqCst) }
+    }
+
+    /// The drop of a C program's, counted in a cell of the test's.
+    unsafe extern "C" fn count_drop(context: *mut c_void) {
+        // SAFETY: as above; the drop's count is the cell beside the read's.
+        unsafe { (*context.cast::<AtomicU64>().add(1)).fetch_add(1, Ordering::SeqCst) };
+    }
+
+    /// A time base lies in the storage the program gives, and making it, holding it again and its
+    /// last hold's going take no memory. Turned red by a time base made anywhere but the storage, or
+    /// by one that takes memory of its own.
     #[test]
-    fn the_last_holds_go_back_to_the_pool_with_no_memory_taken() {
-        // More bases than every other test of the binary holds, so a pool that grew as they came
-        // back would grow here whatever ran before.
-        const BASES: u64 = 64;
-        let holds: Vec<TimeBaseHold> = (0..BASES).map(|ns| time_at(ns).1).collect();
-        assert!(
-            holds.iter().all(|hold| hold.now_ns() < BASES),
-            "CONTROL: every hold reads its own program"
-        );
+    fn a_time_base_lies_in_the_programs_storage_and_takes_no_memory() {
+        static STORAGE: TimeBaseStorage = TimeBaseStorage::new();
+        let cells = [AtomicU64::new(5), AtomicU64::new(0)];
+        let context = cells.as_ptr().cast_mut().cast::<c_void>();
         let before = allocations();
-        drop(holds);
+        // SAFETY: the cells outlive every hold, all dropped below.
+        let hold = unsafe { over_calls(&STORAGE, context, read_cell, Some(count_drop)) }
+            .expect("the storage is new");
+        let again = hold.clone();
+        assert_eq!(again.now_ns(), 5);
+        let words = STORAGE.words.get() as usize;
+        let at = core::ptr::from_ref(hold.base) as usize;
+        assert!(
+            (words..words + TIME_BASE_STORAGE_BYTES).contains(&at),
+            "the time base lies in the storage"
+        );
+        drop((hold, again));
+        assert_eq!(allocations(), before, "the time base took memory");
         assert_eq!(
-            allocations() - before,
-            0,
-            "a base's return to the pool took memory"
+            cells[1].load(Ordering::SeqCst),
+            1,
+            "the last hold let the read go"
         );
     }
 
-    /// A base given back is the next one taken, the last given back first, and a pool with none
-    /// makes one. A pool of the test's own, so no other test's hold takes from it. Turned red by a
-    /// return that does not link the base in, or a take that does not unlink it.
+    /// Storage whose time base's program was let go of takes a later lease, whose time a reference
+    /// of the earlier one never reads; storage a hold still has is refused, and the program refused
+    /// is let go of by no one but itself. Turned red by a storage laid in afresh over a retired time
+    /// base (the lease begun again), or by one given while a hold stands.
     #[test]
-    fn a_time_base_given_back_is_the_next_one_taken() {
-        let mut pool = Pool { free: None };
-        let first = pool.take();
-        let second = pool.take();
-        assert!(!core::ptr::eq(first, second), "CONTROL: two bases made");
-        pool.give_back(first);
-        pool.give_back(second);
-        assert!(core::ptr::eq(pool.take(), second));
-        assert!(core::ptr::eq(pool.take(), first));
-        let made = pool.take();
-        assert!(!core::ptr::eq(made, first) && !core::ptr::eq(made, second));
+    fn storage_given_again_after_the_drop_holds_a_later_lease_alone() {
+        let storage = storage();
+        let first_cells = [AtomicU64::new(3), AtomicU64::new(0)];
+        let later_cells = [AtomicU64::new(40), AtomicU64::new(0)];
+        let first_context = first_cells.as_ptr().cast_mut().cast::<c_void>();
+        let later_context = later_cells.as_ptr().cast_mut().cast::<c_void>();
+        // SAFETY: the cells outlive every hold, all dropped below.
+        let first = unsafe { over_calls(storage, first_context, read_cell, Some(count_drop)) }
+            .expect("the storage is new");
+        let earlier = time_of(&first);
+        assert!(
+            // SAFETY: as above.
+            unsafe { over_calls(storage, later_context, read_cell, Some(count_drop)) }.is_none(),
+            "a storage a hold still has is refused"
+        );
+        assert_eq!(
+            later_cells[1].load(Ordering::SeqCst),
+            0,
+            "the refused program is its own"
+        );
+        drop(first);
+        assert_eq!(
+            first_cells[1].load(Ordering::SeqCst),
+            1,
+            "CONTROL: the first was let go"
+        );
+        // SAFETY: as above.
+        let later = unsafe { over_calls(storage, later_context, read_cell, Some(count_drop)) }
+            .expect("a storage whose program was let go of is given again");
+        assert_eq!(later.now_ns(), 40);
+        assert_eq!(
+            earlier.now_ns(),
+            u64::MAX,
+            "the earlier lease reads past every deadline"
+        );
+        assert!(later.lease > 1, "the later lease follows the earlier one");
+        drop(later);
+        assert_eq!(later_cells[1].load(Ordering::SeqCst), 1);
     }
 
     /// A batch dropped before its wake lets go of the wakers it kept and wakes none of them.
@@ -1729,8 +1797,7 @@ mod tests {
     /// that does not hold its lease to the epoch.
     #[test]
     fn a_reference_of_an_earlier_lease_does_not_read_the_next_programs_time() {
-        // A base of the test's own, so no other test's hold takes it from the pool between the
-        // two leases.
+        // A base of the test's own, so no other test's hold lies in it between the two leases.
         let base: &'static TimeBase = Box::leak(Box::new(TimeBase::new()));
         let first = base.install(Program::of(Box::new(SetTime(Arc::new(AtomicU64::new(3))))));
         assert_eq!(read(base, first), 3);
@@ -1766,7 +1833,7 @@ mod tests {
 
         let now = Arc::new(AtomicU64::new(0));
         let drops = Arc::new(AtomicUsize::new(0));
-        let hold = TimeBaseHold::new(Box::new(PanicsAtZero(now.clone(), drops.clone())));
+        let hold = held(Box::new(PanicsAtZero(now.clone(), drops.clone())));
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hold.now_ns()));
         assert!(
             unwound.is_err(),
@@ -2077,7 +2144,7 @@ mod tests {
         let rounds = if cfg!(miri) { 8 } else { 200 };
         for _ in 0..rounds {
             let drops = Arc::new(AtomicUsize::new(0));
-            let program = TimeBaseHold::new(Box::new(ReadsAndCounts {
+            let program = held(Box::new(ReadsAndCounts {
                 now: Arc::new(AtomicU64::new(5)),
                 drops: drops.clone(),
             }));
@@ -2270,7 +2337,7 @@ mod tests {
     #[test]
     fn a_time_base_reads_ms32_and_a_reference_past_its_holds_reads_none() {
         let now = Arc::new(AtomicU64::new(1_234_567_890));
-        let hold = TimeBaseHold::new(Box::new(SetTime(now.clone())));
+        let hold = held(Box::new(SetTime(now.clone())));
         let time = time_of(&hold);
         assert_eq!(hold.now_ms32(), 1_234);
         assert_eq!(time.now_ms32(), Some(1_234));

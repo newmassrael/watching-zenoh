@@ -1,5 +1,7 @@
 # Upstream's regions test on the cooperative engine: the client gateway and the routing spans
 
+Status: design, 2026-12-20.
+
 Layer Z8c runs upstream's test of its regions against the family's `zenoh` on the cooperative
 engine. Its row is `unmeasured` (`docs/z8-expected-coop.tsv:30`), and the nightly reading of
 2026-12-19 has two kinds of failure in it. All 14 tests of scenario 1 end in their own 60 s
@@ -201,7 +203,7 @@ as the tokio sink does.
 
 **A build without the feature.** The variant, its install, the dispatch's `demux` and the router
 core's bodies are all gone, so `Declared` keeps its one type and every image keeps its size. The
-feature is off in every product build, the facade's cooperative arm being the one that turns it
+feature is off in every C library build, the facade's cooperative arm being the one that turns it
 on. Its size verdict should read 0 on nostd, pdef, api and ship.
 
 ## 3. Deterministic tests

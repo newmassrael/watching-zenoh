@@ -1,9 +1,9 @@
 # The router's tables as published snapshots
 
-Structure B of `docs/router-task-per-face.md` section 4, the second value of the table-sharing axis that
-section names and leaves undeclared. This is the design and its correctness argument, written before the
-first line of the change, so that each phase is judged against it. Sections 1 to 5 were written before any
-measurement; what was measured, and what it decided, is in sections 6.1 to 6.3.
+Status: in progress, 2026-12-05.
+
+Structure B of `docs/router-task-per-face.md` section 4, the `snapshot` value of `routing-table-sharing`:
+its design and correctness argument (sections 1 to 5), and what each phase built and measured (section 6).
 
 ## 1. Why
 
@@ -73,7 +73,7 @@ upstream's behaviour); B enters with its code and the pair of behaviour tests ev
 
 ## 3. What the tables hold, sorted by who writes it
 
-Read from the tree as of round 4279 (`crates/wz-runtime-tokio/src/router_forward.rs`, `struct Tables` and
+Read from the tree as of round 4279 (`crates/wz-router-core/src/router_forward.rs`, `struct Tables` and
 the types it holds). Everything reachable from `Tables` falls into one of three kinds, and the design is
 the sorting:
 
@@ -210,70 +210,30 @@ behaviour under A.
 ### 6.1 The phase 0 reading (round 4286)
 
 `router_forward::table_sharing_tests::the_faces_and_the_writers_of_the_tables_measured_together`, release
-build with `routing-router-hat`, on the build machine of 22 cores and 30 GB with nothing else running, four
-runs on the tree of round 4281 (structure A, the only one there is). Eight publisher faces route Puts to four
-subscribers without pause for three seconds while one writer declares and undeclares subscriptions on its
-own face and every 32 declarations brings a face up and takes it down.
-
-| Run | Puts routed per second | Declarations: n, p50, p99, longest | Face transitions: n, p50, longest |
-|---|---|---|---|
-| 1 | 923 720 | 290, 10 040, 10 219, 10 605 us | 10, 10 032, 10 049 us |
-| 2 | 1 278 285 | 292, 10 028, 10 360, 10 485 us | 10, 10 034, 10 044 us |
-| 3 | 1 176 733 | 292, 10 028, 10 251, 10 479 us | 10, 10 057, 10 435 us |
-| 4 | 1 175 844 | 290, 10 028, 10 142, 10 179 us | 10, 10 035, 10 103 us |
-
-Every write took the bound and a little more: with eight faces' threads reading without pause, the lock is
-never without a reader, a writer gets in only when it has waited `TABLES_WRITER_FIRST_AFTER` (10 ms) and the
-readers that come after it queue behind it, and the work of the write itself is the tens of microseconds
-above 10 000. Under A on a busy router a write therefore costs the bound, about a hundred writes a second
-from one writer, whatever the write is. This is the figure phase 5 compares B against; it says what A pays
-and not yet what B would.
+build with `routing-router-hat`: eight publisher faces route Puts to four subscribers without pause for three
+seconds while one writer declares and undeclares subscriptions on its own face and every 32 declarations
+brings a face up and takes it down. Under A, in four runs on the build machine (22 cores, nothing else
+running), every write took the bound and a little more: 290 to 292 declarations in the window, p50 10,028 to
+10,040 us, and a face transition 10,032 to 10,057 us. With eight faces' threads reading without pause the
+lock is never without a reader, a writer gets in only when it has waited `TABLES_WRITER_FIRST_AFTER` (10 ms)
+and the readers after it queue behind it, and the work of the write itself is the tens of microseconds above
+10,000. Under A on a busy router a write therefore costs the bound, about a hundred writes a second from one
+writer, whatever the write is. Section 6.6 reads the same figures again over links that keep no frames.
 
 ### 6.2 The phase 5 reading (round 4316)
 
-Both values built from the tree of round 4311 (release, `routing-router-hat`; the value set by
-`WZ_POLICY_ROUTING_TABLE_SHARING` at build time, each value in a target directory of its own), run on one
-build machine of 22 cores and 30 GB, alternating A and B. The phase 0 instrument, four runs of each:
+Both values built from one tree (the value set by `WZ_POLICY_ROUTING_TABLE_SHARING` at build time, each in a
+target directory of its own) and run alternating. On the phase 0 instrument, four runs of each, a declaration
+under B took 516 to 566 us at the median where A's took the 10 ms bound, a face came up or went in 72 to 83 us,
+and one writer completed eighteen times A's writes in the same window, while the readers routed 12 to 14 per
+cent fewer Puts a second. Section 6.6 takes the declaration to 12 to 13 us.
 
-| Run | Value | Puts routed per second | Declarations: n, p50, p99, longest | Face transitions: n, p50, longest |
-|---|---|---|---|---|
-| 1 | rwlock | 1 254 128 | 298, 10 027, 10 909, 11 787 us | 10, 10 056, 10 111 us |
-| 1 | snapshot | 1 086 330 | 5 570, 566, 1 079, 2 532 us | 176, 75, 1 808 us |
-| 2 | rwlock | 1 238 853 | 314, 10 025, 10 148, 11 532 us | 10, 10 030, 10 054 us |
-| 2 | snapshot | 1 088 871 | 5 528, 561, 1 100, 4 235 us | 174, 83, 3 566 us |
-| 3 | rwlock | 1 266 896 | 296, 10 025, 10 448, 11 059 us | 10, 10 028, 10 093 us |
-| 3 | snapshot | 1 103 244 | 5 584, 521, 1 057, 2 760 us | 176, 72, 1 196 us |
-| 4 | rwlock | 1 260 585 | 298, 10 029, 10 449, 11 847 us | 10, 10 030, 10 100 us |
-| 4 | snapshot | 1 106 757 | 5 568, 516, 1 053, 2 448 us | 174, 72, 2 387 us |
-
-Under B a writer no longer waits for the readers: a declaration takes about half a millisecond at the median
-where A's took the 10 ms bound, a face comes up or goes in about 75 us, and one writer completes eighteen
-times the writes in the same window. The readers routed 12 to 14 per cent fewer Puts a second under B while
-that writer published eighteen times as often; the instrument does not separate what the readers pay for a
-load from what they pay for the routes the writes retire.
-
-Layer E7s, one run of each before the run of B stopped the sequence (the second pair did not run):
-
-| | rwlock | snapshot |
-|---|---|---|
-| us per message, 256 / 1024 / 2048 subscribers, no churn | 26.0 / 30.3 / 30.8 | 26.9 / 30.9 / 31.3 |
-| us per message, 256 / 1024 subscribers, churn | 27.5 / 34.0 | 29.3 / 35.5 |
-| starved router: 2048 sessions up within the deadline | all, 0 faces down, 11 % of the offered load forwarded | 1 735 and 1 700 of 2 048: the three tests that wait for every session to come up fail |
-| told 1.32 % of a core, 32 hogs | 288 msg/s forwarded, 1 face down, 8 table waits of 250 ms or more | 489 msg/s forwarded, 4 faces down, no table wait of 250 ms or more |
-
-Per message B costs 2 to 6 per cent more in this one pair of runs, within the spread E7s has shown on one
-host before (`docs/router-task-per-face.md` records 18.3 and 23.2 for the same router at 256). What is not
-within any spread is the starved router: under B every face that comes up is a write, and every write copies
-the face map's spine and every store it reaches, so bringing up n faces costs O(n squared) on a core that has
-little to give. That is the measurement section 6 item 6 waited for: B as built does not hold the
-admission the router promises when it is short of CPU, so it is not yet a value a deployment should choose.
-Phase 6 is therefore not optional for B. It finds, by profile, which copies a write pays, and makes those
-tables persistent (section 2, path copying inside a keyed map), and it removes the per-message count of the
-outermost read if the profile shows it. The default stays `rwlock` until a reading of B holds every test of
-E7s and costs no more per message.
-
-Section 6.3 corrects the attribution above: the copies were real and are gone, but the starved router's
-bring-up failed under A as well once A was run more than once, and the cause was the test's harness.
+In the one pair of Layer E7s runs, B cost 2 to 6 per cent more per message, within the spread of one host,
+and its starved router brought up 1,735 and 1,700 of 2,048 sessions within the deadline. That failure was
+first put down to the copies a write made under B (every face that comes up is a write, and every write
+copied the face map's spine and every store it reached). The copies were real and phase 6 removed them
+(sections 6.3 to 6.6), but the bring-up failed under A as well once A was run more than once, and the cause
+was the test's harness (section 6.3).
 
 ### 6.3 The phase 6 reading (round 4336)
 
@@ -490,7 +450,7 @@ those of one tier, and `gateway_faces` and the regions' admin text did the same 
 tier. A message's cost followed the faces the router held and not the faces it reached, against
 the contract of section 5.
 
-The faces are now a `FaceTable` (`crates/wz-runtime-tokio/src/router_forward/face_table.rs`): the
+The faces are now a `FaceTable` (`crates/wz-router-core/src/router_forward/face_table.rs`): the
 map by id, and for each tier the persistent set of its faces' ids, written together by `insert`
 and `remove`, the only writers of the sets. A fan-out into a tier walks that tier's set. Two tests
 hold it: a Put from a client visits the same faces whether the router holds 64 clients or 1,024,
@@ -993,7 +953,7 @@ lookups by id of the same run: 0.5 to 0.8 ns a face, against 4.5 to 10.
 
 - **The graph's copy.** `LinkstateNetwork` holds one shortest-path tree per node, O(N squared) for N nodes
   of a mesh. A write that changes the topology copies it under B; a declaration does not. Whether topology
-  writes are frequent enough on a large mesh for this to matter is a phase 5 reading.
+  writes are frequent enough on a large mesh for this to matter is not measured.
 - **A message's lookups of its faces.** The face map is persistent since section 6.6, so a write
   under B copies one face's path, and every message pays for it in its lookups: about 3 % more
   instructions per Put, no time a run tells from its spread. A route names its faces by id and
@@ -1021,14 +981,12 @@ lookups by id of the same run: 0.5 to 0.8 ns a face, against 4.5 to 10.
   it was still 1.1 to 5.0 times the scan). The reading of the bound of one in eight, and where
   between one route and every route the break-even lies, are not taken.
 - **The tick.** Under B the tick that finds nothing dirty need not publish; whether to split it into a read
-  that decides and a write that acts is decided in phase 4 by what it writes (queries and interests timed
+  that decides and a write that acts is not decided, and turns on what it writes (queries and interests timed
   out, egress swept: the last is per-face runtime and needs no version).
 - **Sends under the writer.** `register` sends its replay while holding the write guard. Under B it holds
   only the writer mutex, so readers are not stopped, but other writers are; moving the sends after the
   publish is possible because a later version cannot lose what the replay was computed from, and is not
   done until a measurement asks for it.
-- **The gain is a prediction until phase 5 runs.** If B costs more per message than A, B stays a value for
-  the deployments whose writers are what they pay for, and the reading is recorded here as such. Phase 5
-  ran (section 6.2): B's writers no longer wait. Phase 6 ran (section 6.3): B holds every test of E7s and
-  costs no more per message, and is the recommended value for a router whose sessions come and go; the
-  default stays A, upstream's behaviour.
+- **The verdict.** B's writers no longer wait (section 6.2), B holds every test of E7s and costs no more per
+  message (section 6.3), and is the recommended value for a router whose sessions come and go; the default
+  stays A, upstream's behaviour.

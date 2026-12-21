@@ -3,7 +3,7 @@
 
 //! The turn of an owner: a value one thread at a time reaches, behind a raw lock
 //! ([`crate::RawMutex`]), with a list of records other threads leave for whoever holds it
-//! (`docs/design/o1-one-owner.md` 11).
+//! (`docs/design/one-owner-per-value.md` 11).
 //!
 //! A hold of the turn ([`Turn::hold`], [`Turn::try_hold`]) reaches the value on the thread that
 //! took it until it drops; [`Turn::run`] and [`Turn::try_run`] are an operation under one hold. A

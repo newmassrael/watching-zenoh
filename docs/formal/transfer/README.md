@@ -1,4 +1,6 @@
-# The transfer protocol: a TLA+ model for SCE's formal judge
+# TLA+ model of the transfer protocol
+
+Status: reference, 2026-12-22.
 
 A promise, a protocol that refines it, and their configurations, in the form of
 `docs/formal/README.md` (SCE ADR 0115: a promise module at level 1, a protocol at level 2, a
@@ -8,27 +10,11 @@ place, as the machine `sources/session/transfer_receiving.scxml` and the host
 `transfer_endpoint/receiving.rs` keep it, and one receiver's part of a message being sent
 (`sources/session/transfer_peer.scxml`, the host `transfer_endpoint/sending.rs`).
 
-Status, 2026-12-11: the first three runs found `NotHeldIsNot`, `ReleasedIsHeld` and
-`NotHeldIsNot` again broken (below, Found), each fixed in the endpoint and the model. The run of
-the fixed model, with TLC of tla2tools 932d35ec2b9f (`-workers 1 -deadlock`; exit 0 holds, 12 an
-invariant violated, 13 a property violated), found each configuration as it expects:
+The model's first three runs found `NotHeldIsNot`, `ReleasedIsHeld` and `NotHeldIsNot` again broken,
+each fixed in the endpoint and the model (below, Found). What each run must answer, and the distinct
+states of a holding run, are `models.json`'s, judged in Layer FM (`docs/formal/README.md`, section 6).
 
-| Configuration | Exit | States generated | Distinct states | Found |
-|---|---|---|---|---|
-| `TransferProtocol.cfg` | 0 | 1995975 | 261380 | no violation |
-| `TransferProtocol_judges.cfg` | 0 | 2240330 | 298061 | no violation |
-| `TransferProtocol_live.cfg` | 0 | 2240330 | 298061 | no violation |
-| `TransferProtocol_live_without_fairness.cfg` | 13 | 275380 | 51487 | `TransferEnds` |
-| `TransferProtocol_without_quiet_restart.cfg` | 12 | 99732 | 26792 | `ReleasedIsHeld` |
-| `TransferProtocol_without_quiet_time.cfg` | 12 | 12722 | 3983 | `FailedNotReleased` |
-| `TransferProtocol_without_remember_lost.cfg` | 12 | 6134 | 2156 | `FailedNotReleased` |
-
-The states of a violating run are those TLC had found when it stopped, and depend on its workers.
-
-The runs of "Each check has a run that fails it" below, and `Refines` in `TransferProtocol_live.cfg`,
-were added on 2026-12-14 by following the model's steps by hand, and TLC has not run them yet.
-
-## Files
+## 1. Files
 
 | File | What it is |
 |---|---|
@@ -40,7 +26,7 @@ were added on 2026-12-14 by following the model's steps by hand, and TLC has not
 | `TransferProtocol_without_*.cfg` | One part taken out each; below. |
 | `TransferProtocol_mutant_asks_past_max.cfg` | Fails: a mutant in place of one step; below. |
 
-## Time, as the conditions it guarantees
+## 2. Time, as the conditions it guarantees
 
 The model counts no time. Each clock of the endpoint is written as the condition its time
 guarantees under the lease contract, a message of a transfer arriving within the transfer's lease
@@ -73,7 +59,7 @@ place that holds the message, cannot be told from a sender made again offering a
 id. The place answers the message's end no more while it holds it, and its sender is told the
 end is unconfirmed.
 
-## Each part has a configuration that fails without it
+## 3. Each part has a configuration that fails without it
 
 | Part (constant) | What it keeps | Without it TLC is to find | Promise |
 |---|---|---|---|
@@ -89,7 +75,7 @@ message it is of, and that keeps what renaming kept before. Renaming makes that 
 protocol with no offer, which the model does not cover, it gives the other message a place of its
 own.
 
-## Each check has a run that fails it
+## 4. Each check has a run that fails it
 
 SCE's judge refuses a check no run shows can fail. `ReleasedIsHeld` and `FailedNotReleased` fail in
 the runs of the parts above; the others have each a run of their own:
@@ -105,7 +91,7 @@ the runs of the parts above; the others have each a run of their own:
 A counterexample the model finds is first written as a deterministic test of the endpoint
 (`crates/wz-app-schema/src/transfer_endpoint/tests.rs`, the simulated network `Net`), and then fixed.
 
-## Found
+## 5. Found
 
 | Property | What the model found | Test | Fix |
 |---|---|---|---|

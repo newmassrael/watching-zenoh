@@ -48,9 +48,9 @@ use crate::app_transport::{
     transport_of, zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
     zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
-    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK,
+    ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
@@ -588,7 +588,16 @@ impl World {
             handle: core::ptr::null_mut(),
         }));
         // SAFETY: a place of the world's own, and the calls, which the time base copies.
-        assert_eq!(unsafe { zext_time_base_new(time_base, &calls) }, Z_OK);
+        assert_eq!(
+            unsafe {
+                zext_time_base_new(
+                    time_base,
+                    Box::leak(Box::new(crate::time_base::zext_time_base_storage_t::new())),
+                    &calls,
+                )
+            },
+            Z_OK
+        );
         time.time_base.store(time_base, Ordering::SeqCst);
         Arc::new(Self {
             network,
@@ -639,7 +648,8 @@ impl World {
     fn give_entropy(&self, config: *mut crate::z_loaned_config_t, seed: u64, index: usize) {
         use crate::entropy::{
             zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
-            zext_entropy_new, zext_entropy_t, zext_owned_entropy_t,
+            zext_entropy_new, zext_entropy_storage_t, zext_entropy_t, zext_owned_entropy_t,
+            ZEXT_ENTROPY_STORAGE_SIZE,
         };
         let source = Box::new(WorldEntropy {
             // A xorshift state is never zero.
@@ -652,11 +662,16 @@ impl World {
             fill: Some(world_fill),
             drop: Some(world_entropy_dropped),
         };
+        // The source lies past every session that draws from it, in a storage the world never
+        // takes back.
+        let storage = Box::leak(Box::new(zext_entropy_storage_t {
+            _opaque: [0; ZEXT_ENTROPY_STORAGE_SIZE / 8],
+        }));
         // SAFETY: a null handle of this frame, which the source is made in; the calls, which the
         // library copies; and the config the caller holds loaned.
         unsafe {
             let mut owned: zext_owned_entropy_t = core::mem::zeroed();
-            assert_eq!(zext_entropy_new(&mut owned, &calls), Z_OK);
+            assert_eq!(zext_entropy_new(&mut owned, storage, &calls), Z_OK);
             assert_eq!(
                 zext_config_set_entropy(config, zext_entropy_loan(&owned)),
                 Z_OK,
@@ -1132,8 +1147,11 @@ impl World {
         let owned = Box::into_raw(Box::new(zext_owned_transport_t {
             handle: core::ptr::null_mut(),
         }));
-        // SAFETY: a place of the world's own, and the calls, which the transport copies.
-        assert_eq!(unsafe { zext_transport_new(owned, &calls) }, Z_OK);
+        // The world's transports stand until the process ends: their storages are let be.
+        let storage = Box::leak(Box::new(zext_transport_storage_t::new()));
+        // SAFETY: a place of the world's own, a storage nothing else is given, and the calls,
+        // which the transport copies.
+        assert_eq!(unsafe { zext_transport_new(owned, storage, &calls) }, Z_OK);
         state.transports.push(ProgramRef(owned));
         (index, owned)
     }

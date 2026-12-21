@@ -3628,7 +3628,8 @@ impl Sim {
         self.net.state().makes_sets = true;
         let pool: &'static crate::engine::owners::OwnerPool =
             Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-        pool.name(core::num::NonZeroUsize::new(width));
+        pool.name(core::num::NonZeroUsize::new(width))
+            .expect("the build holds that many owners");
         assert!(
             pool.drive_owners(Box::new(owner_made)),
             "a pool made here has no driver yet"

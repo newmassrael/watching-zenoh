@@ -1,6 +1,8 @@
 # The Zephyr admin node on the cooperative engine
 
-Status: design note of stage 3 of the one-engine ruling of 2026-12-19: the images of
+Status: design, 2026-12-19.
+
+Stage 3 of the one-engine ruling of 2026-12-19: the images of
 `deploy/zephyr-admin-node`, and the hardware verdicts of the T2G kit that rest on them, move onto
 the cooperative engine of the C libraries (`wz-capi-pico`'s `os-zephyr`, the form
 `deploy/zephyr-capi-pico` already builds), after which the image's own bodies and the second

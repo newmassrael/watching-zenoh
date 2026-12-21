@@ -1,15 +1,15 @@
-# The C ABI baseline: what is held, how it is read, and what may change
+# The C ABI baseline
 
-Pays the last condition of `debt-capi-surface-not-frozen`: "the ABI baseline is committed and a gate
-fails any change to it that is not an addition the size field covers". This note fixes the shape
-of that baseline and of its gate before either is written. The surface was frozen at revision 7,
-once the debts that changed an existing door were paid (section 5). The owner's ruling of 2026-12-04
-ended the freeze: no baseline is ever frozen, the surface only grows within one ABI major, and a
-break moves the major (section 10).
+Status: reference, 2026-12-22.
+
+What the pico C ABI's baseline holds, how `scripts/lib/capi_abi_baseline_gate.py` reads it, and
+which changes it accepts: the surface only grows within one ABI major, and a break moves the major
+(section 10). The baselines are `docs/abi/capi-pico/*.json`; the numbers they record come from the
+register (`docs/design/abi-revision-at-landing.md`).
 
 ## 1. What a program depends on
 
-A C program compiled against the shipped headers and linked to the shipped library depends on:
+A C program compiled against the public headers and linked to the built library depends on:
 
 - the **names** it links: the functions and data the library exports;
 - the **prototypes** of those functions: the return type and each parameter's type, as the
@@ -31,9 +31,9 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | Fact | Read from |
 |---|---|
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
-| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the shipped include trees |
-| prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
-| integer macros | the same compiler's `-E -dD`, kept to the public macros the shipped headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `ZEXT_FEATURE_*`), each evaluated as an enumerator by the probe |
+| the functions declared | the compiler's AST of the public headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the public include trees |
+| prototypes, layouts, enumerators | DWARF of a probe object: the public headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
+| integer macros | the same compiler's `-E -dD`, kept to the public macros the public headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `ZEXT_FEATURE_*`), each evaluated as an enumerator by the probe |
 | the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
 
 A declaration belongs to the header its name is expanded in. Neither the start of its source range
@@ -42,13 +42,13 @@ spelled in the compiler's own header, and a name a macro pastes (`z_internal_##n
 spelled in the compiler's scratch space. Reading the range's start once kept every function that
 returns `bool` out of the population. The JSON dump states each macro location's expansion beside
 its spelling, so the gate reads the expansion of the name. A place the compiler names that is no
-file (`<built-in>`, `<command line>`, `<scratch space>`) is in no shipped tree, though joined to
+file (`<built-in>`, `<command line>`, `<scratch space>`) is in no public tree, though joined to
 the probe's directory it reads as a path inside it: every location the gate reads, of a
 declaration or of a line marker, counts only when it is a file that exists.
 
 This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
 not installed here and is not pinned. The probe is the only reading that sees a header as a
-consumer's compiler sees it: through the `config.h` of the library's arm, with the target's data
+program's compiler sees it: through the `config.h` of the library's arm, with the target's data
 model.
 
 ## 3. Which builds are held
@@ -61,21 +61,21 @@ The probe is compiled once for each pair of arm and target.
   - every registered profile whose base is `zenoh-pico`.
 
   The arm decides `config.h` (`wz_config.pico_config_header`) and the exported set. The arm
-  list is derived. An arm with no baseline is a failure, so a new shipped arm is held on
+  list is derived. An arm with no baseline is a failure, so a new arm is held on
   purpose.
 - **Targets.** Each target has its own data model:
   - `x86_64-linux-gnu` (LP64), on platform `linux-x86_64-glibc`;
   - `aarch64-linux-gnu` (LP64, AAPCS64), on platform `linux-aarch64-glibc`;
   - `x86_64-windows` (LLP64, MSVC's layout), on platform `windows-x86_64-msvc`;
   - `x86-windows` (ILP32, MSVC's i686 layout), on platform `windows-x86-msvc`: the 32-bit
-    package the release ships beside the 64-bit one.
+    build beside the 64-bit one.
 
   A target names the Rust triple of the library a program there links, and its platform is the
   one `wz_config.platform_of_triple` finds for that triple, as `pico_windows_package.package_header`
   finds the platform a package's header is rendered for. So the `config.h` the gate reads of an
-  arm is the one the profile builds and the package ships, from the profile's text through the one
+  arm is the one the profile builds, from the profile's text through the one
   Kconfig resolver, never a header kept beside it; the selftest holds the two equal for every arch
-  the package script ships, and holds that a profile turning a capability on turns its macro on.
+  the package script builds, and holds that a profile turning a capability on turns its macro on.
 
   The thumbv7em MCU target joins once a pico platform header for it compiles without a board's
   SDK. Today every MCU platform header of zenoh-pico includes its RTOS.
@@ -110,7 +110,7 @@ The probe is compiled once for each pair of arm and target.
     for COFF. The object format is only the container.
   - zenoh-pico's `platform/windows.h` defines a function named `__asm__`, which MSVC reads as an
     identifier and clang as a keyword. The probe therefore includes the system headers first and
-    renames that identifier for the shipped headers only, reading them as MSVC does.
+    renames that identifier for the public headers only, reading them as MSVC does.
 
 ## 4. What may change
 
@@ -124,7 +124,7 @@ baseline falls into exactly one class.
 - a new enumerator in an enum the baseline declares open. The gate declares the open enums
   (`OPEN_ENUMS` in the gate) and `--write` records them in each baseline; an enum the headers
   declare outside that set is a finding, so no enum is closed by being forgotten. Every enum of
-  the shipped headers is open: each is a domain of the zenoh protocol or of zenoh-pico's API,
+  the public headers is open: each is a domain of the zenoh protocol or of zenoh-pico's API,
   which upstream has extended across releases (congestion control gained `BLOCK_FIRST`), and a
   program treats a value it does not know as unknown, as every extensible C API asks of its
   callers. A new value keeps the enum's size. Moving an enum from open to closed is a break. (`capi_unknown_value_policy.py` holds
@@ -158,19 +158,15 @@ checks that it did:
   reads it out of the `wz-abi-stamp` note and holds it to the register's revision). The baseline
   records the revision it was written at. A program can then ask whether a door is there.
 - **Breaks** require the revision to move and a reason line in the baseline's `changes` list,
-  and, within a major a release has shipped (`WZ_CAPI_PICO_RELEASED_MAJORS`), the ABI major to
+  and, within a major marked released (`WZ_CAPI_PICO_RELEASED_MAJORS`), the ABI major to
   move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in `revision_generated.rs`; the landing of
   a break record moves it when the current major is released), which is a new library name
-  (section 10). Within a shipped major a break is refused, but for the erratum of section 5.
+  (section 10). Within a released major a break is refused, but for the erratum of section 5.
 
-## 5. The freeze, and its end
+## 5. No freeze, and the erratum
 
-Until `debt-capi-surface-not-frozen`'s other debts were paid, a break was accepted with a reason
-alone. The commit that paid the debt marked every baseline `frozen` (`--freeze`, at revision 7;
-owner 2026-12-02: the interface is fixed first), and from then on the gate refused every break of
-section 4. The owner's ruling of 2026-12-04 ended the freeze for good: the C ABI always takes the
-long-term-correct structure, whatever it costs. No baseline carries `frozen`, the gate has no
-`--freeze` and no one-time re-baseline, and a break is judged by the ABI major (section 10).
+No baseline is frozen and the gate has no one-time re-baseline: a break is judged by the ABI major
+(section 10, the owner's ruling of 2026-12-04).
 
 **An erratum.** A major holds what a program can link. A function the headers declared and the
 arm never exported could not be linked by any program, so dropping its declaration from that arm
@@ -183,7 +179,7 @@ and `--check` (on a committed baseline's change) prove them:
    macros (`ZEXT_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
    them off. The gate proves the second half with the preprocessor: it puts a marker line before
    each declaration in a copy of the file that declares it, places the copies of every extension
-   header ahead of the shipped ones, preprocesses them as the probe reads that arm and target, and
+   header ahead of the public ones, preprocesses them as the probe reads that arm and target, and
    the marker must be gone;
 3. `--reason` names why.
 
@@ -210,8 +206,8 @@ the host's compiler:
 - a format 1 baseline of the same headers holds without a revision move and is rewritten as their
   format 2 facts, and a committed change of format is judged against the headers' reading
   (section 8);
-- a function returning stdbool.h's `bool`, one a shipped macro declares under a pasted name, and
-  one a macro of a header outside the shipped tree declares in a shipped header are read; one that
+- a function returning stdbool.h's `bool`, one a public macro declares under a pasted name, and
+  one a macro of a header outside the public tree declares in a public header are read; one that
   outside header declares itself is not;
 - an array member is spelled with its length in each dimension;
 - the arm's capability macros (`ZEXT_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
@@ -258,7 +254,7 @@ The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`
 A C++ program includes the same headers and links the same library. It links a function by its C
 name only when the header declares it inside `extern "C"`; otherwise the compiler asks the linker
 for a mangled name the library does not export. A compile-only check (`-fsyntax-only`) does not
-see that, because the failure is the linker's. `zext.h` once shipped without the block, and a C++
+see that, because the failure is the linker's. `zext.h` once stood without the block, and a C++
 program failed to link every `zext_*` door.
 
 So `--check` reads each arm's linkage from an object:
@@ -335,7 +331,7 @@ probe's line markers name them), and a finding names the header and line it stan
    on the arms that turn its guard on, so a guard no arm turns on is not read.
 4. **A documented error code has a name a program can compare with.** Every error name a comment
    of zext's headers names (`Z_EINVAL` and zenoh-pico's other `Z_E*`, `Z_ERR_*`, `_Z_ERR_*`,
-   `ZEXT_ERR_*`) must be an integer constant a shipped header defines for that arm: the probe
+   `ZEXT_ERR_*`) must be an integer constant a public header defines for that arm: the probe
    evaluates each as an enumerator, as it evaluates macros, and the compiler names those it cannot.
 
 ## 10. The ABI major
@@ -347,8 +343,8 @@ gate's one rule is:
 - **Within one ABI major, only additions** (section 4), each moving the revision.
 - **A break moves the major.** The major is one number of the register
   (`docs/abi/capi-pico/register.toml`), generated as `WZ_CAPI_PICO_ABI_MAJOR` in
-  `crates/wz-capi-pico/src/revision_generated.rs`, beside the revision. The Windows package names
-  the DLL with it where its maker gives no product version (`<library>-<major>.dll`,
+  `crates/wz-capi-pico/src/revision_generated.rs`, beside the revision. `pico_windows_package.py` names
+  the DLL with it where no product version is given (`<library>-<major>.dll`,
   `pico_windows_package.abi_major`; a product version names it instead, zext-conventions V5) and
   states it in the manifest's `core.abi_major` either way, which `--release` holds, the gate reads it with that same reader, `zext_version_info` answers it at run
   time (`abi_major`), and `zext/version.h` states it as `ZEXT_ABI_MAJOR` for a program's
@@ -359,14 +355,14 @@ gate's one rule is:
 - **Each baseline records the major it belongs to** (`major`). A baseline written before baselines
   recorded it belongs to the `ZEXT_ABI_MAJOR` its own macros state. A break is recorded in its
   `changes` as `{"major": M, "revision": N, "reason": R, "breaks": [...]}`.
-- **A major binds once it ships.** The majors a release has shipped are one record,
+- **A major binds once it is marked released.** The released majors are one record,
   `released_majors` of the register, generated as `WZ_CAPI_PICO_RELEASED_MAJORS` beside the major
   in `revision_generated.rs` and recorded by the landing of a pending record with
-  `release = true`, read by the package script's `released_majors`, whose `--release` refuses a
-  package of a major the commit does not record. A break of a major not recorded there moves the
+  `release = true`, read by `pico_windows_package.py`'s `released_majors`, whose `--release` refuses
+  a major the commit does not record. A break of a major not recorded there moves the
   revision alone, with its reason, since no program can have been built against it; from the commit
   that records the major, its breaks move it.
-- `--write` refuses a break of a shipped major whose major did not move (unless it is the erratum of
+- `--write` refuses a break of a released major whose major did not move (unless it is the erratum of
   section 5), any break without a reason or a revision move, and an addition whose revision did not
   move; `--check` refuses a baseline whose major or revision is not the
   source's, one that holds a key `--write` does not write, and a committed baseline change that
@@ -384,7 +380,7 @@ revision orders the headers. The pair (major, revision) is what `zext_version_in
 the DLL's version resource carries (`major.revision`).
 
 The re-baseline of revision 12 (the extension's final form) was made under the earlier form of R0,
-before any release, by a one-time path the gate no longer has; its entries stay in each baseline's
+before any major was marked released, by a one-time path the gate no longer has; its entries stay in each baseline's
 `changes` as history.
 
 ## 11. The population as a value
@@ -392,7 +388,7 @@ before any release, by a one-time path the gate no longer has; its entries stay 
 Sections 1 to 3 describe one population: the core's headers, read through an arm's `config.h` for
 one target. The probe itself knows nothing of the core. What it reads is one value, `Population` in
 the gate, and the core's population is one instance of it (`core_population`). Another library's
-headers, a consumer's reference library say, are read by the same probe as another value, so the
+headers, another reference library say, are read by the same probe as another value, so the
 two ABIs are two readings by one method and one notation. A second extractor would make two
 readings of the same facts that drift apart.
 
@@ -480,7 +476,7 @@ change by the same function (`differences`), so the command and the gate cannot 
 ## 12. A profile kept outside this tree
 
 Section 3's arms are wz's own: the presets and the profiles registered in `configs/profiles/`. A
-repository that ships a library of a profile of its own (`--profile-file`,
+repository that builds a library of a profile of its own (`--profile-file`,
 docs/target-build-contract.md T13) holds that library's surface with the same probe:
 
 - **`--write --profile-file PATH --baselines DIR [--target T]... [--reason R]`** writes
@@ -489,11 +485,11 @@ docs/target-build-contract.md T13) holds that library's surface with the same pr
 - **`--check --profile-file PATH --baselines DIR [--target T]...`** compares the headers with them.
 
 **Where they live is the caller's to say.** The profile and its baselines belong to the repository that
-ships the library. `DIR` may lie in this checkout only where git ignores it, so a commit of the core
+builds the library. `DIR` may lie in this checkout only where git ignores it, so a commit of the core
 cannot take them.
 
 **Which targets.** `--target` is given once for each target held: `x86_64-windows` and `x86-windows` are
-the Windows package's x64 and x86. Without it the profile is held on every target its capabilities can be
+the Windows x64 and x86 builds. Without it the profile is held on every target its capabilities can be
 had on (section 3), and one it is not held on is named. A baseline of the profile in `DIR` whose target
 was not asked is named as not judged, so a narrower question is not read as a whole one.
 

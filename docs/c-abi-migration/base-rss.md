@@ -1,15 +1,17 @@
-# Migration lane base-rss: the resident set of a perf process against zenoh-pico, part by part
+# The resident set of a perf process against zenoh-pico, part by part
 
-Status: design of the RSS lane (branch `base-rss`). Nothing here was built, run or measured by this
-lane: every figure is read from the document it cites or derived from those readings, and says so.
-A cell with no reading says **measure** and section 7 names the command that fills it. The earlier
-design of this area is `docs/size/win-budget/rss.md` (cells R0 to R5, levers A1 to A3, rows R1 to R8);
-this note pairs its readings with zenoh-pico's part by part, judges each difference as form or work
-under the owner's ruling of 2026-11-27, and orders what is left by bytes.
+Status: in progress, 2026-11-27.
+
+The resident set of the host performance matrix's processes, wz's arm against zenoh-pico's part by
+part, each difference judged as form or work under the owner's ruling of 2026-11-27, the steps that
+close the gap ordered by bytes, and the readings that fill the cells still marked **measure**
+(section 6). Figures are read from the documents cited or derived from them, and say so. The earlier
+design of this area is `docs/size/win-budget/rss.md` (cells R0 to R5, levers A1 to A3, rows R1 to
+R8), whose readings this note pairs with zenoh-pico's.
 
 ## 1. What is measured, and the scenario
 
-The figure this lane is judged by is the host performance matrix (`scripts/pico-compare.sh perf`,
+The figure read is the host performance matrix's (`scripts/pico-compare.sh perf`,
 `scripts/host-bench/perf_matrix.py`, the probe `scripts/host-bench/perf_probe.c`,
 `docs/pico-perf-matrix.md`):
 
@@ -30,7 +32,7 @@ The figure this lane is judged by is the host performance matrix (`scripts/pico-
   closes (cell R0), and the runner sums them by part (`SMAPS_CLASSES`: library, libc, loader,
   `libgcc_s`, other libraries, program, heap, stack, anonymous, kernel, other).
 
-A second reading exists and is not this lane's figure: the parity matrix (`scripts/pico-compare.sh
+A second reading exists and is not the figure read here: the parity matrix (`scripts/pico-compare.sh
 parity pico`, `scripts/host-bench/parity.py`) runs zenoh-pico's example programs under a launcher
 that reads each one's maxrss (`scripts/host-bench/fork_rss.c`). It read `rss_kib_pubsub` 5,774 KiB
 against 4,888, 1.18, on 2026-11-25, before the limits fix (`std-heap.md` section 1).
@@ -129,12 +131,12 @@ ledger's `--explain` of `pico-client-coop-nostd`; the capability cost gate's `pi
 
 | step | part | kind | expected, a cell | the checks | state |
 |---|---|---|---:|---|---|
-| L1 the run's code in one place | text | form | from 1,528 to at most 2 x (ceil(E / 64 KiB) + 1) x 64 KiB, E the bytes a run executes | size: the same bytes, moved by alignment alone; receive: the same instructions; RSS: R0's library part and R3's present pages, none past the run's section | landed: the tools, their two checks of a stale list and the list made from a traced run (section 8) |
+| L1 the run's code in one place | text | form | from 1,528 to at most 2 x (ceil(E / 64 KiB) + 1) x 64 KiB, E the bytes a run executes | size: the same bytes, moved by alignment alone; receive: the same instructions; RSS: R0's library part and R3's present pages, none past the run's section | landed: the tools, their two checks of a stale list and the list made from a traced run (section 7) |
 | L2 executed text cut | text | work and form | 4 KiB in each of the two processes for each page of executed code taken out; before L1, for each page of any code | the size lane's (`size.md`) | the size lane |
 | L3 rows written when first taken | anonymous | form | the rest of +160 after A1's about -40, row by row | text of the first-use writes; no test per message on the receive | carried by the preset's `on-use` storage (`docs/size/steps/heap-native.md` N5; section 8) |
-| L4 the open's frames | main stack | form | up to -28 | text per frame, A2's rule (`rss.md` 5.1) | carried by `sz-open.md` O3 and the on-use open (section 8) |
+| L4 the open's frames | main stack | form | up to -28 | text per frame, A2's rule (`rss.md` 5.1) | carried by `session-open.md` O3 and the on-use open (section 7) |
 | L5 `rss.md` R2 and R3 | `.rodata`, RELRO | form | up to -16 | `rss.md` 5.3.2's rule: no row that grows the size ledger's text | designed there |
-| L6 zenoh-pico's cookie in its preset | text | work | less than one page of the library's text in each process (both map it), up to -8: `compute_hmac_sha256_full` 1,108 B, the rolled compression (about 0.5 to 1 KB) and its 256 B of round constants out, the held state's code in | `pico-peer-coop` and `pico-peer` read the net; `pico-client-coop-nostd` has no acceptor; the receive is untouched | landed as the capability `accept-cookie`; its facts pinned (section 8) |
+| L6 zenoh-pico's cookie in its preset | text | work | less than one page of the library's text in each process (both map it), up to -8: `compute_hmac_sha256_full` 1,108 B, the rolled compression (about 0.5 to 1 KB) and its 256 B of round constants out, the held state's code in | `pico-peer-coop` and `pico-peer` read the net; `pico-client-coop-nostd` has no acceptor; the receive is untouched | landed as the capability `accept-cookie`; its facts pinned (section 7) |
 | L7 `.bss` past the file | anonymous | form | 0 to -8 | | A3 landed; R0 reads it |
 
 **L1 decides the lane.** Laid together, E executed bytes span at most ceil(E / 64 KiB) + 1 windows, and
@@ -160,21 +162,7 @@ preset. Its files: `deploy/wz-config.toml` (the policy's zenoh-pico value), `scr
 pico ABI that a build at the preset's value opens an acceptor whose InitAck cookie is empty, admits an
 OpenSyn that echoes it, and refuses one whose cookie differs.
 
-## 6. The first step
-
-No step is certain without a reading, so none is implemented here:
-
-- L1's gain is set by E, which no reading has given, and its tools are `rss-2`'s: landing them moves
-  nothing until the list is made from a trace (`rss-2`'s cell R6).
-- L6's bytes are the MAC's less the held state's code, both read only on a build, and its
-  generator change is checked by the declaration's own self-tests and `--check`, which this lane
-  cannot run.
-- L3, L4, L5 and L7 each wait on a page reading (R5, R0).
-
-The first step is the readings: M1 to M5 on the current tree, whose library is laid out by L1's list,
-so M2's `resident-text` is read with them (section 8).
-
-## 7. The readings the main session runs
+## 6. The readings
 
 - **M1, every part of every cell.** `PERF_SMAPS=1 bash scripts/pico-compare.sh perf`. The summary and
   `report.txt` print each cell's `smaps_<part>_kib` with W over P; `perf.json` keeps each side's
@@ -209,17 +197,17 @@ so M2's `resident-text` is read with them (section 8).
   `run-text` of `lib-P` (E of P, nothing written) and of `lib-W` (E of W, the list written), then M1
   and M2 again on the library linked by the list.
 
-## 8. The steps as they land
+## 7. The steps as they land
 
 Each step below records what landed, the test that holds its fact, and what it is expected to move;
-nothing here was built or run by this lane, and M1 reads every expectation.
+M1 reads every expectation.
 
 ### L1: the run's code in one place
 
 **What landed.** The layout and its tools (`run-text.ld`, `crates/.cargo/capi-run-text.toml`,
 `perf_matrix.py run --trace-text`, `run-text` and `run-text-order`, `scripts/pico-compare.sh run-text`), and
 the list cell R6 made (`080a170732`): 746 functions, 427,147 bytes, the code every tcp, udp and multicast
-cell of the matrix executed in either role. The size gate builds the release form with it
+cell of the matrix executed in either role. The size gate builds its no-`std` form with it
 (`capability_cost_gate.NOSTD_RELEASE_FORM`), and arm W of the perf matrix is built as that form's case
 (`perf_matrix.bench_case`), so the run M1 reads is the laid-out library.
 
@@ -276,8 +264,8 @@ receive or instruction of it changes.
 
 ### L2 to L5 and L7: where each is carried
 
-No step of these four is implemented by this lane: each is held by another lane, or waits on a
-reading its own rule names.
+None of these four is implemented here: each is held by another lane, or waits on a reading its
+own rule names.
 
 - **L2** stays the size lane's (`size.md`). After L1 its resident gain is the executed code it takes:
   4 KiB a process for each page of the laid-out run it removes.
@@ -288,9 +276,9 @@ reading its own rule names.
   thread's own malloc arena +8 to +16 where it allocates (a peer's key, a first fragment's buffer).
   The last undoes section 3's `-12` (W allocated nothing after the open, so glibc gave its read thread
   no arena) and is what M1 reads first on the on-use run; the net is about -120 to -140 a cell. Inside
-  D12 (the release profiles' `at-open`), L3 is the heap lanes' own (`heap.md` H1 to H7, to about
+  D12 (the host profiles' `at-open`), L3 is the heap lanes' own (`heap.md` H1 to H7, to about
   17 KiB of arena) and `docs/size/steps/heap-native.md` 6.2 weighed a table allocated at the open as no lever.
-- **L4** is carried by the open's own lanes: `sz-open.md` O3 (`Core` built where the engine lies,
+- **L4** is carried by the open's own lanes: `session-open.md` O3 (`Core` built where the engine lies,
   each lent group written there once, held until the case reads it) and, on use, `docs/size/steps/heap-native.md` 3.1
   (`lend_session`'s frame and part of `assemble`'s gone): about 56 to 64 KiB of main stack a pair
   against R0's 76, -12 to -20.

@@ -142,7 +142,7 @@ and are finally written field by field in `kind_in`. Each layer that can refuse 
      owed bytes. The first failure is kept for a send and a receive that meet it apart, and is
      tested at each of those steps.
 
-   This is behaviour, not shape. `docs/design/edge-parity-2.md` 8.14 reads the posix half the same way.
+   This is behaviour, not shape. `docs/design/edge-doors-scouting-links-advanced.md` 8.14 reads the posix half the same way.
 2. **One body for both flows: shape, 682 B.** A stream's link and a datagram's link are one body
    with a tag. Their tag tests are inlined at 26 sites, and the link is written field by field
    once. This is the merge of step WW-L, which measured -488 in the client when it landed. Its

@@ -1,5 +1,7 @@
 # The C header of a node's session
 
+Status: reference, 2026-12-17.
+
 A node declaration (docs/target-build-contract.md section 5b) states what a node holds: its
 endpoints, its entities, its limits and policies, whether its key set is closed. wz_node.py turns it
 into a Rust node. A C program over the pico ABI has no such node: its session is a config, and what

@@ -1,13 +1,14 @@
-# The multicast round trip: one receive a datagram (lane mcast-lane-1201)
+# The multicast round trip: one receive a datagram
 
-Status: design and first steps, 2026-12-01, on `dff81b9d55` (origin/main). Scope: the multicast
+Status: reference, 2026-12-01.
+
+Read on `dff81b9d55`; R1 to R6 are built. Scope: the multicast
 `rtt` cells of the performance matrix (`docs/pico-perf-matrix.md`), where arm W (the pico ABI on
-the cooperative engine, the release form without `std`) loses to zenoh-pico 1.10.2 on Linux:
+the cooperative engine, the form without `std`) loses to zenoh-pico 1.10.2 on Linux:
 batching off, 8 B, `rtt_p50` 14.37 us against 11.23 us (1.279 [1.069, 1.728]) and `rtt_p99` 1.361
 [1.121, 1.944], every other multicast `rtt` row's point estimate 1.10 to 1.44. The figures below
-are the main session's readings of `e359527c85`; nothing in this note was measured by the lane
-itself, and the effect of each step is reasoned from those readings until the main session reads
-the arm again (section 5).
+are the main session's readings of `e359527c85`; the effect of each step is reasoned from those
+readings until the arm is read again (section 5).
 
 ## 1. Readings
 
@@ -43,7 +44,7 @@ The engine already holds the loop zenoh-pico's read task is: `group::read_awaite
 group's own receive (one blocking `recvfrom` bounded by `SO_RCVTIMEO`), steps the datagram it
 kept, and turns the session only at its due. `CoopEngine::link_wait` enters it only where the
 wait it gathered names one entry, the group's input. A build with `threads` and `query` (the
-shipped preset) gives every wait a second entry, the session's wake (`wake_beside`, an
+zenoh-pico preset) gives every wait a second entry, the session's wake (`wake_beside`, an
 `eventfd` on POSIX), which a get asked from another thread and the stop of the read task wake.
 So the read never waited in the group's receive while that wake existed, and every datagram paid
 the `poll`, the receive, a receive that finds nothing, and a whole turn of the pump: the gathered
@@ -83,7 +84,7 @@ One receive a datagram, one hold of the session a record, the session's bookkeep
   was not the keyexpr room: it was the empty `heapless::Vec` the subscribers' calls are pinned into
   (`PinnedSubscribers`, 100 rows of 16 bytes and a length: 1,608 bytes written whole by its empty
   value). The calls now go into `bounded::PinnedCalls`, whose rows are written only as a call is
-  put; the subscribers' pin takes any `bounded::PinRoom`. A build of the shipped form
+  put; the subscribers' pin takes any `bounded::PinRoom`. A build of the no-std form
   (`capi-nostd`) holds no `memset` in `hand_lent_push_held` (read off its disassembly).
 
 The send side's excess (117 Ir a put) is the put's own decision and walk (`put_on_faces`,

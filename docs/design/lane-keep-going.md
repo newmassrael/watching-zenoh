@@ -1,15 +1,18 @@
 # A lane runs every leg it can and reports every red
 
-Status: in force. The rule, where the stop came from, and what the gate refuses.
+Status: reference, 2026-12-11.
 
-## The finding
+The rule that a lane runs every independent leg, where the stop came from, and what the gate
+refuses; `scripts/run-ci.sh`'s leg ledger and `runci_leg_ledger_gate` own it.
+
+## 1. The finding
 
 The hosted Layer M of run 48197397628 (main 74b76f7324) read "reached 7 of 71
 guarded leg(s); 64 did not run". One test of the seventh leg failed (a moved
 scouting socket, both ends), and the 64 legs after it, most of which do not
 depend on it, were never judged. A red there hid every red after it.
 
-## Where the stop was (item 1)
+## 2. Where the stop was
 
 - Not `set -e`: `scripts/run-ci.sh` runs under `set -uo pipefail`, with no
   errexit.
@@ -31,7 +34,7 @@ The same stop survived in two shapes the ledger gate did not see:
 2. A lane off the ledger that ran its checks in a loop holding `return 1`
    (C4c, C4d, C4e, C1h, C3): the first red subset hid every subset after it.
 
-## The rule (item 2)
+## 3. The rule
 
 As `make -k` and `cargo test --no-fail-fast`: a lane runs every independent leg
 and reports every red. A leg that depends on another (`--after`) is the only leg
@@ -57,7 +60,7 @@ There is one implementation: the ledger in `scripts/run-ci.sh` (`_runci_leg`,
 `_runci_leg_absent`, `_runci_legs_run_held`, `_runci_legs_close`, settled by
 `run_layer`). Every lane that runs two or more checks goes through it.
 
-## What holds the rule
+## 4. What holds the rule
 
 - `_runci_legs_selftest` (red first): a fake layer whose second leg is red runs
   every leg after it and names every red leg in the verdict, directly and
@@ -68,7 +71,7 @@ There is one implementation: the ledger in `scripts/run-ci.sh` (`_runci_leg`,
   and an off-ledger loop whose passes run a check (`cargo`, a cargo wrapper, a
   guarded test) and that holds `return 1`.
 
-## Why Layer M ran once in 120 main runs (item 4)
+## 5. Why Layer M ran once in 120 main runs
 
 - The `interop` job, which holds Layer M, runs only on a nightly
   `workflow_dispatch`. Of the 120 most recent main runs, 114 were pushes, which

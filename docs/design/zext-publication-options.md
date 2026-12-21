@@ -1,9 +1,11 @@
-# zext: what a write states, a live entity's settings, an encoding's parts, a locality's reach
+# zext publication options
 
-The C ABI is frozen once the extension surface covers what a program compares against
-(`debt-capi-surface-not-frozen`); this note fixes the doors that pay `debt-capi-ext-publication-options`
-before any of them is written. Every door here is new frozen surface, so each section says why its
-shape is the one that does not change later. They follow the sized-struct rule of
+Status: reference, 2026-12-22.
+
+What a write states, a live entity's settings, an encoding's parts and a locality's reach: the doors
+that pay `debt-capi-ext-publication-options`. Within one ABI major the surface only grows
+(`docs/design/zext-conventions.md`, R0), so each section says why its shape is the one that does
+not change later. They follow the sized-struct rule of
 `docs/design/zext-abi-extensibility.md` section 1 (`struct_size` first, `crates/wz-capi-pico/src/sized.rs`
 and `sized_in.rs`).
 
@@ -594,22 +596,6 @@ the same bytes and reads the same way, as zenoh-pico itself cannot tell the two 
   `targeted-query`, and every door that addresses a write reads it
   (`wz_session_core::peer_target::admit_publication_by`): `zext_put`, `zext_delete` and
   `zext_declare_publisher` answer `ZEXT_ERR_POLICY_OFF` while it is off.
-- **A publisher's destination is a property of the declared publisher.** Fixed when it is
-  declared, as upstream's `allowed_destination` locality is, and stated in the publisher's own
-  sized declaration struct (`zext_publisher_options_t`, section 1), since zenoh-pico's
-  `z_publisher_options_t` is upstream's layout and cannot grow. It is admitted by
-  `targeted-publication`; the publisher's write filter and its matching listeners then count only
-  that node, so its matching status stays truthful.
-- **A write of a publisher names no node of its own.** `zext_publisher_put` and
-  `zext_publisher_delete` refuse a destination with `ZEXT_ERR_UNSUPPORTED`: a write that went
-  elsewhere than the publisher's node would not be what its filter and its listeners counted. A
-  one-off addressed write is made through `zext_put`.
-- **A live publisher's locality is changed; its node is not.** `zext_publisher_set_settings`
-  changes `allowed_destination` (section 2): the write filter's row is told the new reach under the
-  engine's hold, its listeners are told what that moved, and a write in flight is judged by the
-  reach it read, through the two halves of the filter's published word. The node a publisher was
-  declared for has no member and moves with no change; a locality admitting the session's own
-  subscribers is refused such a publisher with `Z_EINVAL`.
 - **A subscriber's and a queryable's settings (section 3).** Built on the cooperative engine: the
   row's origin and completeness read and written as bytes the row's lock-free readers read, a
   re-telling under the same id to faces, groups and the router, and the matching listeners
@@ -618,12 +604,6 @@ the same bytes and reads the same way, as zenoh-pico itself cannot tell the two 
 - **The plain form of a publisher whose settings changed (section 2).** Withdrawn, not stated again;
   a port call that replaces the plain form's QoS alone is left for a measurement that shows its
   gain.
-- **The generated configuration.** The capabilities `publication-options` and `publisher-settings`
-  and the policy `targeted-publication` are in `deploy/wz-config.toml`; the files its generator
-  writes from it (the Kconfig, the schema, the `ZEXT_FEATURE_*` header defines, the statement
-  vectors) are written once by the integration. `wz-session-core`'s `policy_generated.rs` carries
-  the policy as the generator writes a boolean policy, so the integration's run rewrites it to the
-  same text.
 
 ## 7. Tests
 
