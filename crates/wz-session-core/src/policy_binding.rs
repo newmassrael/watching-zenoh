@@ -1634,6 +1634,25 @@ mod tests {
         assert_eq!(fixture.held(&policy), 1);
     }
 
+    /// The names of every field of the snapshot are cut from one text, in the order of the table,
+    /// each followed by a NUL: a field holds where its names end, not their address. Turned red by
+    /// names a field reads from a text of their own.
+    #[test]
+    fn every_fields_names_are_cut_from_one_text_in_the_order_of_the_table() {
+        let mut next: Option<*const u8> = None;
+        for entry in crate::policy::POLICIES.iter() {
+            let FieldAt::Snapshot(field) = entry.field else {
+                panic!("the row of {} is not a field of the snapshot", entry.id());
+            };
+            let names = field.names();
+            if let Some(at) = next {
+                assert_eq!(names.as_ptr(), at, "{}", entry.id());
+            }
+            next = Some(names.as_ptr().wrapping_add(names.len() + 1));
+        }
+        assert!(next.is_some(), "the build has no policy");
+    }
+
     /// Every row of the build's table reads back each value at its place, finds each by its id,
     /// in a constant too, and is named by its id alone: not by a part of it nor by more.
     #[test]

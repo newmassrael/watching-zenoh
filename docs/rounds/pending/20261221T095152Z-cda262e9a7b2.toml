@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The DLL's data goes down: every policy's and link key's names are cut from one text, the owner pool starts all zero, and its counts are 32-bit words.
+'''
+changes = '''
+Policy and link-key names come from one text with u16 ends; read_link_config walks keys with no char checks; the owner pool's state is made at first lock so PROCESS is zero-initialised; turns and shares are AtomicU32.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2236 passed, 14 known, 0 new, at afb4f50fca; forms 12/12 rc 0; size over the group fix it sits on: nostd 0, pdef 0, api -58, ship -104 B; RAM 0.
+'''
+carry = '''
+DLL data diet; carries the group fix (item 3319) beneath it.
+'''
