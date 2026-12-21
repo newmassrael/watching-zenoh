@@ -808,7 +808,7 @@ mod tests {
         let (arena, hold) = tail.into_arena();
         // SAFETY: the one table made lies at the arena's start, inside its 4096 bytes.
         let laid = unsafe { wz_session_core::bounded::Laid::over(&arena, 1024) };
-        let cells = laid.byte_cells(wz_session_core::bounded::CellsAt::START, 1024, 3);
+        let cells = laid.byte_cells(wz_session_core::bounded::CellsAt::START, 1008, 3);
         assert_eq!(cells.capacity(), 3, "the table was made");
         let record = wz_session_core::byte_cells::LentByteCells::RECORD_BYTES;
         assert!(
@@ -844,7 +844,7 @@ mod tests {
         );
         // SAFETY: the one table made lies at the arena's start, inside its 4096 bytes.
         let laid = unsafe { wz_session_core::bounded::Laid::over(&arena, 1024) };
-        let cells = laid.byte_cells(wz_session_core::bounded::CellsAt::START, 1024, 3);
+        let cells = laid.byte_cells(wz_session_core::bounded::CellsAt::START, 1008, 3);
         assert_eq!((cells.capacity(), cells.in_use()), (3, 0));
         let held = [cells.claim(), cells.claim(), cells.claim()];
         assert!(held.iter().all(Option::is_some), "every cell is free");

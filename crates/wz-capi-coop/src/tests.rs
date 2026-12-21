@@ -6916,11 +6916,14 @@ fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock(
         .of_kind(EntityKind::Publisher);
     assert!(publishers > 0, "the session keeps rows of publishers");
     #[cfg(not(wz_on_use))]
-    let place_bytes = wz_session_core::bounded::Arena::byte_cells_bytes(40, 1)
-        .zip(wz_session_core::bounded::Arena::byte_cells_bytes(
-            24, publishers,
-        ))
-        .map(|(session, rows)| session + rows);
+    let place_bytes = {
+        use wz_session_core::bounded::Arena;
+        let body = |size, count| Arena::cells_body_bytes(size, count).and_then(Arena::span);
+        // Each table's links and places in the body, and its record in a slot of the head's.
+        body(40, 1)
+            .zip(body(24, publishers))
+            .map(|(session, rows)| 2 * crate::arena::RECORD_SLOT + session + rows)
+    };
     #[cfg(wz_on_use)]
     let place_bytes = Some(0);
     assert_eq!(

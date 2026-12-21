@@ -749,7 +749,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
 /// The span of a table's record in the head: the record's bytes on an arena's alignment, so every
 /// record lies on it.
 #[cfg(not(wz_on_use))]
-const RECORD_SLOT: usize = match Arena::span(LentByteCells::RECORD_BYTES) {
+pub(crate) const RECORD_SLOT: usize = match Arena::span(LentByteCells::RECORD_BYTES) {
     Some(bytes) => bytes,
     None => 0,
 };
@@ -5622,13 +5622,13 @@ mod tests {
     fn a_session_arena_lends_its_buffers_without_writing_them() {
         let arena = SessionArena::of_bytes(4096, &Marked).expect("the memory answers");
         assert!(
-            Arena::byte_cells_bytes(1024, 3).is_some_and(|bytes| bytes <= 4096),
-            "CONTROL: the arena holds the table"
+            Arena::cells_body_bytes(1008, 3).is_some_and(|bytes| bytes <= 4096 - 1024),
+            "CONTROL: the body holds the table's links and cells"
         );
         // SAFETY: the one table made lies at the arena's start, its record in the head's first
-        // 1024 bytes and its cells in the body after them, inside its bytes.
+        // 1024 bytes and its links and cells in the body after them, inside its bytes.
         let laid = unsafe { arena.laid(1024) };
-        let cells = laid.byte_cells(CellsAt::START, 1024, 3);
+        let cells = laid.byte_cells(CellsAt::START, 1008, 3);
         assert_eq!(cells.capacity(), 3, "the table was made");
         assert!(
             arena.lying()[..LentByteCells::RECORD_BYTES]
@@ -5885,7 +5885,8 @@ mod tests {
         );
         assert_eq!(
             plan.rows().count(),
-            2 * MOST_PLACE_ROWS * usize::from(!cfg!(wz_on_use))
+            (MOST_PLACE_ROWS + 1) * usize::from(!cfg!(wz_on_use)),
+            "a row for each table and one for their records"
         );
     }
 
@@ -6091,7 +6092,7 @@ mod tests {
         alone.transport.links = 3;
         alone.holding_cells(48).expect("the cells fit");
         assert_eq!(
-            alone.rows().nth(1).map(|row| row.count),
+            alone.rows().next().map(|row| row.count),
             Some(3),
             "CONTROL: a cell for each link"
         );
@@ -6100,7 +6101,7 @@ mod tests {
         plan.transport.links = 3;
         plan.transport.udp_ports = 2;
         plan.holding_cells(48).expect("the cells fit");
-        assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(5));
+        assert_eq!(plan.rows().next().map(|row| row.count), Some(5));
         let rows = plan.transport().link_rows();
         assert_eq!((rows.cell_bytes, rows.cells), (48, 5));
     }
@@ -6115,7 +6116,7 @@ mod tests {
         cells.transport.links = 3;
         cells.lay_cells(48, false);
         assert_eq!(
-            cells.rows().nth(1).map(|row| row.count),
+            cells.rows().next().map(|row| row.count),
             Some(3),
             "CONTROL: a cell for each link"
         );
@@ -6240,19 +6241,19 @@ mod tests {
         );
         assert_eq!(
             (tx, none.offset()),
-            (At::BODY, 112),
+            (At::BODY, 144),
             "the links and the cells, rounded"
         );
         assert_eq!(
             Arena::cells_body_bytes(40, 3).and_then(Arena::span),
-            Some(112),
-            "CONTROL: three cells of 40 bytes behind 16 of links"
+            Some(144),
+            "CONTROL: three cells of 40 bytes behind 16 of links, rounded"
         );
         assert_eq!(
             (plan.head_bytes(), plan.reserved_bytes()),
             (
                 TABLE_RECORDS * RECORD_SLOT,
-                Some(TABLE_RECORDS * RECORD_SLOT + 112)
+                Some(TABLE_RECORDS * RECORD_SLOT + 144)
             )
         );
         assert_eq!(
