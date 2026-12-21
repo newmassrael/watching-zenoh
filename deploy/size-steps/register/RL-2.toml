@@ -4,6 +4,7 @@ section = "3.2.1"
 status = "branch"
 branch = "rl2-1222"
 change = "I756b43be3ec69a7969694c806233ac24fd7d6966"
+measured = ["nostd=+0", "pdef=-376", "api=-536"]
 families = ["payload", "rest"]
 cases = ["*"]
 owner = "one-owner"
