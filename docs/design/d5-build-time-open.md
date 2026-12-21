@@ -1,6 +1,8 @@
-# D5: the session laid out by the build, the open writing what it uses
+# The session laid out by the build, the open writing what it uses
 
-Status: built as section 9 reads it step by step. Sections 1 to 8 are the design as it was written
+Status: in progress, 2026-12-10.
+
+Design D5, built as section 9 reads it step by step. Sections 1 to 8 are the design as it was written
 on 2026-12-02, on `origin/main` `2ba62534de`, before any code. Every byte figure comes from one of two readings of the build `int-1202w2`:
 
 - the whole-image breakdown of that build (2026-12-02; not committed), which used the size
