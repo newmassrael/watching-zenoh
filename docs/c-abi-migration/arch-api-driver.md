@@ -1,11 +1,12 @@
-# The API twin's driver, read by body (AD-1), and the steps it gives
+# The driver area of the zenoh-pico API image, by body
 
-Status: a reading and a design, 2026-12-09, corrected the same day by the reading by line
-(AD-1b, section 3), which withdrew AD-2 and AD-5. The first reading is one run of
-`size_ledger_gate.py --explain --bodies` on `pico-api-coop-nostd` at `f5d1102e86` (main of
-2026-12-08), against zenoh-pico `6a881c21dad1` as the same build. Nothing here was built or measured
-beyond that run. It is step AD-1 of `docs/size/steps/size-steps.md` 7.1, which names the driver area of this case as
-the one with no design at its scale (`docs/size/readings/closure.md` 1.2).
+Status: design, 2026-12-09.
+
+What the driver area costs in `pico-api-coop-nostd` against zenoh-pico, job by job, and the steps
+it gives (step AD-1 of `docs/size/steps/size-steps.md` 7.1). Read by one run of
+`size_ledger_gate.py --explain --bodies` at `f5d1102e86` against zenoh-pico `6a881c21dad1`,
+corrected the same day by the reading by line (AD-1b, section 3), which withdrew AD-2 and AD-5.
+Current figures are the size register's (`docs/size/README.md`).
 
 ## 1. The reading
 
