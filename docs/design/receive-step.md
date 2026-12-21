@@ -114,13 +114,10 @@ zenoh-pico does not make at all.
 
 What is read twice with nothing between: the session's word inside `due_left_us`.
 `session_came` loads and decodes it, and `due_left_us` loads and decodes it again on the same
-`now_us`. One reading answers both: `None` (owed now) is 0 left, and a due at or before `now_us`
-is 0 left by the subtraction that saturates. RS-2a reads it once: `due_left_us` makes the one
-reading, and `session_came` is `due_left_us(u64::MAX, now_us) == 0`, the router's ring and the
-joined parts read first in `due_left_us` as they are in `session_came` now. Deletes the second
-load and decode of the word at readings 1 and 3, and `session_came`'s own body. Register row
-`deploy/size-steps/register/receive-step-2.toml`. The rows' second walk and reading 2 are not
-steps.
+`now_us`. Reading it once saves one load and one decode in each wait and each report, and deletes
+no body: not done, the reason being that it is one load
+(`deploy/size-steps/register/receive-step-2.toml`, withdrawn). The rows' second walk and reading 2
+are not steps either.
 
 ### 3.3 Not a step: the relay of what the wait found
 
@@ -135,3 +132,61 @@ the mark. Its client read has one socket and no wait, which is wz's read of one 
 RS-1 changes `seat_wait` and the reader's `ReaderOwn` alone. The empty step (`step-at-rest.md`)
 gains by it too, where its session is driven by the application. PC-4 takes the turn and
 `one-read.md` the walks beside it; neither moves the kept entries.
+
+## 5. The pump against zenoh-pico's read, body by body
+
+zenoh-pico reads a batch and hands its messages on with nothing between the socket and the
+handler. Its read task (`_zp_unicast_read_task_fn`) calls `_z_unicast_client_read`, which
+receives into the transport's buffer (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `static bool _z_unicast_client_read(`), then
+`_z_unicast_process_messages` (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(`). That
+function sets the receipt's flag (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `peer->common._received = true;`) and loops over the
+batch, decoding each transport message (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+`z_result_t ret = _z_transport_message_decode(&t_msg, &zbuf);`) and handing it to the handler
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @ `ret = _z_unicast_handle_transport_message(ztu, &t_msg, peer);`). It ends by moving the
+read position and checking whether the buffer is still its own (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+`if (_z_unicast_update_rx_buffer(ztu) != _Z_RES_OK) {`). A peer's read handles what one receive
+left behind its first batch with no clock and no due between (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+`} while (message_to_process);`). It keeps no per-peer deadline and tells no word of what it read:
+the next wait asks the socket again.
+
+wz's step for one batch holding one Push, on an established link, owed because the wait found its
+entry, and not due. In the table, *form* means a body built only under the cfg named, which the
+explain reads as 0 B where the case leaves the cfg off:
+
+| # | body | where | per message | zenoh-pico | verdict |
+|---|---|---|---|---|---|
+| P1 | the layers from the walk to the dispatch: `walk`, `walk_read`, `FaceRead::walk_beside`, `through_rx`, `walk_rx`, `run_rx`, `RowRx::take_held`, `LinkRx::stepped`, the record's `take_input_now`, `LinkSession::take_input_now`, `take_or_lose`, `take_input`, the lend's `OnUnit`, `InputTurn::datagram`, `UnicastRx::dispatch_datagram` | `crates/wz-capi-coop/src/engine/direct.rs`, `crates/wz-session-core/src/face_read/walk.rs`, `crates/wz-runtime-coop/src/session_drive.rs` | 15 calls, most inlined | 3: `_zp_unicast_read`, `_z_unicast_client_read`, `_z_unicast_process_messages` | claimed: `LinkSession`, `SessionPump`, `LinkRx` and `OnUnit` are WW-ROW's (`docs/size/steps/ww-u-row.md` 5, 6); `walk_read` as a body apart is PC-4's |
+| P2 | the debts before the input: `write_mark`, the owes word, `mark_owed` and `send_answers_owed`, `write_told`, `resume_answer_owed`, `reads_stop_for_room`, `hand_kept` | `crates/wz-capi-coop/src/engine/direct.rs` @ `let debts = face.words.owes.word();` | 1 to 3 loads, a call where owed | none: its send waits for room in the call | form (`wz_owes_answers`, `wz_told_at_once` off, `wz_runtime_link_owes`, `interest-answer`); the room a send waits for, not the pump |
+| P3 | the router's gate, the sorted take, the chains' room and sweep | `crates/wz-capi-coop/src/engine/direct.rs` @ `read.rx_mut().sweep_chains(now_ms);` | 1 to 3 loads | none: a partial message waits for its next fragment with no deadline | form (`router`, `udp-listen`, `reassembly-router`) |
+| P4 | the state of the link read four times: `established`, `stands` before the take, `is_established` in it, `stands` after it | `crates/wz-session-core/src/face_read/walk.rs` @ `let settled = rx.established();`, `crates/wz-runtime-coop/src/session_drive.rs` @ `let runs = actions.is_established();` | 4 loads of 2 words | one test of `_state` at the task's head | kept: loads, no body |
+| P5 | the run on past the first unit, with the clock read and the link's due asked between two units (`FaceRx::time_now`: `now_ms`, `owes_out_of_band`, `LinkSession::due_ms`, out of line) | `crates/wz-session-core/src/face_read/walk.rs` @ `let (now_ms, due_now) = rx.time_now();` | per further unit: a clock read, a call, 2 to 3 loads | none: a peer's read handles what one receive left with no clock between | **candidate D1** |
+| P6 | the take's own bookkeeping: `takes_units` around the lend, `kept_by_link`, `resumes_datagram` and `keep`, `read_on` | `crates/wz-runtime-coop/src/session_drive.rs` @ `on_event.takes_units(true);` | 2 to 4 branches | the read position moved once (`_z_zbuf_set_rpos`) | claimed: the lend is WW-ROW's |
+| P7 | the step's report: `taken`, `Took::of_step` | `crates/wz-capi-coop/src/engine/direct.rs` @ `took.and(Took::of_step(taken, || {` | 1 subtraction, 1 branch | the result code of `_zp_unicast_read` | kept: the step report's |
+| P8 | the facts told after every step: `tell_facts` (`ReadFacts::of_link`, `after_step`, the close word, `handshake_loss`, the chain wait, `read_wrote`, the compare, `SiteFacts::tell`) | `crates/wz-capi-coop/src/engine/direct.rs` @ `let moved = face.tell_facts(` | 6 to 9 loads, 1 store | none: the next wait asks the socket | kept: the wait reads the rows' facts (`one-drive`, landed); a row whose wait asked the socket again would take the seat's design back |
+| P9 | the pump's due worked out again after every step: `chains_due_ms`, `in_word`, `anew` (the row's word read), `pump.due_ms` where the word is to be read anew, the sum to microseconds, `owed_due_us`, `arm_pump` | `crates/wz-capi-coop/src/engine/direct.rs` @ `self.arm_pump(face, due_us);` | 2 to 4 loads, the arithmetic, 1 store | none: no read deadline per peer | **candidate D2** |
+| P10 | what the step leaves to the others: `buffer_back`, `waits_moved`, `owe_router_room`, `gate_face`, the end's store | `crates/wz-capi-coop/src/engine/direct.rs` @ `let ended = walked == Walked::Ended;` | 1 to 4 branches | none | form (`reassembly-router`, `udp-listen` with `wz_leaders`, `router`); the end's store kept |
+
+**D1: a run of units is what one receive brought, with no clock between.** The run already reads
+nothing more of the stack past its first unit (`FaceRx::holds_whole_unit`), so it is bounded by
+the bytes one receive put in the link's buffer, as zenoh-pico's peer read is. It deletes
+`FaceRx::time_now` (the trait's method, `RowRx`'s, `PumpRx`'s, the group's, and the borrow's
+forward) and the serve inside the loop. The due a run would have served is served by the next step,
+which the row's due word makes owed at once (`wait_due_ms`). Three things need checking before the
+step:
+- what a unit is stamped with: the run's units take the walk's `now_ms`, an earlier clock than now,
+  which counts a lease from the earlier instant;
+- whether a datagram link ever holds a second whole unit;
+- the tests that read a run's serve between units (`crates/wz-session-core/src/face_read/walk.rs` tests `Flooded`, `Leased`).
+
+**D2: the pump's due written where it moves.** On an established link whose due lies in its row's
+word, the pump's due holds only the chains' deadline and what the link owes, and with
+`reassembly-router` and `wz_owes_answers` off it is the end of time after every step. The step
+then writes the pump's due only where the step moved it: a link not yet in its word, a chain staged
+or swept, a debt owed or paid. It deletes the per-step sum and the store on the path a Push takes.
+Before the step: whether the store's own bytes in `walk` are more than the tests that skip them.
+
+Bytes: none of P1 to P10 is read in bytes here. The completion table needs the explain of the three
+cases (api / client / peer) on the bodies of P5 and P9, with the pattern
+`time_now|run_rx|LinkSession.*due_ms|Session.*::walk\b|arm_pump|tell_facts`. D1 and D2 stand
+as candidates until that reading says each one's deletion outweighs what it adds; neither is a step
+before then.
