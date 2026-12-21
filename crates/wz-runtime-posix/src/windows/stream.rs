@@ -589,7 +589,7 @@ fn accept_refused(code: i32) -> Taken {
 
 impl Drop for WindowsTcpListener {
     fn drop(&mut self) {
-        // Out of every wait and the index first: the close may give its value to the next socket.
+        // Out of every wait and every look by its handle first: the close may give its value to the next socket.
         self.posted.end();
         close_as(self.socket, "a listener's drop");
     }
@@ -854,7 +854,7 @@ impl WindowsTcpSocket {
 
 impl Drop for WindowsTcpSocket {
     fn drop(&mut self) {
-        // Out of every wait and the index first: the close may give its value to the next socket.
+        // Out of every wait and every look by its handle first: the close may give its value to the next socket.
         self.posted.end();
         close_as(self.socket, "a stream's drop");
     }

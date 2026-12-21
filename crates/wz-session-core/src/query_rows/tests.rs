@@ -193,7 +193,6 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
             at: 3,
             in_call: true,
             raised: false,
-            #[cfg(feature = "query-replies-with-final")]
             short: false,
         }),
         "CONTROL: what a row holds before its answer is written"
@@ -502,6 +501,30 @@ fn a_place_owes_while_a_final_of_its_queries_is_owed() {
     let unsent = holds.owed_at(3).expect("the Final owed");
     assert!(holds.final_left(&unsent));
     assert_eq!(holds.owed_at(3), None, "the link took it");
+}
+
+/// The Final a place is owed is read with whether its query fell short, as the two reads one after
+/// the other give them. Turned red by a shortness read off another query's row, or a Final read of
+/// another place.
+#[test]
+fn a_final_owed_is_read_with_whether_its_query_fell_short() {
+    let mut holds = holds(2);
+    assert!(holds.arrive(1, 7, 3));
+    assert!(holds.arrive(1, 8, 4));
+    for rid in [7, 8] {
+        let due = holds.keeping_finals(|holds| holds.end_owing(1, rid, QosLevel::DEFAULT));
+        assert_eq!(due, Some(QosLevel::DEFAULT), "kept in its row");
+    }
+    let fine = holds.owed_at(3).expect("the Final owed at 3");
+    let short = holds.owed_at(4).expect("the Final owed at 4");
+    holds.fall_short(&short);
+    assert_eq!(
+        holds.owed_at_short(3),
+        Some((fine, false)),
+        "CONTROL: the query that lost nothing"
+    );
+    assert_eq!(holds.owed_at_short(4), Some((short, true)));
+    assert_eq!(holds.owed_at_short(5), None, "no Final of another place");
 }
 
 /// A Final no row holds names its query by its link, its place and its request id, and its link by

@@ -8683,6 +8683,142 @@
       "carry_forward_bullets": [
         "Repays a flake seen twice in full runs; flake count goes to zero."
       ]
+    },
+    "Round 6752": {
+      "decision_summary": "The DLL's data goes down: every policy's and link key's names are cut from one text, the owner pool starts all zero, and its counts are 32-bit words.",
+      "changes_bullets": [
+        "Policy and link-key names come from one text with u16 ends; read_link_config walks keys with no char checks; the owner pool's state is made at first lock so PROCESS is zero-initialised; turns and shares are AtomicU32."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2236 passed, 14 known, 0 new, at afb4f50fca; forms 12/12 rc 0; size over the group fix it sits on: nostd 0, pdef 0, api -58, ship -104 B; RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "DLL data diet; carries the group fix (item 3319) beneath it."
+      ]
+    },
+    "Round 6753": {
+      "decision_summary": "A program step takes fewer locks: whether a run is bound and its wake section are read off words, and an owed Final is read with its shortness in one hold.",
+      "changes_bullets": [
+        "ML-1 keeps whether a run is bound in an atomic word; ML-2 keeps the wake section in a word; ML-4a reads owed_at and is_short in one hold; the test binds as another thread without starting one."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 91c5c7d49d; 25 unit(s): 25 pass, 0 fail, 0 not measured, 0 skipped; size +0, +0, +0, +0 B, RAM 0; lock_holds put 16 to 12, get 67 to 56."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement program-step-locks, steps ML-1, ML-2 and ML-4a."
+      ]
+    },
+    "Round 6754": {
+      "decision_summary": "One clock opens the session: the opener reads the one host clock instead of carrying its own.",
+      "changes_bullets": [
+        "The clock-opener structural steps: the opener's own clock goes; HostMade::parts reads the host's; dead cfg arms trimmed to their callers."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2237 passed, 14 known, 0 new, at 6460f9a025; forms 29/30, the one fail is main's (unused Z_EINVAL import in wz-capi-pico publication.rs under publisher-metadata, a file this branch does not touch); size +0, -16, -48, -16 B (nostd, pdef, api, ship), RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement ONE-clock: every image shrinks or holds, none grows."
+      ]
+    },
+    "Round 6755": {
+      "decision_summary": "Repay two clippy reds on main in the publisher forms of wz-capi-pico.\n- The invalid-value import is gated by publication-options, the one switch whose code uses it since the enum boundary moved its other use.\n- A bare write says more when its record or its timestamps say so, written as one expression so no form leaves a bool-literal guard.\n- Kind: defect fix, judged by correctness.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/publication.rs: the Z_EINVAL import gate.",
+        "crates/wz-capi-pico/src/pubsub.rs: says_more as records || timestamps."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings, wz-capi-pico --all-targets, in four forms: publisher-settings and publisher-metadata (both red on origin/main), publication-options and default: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6756": {
+      "decision_summary": "A look with nothing to find takes no lock in the pico forms too: the table's own rows are marked in a word a look reads.",
+      "changes_bullets": [
+        "Rows::heap_ready marks the first 32 heap rows; a session's waits carry it beside its lent rows' word; Found::pending reads the words when every entry is covered and falls back to the table hold otherwise."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2241 passed, 14 known, 0 new, at 85a32d5185; 4 unit(s): 4 pass, 0 fail, 0 not measured, 0 skipped; size +0, +0, +0, +0 B (nostd, pdef, api, ship), RAM 0, 0, 0, 0 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement step-at-rest, step 3 of 3 (register row rest-3)."
+      ]
+    },
+    "Round 6757": {
+      "decision_summary": "The receive's step RX-5'c is withdrawn: wz's per-frame reads and latch pair one for one with zenoh-pico's mutex and reference count, so nothing would be deleted.",
+      "changes_bullets": [
+        "rx-per-message.md 4.5' records the line-by-line reading and why the reads count and the per-frame latch stay; the receive gap is placed in the drive steps."
+      ],
+      "verification_bullets": [
+        "Documentation only; commit hook, reason_citation, prose_dep_graph and prose_feature gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Closes RX-5'c with its reason; no register row."
+      ]
+    },
+    "Round 6758": {
+      "decision_summary": "The stack's paths are read against zenoh-pico frame by frame, and the replacement that brings each path under it is set out in three steps.",
+      "changes_bullets": [
+        "stack-paths.md tables four paths and the top ten frames beside pico's; register rows ST-1 to ST-3 are opened, not started."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; 14 static gates and 4 wz-verify gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Opens structural replacement stack-paths (register rows ST-1, ST-2, ST-3)."
+      ]
+    },
+    "Round 6759": {
+      "decision_summary": "A put and a get take fewer locks: the time list's words are read with no hold, a reply's loss is read in the hold that reads its row, and a driven get reads its transport in the hold that takes it.",
+      "changes_bullets": [
+        "ML-4b answers a get with one body; ML-6 keeps the time base's lock for its waits alone; ML-5a reads short in answer_of; SL-1 reads unlinked_under in ask_legs and drops issue_order's own hold; ML-5 rest withdrawn with its reason."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2242 passed, 14 known, 0 new, at 0ef2997192 merged; land-forms 30 of 30 pass; size 0, -80, -160, -76 B (nostd, pdef, api, ship), RAM 0; lock counts put 16 to 11, get 67 to 51."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement put-get locks, steps ML-4b, ML-5a, ML-6 and session-holds SL-1 (register rows ML-4b, ML-5a, ML-6, SL-1; ML-5 withdrawn)."
+      ]
+    },
+    "Round 6760": {
+      "decision_summary": "A Windows socket is found in the run of its session's port, and the process-wide 2,048 B handle index is deleted.",
+      "changes_bullets": [
+        "posted.rs: BUCKETS, CHAINS, chain_of, the chain walk, index, unindex and Slot::next_held are deleted; one RUNS head links the runs; Port::found reads its own run; a released slot writes the invalid handle."
+      ],
+      "verification_bullets": [
+        "Windows x64 cargo test -p wz-runtime-posix: 108 passed (default), 120 passed (owner-ports), the three posted tests named; land-forms 1 of 1; size nostd, pdef, api 0; ship -1,872 B (.data -2,040), RAM 2,273 to 233 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement host-data, step WSI-1 1 of 1 (register row WSI-1)."
+      ]
     }
   },
   "inventory_entries": {

@@ -107,10 +107,6 @@ const _: () = assert!(size_of::<Slot>().is_multiple_of(1 << GENERATION_BITS));
 const _: () = assert!(wz_host_sync::pages::ALIGN.is_multiple_of(core::mem::align_of::<Slot>()));
 const _: () = assert!(size_of::<Slot>().is_multiple_of(core::mem::align_of::<Run>()));
 
-/// How many chains the index of the held sockets by handle has ([`BUCKETS`]): a spread of the
-/// handles, not a bound on them.
-const CHAINS: usize = 256;
-
 /// The owners' ports the process keeps ([`OWNERS`]): the process's pool of owners and those a test
 /// makes beside it. A set asked past them is not made, and the face it was asked for stays with its
 /// session's seat.
@@ -141,14 +137,15 @@ const NO_OWNER: usize = usize::MAX;
 /// bytes the call asks for beyond it.
 const ACCEPT_NAME: usize = size_of::<ws::SOCKADDR_STORAGE>() + 16;
 
-/// The sockets the sessions' ports hold now, by handle: each chain links the slots of the handles
-/// that fall in it ([`Slot::next_held`]). Read with no lock to find a chain empty; walked and
-/// changed with [`SLOTS`]' lock held.
-static BUCKETS: [AtomicPtr<Slot>; CHAINS] = [const { AtomicPtr::new(ptr::null_mut()) }; CHAINS];
+/// Every run made, linked through [`Run::next_made`]: a socket held is found by its handle among
+/// their slots ([`find`]), so the process keeps this one word of the sockets the sessions hold and
+/// each session's run, made at its open and sized by its links, holds the rest. Null until the
+/// first run is made.
+static RUNS: AtomicPtr<Run> = AtomicPtr::new(ptr::null_mut());
 
-/// The lock of the slots' index ([`BUCKETS`]), of each run's free slots and of the runs no session
-/// holds ([`Vacant`]). A port's lock may be held while this one is taken, and never the other way
-/// round.
+/// The lock of the slots' sockets ([`Slot::socket`]), of each run's free slots and of the runs
+/// no session holds ([`Vacant`]). A port's lock may be held while this one is taken, and never
+/// the other way round.
 static SLOTS: wz_host_sync::Mutex<Vacant> = wz_host_sync::Mutex::new(Vacant { first: ptr::null() });
 
 /// The runs of slots no session holds, each left by a session that closed, kept for the next
@@ -188,6 +185,8 @@ struct Run {
     busy: AtomicUsize,
     /// The next vacant run. With [`SLOTS`]' lock held.
     next_vacant: AtomicPtr<Run>,
+    /// The run made before it ([`RUNS`]), written once as it is made.
+    next_made: AtomicPtr<Run>,
 }
 
 impl Run {
@@ -223,6 +222,7 @@ impl Run {
                 free: AtomicPtr::new(ptr::null_mut()),
                 busy: AtomicUsize::new(0),
                 next_vacant: AtomicPtr::new(ptr::null_mut()),
+                next_made: AtomicPtr::new(ptr::null_mut()),
             });
         }
         // SAFETY: written above, and never given back.
@@ -235,7 +235,26 @@ impl Run {
             next = slot;
         }
         run.free.store(next.cast_mut(), Ordering::Relaxed);
-        Ok(run)
+        let mut first = RUNS.load(Ordering::Relaxed);
+        loop {
+            run.next_made.store(first, Ordering::Relaxed);
+            match RUNS.compare_exchange_weak(
+                first,
+                ptr::from_ref(run).cast_mut(),
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Ok(run),
+                Err(now) => first = now,
+            }
+        }
+    }
+
+    /// The slot of the run `socket` holds, with [`SLOTS`]' lock held.
+    fn holding(&self, _slots: &Vacant, socket: usize) -> Option<&'static Slot> {
+        self.slots
+            .iter()
+            .find(|slot| slot.socket.load(Ordering::Relaxed) == socket)
     }
 
     /// A free slot of the run, out of its free ones; `None` once every slot is busy.
@@ -392,8 +411,6 @@ struct Slot {
     taken: AtomicUsize,
     /// The run the slot is of, written once as the run is made.
     run: AtomicPtr<Run>,
-    /// The next slot of its chain of [`BUCKETS`].
-    next_held: AtomicPtr<Slot>,
     /// The next free slot of its run.
     next_free: AtomicPtr<Slot>,
     /// The owner's port the socket was moved to, one of [`OWNERS`] ([`move_socket`]); null while
@@ -459,7 +476,6 @@ impl Slot {
             accept_ex: UnsafeCell::new(None),
             taken: AtomicUsize::new(ws::INVALID_SOCKET),
             run: AtomicPtr::new(ptr::null_mut()),
-            next_held: AtomicPtr::new(ptr::null_mut()),
             next_free: AtomicPtr::new(ptr::null_mut()),
             #[cfg(feature = "owner-ports")]
             away: AtomicPtr::new(ptr::null_mut()),
@@ -918,60 +934,30 @@ impl Slot {
     }
 }
 
-/// The chain of [`BUCKETS`] `socket` falls in.
-fn chain_of(socket: usize) -> &'static AtomicPtr<Slot> {
-    // A handle is a multiple of four.
-    let at = (socket >> 2) % CHAINS;
-    // SAFETY: `at` is below the chains' count.
-    unsafe { BUCKETS.get_unchecked(at) }
-}
-
-/// The slot `socket` holds, with [`SLOTS`]' lock held.
-fn find_in(_slots: &Vacant, socket: usize) -> Option<&'static Slot> {
-    let mut next = chain_of(socket).load(Ordering::Relaxed);
-    loop {
-        // SAFETY: a slot is never given back.
-        let slot: &'static Slot = unsafe { next.as_ref() }?;
-        if slot.socket.load(Ordering::Relaxed) == socket {
+/// The slot `socket` holds, with [`SLOTS`]' lock held: among the slots of every run made, as many
+/// as the sessions' links. A free slot holds the invalid handle, which no socket is.
+fn find_in(slots: &Vacant, socket: usize) -> Option<&'static Slot> {
+    if socket == ws::INVALID_SOCKET {
+        return None;
+    }
+    let mut next = RUNS.load(Ordering::Acquire);
+    // SAFETY: a run is never given back.
+    while let Some(run) = unsafe { next.as_ref() } {
+        if let Some(slot) = run.holding(slots, socket) {
             return Some(slot);
         }
-        next = slot.next_held.load(Ordering::Relaxed);
+        next = run.next_made.load(Ordering::Relaxed);
     }
+    None
 }
 
-/// The slot `socket` holds, where a session's port associated it and its value has not gone. An
-/// empty chain is read with no lock.
+/// The slot `socket` holds, where a session's port associated it and its value has not gone. A
+/// process that made no run is read with no lock.
 fn find(socket: usize) -> Option<&'static Slot> {
-    if chain_of(socket).load(Ordering::Acquire).is_null() {
+    if RUNS.load(Ordering::Acquire).is_null() {
         return None;
     }
     find_in(&SLOTS.lock(), socket)
-}
-
-/// Put `slot`, which `socket` holds now, in its chain, with [`SLOTS`]' lock held.
-fn index(_slots: &Vacant, socket: usize, slot: &'static Slot) {
-    let chain = chain_of(socket);
-    slot.next_held
-        .store(chain.load(Ordering::Relaxed), Ordering::Relaxed);
-    chain.store(ptr::from_ref(slot).cast_mut(), Ordering::Release);
-}
-
-/// Take `slot` out of its socket's chain, with [`SLOTS`]' lock held.
-fn unindex(_slots: &Vacant, socket: usize, slot: &'static Slot) {
-    let chain = chain_of(socket);
-    let mut link: &AtomicPtr<Slot> = chain;
-    loop {
-        // SAFETY: a slot is never given back.
-        let Some(at): Option<&'static Slot> = (unsafe { link.load(Ordering::Relaxed).as_ref() })
-        else {
-            return;
-        };
-        if ptr::eq(at, slot) {
-            link.store(slot.next_held.load(Ordering::Relaxed), Ordering::Release);
-            return;
-        }
-        link = &at.next_held;
-    }
 }
 
 /// The protocol of `socket` as its type tells it: a datagram socket's UDP, a stream's TCP; `None`
@@ -999,11 +985,10 @@ fn protocol_of(socket: usize) -> Option<i32> {
     }
 }
 
-/// Mark `slot`'s socket gone, out of the index: free now where it owes no packet, and free once
-/// the last it owes is dequeued otherwise ([`Slot::paid`]).
+/// Mark `slot`'s socket gone, no look by its handle finding it: free now where it owes no packet,
+/// and free once the last it owes is dequeued otherwise ([`Slot::paid`]).
 fn release(slot: &'static Slot) {
     let mut vacant = SLOTS.lock();
-    unindex(&vacant, slot.socket.load(Ordering::Relaxed), slot);
     slot.socket.store(ws::INVALID_SOCKET, Ordering::Relaxed);
     slot.life.store(OWING, Ordering::SeqCst);
     if slot.owed.load(Ordering::SeqCst) == 0 {
@@ -1345,9 +1330,9 @@ impl Posted {
         self.slot().is_none_or(|slot| slot.end_standing(Op::Write))
     }
 
-    /// End what stands and take the socket out of every wait and out of the index: the drop of its
-    /// value, which closes the handle once this returns, so no wait finds the slot by a value the
-    /// system may give the next socket made. Whether what stood ended within [`SETTLE_MS`] of its
+    /// End what stands and take the socket out of every wait and every look by its handle: the
+    /// drop of its value, which closes the handle once this returns, so no wait finds the slot by a
+    /// value the system may give the next socket made. Whether what stood ended within [`SETTLE_MS`] of its
     /// cancel: one that did not is ended by that close, which ends every operation on the handle,
     /// so no receive writes its buffer after and no send reads its bytes; the slot then owes that
     /// operation's packet, and is not given to another socket until a dequeue takes it.
@@ -1371,7 +1356,7 @@ impl Posted {
         }
         wz_session_core::diag_debug!(
             target: wz_session_core::diag::LINK_TARGET,
-            "socket {:#x} out of the index on thread {}, what stood ended: {ended}",
+            "socket {:#x} let go of on thread {}, what stood ended: {ended}",
             slot.socket.load(Ordering::Relaxed),
             thread_id()
         );
@@ -1532,7 +1517,7 @@ impl Port {
     /// The key `socket` is associated under, where the port holds it: one of this module's it
     /// associated, whose value is not dropped.
     pub(crate) fn held_key(&self, socket: usize) -> Option<usize> {
-        find(socket)
+        self.found(socket)
             .filter(|slot| slot.has(HELD) && slot.on(self))
             .map(|slot| slot.key.load(Ordering::Relaxed))
     }
@@ -1581,7 +1566,20 @@ impl Port {
     /// Whether a wait for `socket`'s room is told by this port, as a completion of its send
     /// ([`Slot::room_told`]); one that is not is looked at.
     pub(crate) fn tells_room(&self, socket: usize) -> bool {
-        find(socket).is_some_and(|slot| slot.on(self) && slot.room_told())
+        self.found(socket)
+            .is_some_and(|slot| slot.on(self) && slot.room_told())
+    }
+
+    /// The slot `socket` holds, looked for in the port's own run where it keeps one: a socket on a
+    /// session's port is of that session's run, so its waits read as many slots as its links. An
+    /// owner's port, which keeps no run, looks among every run's.
+    fn found(&self, socket: usize) -> Option<&'static Slot> {
+        // SAFETY: a run is never given back.
+        match unsafe { self.run.load(Ordering::Acquire).as_ref() } {
+            Some(run) if socket != ws::INVALID_SOCKET => run.holding(&SLOTS.lock(), socket),
+            Some(_) => None,
+            None => find(socket),
+        }
     }
 
     /// Take `slot` out of the ready ones, and answer the marks posted for it: its read looks at
@@ -1685,7 +1683,6 @@ impl Port {
             slot.returning.store(false, Ordering::Relaxed);
         }
         slot.life.store(TAKEN, Ordering::Release);
-        index(&vacant, socket, slot);
         // SAFETY: `self` is a live count of the port; the socket keeps one more until its drop
         // gives it back ([`Posted::end`]), so the port stands while its slot is read.
         unsafe { Arc::increment_strong_count(Arc::as_ptr(self)) };
@@ -2478,11 +2475,11 @@ mod tests {
         close(socket);
     }
 
-    /// A socket whose end did not settle what stood is out of the index and of its port when the
-    /// end returns, its handle still open for the drop to close: the close that ends the receive
-    /// comes once no wait finds the slot by the handle's value, which the system may give the
-    /// next socket made. CONTROL: the receive stands and the end did not settle it. Turned red by
-    /// an end that closes the handle itself before it takes the slot out of the index
+    /// A socket whose end did not settle what stood is out of every look by its handle and of its
+    /// port when the end returns, its handle still open for the drop to close: the close that ends
+    /// the receive comes once no wait finds the slot by the handle's value, which the system may
+    /// give the next socket made. CONTROL: the receive stands and the end did not settle it. Turned red by
+    /// an end that closes the handle itself before it takes the slot out of the looks by handle
     /// (`Posted::end`).
     #[test]
     fn an_end_that_did_not_settle_leaves_the_close_to_the_drop_after_the_index() {
@@ -2499,7 +2496,7 @@ mod tests {
         slot.skips.store(false, Ordering::Relaxed);
         port.with_state(|state| state.dequeuing = true);
         assert!(!posted.end(), "CONTROL: the end did not settle the receive");
-        assert!(find(socket).is_none(), "out of the index");
+        assert!(find(socket).is_none(), "no look by its handle finds it");
         assert!(!port.holds(socket), "out of the port");
         assert!(
             protocol_of(socket).is_some(),
@@ -2663,10 +2660,36 @@ mod tests {
         assert!(vacant.first.is_null(), "both taken");
     }
 
+    /// A socket is found by its handle in the run of the port that holds it, wherever that run lies
+    /// among the runs made, and a port answers only its own: the process keeps no index of the
+    /// handles. CONTROL: each port holds its socket. Turned red by a look that reads one run alone,
+    /// or a port that answers a socket another port holds.
+    #[test]
+    fn a_socket_is_found_in_the_run_of_the_port_that_holds_it() {
+        let (first, _) = bound_datagram_socket();
+        let (second, _) = bound_datagram_socket();
+        let (one, other) = (port_keeping(1), port_keeping(1));
+        assert!(one.hold(first), "CONTROL: the first port holds its socket");
+        assert!(
+            other.hold(second),
+            "CONTROL: the second port holds its socket"
+        );
+        assert!(find(first).is_some_and(|slot| slot.on(&one)));
+        assert!(find(second).is_some_and(|slot| slot.on(&other)));
+        assert!(one.holds(first) && other.holds(second));
+        assert!(!one.holds(second), "a port answers only its own");
+        assert!(!other.holds(first), "a port answers only its own");
+        for socket in [first, second] {
+            assert!(Posted::datagram(socket).end(), "nothing stands");
+            assert!(find(socket).is_none(), "let go of, no look finds it");
+            close(socket);
+        }
+    }
+
     /// Once a session's waits kept their slots, holding its sockets, posting, completing, reading,
     /// marking, dequeuing and letting the sockets go take nothing of the heap, over and over: each
     /// socket takes a slot the open kept and gives it back. CONTROL: each datagram is read. Turned
-    /// red by a slot, an index entry or a ready set made of the heap as a socket is held, or a
+    /// red by a slot or a ready set made of the heap as a socket is held, or a
     /// socket held past the kept slots that takes one of the heap.
     #[test]
     fn a_session_holds_and_lets_go_of_its_sockets_with_nothing_of_the_heap() {

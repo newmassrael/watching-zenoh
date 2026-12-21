@@ -7950,7 +7950,8 @@ def emit_rust_policies(decl: dict) -> str:
     # where a profile states a value. A group of its own, so rustfmt keeps it after the `super`
     # import as written.
     if pols:
-        out += ["use crate::policy_binding::{",
+        out += ["use crate::joined_names;",
+                "use crate::policy_binding::{",
                 "    default_is_allowed, field_held, Binding, Bound, Domain, FieldAt, HeldAt, Mutability,",
                 "    OutsideDomain, PolicyEntry, PolicyField, PolicyValue, Scope, Wire,",
                 "};"]
@@ -8377,15 +8378,6 @@ def policy_field_rust(pol: dict) -> list[str]:
             f"        policy.{field}.get()", "    }", "}"]
 
 
-def match_arm_rust(indent: str, pattern: str, body: str) -> list[str]:
-    """The arm `<pattern> => <body>,` at the depth `indent` gives, as rustfmt lays it out: on one
-    line when it fits, else its body in a block of its own."""
-    one = f"{indent}{pattern} => {body},"
-    if len(one) <= RUST_MAX_WIDTH:
-        return [one]
-    return [f"{indent}{pattern} => {{", f"{indent}    {body}", f"{indent}}}"]
-
-
 def snapshot_field_rust(pols: list[dict]) -> list[str]:
     """`SnapshotField`, the field of the snapshot each policy of the build selects into, in the
     order of `POLICIES`, and the readers a row reaches its field and its names through: a row
@@ -8405,19 +8397,10 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
     for pol in pols:
         out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {camel(pol['id'])},"]
     out += ["}", "", "impl SnapshotField {",
-            "    /// The policy's id, then each value's after a NUL.",
-            "    pub(crate) const fn names(self) -> &'static str {", "        match self {"]
-
-    def arms(body) -> list[str]:
-        lines: list[str] = []
-        for pol in pols:
-            name = camel(pol["id"])
-            lines += [f"            {line}" for line in carried_cfg(pol)]
-            lines += match_arm_rust("            ", f"Self::{name}", body(name))
-        return lines
-
-    out += arms(lambda name: f"{name}::NAMES")
-    out += ["        }", "    }", "",
+            "    /// The policy's id, then each value's after a NUL: its part of `POLICY_NAMES`.",
+            "    pub(crate) const fn names(self) -> &'static str {",
+            "        joined_names::name_at(POLICY_NAMES, &POLICY_NAME_ENDS, self as usize)",
+            "    }", "",
             "    /// Where the snapshot holds the policy's value: the field's row of `HELD_AT`.",
             "    pub(crate) fn held_at(self) -> HeldAt {",
             "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)",
@@ -8426,14 +8409,34 @@ def snapshot_field_rust(pols: list[dict]) -> list[str]:
             "/// numbers made when the build is compiled, which the one reader and writer of every policy's",
             "/// field reads. A table, not a match over the fields: the arms of a match are constants the",
             "/// compiler specializes that reader and writer into, a body of code for each policy."]
-    head = "static HELD_AT: [HeldAt; POLICY_COUNT] ="
-    rows = [(pol, f"field_held!({camel(pol['id'])}, {snake(pol['id'])})") for pol in pols]
+    out += per_policy_table_rust(pols, "static HELD_AT: [HeldAt; POLICY_COUNT] =",
+                                 lambda pol: f"field_held!({camel(pol['id'])}, {snake(pol['id'])})")
+    out += ["", "/// Each policy's names ([`PolicyValue::NAMES`]), in the order of [`SnapshotField`]."]
+    out += per_policy_table_rust(pols, "const NAME_PARTS: [&str; POLICY_COUNT] =",
+                                 lambda pol: f"{camel(pol['id'])}::NAMES")
+    return out + ["",
+                  "/// The names of every policy of the build in one text, each followed by a NUL, which",
+                  "/// [`SnapshotField::names`] cuts a policy's out of by where it ends (`POLICY_NAME_ENDS`): a",
+                  "/// table of numbers, where a table of the names would hold an address of each, which the",
+                  "/// loader of a shared library relocates.",
+                  "const POLICY_NAME_BYTES: [u8; joined_names::text_len(&NAME_PARTS)] =",
+                  "    joined_names::text_of(&NAME_PARTS);",
+                  "const POLICY_NAMES: &str = joined_names::as_text(&POLICY_NAME_BYTES);",
+                  "",
+                  "/// Where each policy's names end in `POLICY_NAMES`, in the order of [`SnapshotField`].",
+                  "const POLICY_NAME_ENDS: [u16; POLICY_COUNT] = joined_names::ends_of(&NAME_PARTS);",
+                  ""]
+
+
+def per_policy_table_rust(pols: list[dict], head: str, row) -> list[str]:
+    """`<head> [<row of each policy>];` as rustfmt lays it out, each row of a policy the build does
+    not carry left out (`carried_cfg`)."""
     if not any(carried_cfg(pol) for pol in pols):
-        return out + rust_static_array(head, [row for _, row in rows]) + [""]
-    out.append(f"{head} [")
-    for pol, row in rows:
-        out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {row},"]
-    return out + ["];", ""]
+        return rust_static_array(head, [row(pol) for pol in pols])
+    out = [f"{head} ["]
+    for pol in pols:
+        out += [f"    {line}" for line in carried_cfg(pol)] + [f"    {row(pol)},"]
+    return out + ["];"]
 
 
 def carried_cfg(pol: dict) -> list[str]:
@@ -14106,25 +14109,24 @@ Close early.
                in rpolicies)
     expect("each row names its field, which reads its names, and where its value is held as numbers",
            "pub enum SnapshotField {\n    WireMode,\n    EagerFlush,\n}\n" in rpolicies
-           and "            Self::WireMode => WireMode::NAMES,\n" in rpolicies
+           and "const NAME_PARTS: [&str; POLICY_COUNT] = [WireMode::NAMES, EagerFlush::NAMES];\n"
+               in rpolicies
+           and "        joined_names::name_at(POLICY_NAMES, &POLICY_NAME_ENDS, self as usize)\n"
+               in rpolicies
+           and "=> WireMode::NAMES" not in rpolicies
            and "static HELD_AT: [HeldAt; POLICY_COUNT] = [\n    field_held!(WireMode, wire_mode),\n"
                "    field_held!(EagerFlush, eager_flush),\n];\n" in rpolicies
            and "        HELD_AT.get(self as usize).copied().unwrap_or(HeldAt::NONE)\n" in rpolicies
            and "=> field_held!" not in rpolicies
            and "select_at" not in rpolicies and "held_at::<" not in rpolicies
            and "pub enum SnapshotField {}\n" in nothing and "        match self {}\n" in nothing
-           and "field_held" not in nothing)
+           and "field_held" not in nothing and "joined_names" not in nothing)
     expect("a policy the build does not carry has no field, no arm and no field reader",
            '    #[cfg(feature = "carries-a")]\n    EagerFlush,\n' in crust
-           and '            #[cfg(feature = "carries-a")]\n            Self::EagerFlush => EagerFlush::NAMES,\n'
-               in crust
+           and '    #[cfg(feature = "carries-a")]\n    EagerFlush::NAMES,\n' in crust
            and '#[cfg(feature = "carries-a")]\nimpl PolicyField for EagerFlush {\n' in crust
            and '    #[cfg(feature = "carries-a")]\n    field_held!(EagerFlush, eager_flush),\n' in crust
            and "#[cfg" not in policy_field_rust({"id": "wire-mode"})[1])
-    expect("an arm past the line's width puts its body in a block, as the formatter does",
-           match_arm_rust("    ", "Self::A", "b") == ["    Self::A => b,"]
-           and match_arm_rust("    ", "Self::A", "c" * 100)
-           == ["    Self::A => {", "        " + "c" * 100, "    }"])
     expect("a table of one policy fits a line, as the formatter leaves it",
            "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [PolicyEntry::of::<EagerFlush>()];\n"
            in emit_rust_policies({"policies": [p for p in pdecl["policies"] if p["kind"] == "bool"]}))

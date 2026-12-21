@@ -39,6 +39,12 @@ use wz_capi_coop::secure_material::{material_of, Material, MaterialRefused, Secu
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_capi_coop::tls::{HostTlsError, MaterialCause, MaterialError, MaterialPart, PemError};
 use wz_open_plan::open_plan::OpenPlan;
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+use wz_open_plan::open_plan::{EndpointMaterial, TlsUnread};
+use wz_open_plan::zenoh_config::LinkSocketBuffers;
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+use wz_platform::tls_material::CapiTlsConfig;
+use wz_session_core::policy::SessionPolicy;
 use zenoh_result::ZResult;
 
 use super::host;
@@ -187,46 +193,125 @@ pub(super) type Links = wz_capi_coop::either_links::EitherLinks<HostLinks, AppLi
 #[cfg(not(feature = "app-transport"))]
 pub(super) type Links = HostLinks;
 
-/// The links a session of `plan` opens over: the program's transport where its configuration
-/// hands one (`app-transport`), each link held to the session's bound and its opens waiting on
-/// `time_base` where it hands one too, and otherwise the host's ([`host_made`]).
-pub(super) fn made(
-    plan: &OpenPlan,
-    clock: &super::SessionClock,
-    #[cfg(feature = "app-transport")] transport: Option<
-        &crate::api::program_transport::ProgramTransport,
-    >,
-    #[cfg(all(feature = "app-transport", feature = "time-base"))] time_base: Option<
-        &crate::api::time_base::TimeBase,
-    >,
-) -> ZResult<Links> {
-    #[cfg(feature = "app-transport")]
-    if let Some(transport) = transport {
-        let app = wz_capi_coop::app_link::AppLinks::new(
-            wz_session_core::app_transport::SessionTransport::new(
-                transport.shared().clone(),
-                &plan.session_limits,
-            ),
-        )
-        .counted_by::<wz_capi_coop::LinkCount>()
-        .placed_in::<Place>()
-        .drawing::<wz_runtime_posix::host::Entropy>()
-        .waited_by_owner();
-        // An open over the program's transport waits on the session's clock: the program's time
-        // where the configuration hands a time base, which the host's clock does not move.
-        #[cfg(feature = "time-base")]
-        let app = match wz_capi_coop::time_base::link_clock(
-            time_base.map(crate::api::time_base::TimeBase::hold),
-        ) {
-            Some(clock) => app.counted_on(clock),
-            None => app,
-        };
-        return Ok(wz_capi_coop::either_links::EitherLinks::Right(app));
+/// What of a session's plan its host's links are made of, taken out of the plan before the plan is
+/// made into the engine's config (`PlannedOpen::of`), which reads none of it: the links are made as
+/// the engine is assembled, after the plan is the config's.
+pub(super) struct HostPlan {
+    session_policy: SessionPolicy,
+    link_socket_buffers: LinkSocketBuffers,
+    /// The time an inbound `tls/` handshake is given (`transport/unicast/accept_timeout`).
+    #[cfg(feature = "transport_tls")]
+    accept_timeout_ms: u64,
+    #[cfg(all(
+        feature = "transport_unixpipe",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    unixpipe_file_mask: Option<u32>,
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    tls: CapiTlsConfig,
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    tls_unread: TlsUnread,
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    endpoint_tls: Vec<EndpointMaterial>,
+    /// The endpoints, by the rows the endpoints' own material names them at.
+    #[cfg(feature = "transport_tls")]
+    connect: Vec<String>,
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    listen: Vec<String>,
+}
+
+impl HostPlan {
+    /// What `plan` states of its host's links: its certificate material moved out of it, the
+    /// endpoints the material names copied, the rest read.
+    pub(super) fn take(plan: &mut OpenPlan) -> Self {
+        Self {
+            session_policy: plan.session_policy,
+            link_socket_buffers: plan.link_socket_buffers,
+            #[cfg(feature = "transport_tls")]
+            accept_timeout_ms: plan.accept.timeout_ms,
+            #[cfg(all(
+                feature = "transport_unixpipe",
+                any(target_os = "linux", target_os = "android", target_os = "macos")
+            ))]
+            unixpipe_file_mask: plan.unixpipe_file_mask,
+            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+            tls: core::mem::take(&mut plan.tls),
+            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+            tls_unread: core::mem::take(&mut plan.tls_unread),
+            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+            endpoint_tls: core::mem::take(&mut plan.endpoint_tls),
+            #[cfg(feature = "transport_tls")]
+            connect: plan.connect.clone(),
+            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+            listen: plan.listen.clone(),
+        }
     }
-    let links = host_made(plan, clock)?;
+}
+
+/// The links a session of `plan` opens over: the program's transport where its configuration
+/// hands one (`app-transport`), each link held to the session's `limits` and its opens waiting
+/// on `time_base` where it hands one too, and otherwise the host's ([`host_made`]).
+pub(super) struct Made<'a> {
+    pub(super) plan: &'a HostPlan,
+    /// How many opening requests a `ws/` listener answers at once: the pending handshakes the
+    /// session admits, as its config holds them.
+    #[cfg(feature = "transport_ws")]
+    pub(super) accept_pending: usize,
     #[cfg(feature = "app-transport")]
-    let links = wz_capi_coop::either_links::EitherLinks::Left(links);
-    Ok(links)
+    pub(super) limits: &'a wz_session_core::limits::SessionLimits,
+    #[cfg(feature = "app-transport")]
+    pub(super) transport: Option<&'a crate::api::program_transport::ProgramTransport>,
+    #[cfg(all(feature = "app-transport", feature = "time-base"))]
+    pub(super) time_base: Option<&'a crate::api::time_base::TimeBase>,
+}
+
+// SAFETY: the clock goes to the host's links made here alone (`host_made`); the program's
+// transport's links count their waits on a clock of their own (`time_base::link_clock`).
+unsafe impl wz_capi_coop::session_time::MakeLinks<super::SessionClock> for Made<'_> {
+    // A refusal may fall among the links, at their secure channel or the program's transport's
+    // clock, so they are made whole with their parts.
+    type Parts = Links;
+    type Links = Links;
+    type Refused = zenoh_result::Error;
+
+    fn links(links: Links, _clock: &super::SessionClock) -> Links {
+        links
+    }
+
+    fn parts(self, clock: &super::SessionClock) -> ZResult<Links> {
+        #[cfg(feature = "app-transport")]
+        if let Some(transport) = self.transport {
+            let app = wz_capi_coop::app_link::AppLinks::new(
+                wz_session_core::app_transport::SessionTransport::new(
+                    transport.shared().clone(),
+                    self.limits,
+                ),
+            )
+            .counted_by::<wz_capi_coop::LinkCount>()
+            .placed_in::<Place>()
+            .drawing::<wz_runtime_posix::host::Entropy>()
+            .waited_by_owner();
+            // An open over the program's transport waits on the session's clock: the program's
+            // time where the configuration hands a time base, which the host's clock does not move.
+            #[cfg(feature = "time-base")]
+            let app = match wz_capi_coop::time_base::link_clock(
+                self.time_base.map(crate::api::time_base::TimeBase::hold),
+            ) {
+                Some(clock) => app.counted_on(clock),
+                None => app,
+            };
+            return Ok(wz_capi_coop::either_links::EitherLinks::Right(app));
+        }
+        let links = host_made(
+            self.plan,
+            #[cfg(feature = "transport_ws")]
+            self.accept_pending,
+            clock,
+        )?;
+        #[cfg(feature = "app-transport")]
+        let links = wz_capi_coop::either_links::EitherLinks::Left(links);
+        Ok(links)
+    }
 }
 
 /// The links a session of `plan` opens over, whose timers read `clock`: the host's, over the
@@ -242,9 +327,13 @@ pub(super) fn made(
 /// ([`MaterialRefused::Listener`]); otherwise the material is read whole and any of it that
 /// cannot make a channel refuses the open.
 ///
-/// A `ws/` listener answers as many opening requests at once as the session admits handshakes
-/// (`transport/unicast/accept_pending`), read as the open's config reads it.
-fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks> {
+/// A `ws/` listener answers `accept_pending` opening requests at once, the handshakes the session
+/// admits (`transport/unicast/accept_pending`), as the open's config holds them.
+fn host_made(
+    plan: &HostPlan,
+    #[cfg(feature = "transport_ws")] accept_pending: usize,
+    clock: &super::SessionClock,
+) -> ZResult<HostLinks> {
     let links = host::links(&plan.session_policy, plan.link_socket_buffers.tcp());
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
@@ -252,7 +341,7 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
     let at_link = plan.session_policy.tls_material_at_link();
     #[cfg(feature = "transport_tls")]
     let links = {
-        let timeout_ms = plan.accept.timeout_ms;
+        let timeout_ms = plan.accept_timeout_ms;
         // Each `tls/` endpoint that stated material of its own is made of it, as zenoh makes each
         // link of its endpoint's keys laid over the session's.
         let tls = wz_platform::tls_material::SessionTls {
@@ -327,7 +416,7 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
     let links: Net = HostWs::<()>::new(
         (),
         HostWsOpen::DEFAULT.keeping_alive(plan.session_policy.tcp_keepalive()),
-        handshakes(plan)?,
+        accept_pending,
     )
     .counted_by::<wz_capi_coop::LinkCount, Families>(links)
     .waited_by_owner();
@@ -350,14 +439,6 @@ fn host_made(plan: &OpenPlan, clock: &super::SessionClock) -> ZResult<HostLinks>
     Ok(links)
 }
 
-/// The opening requests a `ws/` listener of a session of `plan` answers at once: the pending
-/// handshakes the session admits, which its open's config holds too.
-#[cfg(feature = "transport_ws")]
-fn handshakes(plan: &OpenPlan) -> ZResult<usize> {
-    wz_capi_coop::open_plan::accept_pending_of(plan)
-        .map_err(|refused| zerror!("this configuration cannot be opened: {refused:?}").into())
-}
-
 /// The secure listeners this build's links carry, which [`material`] reads a listener's half for.
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 const CARRIED_SECURE: &[Secure] =
@@ -373,7 +454,7 @@ const CARRIED_SECURE: &[Secure] =
 /// its files unread ([`wz_capi_coop::secure_material::material_of`]); a listener whose half
 /// cannot be made refuses the open in upstream's words.
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-fn material(plan: &OpenPlan) -> ZResult<Material<'_>> {
+fn material(plan: &HostPlan) -> ZResult<Material<'_>> {
     material_of(
         &plan.tls,
         &plan.tls_unread,

@@ -1,7 +1,9 @@
 title = "step at rest 3: the links' marks read with no lock in every form"
 design = "docs/design/step-at-rest.md"
 section = "4.3"
-status = "not-started"
+status = "branch"
+branch = "rest3-1221"
+change = "Ia43a064b2cd2ec7c9b8a282a4f59de0aee5269ea"
 families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-drive-1220"
