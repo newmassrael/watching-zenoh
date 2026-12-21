@@ -111,7 +111,7 @@ the payload (28) are the codec lane's.
 | LC-1 | the link's limits written on its conduits' places when it is settled | the per-message reads of `negotiated_tx_limits_for`, `max_reassembly_bytes`, `conduit_priority`; `FrameEmit`'s `mtu`, `sn_mask`, `max_reassembly_bytes`; the calls of `frame_by` and `on_ring` in `TxRoute::write` | -60 to -100 |
 | LC-2 | the faces of a put walked by the bits of its set | the walk of every row in `walk_face_legs` and `reached_by` asked of each | -120 to -160 |
 | LC-3 | a put's first pass called by it | `SendPass` and its `call`; `until_room`'s first-pass arm (its callers hand the first pass made); the per-leg naming of the sender | -90 to -130 |
-| LC-4 | a kept put's riding facts read as kept | `prepared_body`'s rebuild, `drops_put` on a kept put, the form and size asked in `put_by` of a kept head, `send_as` | -100 to -150 |
+| LC-4 | a kept put's riding facts read as kept, one put body from the door to `put_by`, with `ONE-put` | `prepared_body`'s rebuild, `drops_put` on a kept put, the form and size asked in `put_by` of a kept head, `send_as`, and `ONE-put`'s deletes (section 9) | -100 to -150, and A's share of `ONE-put` |
 | LC-5 | the conduit reached by the holder of its face's place | `TxRoute::push`'s try on that way, `SenderInside` there | -50 to -80 |
 
 Together -420 to -620 a put: from 2,137 to some 1,520 to 1,720 (1.13 to 1.28 of the reference).
@@ -127,8 +127,11 @@ the coordinator, and LC-2's spike measures the new walk before the next step.
 
 ## 9. Lanes this touches
 
-- `ONE-put` (`docs/size/steps/one-owner.md` 6.2) deletes the door's bodies and `Session::pin_walk`; it
-  touches A, not the walk. LC-4 and `ONE-put` both reach `put_on_links`: a merge order is asked.
+- `ONE-put` (`docs/size/steps/one-owner.md` 6.2) is this lane's since 2026-12-21: two owners of
+  one put body would conflict at each merge and leave the old body beside the new. Its deletes
+  (`write_family`, `batch_door`, `Session::call_pinned`, `Session::pin_walk`, `SendParts::of`,
+  `PlaceState::send_batch`, `Session::put_on_dial`) go in LC-4's step, which makes
+  `put_on_links`, `put_by` and `send_as` with them one put body.
 - `SND` (`docs/size/steps/send-pico.md`) closed with SND-3 and SND-4 not built; LC-5 is SND-3's
   deletion of the conduit's try, and LC-4 is the part of SND-4 that its section 5 named "the five
   forms of one value", measured there for bytes only.
@@ -139,4 +142,4 @@ the coordinator, and LC-2's spike measures the new walk before the next step.
 1. The per-line annotation of the run (`callgrind_annotate --auto=yes` over the sources of the 17
    functions), and the names and lines of the reference's twelve functions under C.
 2. The linked bytes of each body section 7 deletes, by image, for the completion table.
-3. Whether LC-4 goes before or after `ONE-put`.
+3. Answered: `ONE-put` is taken into LC-4's step (section 9).
