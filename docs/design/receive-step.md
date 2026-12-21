@@ -70,7 +70,9 @@ A session the application drives opens with a bound of 0, as its step waits for 
 kept under 0 and read as none kept, so every step of it takes the session's lock to put the same
 entries again (`crates/wz-capi-coop/src/engine/direct.rs` @ `let held = holds.insert(self.live()?);`).
 
-The kept bound becomes `Option<u32>`: `None` where the next wait puts them anew. Deletes, at each
+The mark of none kept becomes `u32::MAX` (`NOT_KEPT`), and a bound of `u32::MAX` ms is kept as
+one less, past every due a session keeps; the reads of the mark keep their one comparison, and a
+form with a tag beside the bound (`Option<u32>`) cost the api 96 bytes more. Deletes, at each
 step of a session the application drives: the session's hold in `seat_wait` (`Session::live` and
 its `CoreGuard` drop), the writer's mark (`SendingOn::enter`), `hold_ports_while_handshaking`,
 `Timing::own_waits` with `LinkSupervisor::put_session_waits` and its edit of the ports, and
