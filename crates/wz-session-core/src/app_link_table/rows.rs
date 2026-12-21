@@ -277,7 +277,8 @@ pub(super) struct Rows {
     heap: Vec<Row>,
     lent: Option<NonNull<Run>>,
     /// The runs retired since the last [`Self::take_retired`], whose rows are gone and whose keeps
-    /// are still to be given back.
+    /// are still to be given back: a run that keeps nothing is in none, as its lender may let go of
+    /// the storage its head lies in once it retires.
     retired: Option<NonNull<Run>>,
     /// What gives back the keep of every run ([`RunKeep`]), as the first lend that kept one
     /// stated it.
@@ -612,8 +613,8 @@ impl Rows {
 
     /// Retire `lender`'s run once it is withdrawn and no link holds a row of it: each row, handed
     /// to `gone` first, is dropped where it lies, a block a link took of the run's memory given
-    /// back, and the run leaves the table, its keep given back by the next [`Self::take_retired`].
-    /// Whether it retired.
+    /// back, and the run leaves the table, its keep given back by the next [`Self::take_retired`];
+    /// a run that keeps nothing is reached no more. Whether it retired.
     pub(super) fn retire_if_done(&mut self, lender: Lender, mut gone: impl FnMut(&Row)) -> bool {
         let mut slot = &mut self.lent;
         let run = loop {
@@ -641,8 +642,10 @@ impl Rows {
         }
         // SAFETY: the rows are written, and the run is unlinked, so nothing reaches them after.
         unsafe { core::ptr::drop_in_place(rows) };
-        head.next = self.retired;
-        self.retired = Some(run);
+        if head.keep.is_some() {
+            head.next = self.retired;
+            self.retired = Some(run);
+        }
         true
     }
 
@@ -652,6 +655,12 @@ impl Rows {
             first: self.retired.take(),
             let_go: self.let_go,
         }
+    }
+
+    /// How many runs the table lists as retired and not yet taken.
+    #[cfg(test)]
+    pub(super) fn retired_runs(&self) -> usize {
+        Self::runs(self.retired).count()
     }
 }
 
@@ -663,7 +672,8 @@ impl Drop for Rows {
         let mut next = self.lent.take();
         while let Some(run) = next {
             // SAFETY: the run is linked, every row of it written, and the table, which goes, is
-            // the one reach of it; it is moved to the retired ones once its rows are gone.
+            // the one reach of it; it is moved to the retired ones once its rows are gone, where it
+            // keeps something.
             unsafe {
                 let (head, rows) = Run::parts(run);
                 next = head.next;
@@ -673,6 +683,9 @@ impl Drop for Rows {
                     }
                 }
                 core::ptr::drop_in_place(rows);
+                if head.keep.is_none() {
+                    continue;
+                }
                 head.next = self.retired;
             }
             self.retired = Some(run);
