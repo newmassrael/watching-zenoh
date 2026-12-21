@@ -17,7 +17,7 @@ use crate::process_pool::{Held, OpenRefusal};
 use crate::result::ZResult;
 use wz_capi_coop::arena::ArenaMemory;
 use wz_capi_coop::OpenError;
-use wz_session_core::process_limits::{snapshot, ProcessRows};
+use wz_session_core::process_limits::{held_rows, taken_rows, ProcessRows};
 
 /// The config an open reads, and what it reads it for.
 pub(crate) enum OpenOf {
@@ -95,9 +95,9 @@ impl OpenPurpose {
     /// read by a plan, which leaves them to be stated.
     pub(crate) fn process_rows(self) -> ProcessRows {
         if self.opens() {
-            snapshot::take()
+            taken_rows()
         } else {
-            snapshot::held()
+            held_rows()
         }
     }
 
