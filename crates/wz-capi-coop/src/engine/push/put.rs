@@ -3087,86 +3087,88 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut outcome = Ok(0);
         let sender = self.chain_sender();
         let droppable = wait.droppable();
-        self.until_room(
-            reached.as_of(),
-            wait,
-            None,
-            |spent, again, no_room| {
-                let how = if spent {
-                    FaceSend::Spent
-                } else {
-                    FaceSend::Probe
-                };
-                let mut on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
-                    let Some(alone) = tx.alone_wire() else {
-                        #[cfg(wz_write_reports)]
-                        leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::TookNothing, &Ok(0));
-                        return Ok(0);
-                    };
-                    let at = tx.leg_place().unwrap_or(0);
-                    if self.passes_over_owing(
-                        at,
-                        again,
-                        || tx.owes_first(),
-                        || alone.actions.keeps_chain_for(sender),
-                    ) {
-                        no_room.insert(at);
-                        return Ok(0);
-                    }
-                    let kept = self.kept_before(again, || alone.actions.kept_chain_sent(sender));
-                    let mut sent = Ok(0);
-                    let fate = self.send_alone(leg, alone, how, sender, &mut sent);
+        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+            let how = if spent {
+                FaceSend::Spent
+            } else {
+                FaceSend::Probe
+            };
+            let mut on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
+                let Some(alone) = tx.alone_wire() else {
                     #[cfg(wz_write_reports)]
-                    leg.settle_on(at, fate, &sent, &alone.actions);
-                    wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
-                    if fate == LegFate::NoRoom {
-                        no_room.insert(at);
-                    }
-                    sent
+                    leg.settle_fate(tx.leg_place().unwrap_or(0), LegFate::TookNothing, &Ok(0));
+                    return Ok(0);
                 };
-                // A droppable put's first pass is dropped where another holder has a face's place
-                // or a wait stands ahead of it there, as its queue profile drops it
-                // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
-                // one's is, and takes the place as one does.
-                let first_droppable = droppable && again.is_none();
-                // Under `every-face` the first pass of a put that may be dropped judges every face
-                // before any is sent, the first by the try its own leg is sent under
-                // (`Self::held_past_first`), and sends to none where one drops it. Once none does,
-                // each further face's place is waited for, so no face drops it behind a sender that
-                // took a place since.
-                #[cfg(wz_drops_whole)]
-                let whole = first_droppable && self.drops_whole();
-                #[cfg(wz_drops_whole)]
-                if whole {
-                    if let Some(told) = self.held_past_first(reached) {
-                        return if told {
-                            Err(FanoutError::HeldConduit)
-                        } else {
-                            outcome
-                        };
-                    }
-                    #[cfg(all(test, feature = "std"))]
-                    self.judged_whole();
+                let at = tx.leg_place().unwrap_or(0);
+                if self.passes_over_owing(
+                    at,
+                    again,
+                    || tx.owes_first(),
+                    || alone.actions.keeps_chain_for(sender),
+                ) {
+                    no_room.insert(at);
+                    return Ok(0);
                 }
-                #[cfg(not(wz_drops_whole))]
-                let whole = false;
-                let pass = self.walk_lent_legs(
-                    first_droppable,
-                    whole,
-                    reached,
-                    again.map(Again::faces),
-                    &mut on,
-                );
-                if pass.is_err() {
-                    outcome = pass;
+                let kept = self.kept_before(again, || alone.actions.kept_chain_sent(sender));
+                let mut sent = Ok(0);
+                let fate = self.send_alone(leg, alone, how, sender, &mut sent);
+                #[cfg(wz_write_reports)]
+                leg.settle_on(at, fate, &sent, &alone.actions);
+                wait.answered(fate, kept, || alone.actions.kept_chain_sent(sender));
+                if fate == LegFate::NoRoom {
+                    no_room.insert(at);
                 }
-                outcome
-            },
-            |_| {
-                self.count_unsent_drop();
-                Err(FanoutError::NoRoom)
-            },
-        )
+                sent
+            };
+            // A droppable put's first pass is dropped where another holder has a face's place
+            // or a wait stands ahead of it there, as its queue profile drops it
+            // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
+            // one's is, and takes the place as one does.
+            let first_droppable = droppable && again.is_none();
+            // Under `every-face` the first pass of a put that may be dropped judges every face
+            // before any is sent, the first by the try its own leg is sent under
+            // (`Self::held_past_first`), and sends to none where one drops it. Once none does,
+            // each further face's place is waited for, so no face drops it behind a sender that
+            // took a place since.
+            #[cfg(wz_drops_whole)]
+            let whole = first_droppable && self.drops_whole();
+            #[cfg(wz_drops_whole)]
+            if whole {
+                if let Some(told) = self.held_past_first(reached) {
+                    return if told {
+                        Err(FanoutError::HeldConduit)
+                    } else {
+                        outcome
+                    };
+                }
+                #[cfg(all(test, feature = "std"))]
+                self.judged_whole();
+            }
+            #[cfg(not(wz_drops_whole))]
+            let whole = false;
+            let pass = self.walk_lent_legs(
+                first_droppable,
+                whole,
+                reached,
+                again.map(Again::faces),
+                &mut on,
+            );
+            if pass.is_err() {
+                outcome = pass;
+            }
+            outcome
+        };
+        // The first pass is the put's own call: a put whose every face took it, the most of them,
+        // waits for nothing and goes through no pass of the wait.
+        let mut no_room = DroppedOn::none(reached.as_of());
+        let first = pass(false, None, &mut no_room);
+        if no_room.is_empty() {
+            return first;
+        }
+        self.until_room(reached.as_of(), wait, Some((first, no_room)), pass, |_| {
+            self.count_unsent_drop();
+            Err(FanoutError::NoRoom)
+        })
     }
 
     /// What a test set to run once every face was found to take a put and none was sent it yet
