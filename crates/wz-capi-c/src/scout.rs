@@ -87,8 +87,9 @@ fn scout_plan(cfg: &ConfigState, what: u8) -> Option<(ScoutingPlan, SessionPolic
 
 /// The scout of the engine the build runs its sessions on, by the same rule `z_open` picks the
 /// engine with: zenoh's scout of `plan` for the roles `what` names for `budget_ms`, under
-/// `policy`, on the host's sockets and clock, lending every Hello to `each` as it arrives, and
-/// returning once the budget has passed; `false` for a scout that could not be run.
+/// `policy`, on the host's sockets and the clock a session opened from `cfg` runs on, lending
+/// every Hello to `each` as it arrives, and returning once the budget has passed; `false` for a
+/// scout that could not be run.
 #[cfg(feature = "os-host")]
 mod window {
     use wz_capi_coop::scout::sockets_of;
@@ -97,20 +98,30 @@ mod window {
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::scouting_host::ScoutedHello;
 
+    use crate::config::ConfigState;
+
     pub(super) fn scout(
+        cfg: &ConfigState,
         plan: &ScoutingPlan,
         policy: &SessionPolicy,
         what: u8,
         budget_ms: u64,
         mut each: impl FnMut(&ScoutedHello),
     ) -> bool {
+        // The time base the config names, which the config holds for the window.
+        #[cfg(feature = "time-base")]
+        let time_base = cfg.time_base.as_ref();
+        #[cfg(not(feature = "time-base"))]
+        let time_base = {
+            let _ = cfg;
+            None
+        };
         // Each Scout names no asker, as zenoh's scout's do.
         let ask = ScoutAsk::under((plan.group, plan.port), what, None, budget_ms, policy);
-        crate::session::survey(ask, sockets_of(plan, policy), |hello| {
+        crate::session::survey(time_base, ask, sockets_of(plan, policy), |hello| {
             each(hello);
             true
-        });
-        true
+        })
     }
 }
 
@@ -560,7 +571,8 @@ pub unsafe extern "C" fn z_scout(
             return Z_EINVAL;
         };
 
-        let scouted = window::scout(&plan, &policy, what, budget_ms, |hello| {
+        // The config is kept for the window, which may run on a time base it holds.
+        let scouted = window::scout(&cfg, &plan, &policy, what, budget_ms, |hello| {
             let Some(call) = user_call else {
                 return;
             };

@@ -9,7 +9,6 @@
 use core::time::Duration;
 
 use wz_capi_port::EngineCallbacks;
-use wz_host_sync::Instant;
 use wz_open_plan::open_plan::OpenPlan;
 use wz_open_plan::startup_phase::{endpoint_policy, endpoint_schedule, PhaseArm};
 use wz_runtime_coop::ClockSource;
@@ -68,18 +67,30 @@ impl StartWindow {
         C: ClockSource + Clone + 'static,
         Abi: EngineCallbacks,
     {
-        match (self.router_hold, self.window) {
-            (Some(hold), _) => wz_host_sync::sleep(hold),
-            (None, Some(window)) => {
-                // A window past the clock's reach has no end but the start it waits for.
-                let deadline = Instant::now().checked_add(window);
-                while !self.started(engine)
-                    && deadline.is_none_or(|deadline| Instant::now() < deadline)
-                {
-                    wz_host_sync::sleep(WINDOW_LOOK);
-                }
-            }
-            (None, None) => {}
+        let (wait, until_started) = match (self.router_hold, self.window) {
+            (Some(hold), _) => (hold, false),
+            (None, Some(window)) => (window, true),
+            (None, None) => return,
+        };
+        // Measured on the session's own clock, the program's on a time base: a window whose time
+        // the program has not moved past has not ended, whatever the wall clock reads. A window
+        // past the clock's reach has no end but the start it waits for.
+        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+        let from_ms = engine.now_ms();
+        while !(until_started && self.started(engine))
+            && engine.now_ms().saturating_sub(from_ms) < wait_ms
+        {
+            wz_host_sync::sleep(WINDOW_LOOK);
+        }
+    }
+
+    /// A router's window of `hold`, which a test holds an open for without a plan.
+    #[cfg(test)]
+    pub(crate) fn router_held_for(hold: Duration) -> Self {
+        Self {
+            window: None,
+            behind: Vec::new(),
+            router_hold: Some(hold),
         }
     }
 
