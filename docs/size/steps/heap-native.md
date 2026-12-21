@@ -816,8 +816,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   R1b's switch, so every test compiled only there is in its population and claimed only by a leg
   of `tables-on-use` whose filter, `on_use`, its path names. One was not:
   `engine::state_places::tests::an_own_vacant_allocation_holds_nothing_until_it_is_filled` (3a),
-  now `an_on_use_vacant_allocation_holds_nothing_until_it_is_filled` (`c4105747a2`; its record
-  in `docs/c-abi-migration/sz-open.md` renamed with it). The new tests carry `on_use` in their names, and the
+  now `an_on_use_vacant_allocation_holds_nothing_until_it_is_filled` (`c4105747a2`). The new tests carry `on_use` in their names, and the
   admission's test, compiled with `link-admission` alone, has a leg of its own
   (`link-admission,tables-on-use|on_use`). The public surface census
   (`feature_public_surface_census.py`) reads `#[cfg(feature = ...)]` sites on public items in the
