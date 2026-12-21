@@ -1942,7 +1942,10 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let dispatched = actions.dispatch_network_message_at(
                         super::DispatchStage::Fresh,
                         crate::transport_tx::OutboundMessage::response_final(
-                            blocking, true, len, &holding,
+                            blocking,
+                            true,
+                            len,
+                            crate::tx_buf::WireWriter::new(&holding),
                         ),
                     );
                     sent.store(dispatched.is_ok(), Ordering::SeqCst);
@@ -12466,7 +12469,10 @@ mod group_tx_tests {
     fn a_group_frames_a_message_on_its_link_and_its_join_reads_past_it() {
         let (group, socket) = group();
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 7);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.sent(),
             [vec![0x25, 0x07, 0xAA, 0xBB]],
@@ -12489,7 +12495,10 @@ mod group_tx_tests {
         group.start_at(41);
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 41);
         assert_eq!(group.next_sn(Priority::DEFAULT, false), 41);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.sent(),
             [vec![0x25, 0x29, 0xAA, 0xBB]],
@@ -12611,8 +12620,14 @@ mod group_tx_tests {
         });
         let route = group.route();
         route.tx.conduits.set_active(true);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
-        assert!(matches!(group.send(urgent, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(matches!(
+            group.send(urgent, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert!(
             socket.sent().is_empty(),
             "both wait in their conduits' frames"
@@ -12652,7 +12667,7 @@ mod group_tx_tests {
             ..limits()
         });
         assert!(matches!(
-            with_qos.send(urgent, &body),
+            with_qos.send(urgent, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Pushed)
         ));
         let sent = socket.sent();
@@ -12667,7 +12682,7 @@ mod group_tx_tests {
 
         let (without, socket) = group();
         assert!(matches!(
-            without.send(urgent, &body),
+            without.send(urgent, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Pushed)
         ));
         assert_eq!(socket.sent(), [vec![0x25, 0x07, 0xAA, 0xBB]]);
@@ -12695,7 +12710,7 @@ mod group_tx_tests {
             ..PUT
         };
         assert!(matches!(
-            group.send(message, &long),
+            group.send(message, crate::tx_buf::WireWriter::new(&long)),
             Ok(PushOutcome::Pushed)
         ));
         let sent = socket.sent();
@@ -12730,7 +12745,7 @@ mod group_tx_tests {
             };
             let (plain, plain_socket) = group();
             assert!(matches!(
-                plain.send(message, &write),
+                plain.send(message, crate::tx_buf::WireWriter::new(&write)),
                 Ok(PushOutcome::Pushed)
             ));
             let (squeezing, socket) = group_of(GroupTxLimits {
@@ -12738,7 +12753,7 @@ mod group_tx_tests {
                 ..limits()
             });
             assert!(matches!(
-                squeezing.send(message, &write),
+                squeezing.send(message, crate::tx_buf::WireWriter::new(&write)),
                 Ok(PushOutcome::Pushed)
             ));
             let (wire, frame) = (socket.sent(), plain_socket.sent());
@@ -12771,11 +12786,14 @@ mod group_tx_tests {
         let (group, socket) = group();
         socket.gone.store(true, Ordering::SeqCst);
         assert!(
-            matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)),
+            matches!(
+                group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+                Ok(PushOutcome::Pushed)
+            ),
             "the frame was handed over; the socket's refusal closes the gate behind it"
         );
         assert!(matches!(
-            group.send(PUT, &body),
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
             Err(SendWireError::TransportUnavailable)
         ));
         assert!(socket.sent().is_empty());
@@ -12793,7 +12811,10 @@ mod group_tx_tests {
     fn a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number() {
         let (group, socket) = group();
         socket.full.store(true, Ordering::SeqCst);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Congested)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Congested)
+        ));
         #[cfg(feature = "link-loss-count")]
         {
             let route = group.route();
@@ -12809,7 +12830,10 @@ mod group_tx_tests {
             );
         }
         socket.full.store(false, Ordering::SeqCst);
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.sent(),
             [vec![0x25, 0x08, 0xAA, 0xBB]],
@@ -12826,11 +12850,14 @@ mod group_tx_tests {
         let (group, socket) = group();
         let refuses = |_: &mut crate::tx_buf::Layout<'_>| Err(CodecError::InvalidUtf8);
         assert!(matches!(
-            group.send(PUT, &refuses),
+            group.send(PUT, crate::tx_buf::WireWriter::new(&refuses)),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
         ));
         assert!(socket.sent().is_empty(), "nothing of it left");
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.sent(),
             [vec![0x25, 0x07, 0xAA, 0xBB]],
@@ -12886,10 +12913,13 @@ mod group_tx_tests {
         assert!(close_us > 0, "the default policy waits before it closes");
         let group = GroupTx::<PlainRuntime>::new(sink, 7, limits(), waits());
         assert!(matches!(
-            group.send_at_once(PUT, &body),
+            group.send_at_once(PUT, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Congested)
         ));
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Congested)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Congested)
+        ));
         assert_eq!(
             *full.asked.lock().expect("no test thread panicked"),
             [0, close_us]
@@ -12907,14 +12937,20 @@ mod group_tx_tests {
         let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = socket.clone();
         let group =
             GroupTx::<PlainRuntime>::placed(<PlainRuntime>::place_link(sink), 7, limits(), waits());
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(socket.sent().len(), 1, "the placed link took the frame");
         assert!(
             group.route().own.place().retire(),
             "the holder retires its place"
         );
         assert!(
-            !matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)),
+            !matches!(
+                group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+                Ok(PushOutcome::Pushed)
+            ),
             "a send past the retirement reaches no link"
         );
         assert_eq!(socket.sent().len(), 1, "and nothing more leaves");
@@ -12931,7 +12967,10 @@ mod group_tx_tests {
             inside.set(group.sending());
             body(out)
         };
-        assert!(matches!(group.send(PUT, &probe), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&probe)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert!(inside.get(), "the sender held its conduit while it wrote");
         assert!(!group.sending(), "and let go of it once it returned");
     }
@@ -12944,8 +12983,14 @@ mod group_tx_tests {
     fn a_group_window_holds_its_messages_in_one_frame_until_the_stop() {
         let (group, socket) = group();
         group.batch_start();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert!(socket.sent().is_empty(), "the window holds the frame");
         group.batch_stop();
         assert_eq!(
@@ -12965,8 +13010,14 @@ mod group_tx_tests {
     fn a_window_frame_given_up_for_room_at_its_flush_drops_each_message_once() {
         let (group, socket) = group();
         group.batch_start();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         socket.full.store(true, Ordering::SeqCst);
         group.batch_flush();
         assert!(socket.sent().is_empty(), "CONTROL: the socket took nothing");
@@ -12999,13 +13050,19 @@ mod group_tx_tests {
         };
         let (group, socket) = group();
         group.batch_start();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         socket.full.store(true, Ordering::SeqCst);
         let put = Outbound {
             size: LONG.len(),
             ..PUT
         };
-        assert!(matches!(group.send(put, &long), Ok(PushOutcome::Congested)));
+        assert!(matches!(
+            group.send(put, crate::tx_buf::WireWriter::new(&long)),
+            Ok(PushOutcome::Congested)
+        ));
         assert!(socket.sent().is_empty(), "CONTROL: the socket took nothing");
         #[cfg(feature = "transport-stats")]
         assert_eq!(
@@ -13023,7 +13080,10 @@ mod group_tx_tests {
     #[test]
     fn a_join_reads_past_the_frames_handed_over_and_fences_the_link() {
         let (group, socket) = group();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         let mut on = crate::sn::MulticastTxConduits::new(crate::sn::mask_from_res(2));
         group.advertise(&mut on);
         let next = on.advertise_default();
@@ -13039,7 +13099,10 @@ mod group_tx_tests {
     fn a_join_hands_the_open_frame_over_before_it_reads_past_it() {
         let (group, socket) = group();
         group.batch_start();
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert!(socket.sent().is_empty(), "the window holds the frame");
         let mut on = crate::sn::MulticastTxConduits::new(crate::sn::mask_from_res(2));
         group.advertise(&mut on);
@@ -13063,7 +13126,10 @@ mod group_tx_tests {
             },
             waits(),
         );
-        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&body)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             socket.fences.load(Ordering::SeqCst),
             0,
@@ -13077,7 +13143,7 @@ mod group_tx_tests {
             ..PUT
         };
         assert!(matches!(
-            group.send(control, &body),
+            group.send(control, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Pushed)
         ));
         assert_eq!(socket.fences.load(Ordering::SeqCst), 1);
@@ -13093,7 +13159,7 @@ mod group_tx_tests {
         let group = GroupTx::<PlainRuntime>::new(sink, 7, limits(), waits());
         assert!(matches!(group.try_reserve(PUT, 1), Ok(None)));
         assert!(matches!(
-            group.send_reserved(PUT, &body),
+            group.send_reserved(PUT, crate::tx_buf::WireWriter::new(&body)),
             Ok(PushOutcome::Pushed)
         ));
         assert!(full
@@ -13165,11 +13231,22 @@ mod group_tx_tests {
         let at_once = core::cell::Cell::new(None);
         let holding = |out: &mut crate::tx_buf::Layout<'_>| {
             link.full.store(true, Ordering::SeqCst);
-            waited.set(group.send(droppable, &body).ok());
-            at_once.set(group.send_at_once(droppable, &body).ok());
+            waited.set(
+                group
+                    .send(droppable, crate::tx_buf::WireWriter::new(&body))
+                    .ok(),
+            );
+            at_once.set(
+                group
+                    .send_at_once(droppable, crate::tx_buf::WireWriter::new(&body))
+                    .ok(),
+            );
             body(out)
         };
-        assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&holding)),
+            Ok(PushOutcome::Pushed)
+        ));
         (waited.take(), at_once.take())
     }
 
@@ -13226,12 +13303,15 @@ mod group_tx_tests {
                     deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
-                &probe_body,
+                crate::tx_buf::WireWriter::new(&probe_body),
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
             body(out)
         };
-        assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
+        assert!(matches!(
+            group.send(PUT, crate::tx_buf::WireWriter::new(&holding)),
+            Ok(PushOutcome::Pushed)
+        ));
         assert_eq!(
             probed.take(),
             Some((true, false)),
