@@ -549,7 +549,7 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 
 ### 5.1 K1 read to the line
 
-K1 as section 5's row states it is two changes the code shows apart (`arch-l3-rows.md` 6.6 and 6.9,
+K1 as section 5's row states it is two changes the code shows apart (`arch-l3-rows.md` 6.6,
 `peer-rows.md` 7.6):
 
 - **The faces' sets.** Most of the registry's bytes are its composition of a face's set: the
