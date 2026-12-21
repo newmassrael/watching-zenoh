@@ -140,8 +140,11 @@ per lib test module (a test module under a crate's `src/`) with the count of its
 modules (`tests/sim.rs`, the host guard module) are named in the gate and have no row. A finding: a
 module whose lines grew past its row or that has lines and no row; a row above its module's lines
 (the ratchet: lower it in the same commit); a row of zero. On origin/main `d9c30d7c65` the crate
-has 420 such lines in 42 modules (`listen_host` 98, `tests.rs` 44, `group` 33, `send_lock` 29);
-the first table holds them, each move lowers its row, and the table ends empty.
+has 420 such lines in 42 modules (`listen_host` 98, `tests.rs` 44, `group` 33, `send_lock` 29).
+The gate reads every covered crate, so the first table holds the lib test modules of all of them:
+1,340 lines in 168 modules, 445 in 50 of this crate's (its inline test modules among them, and
+`listen_host` at 91 once its three counting tests moved and its guard went to the harness). Each
+move lowers its row, and the table ends empty.
 
 ## 6. Steps
 
