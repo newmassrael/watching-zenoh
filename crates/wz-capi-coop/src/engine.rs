@@ -14867,8 +14867,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "auth-usrpwd",
             feature = "auth-pubkey",
             feature = "handshake-offer",
-            feature = "sample-verdict",
-            feature = "time-base"
+            feature = "sample-verdict"
         ))]
         let mut config = config;
         #[cfg(feature = "handshake-offer")]
@@ -15156,12 +15155,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
         // The session's watch of its time base's word, made of the config's hold, which the config
-        // lets go of: from here the watch is the session's hold (`StateHolds::time`).
+        // lets go of once it lies where the engine keeps it: from there the watch is the session's
+        // hold (`StateHolds::time`). The config is never taken apart here, so it goes from the
+        // input to the engine's place in one copy.
         #[cfg(feature = "time-base")]
         let time = config
             .clock_moves
-            .take()
-            .map(|hold| wz_node_time::time_base::TimeBaseWatch::new(&hold));
+            .as_ref()
+            .map(wz_node_time::time_base::TimeBaseWatch::new);
         #[cfg(all(feature = "threads", feature = "query"))]
         // SAFETY: the ledger is a field of the session's state declared before its wake
         // (`EngineHalf::wake`), and a local declared after it until it is written there.
@@ -15470,6 +15471,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.group_redial_ms)
                 .write(NonZeroU64::new(limits.multicast_reopen_interval_ms() as u64));
             addr_of_mut!((*at).engine.config).write(config);
+            #[cfg(feature = "time-base")]
+            drop((*at).engine.config.clock_moves.take());
             addr_of_mut!((*at).engine.limits).write(*limits);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
