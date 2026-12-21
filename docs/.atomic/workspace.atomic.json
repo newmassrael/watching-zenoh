@@ -8185,6 +8185,36 @@
       "carry_forward_bullets": [
         "Measured against 081f9042d0 before the merge: nostd -1,008, pdef -1,664, api -1,552, ship -1,928 bytes; RAM +0 in all four."
       ]
+    },
+    "Round 6721": {
+      "decision_summary": "Step 3 of ONE-decl-body: an undeclaration finds its row once and its key once, and the bodies of the old undeclaration path are gone.",
+      "changes_bullets": [
+        "tell_gone, engine and tables release_keyexpr, RawSlots::remove, undo_named, wire_form, Core::pin and join_entity are deleted; slot_map Entry gains generation; the register rows and the pending step file record the step."
+      ],
+      "verification_bullets": [
+        "forms 8/8 pass on 1f7eaf125d; cargo test -p wz-capi-coop --all-features --lib 2217 passed, 15 failed, all 15 known, 0 new; the tip adds only the pending step file; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 alone against 081f9042d0: nostd -20, pdef +88, api -68, ship +80, RAM +0; an intermediate step of a structural replacement, judged when complete."
+      ]
+    },
+    "Round 6722": {
+      "decision_summary": "A link lost with a batch open counts that batch's window as lost, and the release drains without waiting on a conduit a sender holds.",
+      "changes_bullets": [
+        "release_link flushes the open batch through drain_conduits with wait false, as the close path does; a held conduit is skipped and its sender settles it; link_faults tests cover the lost window."
+      ],
+      "verification_bullets": [
+        "link_faults 7/7 under the model forms and all-features; cargo test -p wz-capi-coop --all-features --lib 2229 passed, 15 failed, all 15 known, 0 new; forms 3/3 pass; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix judged on correctness; no lock is taken on the release path that a sender can hold."
+      ]
     }
   },
   "inventory_entries": {
