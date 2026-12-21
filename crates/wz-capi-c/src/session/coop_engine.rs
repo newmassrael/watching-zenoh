@@ -1223,7 +1223,7 @@ struct HostMade<'a> {
     transport: Option<std::sync::Arc<wz_session_core::app_transport::AppTransport>>,
     /// The limits the links over the program's transport hold their queues to.
     #[cfg(feature = "app-transport")]
-    app_limits: wz_session_core::limits::SessionLimits,
+    app_limits: &'a wz_session_core::limits::SessionLimits,
     #[cfg(all(feature = "app-transport", feature = "time-base"))]
     time_base: Option<&'a wz_node_time::time_base::TimeBaseHold>,
 }
@@ -1329,7 +1329,7 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
         let links: Links = match transport {
             Some(transport) => {
                 let app = wz_capi_coop::app_link::AppLinks::new(
-                    wz_session_core::app_transport::SessionTransport::new(transport, &app_limits),
+                    wz_session_core::app_transport::SessionTransport::new(transport, app_limits),
                 )
                 .counted_by::<wz_capi_coop::LinkCount>()
                 .placed_in::<Place>()
@@ -1572,7 +1572,7 @@ fn open_planned(
             #[cfg(feature = "app-transport")]
             transport,
             #[cfg(feature = "app-transport")]
-            app_limits,
+            app_limits: &limits,
             #[cfg(all(feature = "app-transport", feature = "time-base"))]
             time_base,
         },
