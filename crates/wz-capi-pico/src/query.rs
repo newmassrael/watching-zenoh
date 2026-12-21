@@ -1335,9 +1335,9 @@ impl PlainQueryable {
         // the default origin.
         let (row, _) = crate::door::declare_by(
             &QUERYABLE_FACTS,
-            session.engine,
-            session.handle.ext.entity_keys(),
-            Some(session.mode),
+            session.engine(),
+            session.entity_keys(),
+            Some(session.mode()),
             keyexpr,
             existing,
             false,
