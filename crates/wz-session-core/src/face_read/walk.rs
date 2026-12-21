@@ -795,15 +795,13 @@ mod tests {
         }
     }
 
-    /// The unit that establishes a link has the session served at a reading of the clock taken
-    /// after it, which has reached the establishment its session stamped as it took the unit: a
-    /// serve at the walk's own reading, a millisecond before that stamp, would find the deadlines
-    /// the establishment moved not reached, and leave them to the face's wait, which then ends at
-    /// once only to have the next pass serve them. CONTROL: a walk of an established link that
-    /// takes nothing serves at the walk's reading and reads no clock. Turned red by a walk that
-    /// serves an establishing unit at the walk's reading (`walk_rx`'s `serve_ms`).
+    /// The unit that establishes a link has the session served at the walk's own reading, the
+    /// clock read no more in the walk: the deadlines its establishment moved, stamped by the
+    /// session's own reading a millisecond on, stand in the link's due, which the next walk serves.
+    /// CONTROL: a walk of an established link that takes nothing serves at the walk's reading too.
+    /// Turned red by a walk that reads the clock for an establishing unit (`walk_rx`'s serve).
     #[test]
-    fn a_unit_that_establishes_its_link_is_served_at_a_reading_after_it() {
+    fn a_unit_that_establishes_its_link_is_served_at_the_walks_reading() {
         for (due, input) in [(false, ReadInput::Resume), (true, ReadInput::Due)] {
             let mut rx = Opening::new(2, false);
             let mut hand = Hand::default();
@@ -814,11 +812,7 @@ mod tests {
             );
             assert_eq!(
                 rx.steps(),
-                [
-                    Some(Asked::Take(7)),
-                    Some(Asked::Time),
-                    Some(Asked::Serve(8))
-                ],
+                [Some(Asked::Take(7)), Some(Asked::Serve(7))],
                 "due {due}"
             );
         }
@@ -987,8 +981,8 @@ mod tests {
     }
 
     /// The walk as it was written with a flag its first unit raised, the order of steps
-    /// [`walk_rx`] keeps: the bookkeeping after the first unit where the face's time came,
-    /// between two units where it came in the run, and once where the walk took nothing.
+    /// [`walk_rx`] keeps: the bookkeeping after the first unit where the face's time came, and
+    /// once where the walk took nothing; nothing between two units of a run, and no clock read.
     fn flagged_walk<R: FaceRx, H: EventSink>(
         rx: &mut R,
         taken: &mut usize,
@@ -997,7 +991,6 @@ mod tests {
         hand: &mut H,
     ) -> Walked {
         let settled = rx.established();
-        let mut now_ms = now_ms;
         let mut took = false;
         let mut served = false;
         while rx.take_held(now_ms, hand) {
@@ -1012,11 +1005,6 @@ mod tests {
             if !settled || !rx.holds_whole_unit() || !hand.reads_on() {
                 break;
             }
-            let (at, due_now) = rx.time_now();
-            now_ms = at;
-            if due_now && rx.serve(now_ms, hand) {
-                return Walked::Ended;
-            }
         }
         if !took && rx.serve(now_ms, hand) {
             return Walked::Ended;
@@ -1024,12 +1012,12 @@ mod tests {
         Walked::Done
     }
 
-    /// A walk asks a face's receive for its units, its clock and the session's bookkeeping in the
-    /// order the walk written with a first-unit flag asked them, at the same clock, for every
+    /// A walk asks a face's receive for its units and the session's bookkeeping in the order the
+    /// walk written with a first-unit flag asked them, all at the walk's one reading, for every
     /// input, link state, run length, time of the session and end of it, and with a hand that
     /// reads on or not. Turned red by a walk that serves the session after the next unit rather
-    /// than before it, serves the first unit's bookkeeping again, or takes a unit the flagged
-    /// walk did not.
+    /// than before it, serves the first unit's bookkeeping again, takes a unit the flagged walk did
+    /// not, or reads the clock between two units (`Asked::Time`).
     #[test]
     fn a_walk_asks_its_steps_in_the_order_the_flagged_walk_asked_them() {
         let mut cases = 0;
@@ -1237,48 +1225,46 @@ mod tests {
         }
     }
 
-    /// A run over a link its peer keeps holding input serves the session when its time comes in
-    /// the run, at a fresh reading of its clock, and takes the units after it at that reading:
-    /// a peer that sends faster than this end reads cannot hold off this end's keep-alive or its
-    /// judge of the peer's lease. The CONTROL is a run whose session's time does not come, which
-    /// serves nothing. Turned red by a run that serves the session only at its start or where it
-    /// took nothing (a listener read by such a run sends no keep-alive while a client floods it,
-    /// and the client takes it for lost), or that takes every unit at the clock it began at.
+    /// A run over a link its peer keeps holding input takes every unit at the walk's one reading
+    /// and serves nothing between two of them, whatever the session's clock reads meanwhile, as
+    /// zenoh-pico's read of a peer handles what one receive left with no clock between
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `} while (message_to_process);`): the
+    /// run is bounded by what the link took off its stack (`FaceRx::holds_whole_unit`), and the
+    /// session's time that came in it is the next walk's. CONTROL: that next walk, due, serves it
+    /// once, at its own reading, after its first unit. Turned red by a run that reads the clock
+    /// between two units or serves the session there.
     #[test]
-    fn a_run_the_peer_keeps_going_serves_the_sessions_time_when_it_comes() {
+    fn a_run_takes_what_its_link_holds_at_the_walks_reading() {
         let flooded = |due_at| Flooded {
             held: 10,
             clock: 0,
             due_at,
             served_at: None,
             serves: 0,
-            last_taken_at: 0,
+            last_taken_at: u64::MAX,
         };
         let mut hand = Hand::default();
-        let mut quiet = flooded(u64::MAX);
-        assert_eq!(
-            FaceRead::over(&mut quiet).walk(ReadInput::Resume, 0, &mut hand),
-            Walked::Done
-        );
-        assert_eq!(
-            (quiet.held, quiet.serves),
-            (0, 0),
-            "CONTROL: a run whose time does not come serves nothing"
-        );
         let mut rx = flooded(4);
         assert_eq!(
             FaceRead::over(&mut rx).walk(ReadInput::Resume, 0, &mut hand),
             Walked::Done
         );
         assert_eq!(rx.held, 0, "the whole run taken");
+        assert_eq!(rx.last_taken_at, 0, "every unit at the walk's reading");
         assert_eq!(
             (rx.serves, rx.served_at),
-            (1, Some(4)),
-            "served once, at the reading its time came by"
+            (0, None),
+            "nothing served in the run, though the session's time came in it"
         );
-        assert!(
-            rx.last_taken_at >= 4,
-            "the units after the serve are taken at a later reading"
+        rx.held = 1;
+        assert_eq!(
+            FaceRead::over(&mut rx).walk(ReadInput::Due, 10, &mut hand),
+            Walked::Done
+        );
+        assert_eq!(
+            (rx.held, rx.serves, rx.served_at, rx.last_taken_at),
+            (0, 1, Some(10), 10),
+            "CONTROL: the next walk, due, serves once at its reading"
         );
     }
 
