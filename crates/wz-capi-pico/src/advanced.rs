@@ -3209,6 +3209,11 @@ mod tests {
     /// or keeps its place past its undeclare.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_advanced_publisher_lies_in_a_place_of_its_session() {
         use crate::object_slot::{Kind, Slot};
@@ -3277,6 +3282,11 @@ mod tests {
     /// `Block::begin`).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_adv_key_is_declared_as_it_is_made() {
         use crate::session::{
@@ -3332,6 +3342,11 @@ mod tests {
     /// reds the second.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_cached_publishers_cache_is_data_of_its_place() {
         use crate::object_slot::{Kind, Slot};
@@ -3389,6 +3404,11 @@ mod tests {
     /// (`time_grammar` in `ze_declare_advanced_publisher`).
     #[cfg(all(feature = "peer", feature = "config-policy"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_cached_publishers_cache_reads_time_by_its_sessions_policy() {
         use crate::session::{
@@ -3447,6 +3467,11 @@ mod tests {
     /// (`crate::session::under` replaced by a clone), or an undeclare that leaves one held.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_advanced_publisher_holds_its_engine_through_its_place_alone() {
         use crate::session::{
@@ -3561,6 +3586,11 @@ mod tests {
     /// takes one twice.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn the_sequenced_block_numbers_puts_and_deletes_from_one_counter() {
         use crate::session::{
@@ -3607,6 +3637,11 @@ mod tests {
     /// mode's test in the job's run, or by a periodic beacon held back until the first sample.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_sporadic_beacon_sends_only_when_the_counter_moved() {
         use crate::session::{
@@ -3718,6 +3753,11 @@ mod tests {
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publisher_over_lent_bytes_keeps_its_depth_there_and_gives_them_back_at_its_undeclare() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3798,6 +3838,11 @@ mod tests {
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn lent_bytes_a_declaration_refuses_are_released_before_it_answers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3910,6 +3955,11 @@ mod tests {
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publisher_a_closed_session_refuses_gives_back_its_lent_bytes_and_its_place() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -3989,6 +4039,11 @@ mod tests {
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publisher_whose_cache_queryable_is_refused_gives_everything_back() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4125,6 +4180,11 @@ mod tests {
     /// the clock on another holder of the session's time than its publishers read.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn the_history_clock_door_stamps_the_sessions_publishers() {
         use crate::history_storage::zext_session_set_history_clock;
@@ -4207,6 +4267,11 @@ mod tests {
     /// its undeclare, or runs in the background with a closure the close does not wait for.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_lies_in_a_place_of_its_session() {
         use crate::object_slot::{Kind, Slot};
@@ -4344,6 +4409,11 @@ mod tests {
     /// share, or a memory planned without a share for a subscriber.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_holds_a_share_of_its_sessions_memory_until_its_undeclare() {
         use crate::session::{
@@ -4425,6 +4495,11 @@ mod tests {
     /// that runs no job again.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_recovering_advanced_subscribers_place_goes_back_with_its_job() {
         use crate::object_slot::{Kind, Slot};
@@ -4517,6 +4592,11 @@ mod tests {
     /// by an entity whose name keeps the place, which the close then never gives back.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_background_subscribers_place_goes_back_with_the_close() {
         use crate::object_slot::{Kind, Slot};
@@ -4608,6 +4688,11 @@ mod tests {
     /// clone) reds the first assertion.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_reaches_its_engine_through_its_place() {
         use crate::session::{
@@ -4670,6 +4755,11 @@ mod tests {
     /// (the test hangs).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_miss_listener_keeps_its_subscribers_place_until_it_goes() {
         use crate::object_slot::{Kind, Slot};
@@ -4771,6 +4861,11 @@ mod tests {
     /// its session reads a place the last holder retired.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_advanced_publisher_kept_past_its_session_answers_what_pico_does() {
         use crate::matching::{
@@ -4876,6 +4971,11 @@ mod tests {
     /// place the last holder already gave back.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_kept_past_its_session_answers_what_pico_does() {
         use crate::session::{
@@ -5009,6 +5109,11 @@ mod tests {
     /// the orphans) faults or reds the count of the closure's drops.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_background_advanced_subscriber_goes_with_its_sessions_engine() {
         use crate::session::{
@@ -5068,6 +5173,11 @@ mod tests {
     /// retraction takes, as the pico preset's session held its listener rows.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_miss_listener_undeclared_from_its_own_call_returns() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -5219,6 +5329,11 @@ mod tests {
     /// closure the close does not let go of, or one taken on a closed session.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_background_publisher_detections_closure_lies_in_its_row_until_the_close() {
         use crate::session::{
@@ -5312,6 +5427,11 @@ mod tests {
     /// (`first_not_ended`).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_advanced_subscriber_undeclared_after_its_sessions_close_answers_closed() {
         use crate::session::{
@@ -5578,6 +5698,11 @@ mod tests {
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_subscriber_over_lent_bytes_holds_back_there_and_gives_them_back_at_its_undeclare() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5681,6 +5806,11 @@ mod tests {
     #[cfg(feature = "advanced-lent-storage")]
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn lent_bytes_a_subscriber_declaration_refuses_are_released_before_it_answers() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5826,6 +5956,11 @@ mod tests {
     /// (`with_link_history` not applied), which declares the first.
     #[cfg(all(feature = "peer", feature = "link-tcp", feature = "link-history-gate"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_link_gate_is_declared_with_the_history_and_refused_without_it() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5904,6 +6039,11 @@ mod tests {
     /// which declares neither.
     #[cfg(all(feature = "peer", feature = "link-tcp", feature = "link-history-gate"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it() {
         use crate::history_storage::{
             zext_advanced_publisher_options_t, zext_declare_advanced_publisher,
@@ -6048,6 +6188,11 @@ mod last_holder_tests {
     /// put's thread; a last holder that retires no orphan, or one that retires it with the engine
     /// already gone, faults or hangs.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_put_running_past_its_sessions_drop_is_the_engines_last_holder() {
         use crate::history_storage::zext_session_set_history_clock;
         use crate::session::{

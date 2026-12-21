@@ -693,7 +693,8 @@ mod tests {
     }
 
     /// A stand-in for a live session: the kinds of these tests read only whether it is null.
-    const SESSION: *const z_loaned_session_t = 0x10 as *const z_loaned_session_t;
+    const SESSION: *const z_loaned_session_t =
+        core::ptr::without_provenance::<z_loaned_session_t>(0x10);
 
     const OWNED: DeclareRow = DeclareRow {
         takes_closure: true,
@@ -767,7 +768,7 @@ mod tests {
                         SESSION,
                         out.as_mut_ptr().cast(),
                         core::ptr::null(),
-                        0x20 as *mut c_void,
+                        core::ptr::without_provenance_mut::<c_void>(0x20),
                         core::ptr::null(),
                         links,
                     )
@@ -880,7 +881,7 @@ mod tests {
                     SESSION,
                     core::ptr::null_mut(),
                     core::ptr::null(),
-                    0x20 as *mut c_void,
+                    core::ptr::without_provenance_mut::<c_void>(0x20),
                     core::ptr::null(),
                 ),
                 declare(
@@ -915,7 +916,7 @@ mod tests {
                 SESSION,
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
-                0x20 as *mut c_void,
+                core::ptr::without_provenance_mut::<c_void>(0x20),
                 core::ptr::null(),
             )
         };
@@ -935,7 +936,7 @@ mod tests {
                 core::ptr::null(),
                 out.as_mut_ptr().cast(),
                 core::ptr::null(),
-                0x20 as *mut c_void,
+                core::ptr::without_provenance_mut::<c_void>(0x20),
                 core::ptr::null(),
             )
         };
@@ -1022,7 +1023,7 @@ mod tests {
         for (row, out) in [(&owned, true), (&background, false)] {
             let drops = CLOSURE_DROPS.get();
             let mut closure = crate::abi::ClosureBlock {
-                context: 0x30 as *mut c_void,
+                context: core::ptr::without_provenance_mut::<c_void>(0x30),
                 call: never_called as unsafe extern "C" fn() as *const c_void,
                 drop: Some(count_drop),
             };
@@ -1058,6 +1059,11 @@ mod tests {
     /// declare the key anew, a count of one).
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn one_body_declares_each_kind_with_its_own_facts() {
         use crate::liveliness::z_liveliness_declare_subscriber;
@@ -1246,6 +1252,11 @@ mod tests {
     /// would leave the others' loans with no owner, a lending kind's would write one for the token.
     #[cfg(all(feature = "peer", feature = "liveliness", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn each_kind_lends_its_key_by_its_own_facts() {
         use crate::liveliness::{

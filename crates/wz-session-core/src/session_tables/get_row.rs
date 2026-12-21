@@ -161,7 +161,7 @@ pub struct GetRow<Key, Cb, L> {
     pub(super) interest: crate::wire_id::InterestId,
     /// The replies it holds back, a chain of the rows of the tables' hold.
     #[cfg(feature = "storage-profile")]
-    pub(super) held: crate::reply_hold::HeldChain,
+    pub(super) held: crate::reply_hold::HeldChainCell,
     /// The one node whose replies and Final the get takes; `None` for every face it owes a leg.
     #[cfg(feature = "addressed-gets")]
     pub(super) answerer: Option<crate::session_zid::SessionZid>,
@@ -216,7 +216,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
             #[cfg(feature = "liveliness-get")]
             interest: 0,
             #[cfg(feature = "storage-profile")]
-            held: crate::reply_hold::HeldChain::default(),
+            held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -344,13 +344,7 @@ impl<Key, Cb, L> GetRow<Key, Cb, L> {
     /// The replies it holds back.
     #[cfg(feature = "storage-profile")]
     pub fn held(&self) -> crate::reply_hold::HeldChain {
-        self.held
-    }
-
-    /// The replies it holds back, to chain a reply or let them go.
-    #[cfg(feature = "storage-profile")]
-    pub fn held_mut(&mut self) -> &mut crate::reply_hold::HeldChain {
-        &mut self.held
+        self.held.get()
     }
 
     /// What completes the stack of each of its replies as it is admitted, if anything.

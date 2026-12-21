@@ -2119,6 +2119,11 @@ mod tests {
     // `unstable` on: here the crate is built alone, so the test says what it needs.
     #[cfg(feature = "unstable")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test names a file in the host's temporary directory by the host's \
+                  date (CLOCK_REALTIME), both of which the interpreter keeps from its run"
+    )]
     fn test_toml_config_format() {
         const FILE_CONTENTS: &str = r#"
             id = "abc"

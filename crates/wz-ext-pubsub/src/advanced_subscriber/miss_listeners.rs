@@ -352,10 +352,11 @@ mod tests {
     /// the callback.
     #[test]
     fn a_full_table_refuses_and_an_old_name_retracts_nothing() {
-        let table = MissListeners::new();
+        // Made before the table, so it outlives the callbacks the table lets go of as it drops.
         let seen: Vec<Seen> = (0..=MAX_SAMPLE_MISS_LISTENERS)
             .map(|_| Seen::default())
             .collect();
+        let table = MissListeners::new();
         let mut names = Vec::new();
         for seen in seen.iter().take(MAX_SAMPLE_MISS_LISTENERS) {
             // SAFETY: the test's thread is the turn's.
@@ -396,8 +397,8 @@ mod tests {
     /// a retracted row held.
     #[test]
     fn a_listener_retracted_in_its_own_call_goes_as_the_call_returns() {
-        let table = MissListeners::new();
         let (first, second) = (Seen::default(), Seen::default());
+        let table = MissListeners::new();
         // SAFETY: the test's thread is the turn's.
         let name = unsafe { table.insert(callback(&first)) }.expect("a row is free");
         // SAFETY: as above.
@@ -433,8 +434,8 @@ mod tests {
     /// inner call clears (`row.calling -= 1` made `row.calling = 0`).
     #[test]
     fn a_listener_told_again_inside_its_own_call_goes_as_the_outer_call_returns() {
-        let table = MissListeners::new();
         let seen = Seen::default();
+        let table = MissListeners::new();
         // SAFETY: the test's thread is the turn's.
         let name = unsafe { table.insert(callback(&seen)) }.expect("a row is free");
         seen.tell_again.set(Some(core::ptr::from_ref(&table)));

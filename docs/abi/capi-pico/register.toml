@@ -2304,6 +2304,19 @@ second store took the bound's bytes of memory for every link of the transport an
 frame into it; a ring as large as the bound would cost the same memory again.
 '''
 
+[[revision]]
+revision = 129
+major = 1
+records = ["pico-zenoh-session-rules"]
+summary = '''
+A capability joins the pico C ABI, off in a build that names nothing, as zenoh-pico's own build
+has it not: `zenoh-session-rules`, under which each policy of the rules zenoh's session follows
+and zenoh-pico's does not (`link-lease` and the others the capability names) holds zenoh's value
+beside zenoh-pico's, so a package profile that turns it on states the value its sessions run, a
+link held for the lease its peer advertised among them. With nothing stated each policy holds
+zenoh-pico's value. No signature, type or layout changes.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3985,3 +3998,8 @@ since = 123
 id = 188
 name = "group-answer-resume"
 since = 127
+
+[[capability]]
+id = 189
+name = "zenoh-session-rules"
+since = 129

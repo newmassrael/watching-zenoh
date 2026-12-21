@@ -1,7 +1,8 @@
 # one-read: one turn and one read, as zenoh-pico's read task and its call chain
 
 Kind: structural replacement `one-read`, five steps (section 6). Made: step 1, the seat of
-step 2 (2a, 3.6), the step that finds nothing (2b-1, 3.7) and one thread's due word (2c-1, 3.8).
+step 2 (2a, 3.6), the step that finds nothing (2b-1, 3.7), one thread's due word (2c-1, 3.8), the
+row's mark as its state (2c-2, 3.9) and the sole reader's rows under its seat (2b-2, 3.10).
 Step 3 was built and taken back (section 1).
 Lane: `one-drive-1220`. Register row: `deploy/size-steps/register/one-read.toml`. It follows
 `docs/design/one-drive.md`, whose section 2 reads zenoh-pico's read line by line, and takes over
@@ -412,8 +413,40 @@ Measured over main `1ff2802d48` with step 2c-1, flash: nostd +0, pdef -32, api -
 in each. None of the four holds the program's transport, so what the marks took away is not in
 these; what an empty step executes there is counted apart.
 
-2b-2 is the rest of step 2: the slot of a row in a session with one reader, the one hold of a step
-that finds input, and the refusal by name.
+### 3.10 The sole reader's rows, under its seat
+
+Step 2b-2. zenoh-pico's read reads the transport's buffer under no lock
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`): its read task is the one reader, so nothing else reaches the
+buffer. A session of one reader took each row's read slot as a lock at every turn of the row, though
+the seat already kept every other taker out. Where reads lead and follow each other
+(`concurrent-reads`) a read that stood up keeps the faces it claimed, so the slot stays a lock there
+(`HeldSlot`); elsewhere the seat is its guard and the slot is lent with nothing taken
+(`form::lend_guarded`). A debug build and a test still try the lock under the lend and fail where
+another holds it, so the tests check the guard the release build trusts.
+
+| deleted | what did its work |
+|---|---|
+| the take and the let-go of a row's read slot at each turn, in a release build without `concurrent-reads` | the reader's seat: every taker of a slot (the read, the open, the close, a step's report, the router's walk) sits there or owns the session whole |
+| the wait of `Session::seat_slot` for a slot found held | nothing: under the seat no slot is found held |
+| `LockForm::lock` and `LockForm::try_lock` in those builds | `LockForm::data_ptr`, the place the lend reaches |
+| a read beside another answered as one that went well (`Session::read_nothing`) | `StepRefused::ReadUnderWay` (`Session::reads_nothing`) |
+
+The router's walk of the faces (`Session::route_faces`) sits in the seat, as a read's turns do; it
+took each slot before, waiting while a read held it.
+
+**The refusal by name** (8, item 4). A step made while another read is under way, or from inside a
+callback the session runs, reads nothing and is refused `StepRefused::ReadUnderWay`; a step that
+asks a report still gets one. At the doors of a step (`zext_session_step`,
+`wz_capi_c_session_step`) it answers `Z_OK` with its report written. The read task, the open and
+`zp_read` take it as a read that took nothing (`direct::took_nothing`), which `zp_read` answers
+`Z_NO_DATA_PROCESSED`, as zenoh-pico's does where it took nothing (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+`return _Z_NO_DATA_PROCESSED;`).
+
+**One hold.** A step that hands a sample out takes the session once at most, for the link's first
+record of its key, and reads the clock once where it did not wait
+(`a_step_that_hands_a_sample_out_takes_the_session_once_at_most`).
+
+The sizes of this step are pending its measurement.
 
 ## 4. The bodies that stay, one for each of zenoh-pico's
 
@@ -458,13 +491,12 @@ No type, wrapper or place is added. The one function added answers for a method 
    The file is the transport lane's (`app_link.rs`), so the step is asked of it or made with it.
 2. **One reader, one mark.** In two. 2a, made: a session's sole read runs `pump` in every form and
    the seat is one word (3.6). 2b, in two: 2b-1, made, takes the session out of a step that finds
-   nothing and hands its one clock reading down (3.7); 2b-2 leaves one hold of the session at most in
-   a step that finds input. 2c, before 2b-2, in two: 2c-1, made, has a build of one thread read the
+   nothing and hands its one clock reading down (3.7); 2b-2, made, leaves one hold of the session at
+   most in a step that finds input and lends a sole reader's rows under its seat (3.10). 2c, before 2b-2, in two: 2c-1, made, has a build of one thread read the
    session's due word (3.8); 2c-2, made, has a step look at the rows the program's transport marked alone, by marks that are
    states (3.9). A read that
-   finds the session read already is refused by the seat and says so: `Session::sit_to_read` answers
-   it as a step that went well, so a program that loops on that answer makes empty steps for as long
-   as the other reads. Under `concurrent-reads` a step with a bound waits for the leader and then
+   finds the session read already is refused by the seat and says so (`StepRefused::ReadUnderWay`,
+   3.10). Under `concurrent-reads` a step with a bound waits for the leader and then
    leads, and a step with none is refused the same way.
 3. **One look.** Built and taken back (section 1); what is left of it is step 5's.
 4. **The receive answers its unit.** `receive` fills and answers the front; the pump's loop spends it.

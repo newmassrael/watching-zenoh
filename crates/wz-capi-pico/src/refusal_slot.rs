@@ -94,6 +94,11 @@ mod tests {
     /// A reason no block of the pools holds is told all the same, by its start and its end.
     /// Turned red by writing the whole text alone.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_reason_longer_than_any_block_is_told_cut() {
         let text = ["rule at /", &"n".repeat(1 << 22), ": the reason"].concat();
         // SAFETY: a local slot the helpers may write, dropped by `taken`.
@@ -109,6 +114,11 @@ mod tests {
     /// A reason that fits is told whole in a string of the core's, no slot is written to when none
     /// is given, and a cleared slot is the gravestone whatever word it held.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_reason_that_fits_is_told_whole() {
         // SAFETY: as above; a null slot is one the helpers do not touch.
         unsafe {

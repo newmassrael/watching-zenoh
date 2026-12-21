@@ -518,6 +518,61 @@ fn a_step_report_is_due_at_once_while_a_link_holds_input() {
     }
 }
 
+/// A step made inside a callback reads nothing and says that a read is under way, or reports
+/// the session as a step does where a report is asked, while the step that ran the callback reads on and hands out every sample. The
+/// CONTROL is that step's own answer. Turned red by a refused step that answers as one that
+/// stepped (`Session::reads_nothing`), which a program waiting on its answer loops on.
+#[test]
+fn a_step_inside_a_callback_says_a_read_is_under_way() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config());
+    let answers = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (told, session) = (answers.clone(), crate::EngineHold::downgrade(&engine));
+    let declares_before = router.seen(|s| s.declares);
+    engine
+        .declare_entity_on_wire(
+            "demo/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    if let Some(engine) = session.upgrade() {
+                        told.lock().unwrap().extend([
+                            SessionDrive::step_once(&*engine, 5),
+                            engine.step_reported(0).map(|_| ()),
+                        ]);
+                    }
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+        router.seen(|s| s.declares) > declares_before
+    });
+    for _ in 0..2 {
+        router.push("demo/a", b"hello");
+    }
+    sim.steps_until(&engine, 0, "both samples", || {
+        answers.lock().unwrap().len() == 4
+    });
+    assert_eq!(
+        *answers.lock().unwrap(),
+        [
+            Err(StepRefused::ReadUnderWay),
+            Ok(()),
+            Err(StepRefused::ReadUnderWay),
+            Ok(())
+        ]
+    );
+    assert_eq!(
+        SessionDrive::step_once(&*engine, 0),
+        Ok(()),
+        "CONTROL: a step beside no other steps"
+    );
+}
+
 /// A step with nothing to do, its report among it, takes the session not once and reads the clock
 /// once; one that waits reads it once more, after its wait. The CONTROL is the link up, and the
 /// waits each step made. Turned red by a step that takes the session for its report
@@ -549,6 +604,42 @@ fn a_step_with_nothing_to_do_takes_no_hold_and_reads_the_clock_once() {
     let report = engine.step_reported(1).expect("steps");
     assert_eq!(report.faces_up, 1);
     assert_eq!(engine.clock_reads() - read, 2, "a step that waited");
+}
+
+/// A step that hands a sample out takes the session once at most, for the link's first record of
+/// its key, and reads the clock once where it did not wait. The CONTROL is the sample, handed out by that step.
+/// Turned red by a wait that takes the session with its entries kept (`Session::seat_wait`), by a
+/// pass that serves the session's own entry with nothing due of it (`Session::end_pass`), and by a
+/// second reading of the clock.
+#[test]
+#[cfg(any(feature = "listen", feature = "group"))]
+fn a_step_that_hands_a_sample_out_takes_the_session_once_at_most() {
+    let sim = Sim::new(SEED);
+    let router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config());
+    let declares_before = router.seen(|s| s.declares);
+    let received = counted(&engine);
+    sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {
+        router.seen(|s| s.declares) > declares_before
+    });
+    sim.rest(&engine);
+    // The clock reads past the session's epoch, which the report would read anew.
+    sim.advance_ms(1);
+    let takes = || engine.takes.core.load(Ordering::SeqCst);
+    for sample in 1..=2 {
+        router.push("demo/a", b"hello");
+        sim.turn();
+        let (held, read) = (takes(), engine.clock_reads());
+        engine.step_reported(0).expect("steps");
+        let (held, read) = (takes() - held, engine.clock_reads() - read);
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            sample,
+            "CONTROL: the step hands the sample out"
+        );
+        assert!(held <= 1, "the step takes the session {held} times");
+        assert_eq!(read, 1, "a step that did not wait");
+    }
 }
 
 /// A read task armed for the program's thread reads as running until it is withdrawn, each time one

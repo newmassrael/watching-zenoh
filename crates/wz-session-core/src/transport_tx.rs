@@ -996,8 +996,8 @@ impl<R: SessionRuntime> LinkTx<R> {
     /// the link's current life after a frame had taken them: every data message of a batch its
     /// send place gave up, and the one message of a chain of fragments once any of them was lost,
     /// or once the chain was cut with some of it gone. Of [`Self::messages_lost_this_life`]'s it
-    /// leaves out what was dropped for want of room before a frame took any of it, and every
-    /// control message (a declaration, an interest).
+    /// leaves out what was dropped for want of room, before a frame took any of it or with its own
+    /// datagram given up, and every control message (a declaration, an interest).
     #[cfg(feature = "link-loss-detail")]
     pub fn framed_data_lost_this_life(&self) -> u64 {
         crate::runtime_cell::WordCell::load(

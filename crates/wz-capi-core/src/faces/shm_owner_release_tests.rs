@@ -337,6 +337,10 @@ async fn an_unheard_put_lets_its_chunk_go(put: GiveUp) {
 /// in the local leg, after the remote legs (`narrowed` in `SharedSession::publish_shm_all` left
 /// unread), where that put waited on the observer with its chunk alive.
 #[tokio::test]
+#[cfg_attr(
+    miri,
+    ignore = "the interpreter stays past half an hour on a put of a POSIX shared-memory segment, as on the declared shm put of faces.rs, read there as one large operation, not a wait loop"
+)]
 async fn an_unheard_shm_put_lets_its_chunk_go_without_waiting_on_the_local_plane() {
     an_unheard_put_lets_its_chunk_go(by_the_registry).await;
 }
@@ -346,6 +350,10 @@ async fn an_unheard_shm_put_lets_its_chunk_go_without_waiting_on_the_local_plane
 /// `narrowed`, or by a local leg that borrows the handle (`Session::publish_shm`), where the
 /// subscriber here found the put's handle beside its own.
 #[tokio::test]
+#[cfg_attr(
+    miri,
+    ignore = "the interpreter stays past half an hour on a put of a POSIX shared-memory segment, as on the declared shm put of faces.rs, read there as one large operation, not a wait loop"
+)]
 async fn an_unheard_handle_put_through_the_port_lets_its_chunk_go_as_the_registrys_does() {
     an_unheard_put_lets_its_chunk_go(through_the_port).await;
 }

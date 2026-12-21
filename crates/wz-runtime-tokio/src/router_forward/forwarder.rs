@@ -520,6 +520,11 @@ mod tests {
     /// An image crate that named the generic router would compile it again into itself, which is
     /// what [`super::RouterForwarder`] exists to keep out of it. A comment may name it.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the workspace's source files, which the interpreter keeps \
+                  from its run"
+    )]
     fn image_crates_name_no_generic_router() {
         // The image crates this engine's router is linked into, which must reach it through
         // `RouterForwarder` alone.

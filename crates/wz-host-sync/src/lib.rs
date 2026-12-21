@@ -2606,6 +2606,10 @@ mod tests {
         feature = "thread-names"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter names a new thread none, where Linux has it keep its maker's"
+    )]
     fn a_thread_of_a_role_is_named_by_the_role_and_its_number_before_its_body_runs() {
         static ROLE: ThreadRole = ThreadRole::new("zext-test");
         let of_role = || seen_on(|seen| spawn_as(&ROLE, move || *seen.lock() = own_name()));
@@ -2630,6 +2634,10 @@ mod tests {
         not(feature = "thread-names")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the interpreter names a new thread none, where Linux has it keep its maker's"
+    )]
     fn a_thread_of_a_role_keeps_its_makers_name_without_thread_names() {
         static ROLE: ThreadRole = ThreadRole::new("zext-test");
         #[cfg(not(feature = "std-thread"))]
@@ -2662,6 +2670,11 @@ mod tests {
     /// two on their medians. Turned red by a pause rounded up to the host's millisecond or its
     /// timer's tick, one that ends at once, or a sleep for zero.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test bounds the host's pauses by the time they take, which the \
+                  interpreter's clock, moved by the instructions it runs, does not keep"
+    )]
     fn a_pause_is_as_long_as_it_asks() {
         let mut medians = [Duration::ZERO; 6];
         for (at, us) in [0u32, 1, 100, 999, 1_000, 2_000].into_iter().enumerate() {
@@ -2786,8 +2799,10 @@ mod tests {
             })
         }
 
+        /// The record, named by a pointer to the whole owner: the give-back reaches the owner
+        /// back from it, which a pointer made from the field alone does not reach.
         fn record(&self) -> NonNull<ThreadRecord> {
-            NonNull::from(&self.record)
+            NonNull::from(self).cast::<ThreadRecord>()
         }
 
         /// How many times the give-back ran, and the thread it ran on last.
@@ -2967,6 +2982,11 @@ mod tests {
 
     /// The wall clock reads the date the standard library reads, within a second.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
+                  keeps from its run"
+    )]
     fn the_wall_clock_is_the_date() {
         let (secs, nanos) = wall_clock().expect("the host's date is after 1970");
         let std_secs = std::time::SystemTime::now()

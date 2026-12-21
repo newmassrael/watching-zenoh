@@ -1160,6 +1160,10 @@ mod tests {
     /// (`opening_refused` in `csrc/wz_tls.c`).
     #[cfg(feature = "vendored")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn an_opening_no_build_makes_is_refused() {
         const BAD_INPUT: i32 = -135;
         let _library = crate::tests::library();

@@ -345,7 +345,10 @@ fn model_check<const SLI: u32, const SHIFT: u32>(seed: u64) {
     let area = tlsf.area_bytes();
     let mut held: Vec<(usize, usize, NonNull<u8>)> = Vec::new();
     let mut draw = Draw(seed);
-    for _ in 0..3000 {
+    // Each turn walks every free block: the interpreter reads the bodies in a hundred turns of
+    // each shape, and the long walk is the native run's.
+    let turns = if cfg!(miri) { 100 } else { 3000 };
+    for _ in 0..turns {
         if held.is_empty() || draw.below(3) != 0 {
             let most = if draw.below(8) == 0 { 6000 } else { 300 };
             let asked = 1 + draw.below(most) as usize;

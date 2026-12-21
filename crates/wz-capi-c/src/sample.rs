@@ -415,12 +415,12 @@ impl MarshalCache {
 unsafe fn marshal<'a>(this_: *const z_loaned_sample_t) -> Option<&'a SampleMarshal> {
     // SAFETY: the caller's contract — the first word at `this_` is the marshal's address,
     // whether `this_` is the marshal or the owned value that holds it (`crate::loan_at`).
-    let at = unsafe { crate::loan_at::state_addr(this_ as *const c_void) };
-    if at == 0 {
+    let at = unsafe { crate::loan_at::state_at(this_ as *const c_void) };
+    if at.is_null() {
         return None;
     }
     // SAFETY: as above.
-    Some(unsafe { &*(at as *const SampleMarshal) })
+    Some(unsafe { &*at.cast::<SampleMarshal>() })
 }
 
 /// Borrow a delivered sample's keyexpr (zenoh-c `z_sample_keyexpr`).
@@ -462,11 +462,11 @@ pub unsafe extern "C" fn z_sample_payload_mut(
 ) -> *mut z_loaned_bytes_t {
     guard_val(std::ptr::null_mut(), || {
         // SAFETY: the caller's contract; the first word is the marshal's address.
-        let at = unsafe { crate::loan_at::state_addr(this_ as *const c_void) };
-        if at == 0 {
+        let at = unsafe { crate::loan_at::state_at(this_ as *const c_void) };
+        if at.is_null() {
             return std::ptr::null_mut();
         }
-        let m = at as *mut SampleMarshal;
+        let m = at.cast_mut().cast::<SampleMarshal>();
         // SAFETY: the caller's contract — `at` is a live `SampleMarshal`,
         // and the field projection creates no intermediate reference.
         unsafe { std::ptr::addr_of_mut!((*m).loaned_payload) }
@@ -1549,9 +1549,7 @@ pub unsafe extern "C" fn z_sample_take_from_loaned(
     } {
         Some(handle) => {
             // SAFETY: the caller's contract — `dst` is writable. The word moved is not followed.
-            unsafe {
-                *dst = crate::abi::z_owned_sample_t::from_handle(handle as crate::abi::Handle)
-            }
+            unsafe { *dst = crate::abi::z_owned_sample_t::from_handle(handle) }
         }
         // SAFETY: the caller's contract, delegated — the copy reads only.
         None => unsafe { z_sample_clone(dst, src as *const z_loaned_sample_t) },

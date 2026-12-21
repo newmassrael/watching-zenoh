@@ -688,6 +688,11 @@ mod tests {
     /// that is no profile answers its own refusal with the reserved bytes zero. Turned red by a
     /// door that leaves `reserved` or `reserved_size` unread.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_reserved_byte_set_is_refused() {
         let make = |options: &zext_e2e_receiver_options_t| {
             let mut receiver = zext_owned_e2e_receiver_t {

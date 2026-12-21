@@ -700,12 +700,12 @@ impl QueryMarshal {
 unsafe fn query_marshal<'a>(query: *const z_loaned_query_t) -> Option<&'a QueryMarshal> {
     // SAFETY: the caller's contract — the first word at `query` is the marshal's address,
     // whether `query` is the marshal or the owned value that holds it (`crate::loan_at`).
-    let at = unsafe { crate::loan_at::state_addr(query as *const c_void) };
-    if at == 0 {
+    let at = unsafe { crate::loan_at::state_at(query as *const c_void) };
+    if at.is_null() {
         return None;
     }
     // SAFETY: as above.
-    Some(unsafe { &*(at as *const QueryMarshal) })
+    Some(unsafe { &*at.cast::<QueryMarshal>() })
 }
 
 /// The row's callback of a C queryable: the closure, called for each query with a marshal of it
@@ -1892,7 +1892,7 @@ pub unsafe extern "C" fn z_query_take_from_loaned(
     match unsafe { crate::loan_at::take_slot(src as *mut c_void, z_owned_query_t::null_value()) } {
         Some(handle) => {
             // SAFETY: the caller's contract — `dst` is writable. The word moved is not followed.
-            unsafe { *dst = z_owned_query_t::from_handle(handle as Handle) }
+            unsafe { *dst = z_owned_query_t::from_handle(handle) }
         }
         // SAFETY: the caller's contract, delegated.
         None => unsafe { z_query_clone(dst, src as *const z_loaned_query_t) },

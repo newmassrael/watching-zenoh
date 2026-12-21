@@ -255,6 +255,11 @@ mod tests {
     /// is wall-clock time", not "this is the same instant", and a tight window
     /// would make the test a rate measurement of the machine it runs on.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
+                  keeps from its run"
+    )]
     fn the_minted_ntp64_seconds_half_is_the_unix_epoch_not_an_uptime() {
         let word = wz_node_time::timestamp_source::wall_clock_ntp64();
         let secs = word >> 32;
@@ -312,6 +317,11 @@ mod tests {
     /// A node that holds no clock (its role does not timestamp) gives the system time with the
     /// session's id, upstream's `None` arm.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
+                  keeps from its run"
+    )]
     fn a_node_that_holds_no_clock_gives_the_system_time() {
         let zid = [0x5b; Z_ID_SIZE];
         let given = session_timestamp(
