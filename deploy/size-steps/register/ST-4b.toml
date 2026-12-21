@@ -10,6 +10,8 @@ owner = "stack-paths-1221"
 # Replacement ST, step 4 (stack-paths.md 4.4): the open's values made where the session keeps
 # them; place_session 6,624 B in the multi-threaded form, the open the session's deepest call.
 estimate = [-608, 0]
+# Measured at 8e56762115 over 5ea8a32532: nostd -16, pdef -48, api -32, ship +104 (assemble_at
+# +214 over assemble, place_session -150); RAM +0 in all four.
 deletes = [
     "the links' slot in place_session",
     "the copy of the links into the engine's place (LinkSupervisor::init_at's links argument)",
