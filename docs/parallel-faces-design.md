@@ -96,7 +96,7 @@ gave 1.8 us on one side and nothing on the other, and was removed.
 
 ## 6. Verification
 
-`crates/wz-capi-c/tests/parallel_faces_roundtrip.rs`, through the exported `z_*` symbols: callbacks
+`crates/wz-capi-c/tests/it/files/parallel_faces_roundtrip.rs`, through the exported `z_*` symbols: callbacks
 of different peers overlap (the first callback of each of two peers waits for the other's to start);
 each of four peers keeps its put order under load; closing the session while peers put leaves no
 callback running and starts none. 20 runs on the build host, 20 passed. The read-gate unit tests

@@ -9,8 +9,8 @@ run of the same test, and the puts of the same file, are fast. Both sessions are
 joined by the program's own transport (an in-memory pipe, `tests/support/pipe_pair.rs`), each
 with its read task.
 
-This note follows each leg of one get, names the wait, and says what was changed. Nothing here was
-built or run: it is a reading of the code, and section 5 says what a run has to show.
+This note follows each leg of one get, names the wait, and says what was changed; section 5 says
+how a run confirms it.
 
 ## 1. The legs of one get
 
