@@ -1,0 +1,150 @@
+# Tests that count: on the world, never on the host's threads
+
+Status: design note, 2026-12-21. It names why two counting tests of `tests::listen_host` fail
+only in a loaded full run, the counting tests that share the cause, the harness they move to,
+the rule for the tests that stay on the host, and the gate that holds the rule. Built: nothing
+of it yet; the harness it names is the simulated world of `docs/deterministic-tests.md`
+section 3, built. Like the other notes under `docs/`, the atomic store does not parse it.
+
+The owner's rule (2026-12-10): no flaky test. A flake is designed out by the structure of the
+test, never by a retry, a longer deadline or a settling sleep.
+
+## 1. The cause
+
+`tests::listen_host::an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write`
+(`crates/wz-capi-coop/src/tests/listen_host.rs:3986`) asserts that a steady round trip costs
+each side exactly one owner wait, one lock take, one read, one write and one slot try, and no
+pass of the seat. Alone it passed 20 to 40 runs in a row; in two loaded full runs of the crate
+(`--all-features --lib`, 2026-12-21) the asking side counted 2 takes, 2 or 3 waits, 2 or 3
+seat waits, 4 slot tries, and 2 or 3 walks of the rows and readings of the faces' dues on one
+trip. `two_faces_are_processed_in_parallel` (`listen_host.rs:2431`) stalled once in such a
+run, waiting for the second callback begun beside the first.
+
+Both sessions are read by threads of the host (the read task, the pool's owners: `pool_of`,
+`reading_concurrently`), over the host's loopback, and the test waits for each outcome by
+polling with a 1 ms sleep (`until`, `listen_host.rs:101`). So which thread does what between two
+of the test's reads is the host scheduler's, and the counts are a function of it:
+
+- an owner reads a turn it saw run for `STUCK_NS` (20 ms, `engine/owners.rs:83`) on the host's
+  monotonic clock (`owners.rs:1368`) as stuck and takes its faces: a thread descheduled that
+  long under load is "stuck";
+- a face its owner finds not ownable at that moment (`Session::ownable`,
+  `engine/direct.rs:9658`: a link waiting for a receive buffer or for room) goes back to the
+  seat, which then waits, walks the rows and reads the faces' dues for it, and gives it out again:
+  each of those is a count the trip did not owe, and whether the moment comes depends on where the
+  scheduler stopped the test thread's put;
+- an owner whose slot try failed waits 1 ms (`direct.rs:10271`) and turns again: a second wait.
+
+Each is the engine behaving correctly under that schedule. What is wrong is a test that asserts
+an exact count of work while it hands the schedule to the host.
+
+## 2. Census
+
+Counted on origin/main `d9c30d7c65` over the `#[test]` functions of
+`crates/wz-capi-coop/src/tests.rs` and `src/tests/*.rs` (2,026): a test counts here when its
+body has an `assert_eq!` and reads a count (`takes.`, `.load(Ordering`, a `*Work` record,
+`.since(`, `polls`, `counts`), names a host thread (a read task started, `Stepped`,
+`pool_of`, a host listener or client, `thread::spawn` or `scope`, the host stand-in) or the
+wall clock (`sleep`, `Instant::now`, `until*`, `STALL`), and names no world (`Sim::new`,
+`each_seed`, `every_schedule`). 164 tests in 31 modules; 1,282 tests already run in the world.
+The match over-counts (a payload compared as a list is no count of work): each move reads the
+test first.
+
+| Module (`crates/wz-capi-coop/src/`) | Counting tests | Host threads | Wall clock | Layer row |
+|---|---|---|---|---|
+| `tests/listen_host.rs` | 47 | 47 | 43 | system |
+| `tests/group.rs` | 29 | 27 | 21 | pending |
+| `tests.rs` | 24 | 24 | 17 | system |
+| `tests/arena.rs` | 6 | 6 | 0 | system |
+| `tests/redial_heap.rs` | 6 | 6 | 0 | pending |
+| `tests/send_lock.rs` | 5 | 5 | 2 | system |
+| `tests/scout_answer.rs` | 4 | 3 | 3 | system |
+| `tests/app_step.rs` | 3 | 3 | 0 | none |
+| `tests/gap_after_sync.rs` | 3 | 0 | 3 | system |
+| `tests/host_group.rs` | 3 | 3 | 1 | system |
+| `tests/one_lock.rs` | 3 | 3 | 1 | pending |
+| `tests/replay.rs` | 3 | 1 | 3 | pending |
+| `tests/router_group.rs` | 3 | 3 | 3 | none |
+| `tests/driven_host.rs` | 2 | 2 | 2 | system |
+| `tests/face_order.rs` | 2 | 2 | 0 | pending |
+| `tests/group_congested.rs` | 2 | 2 | 2 | pending |
+| `tests/host_app.rs` | 2 | 2 | 2 | system |
+| `tests/joins_host.rs` | 2 | 2 | 1 | system |
+| `tests/routed_ping.rs` | 2 | 2 | 2 | system |
+| `tests/tx_pool.rs` | 2 | 2 | 0 | system |
+| `tests/congestion.rs` | 1 | 0 | 1 | system |
+| `tests/host_serial.rs` | 1 | 1 | 1 | system |
+| `tests/host_unixpipe.rs` | 1 | 1 | 0 | system |
+| `tests/link_policies.rs` | 1 | 1 | 0 | pending |
+| `tests/one_thread.rs` | 1 | 1 | 0 | pending |
+| `tests/publish_fallback.rs` | 1 | 0 | 1 | none |
+| `tests/region.rs` | 1 | 1 | 0 | none |
+| `tests/scout_autoconnect.rs` | 1 | 1 | 1 | system |
+| `tests/step_host.rs` | 1 | 1 | 1 | system |
+| `tests/ticker.rs` | 1 | 1 | 0 | system |
+| `tests/udp_loss.rs` | 1 | 1 | 1 | system |
+
+## 3. The harness
+
+It exists: the simulated world (`docs/deterministic-tests.md` section 3). One thread; an
+in-memory network whose waits take no time; a clock (`SetClock`) that moves only when the test
+moves it; the schedule and the entropy drawn from a seed, each test run under every seed of
+`SEEDS` (`each_seed`, `tests/sim.rs:247`); and a session read by a team handed to the world
+(`Sim::hand_team`, `sim.rs:3627`), whose seat and owners the world turns on the test's thread,
+each only when its wait would end (a handle it waits on ready, or its bound past on the clock).
+The model checker (`wz_host_sync::model`, `every_schedule`, `sim.rs:272`) searches every
+schedule of the threads a test starts, up to its bound. What the counting tests need of it:
+
+1. **The team's harness carries a test's subject in its `cfg`.** `hand_team` is built only
+   without `close-scope-link` and with `wz_face_joins` and `connectivity`, copied from the
+   first test that used it (a joined session's Close). The harness needs `wz_owners` and
+   `driven-reader` alone; narrowed to those, it builds in the full form, where the flakes were
+   seen.
+2. **The pool reads the host's clock.** `take_stuck` reads `wz_host_sync::monotonic_ns()`. A pool
+   the world drives reads the world's clock: a test-only seam of the pool (the reading of its
+   clock, set by `hand_team`), so a stuck take is a function of the script and its seed, and a
+   test asserts it is never taken in a steady trip.
+3. **A driven read alone.** A session with one reader (`not(wz_owners)`, or its
+   `concurrent-reads` policy off) is handed with its read driven (`Session::arm_driven_reader`)
+   and turned as `hand_team` turns its seat, only when its wait would end, so a wait the test
+   counts is one the session asked for. `Sim::hand` steps a session at every turn and cannot.
+4. **A trip ends at rest.** A trip is: the put on the test's thread, then the world turned with its
+   clock still until the answer is heard and every turned party waits with nothing ready. The
+   counts read then are the work the message caused, nothing else.
+
+## 4. The rule
+
+1. A test that asserts a count of the engine's work (`Takes`, the read team's counts, the lock's
+   takes) runs in the world. Same seed, same counts.
+2. A test whose subject is the host's threads running at once (`two_faces_are_processed_in_parallel`,
+   `a_read_teams_threads_run_two_peers_callbacks_at_once`) asserts no count and no time: it
+   asserts a happens-before by a barrier (both callbacks entered before either returns, a
+   `std::sync::Barrier` of two, the `STALL` guard only naming a hang). The orders the threads may
+   take are the model checker's (`every_schedule`), not the load of the run.
+3. The wall clock and `thread::sleep` appear in one host guard module of the crate's tests (the
+   `until` and `STALL` that every host module copies today), and in no other lib test module.
+
+## 5. The gate
+
+No new CI job. `deterministic_test_layer_gate` (`tools/wz-verify/wz-verify/src/gates/`, section 5
+of the layer note) gains a ratchet table, `docs/deterministic-tests/wall-clock-lines.tsv`: a row
+per lib test module (a test module under a crate's `src/`) with the count of its lines that name
+`thread::sleep` or `Instant::now`, read on the stripped text the gate reads already. The harness
+modules (`tests/sim.rs`, the host guard module) are named in the gate and have no row. A finding: a
+module whose lines grew past its row or that has lines and no row; a row above its module's lines
+(the ratchet: lower it in the same commit); a row of zero. On origin/main `d9c30d7c65` the crate
+has 420 such lines in 42 modules (`listen_host` 98, `tests.rs` 44, `group` 33, `send_lock` 29);
+the first table holds them, each move lowers its row, and the table ends empty.
+
+## 6. Steps
+
+1. This note.
+2. The harness: `hand_team`'s `cfg` narrowed (3.1), the pool's clock seam (3.2), the driven read
+   alone (3.3), each with a test of the world that holds it.
+3. `listen_host`'s three counting tests moved into the world, beside the world tests of
+   `tests::listen`, and deleted from the host module: the owned round trip (`:3986`), the round
+   trip of one reader (`:1581`), and the one reader's lock takes over its messages (`:2082`).
+4. `two_faces_are_processed_in_parallel` and `a_read_teams_threads_run_two_peers_callbacks_at_once`
+   to the barrier form (4.2).
+5. The host guard module and the ratchet table (section 5).
+6. The other modules of section 2, the ones with the most counting tests first.
