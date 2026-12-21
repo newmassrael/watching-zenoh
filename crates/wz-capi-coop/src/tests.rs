@@ -8378,6 +8378,9 @@ mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 mod direct_runtime;
 mod entity_tables;
+// The clock a session's scouting starts on, read where the scouting reads it.
+#[cfg(all(feature = "scout-autoconnect", feature = "open-plan"))]
+mod scouting_clock;
 // A standing entity's origin and completeness changed in place, as the router is told them.
 #[cfg(feature = "entity-change")]
 mod entity_change;

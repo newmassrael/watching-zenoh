@@ -1068,7 +1068,8 @@ fn open_keeping(
 
 /// What a session finds over the host's sockets for its life, the engine's own
 /// (`wz_capi_coop::scout::scouted`): the faces to the nodes its scouting finds where it
-/// autoconnects, and the start window its open is held for, on this host's sockets and clock.
+/// autoconnects, and the start window its open is held for, on this host's sockets and the
+/// session's own clock.
 #[cfg(feature = "peer-scouting")]
 mod scouted {
     pub(super) use wz_capi_coop::scout::autoconnect::Connecting;
@@ -1085,11 +1086,8 @@ mod scouted {
         policy: &SessionPolicy,
         engine: &EngineHold,
     ) -> Result<Option<Connecting>, NotOpened> {
-        wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
-            host::clock(),
-            plan,
-            policy,
-            engine,
+        wz_capi_coop::scout::scouted::start_on_session_clock::<host::Multicast, _, _, _>(
+            plan, policy, engine,
         )
         .map_err(|_| NotOpened::Scouting)
     }

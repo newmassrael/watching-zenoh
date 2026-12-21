@@ -398,12 +398,14 @@ pub mod open_plan;
 pub mod endpoint_tails;
 // What a session's `tls/` and `quic/` links are made of, read where each is made.
 pub mod open_source;
+// A session's clock, its word and its links, made together for the one engine they go to.
 #[cfg(feature = "quic")]
 pub mod quic;
 #[cfg(feature = "scout")]
 pub mod scout;
 #[cfg(feature = "open-plan")]
 pub mod secure_material;
+pub mod session_time;
 // What the open of a peer or a router waits for once its session reads.
 #[cfg(all(feature = "open-plan", feature = "listen"))]
 pub mod start_window;

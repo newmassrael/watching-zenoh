@@ -32,6 +32,7 @@ use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::scout::autoconnect::Connecting;
 use wz_capi_coop::scout::scouted::ScoutedPlan;
+use wz_capi_coop::session_time::{ClockedLinks, TimeRefused};
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
 use wz_capi_coop::{CoopDrive, LeaseBesideRead, OpenError, OpenKeyIds, Session};
@@ -143,32 +144,7 @@ mod host {
 
 /// The clock a session runs on: the time base the program supplies where its configuration hands
 /// one (`Config::set_time_base`), and the host's otherwise.
-#[cfg(feature = "time-base")]
-type SessionClock = wz_capi_coop::time_base::TimeBaseClock<host::Clock>;
-#[cfg(not(feature = "time-base"))]
-type SessionClock = host::Clock;
-
-/// The clock of a session opened with `config` ([`SessionClock`]).
-///
-/// # Safety
-///
-/// As `TimeBaseClock::of`, for the time base `config` names.
-#[cfg(feature = "time-base")]
-unsafe fn session_clock(config: &Config) -> SessionClock {
-    // SAFETY: the caller's.
-    unsafe {
-        SessionClock::of(
-            config
-                .time_base()
-                .map(crate::api::time_base::TimeBase::hold),
-            host::clock(),
-        )
-    }
-}
-#[cfg(not(feature = "time-base"))]
-fn session_clock(_: &Config) -> SessionClock {
-    host::clock()
-}
+type SessionClock = wz_capi_coop::session_time::SessionClock<host::Clock>;
 
 mod group;
 mod links;
@@ -444,25 +420,6 @@ impl CoopSession {
         // autoconnects to and the window its open waits for them, as upstream's runtime starts
         // its scouting beside the open.
         let scouting = ScoutedPlan::of(&plan);
-        // SAFETY: the clock and its copies go to this session's engine alone, opened with the word
-        // of the same time base (`clock_moves`, below), which keeps the contract
-        // (`TimeBaseClock::of`); the open reads it before that under `config`'s hold.
-        #[cfg(feature = "time-base")]
-        let clock = unsafe { session_clock(config) };
-        #[cfg(not(feature = "time-base"))]
-        let clock = session_clock(config);
-        // The program's word that its time moved on, which ends a wait of the session's reads
-        // beside its links; none for a session on the host's clock, which moves by itself. Its
-        // room is set aside here, so a heap that refuses it refuses the open.
-        #[cfg(feature = "time-base")]
-        let clock_moves = wz_capi_coop::time_base::clock_moves(
-            config
-                .time_base()
-                .map(crate::api::time_base::TimeBase::hold),
-        )
-        .map_err(|_| zerror!("the heap refused the room of the session's time base"))?;
-        #[cfg(not(feature = "time-base"))]
-        let clock_moves = None;
         let choices = CoopChoices {
             tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
             idle_wait_ms: READ_WAIT_MS,
@@ -474,21 +431,39 @@ impl CoopSession {
             // Upstream's session tells its own tokens to its own liveliness subscribers and answers
             // its own liveliness gets with them, as the tokio engine's does.
             liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
-            clock_moves,
+            // The word of the session's time base, which its clocked links hand the assembly.
+            clock_moves: None,
             // Upstream sends the keep-alives from each link's transmit task, apart from the task
             // that calls the callbacks, so a callback that blocks does not starve the lease.
             lease_beside_read: Some(LeaseBesideRead),
         };
-        // The links are made of the plan's certificate material, which the engine's config does
-        // not carry: material that cannot make a channel refuses the open here.
-        let session_links = links::made(
-            &plan,
-            &clock,
-            #[cfg(feature = "app-transport")]
-            config.transport(),
-            #[cfg(all(feature = "app-transport", feature = "time-base"))]
-            config.time_base(),
-        )?;
+        // The session's clock and the program's word that it moved, on the time base the
+        // configuration hands, and its links over that clock, made of the plan's certificate
+        // material, which the engine's config does not carry: material that cannot make a
+        // channel refuses the open here, as a heap that refuses the word's room does.
+        #[cfg(feature = "time-base")]
+        let time_base = config
+            .time_base()
+            .map(crate::api::time_base::TimeBase::hold);
+        #[cfg(not(feature = "time-base"))]
+        let time_base = None;
+        let clocked = ClockedLinks::of(
+            time_base,
+            host::clock(),
+            links::Made {
+                plan: &plan,
+                #[cfg(feature = "app-transport")]
+                transport: config.transport(),
+                #[cfg(all(feature = "app-transport", feature = "time-base"))]
+                time_base: config.time_base(),
+            },
+        )
+        .map_err(|refused| match refused {
+            TimeRefused::Room => {
+                zerror!("the heap refused the room of the session's time base").into()
+            }
+            TimeRefused::Links(error) => error,
+        })?;
         // A session its driver turns over the program's transport is opened only as far as its
         // first dial is begun: the program's stack moves only while the program runs, so the
         // driver's turns complete the handshake, and no thread of the library's waits for it.
@@ -566,9 +541,8 @@ impl CoopSession {
             .iter()
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
-        let engine = Session::assemble(
-            session_links,
-            clock,
+        let engine = Session::assemble_timed(
+            clocked,
             host::entropy(),
             wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views)
                 .joining(&group_views),
@@ -603,8 +577,7 @@ impl CoopSession {
         let connecting = if program_turns {
             None
         } else {
-            wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
-                clock,
+            wz_capi_coop::scout::scouted::start_on_session_clock::<host::Multicast, _, _, _>(
                 scouting,
                 &policy,
                 drive.engine_hold(),

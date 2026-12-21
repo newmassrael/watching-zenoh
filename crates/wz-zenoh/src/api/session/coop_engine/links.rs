@@ -190,45 +190,52 @@ pub(super) type Links = HostLinks;
 /// The links a session of `plan` opens over: the program's transport where its configuration
 /// hands one (`app-transport`), each link held to the session's bound and its opens waiting on
 /// `time_base` where it hands one too, and otherwise the host's ([`host_made`]).
-pub(super) fn made(
-    plan: &OpenPlan,
-    clock: &super::SessionClock,
-    #[cfg(feature = "app-transport")] transport: Option<
-        &crate::api::program_transport::ProgramTransport,
-    >,
-    #[cfg(all(feature = "app-transport", feature = "time-base"))] time_base: Option<
-        &crate::api::time_base::TimeBase,
-    >,
-) -> ZResult<Links> {
+pub(super) struct Made<'a> {
+    pub(super) plan: &'a OpenPlan,
     #[cfg(feature = "app-transport")]
-    if let Some(transport) = transport {
-        let app = wz_capi_coop::app_link::AppLinks::new(
-            wz_session_core::app_transport::SessionTransport::new(
-                transport.shared().clone(),
-                &plan.session_limits,
-            ),
-        )
-        .counted_by::<wz_capi_coop::LinkCount>()
-        .placed_in::<Place>()
-        .drawing::<wz_runtime_posix::host::Entropy>()
-        .waited_by_owner();
-        // An open over the program's transport waits on the session's clock: the program's time
-        // where the configuration hands a time base, which the host's clock does not move.
-        #[cfg(feature = "time-base")]
-        let app = match wz_capi_coop::time_base::link_clock(
-            time_base.map(crate::api::time_base::TimeBase::hold),
-        )
-        .map_err(|_| zerror!("the heap refused the room of the session's time base"))?
-        {
-            Some(clock) => app.counted_on(clock),
-            None => app,
-        };
-        return Ok(wz_capi_coop::either_links::EitherLinks::Right(app));
+    pub(super) transport: Option<&'a crate::api::program_transport::ProgramTransport>,
+    #[cfg(all(feature = "app-transport", feature = "time-base"))]
+    pub(super) time_base: Option<&'a crate::api::time_base::TimeBase>,
+}
+
+// SAFETY: the clock goes to the host's links made here alone (`host_made`); the program's
+// transport's links count their waits on a clock of their own (`time_base::link_clock`).
+unsafe impl wz_capi_coop::session_time::MakeLinks<super::SessionClock> for Made<'_> {
+    type Links = Links;
+    type Refused = zenoh_result::Error;
+
+    fn make(self, clock: &super::SessionClock) -> ZResult<Links> {
+        let plan = self.plan;
+        #[cfg(feature = "app-transport")]
+        if let Some(transport) = self.transport {
+            let app = wz_capi_coop::app_link::AppLinks::new(
+                wz_session_core::app_transport::SessionTransport::new(
+                    transport.shared().clone(),
+                    &plan.session_limits,
+                ),
+            )
+            .counted_by::<wz_capi_coop::LinkCount>()
+            .placed_in::<Place>()
+            .drawing::<wz_runtime_posix::host::Entropy>()
+            .waited_by_owner();
+            // An open over the program's transport waits on the session's clock: the program's
+            // time where the configuration hands a time base, which the host's clock does not move.
+            #[cfg(feature = "time-base")]
+            let app = match wz_capi_coop::time_base::link_clock(
+                self.time_base.map(crate::api::time_base::TimeBase::hold),
+            )
+            .map_err(|_| zerror!("the heap refused the room of the session's time base"))?
+            {
+                Some(clock) => app.counted_on(clock),
+                None => app,
+            };
+            return Ok(wz_capi_coop::either_links::EitherLinks::Right(app));
+        }
+        let links = host_made(plan, clock)?;
+        #[cfg(feature = "app-transport")]
+        let links = wz_capi_coop::either_links::EitherLinks::Left(links);
+        Ok(links)
     }
-    let links = host_made(plan, clock)?;
-    #[cfg(feature = "app-transport")]
-    let links = wz_capi_coop::either_links::EitherLinks::Left(links);
-    Ok(links)
 }
 
 /// The links a session of `plan` opens over, whose timers read `clock`: the host's, over the
