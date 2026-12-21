@@ -6206,9 +6206,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.link.tx.transport_available.close();
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
-        self.settle_class(peer, crate::reliability::Reliability::BestEffort, ring);
+        let (_, best_effort) = self.class_budget(peer, crate::reliability::Reliability::BestEffort);
         // The reliable class's batch is the link's negotiated one.
-        let batch = self.settle_class(peer, crate::reliability::Reliability::Reliable, ring);
+        let (batch, reliable) = self.class_budget(peer, crate::reliability::Reliability::Reliable);
+        self.link
+            .tx
+            .limits
+            .settle(best_effort, reliable, crate::sn::mask_from_res(ring));
         let shape = self.tx_queue_shape_over(batch);
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
@@ -6217,24 +6221,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         shape
     }
 
-    /// Settle the send limits of one reliability class of this link at `ring`
-    /// ([`crate::transport_tx::TxLimits`]), and answer the batch they were settled from.
+    /// The batch of one reliability class of this link and the frame budget it leaves
+    /// ([`crate::transport_tx::TxLimits`]).
     #[cfg(wz_data_send)]
     // Out of line: the two classes of `Self::settle_tx_limits` each inlined the formula whole.
     #[inline(never)]
-    fn settle_class(
+    fn class_budget(
         &self,
         peer: Option<PeerInitCaps>,
         class: crate::reliability::Reliability,
-        ring: u8,
-    ) -> usize {
+    ) -> (usize, usize) {
         let batch = self.batch_mtu_for(peer, class);
-        let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
-        self.link
-            .tx
-            .limits
-            .settle(class, budget, crate::sn::mask_from_res(ring));
-        batch
+        (
+            batch,
+            batch.saturating_sub(self.batch_envelope_bytes_for(class)),
+        )
     }
 
     /// Enter the established state on this bundle's link: what the session machine's

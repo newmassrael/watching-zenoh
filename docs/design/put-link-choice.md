@@ -122,13 +122,14 @@ whole: the rest is the leg's way, LC-3's.
 
 Together -350 to -485 a put in C: from 1,101 to some 615 to 750, against the reference's 597.
 
-LC-1's limits are the link's: for each class one atomic word, indexed by the class's `repr(u8)`
-value, and the reassembly bound apart. Where `Sn` is 32 bits and the target has 64-bit atomics,
-the word holds the ring mask itself in its high half and the budget in its low 16 bits, so a frame
-reads its mask with one shift and rebuilds no ring. A 64-bit ring's mask leaves no room for the
-budget, and a target with no 64-bit atomic would take a lock for one, so there the word is 32 bits:
-the budget in its low 16 and the count of high bits of `Sn` the mask leaves clear in the next 8.
-Either way a frame reads its class's word with one relaxed load and no lock.
+LC-1's limits are the link's: the two classes' budgets and the ring they share, in 8 bytes on
+every target, and the reassembly bound apart. Where `Sn` is 32 bits and the target has 64-bit
+atomics they are one word, the ring mask itself in its high half and each class's budget in 16
+bits of the low half at the class's `repr(u8)` value, so a frame reads its budget and mask with
+one load and two shifts and rebuilds no ring. A 64-bit ring's mask leaves no room for the budgets,
+and a target with no 64-bit atomic would take a lock for one, so there they are a 32-bit word a
+class, indexed by the class's value: the budget in its low 16 bits and the count of high bits of
+`Sn` the mask leaves clear in the next 8. Either way a frame reads one relaxed word and no lock.
 The link's send gate publishes the words. Establishment writes them while the gate is shut and
 then opens it (a release), and the two senders that reach `TxRoute::push`, the unicast dispatch
 and the group's push, ask the gate (an acquire) before they write a frame. So no send that asked a
