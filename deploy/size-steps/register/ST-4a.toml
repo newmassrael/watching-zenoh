@@ -1,7 +1,9 @@
 title = "the joined groups' ports kept in the session's rows of groups, out of the links"
 design = "docs/size/steps/stack-paths.md"
 section = "4.4"
-status = "not-started"
+status = "branch"
+branch = "st-4-open"
+change = "I79d15f0759c6791da1c8178e48a004d0589d58af"
 families = ["open-close", "links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "stack-paths-1221"
