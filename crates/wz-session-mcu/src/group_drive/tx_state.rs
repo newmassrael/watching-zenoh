@@ -783,7 +783,7 @@ impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
         match offered {
             PlaceOffer::Sent => self.counts.transmitted.mark(),
             PlaceOffer::Failed => self.counts.lost.add_one(Ordering::Relaxed),
-            PlaceOffer::Full | PlaceOffer::Closed => {}
+            PlaceOffer::Full | PlaceOffer::NoRoom | PlaceOffer::Closed => {}
         }
         offered
     }

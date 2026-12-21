@@ -83,7 +83,8 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     const KEEPS_CHAINS: bool = !R::SENDS_END_IN_CALL;
 
     /// Handed to the link the conduit routes to: a datagram the link did not write is lost and
-    /// counted there, and one whose writer went closes the link's send gate. Where the link
+    /// counted there, but one it let go for want of room on a route that gives such a datagram up
+    /// (`TransportTx::told`), and one whose writer went closes the link's send gate. Where the link
     /// cannot begin it now ([`crate::link::BoxedLinkDriver::tx_offer_copied`]) it is
     /// [`PlaceOffer::Full`], nothing of it taken, for the place to keep and offer again with the
     /// batches its conduits keep (`TxRoute::offer_kept`), as upstream's batch waits in
@@ -93,32 +94,26 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// A build that only lends has no door for bytes built outside a slot: the datagram is
     /// refused and the refusal counted, as its send of a frame with no slot is.
     fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
-        #[cfg(all(wz_link_keeps, not(feature = "tx-lend-only")))]
-        let Some(sent) = self.route.send_wire(
-            datagram,
-            channel(reliable),
-            priority,
-            super::Handover::Offered,
-        ) else {
-            self.route.tx.conduits.keeps_batch();
-            return PlaceOffer::Full;
-        };
-        #[cfg(all(not(wz_link_keeps), not(feature = "tx-lend-only")))]
-        let sent = self.route.send_wire(
-            datagram,
-            channel(reliable),
-            priority,
-            super::Handover::Queued,
-        ) == Some(true);
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            #[cfg(wz_link_keeps)]
+            let hand = super::Handover::Offered;
+            #[cfg(not(wz_link_keeps))]
+            let hand = super::Handover::Queued;
+            let sent = self
+                .route
+                .send_wire(datagram, channel(reliable), priority, hand);
+            #[cfg(wz_link_keeps)]
+            if sent.is_none() {
+                self.route.tx.conduits.keeps_batch();
+                return PlaceOffer::Full;
+            }
+            sent.map_or(PlaceOffer::Failed, super::Took::offer)
+        }
         #[cfg(feature = "tx-lend-only")]
-        let sent = {
+        {
             let _ = (datagram, priority, reliable);
             let _ = self.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
-            false
-        };
-        if sent {
-            PlaceOffer::Sent
-        } else {
             PlaceOffer::Failed
         }
     }
@@ -153,6 +148,18 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
                 #[cfg(feature = "link-loss-detail")]
                 link.count_framed_data_lost(u64::from(messages.framed_data));
             });
+    }
+
+    /// Charged to the transport as its drops, as a message that found no room is
+    /// (`SessionLinkActions::count_congestion_drop`): the link's refusal of their frame is not
+    /// (`TransportTx::told`).
+    #[cfg(feature = "transport-stats")]
+    fn dropped_for_room(&self, messages: u32) {
+        self.route.tx.stats.inc_tx_drop(
+            crate::stats::StatDrop::Transport,
+            usize::try_from(messages).unwrap_or(usize::MAX),
+            0,
+        );
     }
 
     /// The room of the queue the frame's class leaves by on the link the conduit routes to. A
@@ -615,7 +622,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
             let sent = wire.send_slot(conduit, open, priority, reliable, &mut self.own);
             #[cfg(feature = "tx-lend-only")]
             let sent = wire.send_slot(conduit, open, priority, reliable);
-            let (sent, led) = match sent {
+            let (offered, led) = match sent {
                 Ok(sent) => sent,
                 Err(kept) => {
                     self.slot = Some(kept);
@@ -632,11 +639,7 @@ impl<'r, 'a, R: SessionRuntime> BatchLend<LinkWire<'r, 'a, R>> for LinkLend {
                 }
                 Led::Lost => self.count_unled(false),
             }
-            return if sent {
-                PlaceOffer::Sent
-            } else {
-                PlaceOffer::Failed
-            };
+            return offered;
         }
         #[cfg(not(feature = "tx-lend-only"))]
         {
@@ -990,9 +993,9 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
     /// Send `open`, conduit `conduit`'s batch of `reliable`'s channel on `priority`, found on the
     /// link that records it: as the slot where the conduit still routes to that link, and copied
     /// into `own` otherwise ([`Led::Moved`]), for the caller to hand to the link it routes to,
-    /// except in a build with no heap, where it is lost and the refusal counted. Whether a link
-    /// wrote it, and which; or, `Err`, the slot back where the
-    /// lender cannot begin it yet ([`crate::tx_lease::TxLease::offer`]), recorded on it for the
+    /// except in a build with no heap, where it is lost and the refusal counted. What the place
+    /// makes of what a link made of it (`TransportTx::told`), and which link; or, `Err`, the slot
+    /// back where the lender cannot begin it yet ([`crate::tx_lease::TxLease::offer`]), recorded on it for the
     /// conduit again and the transport told that a place keeps a batch
     /// ([`super::TxRoute::offer_kept`]).
     fn send_slot(
@@ -1002,17 +1005,17 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         priority: Priority,
         reliable: bool,
         #[cfg(not(feature = "tx-lend-only"))] own: &mut alloc::vec::Vec<u8>,
-    ) -> Result<(bool, Led), crate::tx_lease::OpenSlot> {
+    ) -> Result<(PlaceOffer, Led), crate::tx_lease::OpenSlot> {
         let reliability = channel(reliable);
         self.route.with_batch_holder(conduit, open.slot(), |found| {
             // A link that went gave back what it lent as it went, the batch in it among them.
             let Some(link) = found else {
-                return Ok((false, Led::Lost));
+                return Ok((PlaceOffer::Failed, Led::Lost));
             };
             let record = link.batch_slots.get(conduit);
             let _ = record.and_then(super::LentRecord::take);
             let Some(driver) = link.hold() else {
-                return Ok((false, Led::Lost));
+                return Ok((PlaceOffer::Failed, Led::Lost));
             };
             // SAFETY: `link` recorded the slot for this conduit until the line above, and every
             // send or abort of a conduit's slot clears the record first, under the conduit's one
@@ -1038,10 +1041,10 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                 #[cfg(feature = "fragment-pacing")]
                 self.route.hold_paced_due(link, &*driver);
                 return match sent {
-                    Some(sent) => Ok((sent, Led::ByLender)),
+                    Some(took) => Ok((took.offer(), Led::ByLender)),
                     // Only an offered frame is left unbegun.
                     #[cfg(not(wz_link_keeps))]
-                    None => Ok((false, Led::ByLender)),
+                    None => Ok((PlaceOffer::Failed, Led::ByLender)),
                     #[cfg(wz_link_keeps)]
                     None => {
                         let kept = lease.keep_open();
@@ -1063,14 +1066,14 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                     core::sync::atomic::Ordering::Relaxed,
                 );
                 let _ = self.route.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
-                Ok((false, Led::Lost))
+                Ok((PlaceOffer::Failed, Led::Lost))
             }
             #[cfg(not(feature = "tx-lend-only"))]
             {
                 own.clear();
                 own.extend_from_slice(lease.as_slice());
                 lease.give_back();
-                Ok((false, Led::Moved))
+                Ok((PlaceOffer::Failed, Led::Moved))
             }
         })
     }
@@ -1141,7 +1144,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         #[cfg(feature = "fragment-pacing")]
         self.route.hold_paced_due(link, &*driver);
         WholeFrame::Handed {
-            sent: sent == Some(true),
+            offered: sent.map_or(PlaceOffer::Failed, super::Took::offer),
             len,
         }
     }

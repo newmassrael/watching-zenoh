@@ -74,10 +74,35 @@ pub enum PlaceOffer {
     Sent,
     /// The link has no room for it now.
     Full,
+    /// The link had no room for it and let it go: given up as one the place found no room for,
+    /// which waiting does not bring back.
+    NoRoom,
     /// The stack failed the send: the datagram is lost, and the next may well leave.
     Failed,
     /// Nothing may be written now: the transport is gone, or its session does not hold it open.
     Closed,
+}
+
+/// Whether a place of the build may give up a datagram its link let go for want of room
+/// ([`PlaceOffer::NoRoom`]): a group's send place does (`RouteGroup::gives_up_room`), which a build
+/// that sends to no group has none of.
+const ROOM_LET_GO: bool = cfg!(feature = "session-multicast");
+
+impl PlaceOffer {
+    /// Whether the place gave the datagram up for want of room, which the push that sent it
+    /// answers congested (`PlaceState::pushed`).
+    #[inline(always)]
+    const fn given_up(self) -> bool {
+        matches!(self, Self::Full) || self.let_go_for_room()
+    }
+
+    /// Whether the place gave up a datagram its link let go for want of room ([`Self::NoRoom`]):
+    /// only a group's route gives one up (`RouteGroup::gives_up_room`), so in a build that sends to
+    /// no group this is the constant `false`.
+    #[inline(always)]
+    const fn let_go_for_room(self) -> bool {
+        ROOM_LET_GO && matches!(self, Self::NoRoom)
+    }
 }
 
 /// What a wait for the link's room found: whether there is room, and how long it waited.
@@ -136,6 +161,15 @@ pub trait PlaceWire {
     #[cfg(feature = "link-loss-count")]
     fn lost_messages(&self, messages: LostMessages, priority: Priority, reliable: bool) {
         let _ = (messages, priority, reliable);
+    }
+
+    /// The `messages` of a batch the place gave up for want of room ([`PlaceOffer::NoRoom`]) that
+    /// did not reach the wire, but the one whose push it answered congested, which that push's
+    /// sender counts: what its holder charges as the transport's drops, each once. The default
+    /// charges nothing.
+    #[cfg(feature = "transport-stats")]
+    fn dropped_for_room(&self, messages: u32) {
+        let _ = messages;
     }
 
     /// The link's room for a new frame of `reliable`'s channel on `priority`'s conduit, waited
@@ -379,10 +413,11 @@ pub enum WholeFrame {
     Past,
     /// Its codec refused it; the bytes went back.
     Refused(CodecError),
-    /// Written in `len` bytes and handed over; `sent` where the link wrote it.
+    /// Written in `len` bytes and handed over; what the link made of it as `offered` says: sent,
+    /// failed, or let go for want of room.
     Handed {
-        /// Whether the link wrote it.
-        sent: bool,
+        /// What the link made of it.
+        offered: PlaceOffer,
         /// The frame's bytes.
         len: usize,
     },
@@ -689,17 +724,17 @@ struct PlaceState {
     kept: Option<KeptChain>,
     /// How many messages the batch's frame holds: what is read of an open one
     /// (`SendPlace::open_messages`), and what the loss of a batch loses.
-    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+    #[cfg(any(feature = "transport-batching", wz_place_loss))]
     messages: u32,
     /// What the batch's loss loses of the messages the place was handed.
-    #[cfg(feature = "link-loss-count")]
+    #[cfg(wz_place_loss)]
     loss: BatchLoss,
 }
 
 /// What a batch's loss loses of the messages the place was handed: every message its frame holds,
 /// or the one message a chain of fragments carries, counted once however many of its fragments
 /// are lost and whatever its last one does. A stop fragment carries none.
-#[cfg(feature = "link-loss-count")]
+#[cfg(wz_place_loss)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct BatchLoss {
     /// `Some(more)` where the batch is a fragment of a chain: whether fragments follow it.
@@ -714,7 +749,7 @@ struct BatchLoss {
     data: u32,
 }
 
-#[cfg(feature = "link-loss-count")]
+#[cfg(wz_place_loss)]
 impl BatchLoss {
     /// The message that is written from here on is `message`.
     #[cfg(all(feature = "link-loss-detail", wz_data_send))]
@@ -884,6 +919,8 @@ trait PlaceIo {
     fn gave_up(&self, bytes: usize);
     #[cfg(feature = "link-loss-count")]
     fn lost_messages(&self, messages: LostMessages, priority: Priority, reliable: bool);
+    #[cfg(all(feature = "transport-stats", wz_place_loss))]
+    fn dropped_for_room(&self, messages: u32);
     /// The wire's `PlaceWire::TELLS_LOSS`.
     fn tells_loss(&self) -> bool;
 }
@@ -1030,6 +1067,11 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
         self.wire.lost_messages(messages, priority, reliable);
     }
 
+    #[cfg(all(feature = "transport-stats", wz_place_loss))]
+    fn dropped_for_room(&self, messages: u32) {
+        self.wire.dropped_for_room(messages);
+    }
+
     #[inline(always)]
     fn tells_loss(&self) -> bool {
         W::TELLS_LOSS
@@ -1174,9 +1216,9 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
                 stop: None,
                 #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
                 kept: None,
-                #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                #[cfg(any(feature = "transport-batching", wz_place_loss))]
                 messages: 0,
-                #[cfg(feature = "link-loss-count")]
+                #[cfg(wz_place_loss)]
                 loss: BatchLoss::default(),
             },
         }
@@ -1459,7 +1501,7 @@ impl PlaceState {
         }
         // A batch forgotten went with its link's bytes, so with the link's life, whose count
         // ends there.
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         {
             self.loss = BatchLoss::default();
             self.messages = 0;
@@ -1599,29 +1641,47 @@ impl PlaceState {
             }
             let _ = io.wait_room(u64::MAX);
         };
-        let given_up = offered == PlaceOffer::Full;
-        #[cfg(all(feature = "link-loss-count", wz_data_send))]
+        let given_up = offered.given_up();
+        #[cfg(all(wz_place_loss, wz_data_send))]
         if own && given_up {
             self.messages = self.loss.answered(self.messages);
         }
-        #[cfg(not(all(feature = "link-loss-count", wz_data_send)))]
+        #[cfg(not(all(wz_place_loss, wz_data_send)))]
         let _ = own;
         self.settle(io, offered);
         given_up
     }
 
-    /// The batch of `lane`, whose frame holds `messages`, left (`sent`) or was given up: the
-    /// messages that loses are told its wire.
-    #[cfg(feature = "link-loss-count")]
-    fn settle_loss<I: PlaceIo + ?Sized>(&mut self, io: &I, lane: Lane, sent: bool, messages: u32) {
-        let all = self.loss.settled(sent, messages);
-        if all != 0 {
-            let lost = LostMessages {
+    /// The batch of `lane`, whose frame holds `messages`, was done with as `offered` says: the
+    /// messages that loses are told its wire as lost, and, of a batch given up for want of room
+    /// ([`PlaceOffer::NoRoom`]), charged to it as dropped, each once.
+    #[cfg(wz_place_loss)]
+    fn settle_loss<I: PlaceIo + ?Sized>(
+        &mut self,
+        io: &I,
+        lane: Lane,
+        offered: PlaceOffer,
+        messages: u32,
+    ) {
+        let all = self.loss.settled(offered == PlaceOffer::Sent, messages);
+        if all == 0 {
+            return;
+        }
+        #[cfg(feature = "link-loss-count")]
+        io.lost_messages(
+            LostMessages {
                 all,
                 #[cfg(feature = "link-loss-detail")]
                 framed_data: self.loss.data,
-            };
-            io.lost_messages(lost, lane.priority, lane.reliable);
+            },
+            lane.priority,
+            lane.reliable,
+        );
+        #[cfg(not(feature = "link-loss-count"))]
+        let _ = lane;
+        #[cfg(feature = "transport-stats")]
+        if offered.let_go_for_room() {
+            io.dropped_for_room(all);
         }
     }
 
@@ -1634,11 +1694,11 @@ impl PlaceState {
         if matches!(offered, PlaceOffer::Failed | PlaceOffer::Closed) {
             self.lose(io);
         }
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         {
             let messages = core::mem::take(&mut self.messages);
             let lane = self.lane();
-            self.settle_loss(io, lane, offered == PlaceOffer::Sent, messages);
+            self.settle_loss(io, lane, offered, messages);
         }
         if offered != PlaceOffer::Sent {
             io.gave_up(self.len);
@@ -1795,7 +1855,8 @@ impl PlaceState {
 
     /// [`Self::send_batch`] of a batch a window filled, which the lender's link may leave in its
     /// ring for the batches behind it (`BatchLend::offer_parked`), so the batches of a window
-    /// leave together; a link with no room for it now leaves it to the send.
+    /// leave together; a link with no room for it now leaves it to the send. Whether it was given
+    /// up for want of room, as `Self::send_batch` answers.
     #[cfg(any(wz_link_parks, test))]
     fn park_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool) -> bool {
         if self.len == 0 || self.held() {
@@ -1811,7 +1872,7 @@ impl PlaceState {
             return self.send_batch(io, may_wait, false);
         }
         self.settle(io, offered);
-        false
+        offered.let_go_for_room()
     }
 
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
@@ -1855,7 +1916,7 @@ impl PlaceState {
             match self.write_message(io, at, None, body) {
                 Ok(written) => {
                     self.len = at.saturating_add(written);
-                    #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+                    #[cfg(any(feature = "transport-batching", wz_place_loss))]
                     {
                         self.messages = self.messages.saturating_add(1);
                     }
@@ -1885,10 +1946,10 @@ impl PlaceState {
             // (`vendor/zenoh-pico/src/transport/common/tx.c` @
             // `_Z_RETURN_IF_ERR(_z_transport_tx_flush_buffer(ztc, peers));`).
             if io.tells_loss() && self.take_lost() {
-                #[cfg(feature = "link-loss-count")]
+                #[cfg(wz_place_loss)]
                 {
                     self.loss.opened();
-                    self.settle_loss(io, lane, false, 1);
+                    self.settle_loss(io, lane, PlaceOffer::Failed, 1);
                 }
                 return Ok(PushOutcome::Lost);
             }
@@ -1996,37 +2057,44 @@ impl PlaceState {
             WholeFrame::NoRoom(LinkRoom::Gone) => Break(Err(writer_gone())),
             WholeFrame::NoRoom(_) => Break(Ok(PushOutcome::Congested)),
             WholeFrame::Refused(error) => Break(Ok(PushOutcome::Refused(error))),
-            WholeFrame::Handed { sent, len } => {
+            WholeFrame::Handed { offered, len } => {
                 let _ = sns.mint(lane.priority, lane.reliable);
-                self.handed_whole(io, lane, sent, len);
-                Break(Ok(self.pushed(io, false)))
+                let given_up = self.handed_whole(io, lane, offered, len);
+                Break(Ok(self.pushed(io, given_up)))
             }
         }
     }
 
     /// A frame of one message on `lane`, `len` bytes long, was written and handed over in one call
-    /// of the lender, which the link sent (`sent`) or lost: what a claimed batch of one message
-    /// settles as it leaves.
+    /// of the lender, which the link made of it as `offered` says: what a claimed batch of one
+    /// message settles as it leaves. Whether it was given up for want of room, which its push
+    /// answers as a batch's (`Self::send_batch`).
     #[cfg(wz_whole_frames)]
     #[inline(always)]
     fn handed_whole<I: PlaceIo + ?Sized>(
         &mut self,
         io: &mut I,
         lane: Lane,
-        sent: bool,
+        offered: PlaceOffer,
         len: usize,
-    ) {
-        #[cfg(feature = "link-loss-count")]
+    ) -> bool {
+        // A frame handed whole is never one the link had no room to begin.
+        let given_up = offered.let_go_for_room();
+        #[cfg(wz_place_loss)]
         {
             self.loss.opened();
-            self.settle_loss(io, lane, sent, 1);
+            let messages = if given_up { self.loss.answered(1) } else { 1 };
+            self.settle_loss(io, lane, offered, messages);
         }
-        #[cfg(not(feature = "link-loss-count"))]
+        #[cfg(not(wz_place_loss))]
         let _ = lane;
-        if !sent {
-            self.lose(io);
+        if offered != PlaceOffer::Sent {
+            if !given_up {
+                self.lose(io);
+            }
             io.gave_up(len);
         }
+        given_up
     }
 
     /// The bytes the batch may fill: the frame budget, no more than a batch the lender lends
@@ -2192,11 +2260,11 @@ impl PlaceState {
 
     /// The batch is a frame opened with one message.
     fn opened(&mut self) {
-        #[cfg(any(feature = "transport-batching", feature = "link-loss-count"))]
+        #[cfg(any(feature = "transport-batching", wz_place_loss))]
         {
             self.messages = 1;
         }
-        #[cfg(feature = "link-loss-count")]
+        #[cfg(wz_place_loss)]
         self.loss.opened();
     }
 
@@ -2547,7 +2615,7 @@ impl PlaceState {
             self.len = written;
             self.head = Some(FrameHead { lane, sn: span.sn });
             self.open = false;
-            #[cfg(feature = "link-loss-count")]
+            #[cfg(wz_place_loss)]
             self.loss.fragment(span.first, span.more);
             let may_wait = deadline.ask().wait_us() > 0;
             // Nothing of a chain goes out behind a fragment of it its link lost, or its socket had
@@ -2570,10 +2638,10 @@ impl PlaceState {
                 });
             }
             if self.lost {
-                #[cfg(feature = "link-loss-count")]
+                #[cfg(wz_place_loss)]
                 if span.more {
                     self.loss.fragment(false, false);
-                    self.settle_loss(io, lane, false, 0);
+                    self.settle_loss(io, lane, PlaceOffer::Failed, 0);
                 }
                 break;
             }
@@ -2898,6 +2966,24 @@ mod tests {
     #[cfg(feature = "transport-fragmentation")]
     use crate::wire_const::T_MID_FRAGMENT;
     use crate::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+
+    /// A datagram the link had no room to begin is given up in every build; one its link let go for
+    /// want of room only where a group's route can give it up, so a build that sends to no group
+    /// reads none as given up. Turned red by a give-up of a datagram let go that such a build
+    /// compiles, or by one a group's build loses.
+    #[test]
+    fn only_a_build_that_sends_to_a_group_gives_up_a_datagram_let_go_for_room() {
+        let groups = cfg!(feature = "session-multicast");
+        assert!(PlaceOffer::Full.given_up() && !PlaceOffer::Full.let_go_for_room());
+        assert_eq!(PlaceOffer::NoRoom.given_up(), groups);
+        assert_eq!(PlaceOffer::NoRoom.let_go_for_room(), groups);
+        for offered in [PlaceOffer::Sent, PlaceOffer::Failed, PlaceOffer::Closed] {
+            assert!(
+                !offered.given_up() && !offered.let_go_for_room(),
+                "{offered:?}"
+            );
+        }
+    }
 
     /// The group's socket: what it took, in order, how many more it takes before it is full, and
     /// what the host's waits did. Each wait frees `frees` datagrams of room.
@@ -5191,7 +5277,14 @@ mod tests {
                             Ok(len) => {
                                 bytes.truncate(len);
                                 self.handed.push(bytes);
-                                WholeFrame::Handed { sent: written, len }
+                                WholeFrame::Handed {
+                                    offered: if written {
+                                        PlaceOffer::Sent
+                                    } else {
+                                        PlaceOffer::Failed
+                                    },
+                                    len,
+                                }
                             }
                             Err(CodecError::BufferOverflow) => WholeFrame::Past,
                             Err(error) => WholeFrame::Refused(error),
