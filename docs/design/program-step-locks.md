@@ -313,3 +313,36 @@ site. `Port::asked_when_ready` is gone with rest-1. The largest of its cells, th
 `hand_reply`, `retire_gets_by` 2: `session-holds.md`); a hold taken again at each crossing of a
 thread is the multi-threaded form's, which this count does not see and the harness's does: a row
 for whichever lane takes the session's crossings (`session-holds.md`), read on the harness.
+
+## 9. The session's lock in a get against zenoh-pico's session mutex
+
+The session's lock (`CoreGuard`, its release at `engine.rs`'s `LiveCore` drop) is taken 16 times a
+get of the two sessions in each form of `lock_holds`, the multi-threaded one (B) as the others:
+the engine takes it again at no crossing of a thread of its own. The comparison harness reads 21
+(section 8.3); its 5 more are the drive of its pump and executor threads, rows of the steps below.
+zenoh-pico takes its session mutex 4 times a get, each once, and never for a read or a send, which
+take the transport's own mutexes:
+
+- the get's pending query, registered (`vendor/zenoh-pico/src/net/primitives.c` @
+  `_z_pending_query_t *pq = _z_unsafe_register_pending_query(zn);`);
+- the queryables a query reaches, read (`vendor/zenoh-pico/src/session/queryable.c` @
+  `cache_entry = _z_queryable_lru_cache_get(&zn->_queryable_cache, out);`);
+- a reply, matched to its pending query (`vendor/zenoh-pico/src/session/query.c` @
+  `static z_result_t _z_trigger_query_reply_partial_inner(`);
+- the Final, which drops it (`vendor/zenoh-pico/src/session/query.c` @
+  `z_result_t _z_trigger_query_reply_final(_z_session_t *zn, _z_zint_t id) {`).
+
+| site | wz | pico | structure |
+|---|---:|---:|---|
+| `decided` (the get's take) | 1 | 1 | kept: the pending query's registration |
+| `has_transport` | 1 | 0 | none to take: whether a transport is held, a word written where the core sets or clears it, as `groups_joined` is read for a group |
+| `live_on_link` (the request's send) | 1 | 0 | none to take: the send under its face's send place alone, as zenoh-pico's `_z_send_n_msg` takes the transport's |
+| `PlaceSession::read` (`answers_unsent` of the owed write) | 1 | 0 | none to take: the place's session generation a word, read under the face's send place the write holds |
+| `hand_query` | 1 | 1 | kept: the queryables a query reaches |
+| `hand_reply` | 1 | 1 | kept: the reply matched to its get |
+| `retire_gets_by` | 2 | 1 | taken once: the rows the ended walk held given back in the next hold of the session rather than one of their own |
+| steps (`seat_wait` 4, `session_turn` 2, `accept_links` 2) | 8 | 0 | the drive's rows (rest-1, rest-2) |
+
+Target: 16 to 4 with the drive's rows, 12 to 4 without them; what each row deletes is the hold it
+names.
+
