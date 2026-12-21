@@ -373,9 +373,12 @@ after the fleet's tools are prepared), and the hosted job that packages nightly 
 the profile's build (`perf_matrix.py package-include`), the first link (`wz_package.py --first-link`),
 arm X's probe built against it (`perf_external_arm`), the trace and the plan
 (`perf_matrix.py lay-out-external`), then the package linked by it. Its first half, up to the plan,
-becomes one command of the matrix's tool (`pico-compare.sh package-plan`), which `perf_package_arm`
-calls in place of its own lines, and `wz_package.py` calls for a C library of a GNU/Linux
-platform whose `--run-text` names no list. The plan is kept by its key (`run_text.plan_key` of
+becomes one command of the matrix's tool, which `perf_package_arm` calls in place of its own lines,
+and `wz_package.py` calls for a C library of a GNU/Linux platform whose `--run-text` names no list:
+`pico-compare.sh package-plan --platform ID (--profile ID | --profile-file PATH) --first-link LIB
+--out LIST`, the plan of the first link `LIB` written to `LIST`, exit 0, or 2 and why. It does not
+build the first link: `wz_package.py` has built it, and `perf_package_arm` builds it with
+`wz_package.py --first-link` as today. The plan is kept by its key (`run_text.plan_key` of
 the first link's bytes and the trace's words) in a store under the build's target directory, so
 the second build of a reproducibility pair links by the plan the first made, and is byte for byte
 the same. A refused trace, a plan that `run_text.check` does not hold, or a missing tool fails the
@@ -389,7 +392,8 @@ functions lie and not what they are, so the images move by alignment alone, once
 |---|---|---|
 | `crates/.cargo/capi-run-text.toml` (its fixed `-T` path) | deleted; the form's `capi-run-text` is the build's plan, rendered into its target directory (`laid_out_args`) | c |
 | `capi_library_build.RELEASE_FORM`, `release_command` | `--release-form` lays out by `--run-text LIST`, refused without one unless `--without capi-run-text` names its absence | c |
-| `capability_cost_gate` release cases, `first_link` | the cases leave the form's layout out (link A); `first_link` goes | a |
+| `capability_cost_gate` release cases | the cases leave the form's layout out (link A) | a |
+| `capability_cost_gate.first_link`, `RUN_TEXT_CONFIG` | deleted once the matrix's tool no longer calls them | c |
 | `capability_cost_gate.RUN_TEXT_SCRIPT`, `link_findings`'s committed default | deleted; the finding reads the plan a build was given | c |
 | `wz_package.Layout` default | the build's own plan (`package-plan`, then the link by it) | c |
 | `wz_cdylib_build::PICO_LINK_SCRIPTS` entry for the list | deleted: both links now name a plan by its content, so a new plan relinks without it | c |
@@ -405,7 +409,9 @@ When a, b and c are in, no Linux build reads the committed list, and one Windows
 | nostd, pdef, api | the layout's alignment alone, read by the size verdict | 0 (no image is built by the matrix's tools) | 0 (the size gate's cases are a's) | 0 |
 | ship (Windows) | 0 | 0 | 0 | 0 |
 
-Step a is the one that can move an image, by the padding between `.text.run` and `.text`; its
+The steps land in the order b, a, c: the matrix's tool builds its arms as the size gate builds
+their cases and its selftest holds a release case to the committed configuration, so a waits for
+b, and c deletes what b stops calling. Step a is the one that can move an image, by the padding between `.text.run` and `.text`; its
 verdict is read before c starts, and a growth is paid in a, not carried. The packages of the Linux
 lanes cost a trace each (a short run of three transports under callgrind) and the build of the
 zenoh-pico reference the probe needs, once for each first link, which the store keeps.
