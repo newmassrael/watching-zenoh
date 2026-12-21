@@ -1,8 +1,8 @@
-# The pico C library build: no source paths, its own name, a reusable build
+# The zenoh-pico C library build: no source paths, its own name, a reusable build
 
 Status: reference, 2026-12-22.
 
-How the pico C library is built so that its files hold no source path or internal name, take their
+How wz's zenoh-pico C library is built so that its files hold no source path or internal name, take their
 library and header names as inputs, and can be built by an outside workspace from the same entry
 points as wz's own build. Each section is built; the history of the three debts the design paid
 (`debt-capi-shipped-library-carries-source-paths`, `debt-capi-package-library-name-fixed`,
