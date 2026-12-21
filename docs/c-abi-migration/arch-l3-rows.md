@@ -1,11 +1,14 @@
 # One table set (L3): the cooperative engine's rows in the session core's
 
-Lane `arch-l3-rows`: section 5, step 4 of `docs/c-abi-architecture.md` ("the cooperative engine's
-registry, targets and key table fold into the session core's rows; the delivery lane is removed").
-Read against `origin/main` at `df994d7913` and the size ledger's explain reports
-(`crates/target/size-ledger/explain-<case>.json`, schema 5, zenoh-pico pin `6a881c21dad1`) of
-`pico-client-coop-nostd`, `pico-peer-coop` and `pico-api-coop-nostd`, built on the integration
-branch of 2026-11-27 (`cbc0f6ecb3`). One entity kind at a time, subscribers first.
+Status: in progress, 2026-11-28.
+
+Step 4 of `docs/c-abi-architecture.md` section 5 ("the cooperative engine's registry, targets and
+key table fold into the session core's rows; the delivery lane is removed"): where each fact lies
+by layer, what one feature costs and what holding it once leaves, and the steps D1 to D9 and H7
+with what each did. Read against `origin/main` at `df994d7913` and the size ledger's explain
+reports (`crates/target/size-ledger/explain-<case>.json`, schema 5, zenoh-pico pin
+`6a881c21dad1`) of `pico-client-coop-nostd`, `pico-peer-coop` and `pico-api-coop-nostd`, built on
+the integration branch of 2026-11-27 (`cbc0f6ecb3`). One entity kind at a time, subscribers first.
 
 ## 1. What of step 4 has landed
 
@@ -181,7 +184,7 @@ reverted when its row does not move by its expectation.
 | D5 | H4 | landed (6.5) | the port's `KeyAnchor` as a type of no size where no ABI keeps an anchor | -100 to -200 text, 32 bytes a row of the region | 0 | the anchor test of `tests/liveliness.rs` kept on the build that keeps anchors; a size assertion of the row on one that does not |
 | D6 | H5 | landed | `wz-capi-coop/src/engine.rs` (`LatchedRow<S, A>`, `RowCall<S, A>`, one `RowCallback` impl), `engine/query.rs` and `engine/liveliness.rs` (`QueryableRow`, `LivelinessRow` its instances); the subscriber's timestamp choice is the row's `shown` field, so its row is laid out as before | 0: the measured case builds the subscriber's instance alone, whose layout, constructor (out of line) and calls are unchanged; the api case 0 (each kind is still its own instance) | 0 | `closure_drops`, `queryable`, `liveliness`, `round` unchanged |
 | D7 | H6 | read (6.6): its premise does not hold on this tree; read again on one that holds peer-rows R3b | the registry becomes the session core's (`wz-session-core`: the table set and the faces' sets, a face named by its set's handle) | -300 to -800; `pico-peer-coop` and the api case to be read (7,938 and 18,542 held now) | to be read: the receive's one look at its face's set is kept, and no call is added | the registry's tests move with it; `direct_receive`, `in_place` |
-| D8 | H7 (H8 read as not held twice, 6.2) | designed (6.3, 6.7); H7a to H7c2b landed (6.7), H7c2c for the peers' legs (6.9); the session's own leg's id and H7d to come | the note of each leg, then a callback for each leg, then the faces' copies of the get, then the snapshot's | 0; the api case by step (6.3) | 0; H7c read on the reply's receive | `get`, `local_query`, `queryable`, `snapshot`, `cancel` |
+| D8 | H7 (H8 read as not held twice, 6.2) | designed (6.3, 6.7); H7a to H7c2b landed (6.7), H7c2c for the peers' legs (6.8); the session's own leg's id and H7d to come | the note of each leg, then a callback for each leg, then the faces' copies of the get, then the snapshot's | 0; the api case by step (6.3) | 0; H7c read on the reply's receive | `get`, `local_query`, `queryable`, `snapshot`, `cancel` |
 | D9a | H9: the answering apart from the holder | landed | `local_token.rs` (`TokenAnswers`), `peer_tables.rs` (`PeerTables::token_answers`), the observer's answer and drain | 0 (no liveliness); the api case 0 to -100 (the observer's sum of refusals and its `try_from`, read on `dispatch_event_among` and `answer_iteration_event`) | 0 (an Interest's path only) | `local_token::tests` (the staging's tests now stage through `TokenAnswers`, and `a_chain_that_does_not_fit_whole_is_refused_and_stages_nothing` reads the refusal it counts), `peer_tables::lent_tests::a_lent_peer_holds_a_liveliness_answer` (the refusal counted by the lent row's staging), `limits::tests::max_pending_declares_stated_refuses_the_next_chain_whole` (the quota reaches the staging through `PeerTables::limit_to`, and the observer reads the refusal off it) |
 | D9b | H9: one holder | landed | `slot_observer.rs` (`RegistryTables::local_tokens`, `RegistryRows::local_tokens`, `ObserverTables::held_tokens` and `init_empty_at`; `ObserverRows` and the observer's field, region rows and line gone), `observer.rs` (the heap view reads the tables' registry), `local_token.rs` (the registry's region and counted forms gone), the coop engine's three callers of the observer's lent and counted forms and its region rows | 0 (no liveliness); the api case -100 to -400 (the observer's `LocalTokenRegistry<Region>` state, its region line, its lend of no row, its two `limit_*` calls, and the `HeldTokens` of `LocalTokenRegistry<Lent>`, whose vtable the `unwrap_or` named) | 0 | `slot_observer::lent_tests::a_lent_observers_tokens_are_a_registry_of_its_tables_lent_their_own_rows`; `limits::tests::max_local_tokens_*` (the token quota reaches the registry through `RegistryTables::hold_to`); `liveliness` |
 | D10 | H10 | the MCU matrix | a lock per value on a target without 64-bit atomics (the kernel's), so no `threads` form keeps the round | 0 on a host; the MCU images' to be read | to be read on the MCU matrix | `one_thread`, `round` until they go |
@@ -282,7 +285,7 @@ the router node's (`wz-capi-core/src/drive/router_node/engine.rs`) and the advan
 test host each answer `Declared`, and each door keeps what it answers. Changed for the
 subscriber alone it would be changed again for the queryable, the token and the liveliness
 subscriber, each time in every engine; changed once with step 5, which takes the port out of the
-release build (`arch-l4-facade` F7: the façade names L3's handles), the door keeps the L3 handle
+library build (`arch-l4-facade` F7: the façade names L3's handles), the door keeps the L3 handle
 itself.
 
 ### 6.3 H7, designed
@@ -493,7 +496,7 @@ dev-dependency naming `key-anchors`.
 ### 6.6 D7, read
 
 D7's premise as its row states it (the registry becomes the session core's: the table set and the
-faces' sets, a face named by its set's handle) does not hold for this lane on this tree. Read
+faces' sets, a face named by its set's handle) does not hold on this tree. Read
 against the code and the lanes beside it:
 
 1. The faces' sets are `docs/size/steps/peer-rows.md` R3's. R3 takes the registry's sets out as a second table
@@ -503,7 +506,7 @@ against the code and the lanes beside it:
    its Finals, its interests' answers, its queries' judge, its pending gets and their due) becomes
    a part of the face's row (`docs/size/steps/peer-rows.md` 7.6). R3a landed on `peer-rows-table-1128`
    (`acc6c12841`: `Holders`, `ManyHolders`, `OneHolder` and `RegistryOf<H>` gone, one
-   `Registry` body, the places marked in `HeldPlaces`), which this branch does not hold; R3b
+   `Registry` body, the places marked in `HeldPlaces`), which this tree does not hold; R3b
    waits on heap-native's relation. Moved into the session core here, the sets would carry into L3
    the shape R3 removes, named by the handle R3 replaces, over every line R3a changed in
    `registry.rs`, `held.rs` and `adding.rs`.
@@ -666,7 +669,7 @@ What is left of H7c2b is the engine's move onto the row, and two facts found rea
   that stood last until H7c2c makes the two one.
 
 H7c2b and H7c2c write `registry.rs`' `Gets` and `FaceTables`, which `docs/size/steps/peer-rows.md` R3b makes a
-part of the face's row: the merge of the two lanes is the main session's to order, and H7c2c's
+part of the face's row: the two lanes merge in one order, and H7c2c's
 `GetLegs` is the part of the face's row R3b names (its pending gets).
 
 **Whether an ABI shows a reply's request id: none does.** Read before the timeout takes the row's
@@ -924,7 +927,7 @@ Test: `tests::direct_receive::a_get_its_final_ends_is_handed_out_by_the_read_tha
 hands out the reply and the end; red if `note_ended_gets` after `dispatch_reply` in `direct.rs`
 is removed, which leaves both to a later read's sweep). Expected size and Ir: unchanged by the
 fix, which moves one body and changes no path. Still owed: `crates/wz-capi-pico/link/run-text.ld`
-regenerated once the lane is green.
+regenerated.
 
 **The switch, green in every form** (`fix(capi-coop): Name the engine's calls only where a plane
 reads them`, `fix(capi-coop): Let a retired get's key go under the session's lock`,
@@ -1048,7 +1051,7 @@ each for a cause of its own:
   callbacks dropped for a get of two legs, as each leg minted one until H7b; since H7b
   (`refactor(session-core): Mint a get's callback once for all its legs`, ahead of the switch,
   which keeps it) the get mints one, so the count never reached two in any form. This is the
-  red bisected to the lane before the switch, not a fact of the switch. The test waits for the
+  red bisected to a commit before the switch, not a fact of the switch. The test waits for the
   one drop.
 - `test(capi-coop): Ask the listener's two clients on a key each`. The same test, once its count
   was right, asserted both clients' answers on the one key `demo/g/a`. Since H7c1
@@ -1122,52 +1125,7 @@ its Interest's id, the asker's end and the face's one Final, and asserts it ends
 in the test crate's stand-in and a session-core unit test; no library text moves and the
 pico-compare cases do not move.
 
-### 6.8 The lane merged over integration j
-
-Main landed integration j (`39fd76b09c`), which carries this lane at `673db8c8f7` with
-peer-prop's description walk, heap-native's policy cfgs (`wz_lent`, `wz_on_use`), base-td's
-typed links and the fixes in `int-j-merges.md`. The switch and the fixes after it were merged over
-it (a merge, not a rebase). Each conflict keeps what the switch does in main's structure:
-
-- The faces' legs are described, not lent by a call of their own. peer-prop lends a set by one
-  walk of its description (`FaceTables::places`, `described.rs`), so `Gets::lent`,
-  `Gets::arena_bytes` and `face_leg_bytes` go and the legs take lines in that walk:
-  `GetLegs::places` is generic over the laid-out policy (`LaidOut`) and names the count its
-  line is lent (`RowCount::Queries` for a face's queries, `RowCount::LivelinessGets` for its
-  snapshots), so a region places and a plan lends the same line. `GetRows`, `GET_LINES` and
-  `Gets::places` move from `placed.rs` to `described.rs`, where main keeps the set's
-  description; `placed.rs` is main's. A leg states no quota, so `FaceTables::lend` holds the
-  gets to no limit and takes none (`Gets::limit_to` never existed after the switch; main's
-  `registry.local.limit_to` goes). The plan's part of a face's gets is main's
-  `set_get_bytes`, the set's lines of the gets' counts.
-- `TableRows`: main's `counts` states `RowCount::PendingGets` as the switch's
-  `pending_gets()` (queries and snapshots), and `SessionRows` keeps `PENDING_GET_ROWS` rows
-  of the generic policy `P` main gave it. `SessionTables::lent` and `arena_bytes` are main's
-  walk; the gets' bounds are set by `limit_to` after it, as the switch's `limit_to` does.
-- The cfgs the switch narrowed (`StatePolicy`, `calls`, the state's places and rows, the arena's
-  `GET_ROWS` and `PLANE_ROWS`) are written in main's policy cfgs: `runtime-plan` as `wz_lent`,
-  `tables-on-use` without `runtime-plan` as `wz_on_use`. `StatePolicy` is main's
-  `not(wz_on_use)` in every build, as main reads it for the publishes and the endpoints' texts
-  too; `FACE_ROWS` is main's.
-- `adding.rs`: main's `FacesFull` refusal with the switch's `build_to`, which rebuilds no index of
-  deadlines.
-- `direct.rs`: base-td carries a link's effects through `link_life::carry`
-  (`DirectLinkIo`); the switch's note of the gets a lost face ended moves into
-  `DirectLinkIo::lose`, after `lose_face_link`.
-- `tests.rs`: both sides added the stand-in's answer to a tokens Interest. Main's
-  (`answer_token_interests` over a `TokenAnswers` of its own, before the dispatch) is kept and the
-  switch's second call goes, so each Interest is answered once.
-- `get_plane.rs`: main rooted two citations in it; the switch removed the file, which stays
-  removed.
-- `registry.rs` test of the plan's parts: the set's gets are compared with the bytes of the legs'
-  tables (`GetLegs::arena_bytes` of each kind) where main compared them with `Requesters`'.
-  `get_legs/tests.rs` asserts the region's line is counted (`RowCount::Queries`), red if
-  `GetLegs::places` drops its count and a plan lends the build's bound.
-
-Expected size and Ir: the region's and the plan's lines of a face's legs are the ones the switch
-laid out, now read through one description; no receive body moves.
-
-### 6.9 Step 4 read again on `b5a09705b1`, and one id a get
+### 6.8 Step 4 read again on `b5a09705b1`, and one id a get
 
 **What is left of step 4.** No entity kind: the subscriber, the queryable, the liveliness
 subscriber, the token, the matching listener, the write filter and the get are rows of
@@ -1219,7 +1177,7 @@ left is H6's rest, H7c2c's last part, H7d and H10:
 ## 7. The receive
 
 None of D1 to D6, D3q and D3t is on the receive or the put; their receive instructions a message
-are expected unchanged (about 3,073 in the lane's reading; `docs/size/win-budget/size.md` section 8
+are expected unchanged (about 3,073 in this reading; `docs/size/win-budget/size.md` section 8
 reads 3,078). D2 changes two declarations, D3q and D3t two undeclarations, none of which a read
 calls; the queryable's receive bodies (`next_queryable_reached`, `QueryableCall`) take none of
 their code. D9a and D9b are on the receive of an Interest only, which the measured receive (a
@@ -1236,7 +1194,7 @@ D3 moved.
 The receive already calls the program's callback from the row: the rows a key reaches are pinned
 in one hold of the session (`pin_subscribers` into the frame's `PinnedSubscribers`), the lock is
 let go of, and each call reads its sink where the row lies. No lane lies between the row and the
-callback in a host build, so this lane has no copy to take off the receive. What lies there still
+callback in a host build, so there is no copy to take off the receive. What lies there still
 is per row reached: the latch's begin and end (P11) and the call's place in the frame's array,
 against zenoh-pico's list of the subscriptions a key reaches (`_z_subscription_get_infos`), which
 it takes under its lock as well. A walk that called each row as it found it would take the lock
