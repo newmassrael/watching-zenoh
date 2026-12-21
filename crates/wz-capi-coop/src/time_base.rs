@@ -6,12 +6,16 @@
 //! C ABI over this engine opens a session on a time base through these two, so the ABIs hold one
 //! behaviour.
 
+#[cfg(feature = "app-transport")]
 use alloc::sync::Arc;
+#[cfg(feature = "app-transport")]
 use core::pin::Pin;
 
-use wz_node_time::time_base::{TimeBaseHold, TimeBaseRef, TimeBaseWatch};
+#[cfg(feature = "app-transport")]
+use wz_node_time::time_base::TimeBaseWatch;
+use wz_node_time::time_base::{TimeBaseHold, TimeBaseRef};
 
-use crate::{ClockMoves, ClockMovesWord, ClockSource};
+use crate::{ClockMovesWord, ClockSource};
 
 /// The clock a session runs on: the host's `H`, or the time base the program supplies. Every
 /// timer of the engine reads it (its runtime's timer queue, its sessions' deadlines, its own
@@ -19,7 +23,7 @@ use crate::{ClockMoves, ClockMovesWord, ClockSource};
 ///
 /// A copy, holding no time base: every generic body of the engine copies and drops its clock, and
 /// a hold's count and its last drop would be linked into each of them. A session on a time base
-/// holds it through the watch of its word ([`clock_moves`]), which its engine keeps
+/// holds it through the watch of its word, made of [`clock_moves`], which its engine keeps
 /// for as long as it runs and lets go of after every other part of its state; the clock reads
 /// past every deadline once no hold remains.
 #[derive(Clone, Copy)]
@@ -48,7 +52,7 @@ impl<H> TimeBaseClock<H> {
     ///
     /// As `TimeBaseHold::time`: every reading of the clock and of its copies happens before the
     /// last hold of the time base is dropped, or after that drop returned. An engine opened with
-    /// the clock and with the word of the same time base ([`clock_moves`]) keeps it: every copy of
+    /// the clock and with the hold of the same time base ([`clock_moves`]) keeps it: every copy of
     /// the clock lies in the session's state or in a thread that holds the engine, and the state
     /// lets go of the word's watch, a hold, after every other part of it.
     pub unsafe fn of(time_base: Option<&TimeBaseHold>, host: H) -> Self {
@@ -60,15 +64,16 @@ impl<H> TimeBaseClock<H> {
     }
 }
 
-/// The program's word, as a read of this engine waits on it: the one watch of the session's time
-/// base that wakes the wake the session's reads wait on beside their links, and the session's hold
-/// of that time base, which its clock reads. Made only in the shared value [`clock_moves`] or
-/// [`link_clock`] returns, where it lies until it is dropped.
+/// The program's word, as the links' waits wait on it: the one watch of the session's time base
+/// that wakes the links' wake, and a hold of that time base, which their clock reads. Made only in
+/// the shared value [`link_clock`] returns, where it lies until it is dropped.
+#[cfg(feature = "app-transport")]
 struct TimeBaseMoves {
     watch: TimeBaseWatch,
 }
 
-impl ClockMoves for TimeBaseMoves {
+#[cfg(feature = "app-transport")]
+impl TimeBaseMoves {
     fn watch(&self, waker: core::task::Waker) {
         // SAFETY: this lies in the shared value it was made in (above), which never moves it.
         unsafe { Pin::new_unchecked(&self.watch) }.watch(waker);
@@ -76,15 +81,11 @@ impl ClockMoves for TimeBaseMoves {
 }
 
 /// What tells a read of a session on `time_base` that its clock moved on
-/// (`CoopConfig::clock_moves`): the program's word, for a session on a time base; none for one on
-/// the host's clock, which moves by itself. The word's watch is the session's hold of its time
-/// base, and takes no memory of it.
+/// (`CoopConfig::clock_moves`): a hold of the program's time base, for a session on one; none for
+/// one on the host's clock, which moves by itself. The open makes the session's watch of the word
+/// of it where the session's state holds it, and the watch takes no memory of the time base.
 pub fn clock_moves(time_base: Option<&TimeBaseHold>) -> Option<ClockMovesWord> {
-    let time_base = time_base?;
-    let moves: ClockMovesWord = Arc::new(TimeBaseMoves {
-        watch: TimeBaseWatch::new(time_base),
-    });
-    Some(moves)
+    time_base.cloned()
 }
 
 /// The clock the links of a session over the program's transport count their waits on: its time
@@ -202,11 +203,11 @@ mod tests {
         );
     }
 
-    /// The clock holds no time base: the watch of its word is the session's hold of it, so the
-    /// clock reads the program's time after every other hold is gone, and past every deadline once
-    /// that watch goes too, when the program's drop runs. CONTROL: the clock reads the program's
-    /// time while the program's own hold stands. Turned red by a word whose watch holds no time
-    /// base, or a clock that holds one itself.
+    /// The clock holds no time base: the hold the session's word is made of is, so the clock reads
+    /// the program's time after every other hold is gone, and past every deadline once that hold
+    /// goes too, when the program's drop runs. CONTROL: the clock reads the program's time while
+    /// the program's own hold stands. Turned red by a word that holds no time base, or a clock that
+    /// holds one itself.
     #[test]
     fn the_word_of_a_session_on_a_time_base_is_its_hold_of_it() {
         let program = Program::default();
@@ -277,16 +278,18 @@ mod tests {
             )
         }
         .expect("a storage of its own");
-        let moves =
-            clock_moves(Some(&time_base)).expect("a session on a time base has the program's word");
+        let moves = Box::pin(wz_node_time::time_base::TimeBaseWatch::new(
+            &clock_moves(Some(&time_base))
+                .expect("a session on a time base has the program's word"),
+        ));
         let (first, first_waker) = counted();
-        moves.watch(first_waker);
+        moves.as_ref().watch(first_waker);
         assert_eq!(first.0.load(Ordering::SeqCst), 0, "CONTROL: no word yet");
         time_base.advanced();
         assert_eq!(first.0.load(Ordering::SeqCst), 1, "the word woke the watch");
 
         let (second, second_waker) = counted();
-        moves.watch(second_waker);
+        moves.as_ref().watch(second_waker);
         time_base.advanced();
         assert_eq!(
             first.0.load(Ordering::SeqCst),
