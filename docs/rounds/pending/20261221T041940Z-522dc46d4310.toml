@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Each Windows socket is traced from its opening: where it was opened or accepted, on which thread, and a receive that reads nothing.
+'''
+changes = '''
+open_socket, the listener's taken, recv_now and read_posted and the completion port log handle values at debug; no behaviour changes.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2224 passed, 14 known, 0 new, at 522dc46d43; 1 unit(s): 1 pass, 0 fail, 0 not measured, 0 skipped; lane: windows check and clippy rc 0.
+'''
+carry = '''
+Observation for the Windows MT link drop; the fix follows its next run.
+'''
