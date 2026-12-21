@@ -1876,6 +1876,16 @@ mod tests {
         assert_eq!(pool.configured.load(Ordering::Relaxed), 3);
     }
 
+    /// An owner's count of turns and of changes to its share is a word of 32 bits: each is read
+    /// only for having moved since a look a wait before (`Seen::look`, `OwnerLoop`'s share).
+    /// Turned red by a wider count.
+    #[test]
+    fn an_owners_counts_are_words_of_32_bits() {
+        let pool = OwnerPool::new();
+        assert_eq!(core::mem::size_of_val(&pool.turns), 4 * MOST_OWNERS);
+        assert_eq!(core::mem::size_of_val(&pool.shares), 4 * MOST_OWNERS);
+    }
+
     /// A pool of the test's own, as wide as `width`.
     fn pool(width: usize) -> &'static OwnerPool {
         let pool = Box::leak(Box::new(OwnerPool::new()));
