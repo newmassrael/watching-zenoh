@@ -391,7 +391,6 @@ impl wz_session_core::epoch::EpochSource for NodeEpoch {
     fn try_since_epoch(
         &self,
     ) -> Result<wz_session_core::epoch::SinceEpoch, wz_session_core::epoch::EpochUnavailable> {
-        use wz_session_core::epoch::EpochSource;
         match self {
             #[cfg(not(feature = "clock-source"))]
             Self::System => crate::timestamp_source::SystemEpoch.try_since_epoch(),
