@@ -584,9 +584,6 @@ pub(crate) struct FaceRecords<A, Abi: EngineCallbacks> {
     pub(super) abi: core::marker::PhantomData<fn() -> Abi>,
     #[cfg(feature = "queryable")]
     pub(super) plane: PlacedRef<QueryPlane<Abi>>,
-    /// The face's generation, which the queries it carries are answered under.
-    #[cfg(feature = "queryable")]
-    pub(super) generation: u64,
     /// Whether a run of Pushes was dispatched that no later record of the frame ended yet: what a
     /// test counts the runs a frame's own record ends by (`DirectSink::end_push_run`).
     #[cfg(all(test, feature = "std", feature = "queryable"))]
@@ -632,14 +629,18 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Abi: EngineCallbacks>
     FaceRecords<CoopActions<LinkActions<C, D>>, Abi>
 {
     /// What the link whose records these are says of its peer once its handshake completed
-    /// (`UpFacts`), read off the records' own handle on the link's actions, and what it says of
-    /// itself written in `apart`.
+    /// (`UpFacts`), read off the records' own handle on the link's actions, its queries answered
+    /// under `generation`, and what it says of itself written in `apart`.
     #[inline(always)]
-    fn up_facts(&self, apart: SaidApart<'_>) -> UpFacts {
+    fn up_facts(
+        &self,
+        #[cfg(feature = "queryable")] generation: u64,
+        apart: SaidApart<'_>,
+    ) -> UpFacts {
         UpFacts::of_actions(
             &*self.actions,
             #[cfg(feature = "queryable")]
-            self.generation,
+            generation,
             apart,
         )
     }
@@ -647,16 +648,19 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink, Abi: EngineCallbacks>
 
 impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
     /// The records as a step of the face's read lends them to its sink, answered through what
-    /// `answer` reads the face's actions as: the read's one answer type, whatever the face's kind.
-    fn lend<'a, X>(&'a mut self, answer: impl FnOnce(&'a A) -> X) -> RecordsLent<'a, X, Abi> {
+    /// `answer` reads the face's actions as: the read's one answer type, whatever the face's kind,
+    /// the queries it reads answered under `generation`, the face's link's or its group's join's.
+    fn lend<'a, X>(
+        &'a mut self,
+        #[cfg(feature = "queryable")] generation: u64,
+        answer: impl FnOnce(&'a A) -> X,
+    ) -> RecordsLent<'a, X, Abi> {
         let Self {
             face,
             actions,
             abi: _,
             #[cfg(feature = "queryable")]
             plane,
-            #[cfg(feature = "queryable")]
-            generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
             #[cfg(wz_pushes_apart)]
@@ -672,7 +676,7 @@ impl<A, Abi: EngineCallbacks> FaceRecords<A, Abi> {
             #[cfg(feature = "queryable")]
             plane,
             #[cfg(feature = "queryable")]
-            generation: *generation,
+            generation,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
             #[cfg(wz_pushes_apart)]
@@ -967,7 +971,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// holding `held`, the session's lock the step is made under where it holds one.
     fn link(
         engine: &'a Session<L, C, Abi>,
-        #[cfg(any(wz_owes_answers, wz_place_waits))] face: &'a DirectFace<L, C, Abi>,
+        #[cfg(any(feature = "queryable", wz_place_waits))] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut LinkRecords<C, SinkOf<L>, Abi>,
         #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
@@ -975,9 +979,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(any(wz_owes_answers, wz_place_waits))]
         let row = Self::row_of(engine, face, records.face);
         #[cfg(not(feature = "group"))]
-        let records = records.lend(|actions| &**actions);
+        let records = records.lend(
+            #[cfg(feature = "queryable")]
+            face.generation(),
+            |actions| &**actions,
+        );
         #[cfg(feature = "group")]
-        let records = records.lend(|actions| FaceSink::Link(&**actions));
+        let records = records.lend(
+            #[cfg(feature = "queryable")]
+            face.generation(),
+            |actions| FaceSink::Link(&**actions),
+        );
         Self {
             engine,
             records,
@@ -1046,7 +1058,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 #[cfg(feature = "router")]
                 moved: false,
             }),
-            records: records.lend(FaceSink::Group),
+            records: records.lend(
+                #[cfg(feature = "queryable")]
+                records.generation(),
+                FaceSink::Group,
+            ),
             #[cfg(feature = "threads")]
             held,
             #[cfg(wz_push_runs)]
@@ -5048,10 +5064,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     PlacedActions<L, C, Abi>
 {
     /// The hold of the actions the placing of `face`'s link wrote in its row, and of `link`, the
-    /// link in the row's place, marked placed until the hold goes.
-    fn of(face: &DirectFace<L, C, Abi>, link: LinkCellOf<L>) -> Self {
+    /// link in the row's place, marked placed until the hold goes; the link's queries are answered
+    /// under `generation` (`DirectWords::generation`).
+    fn of(
+        face: &DirectFace<L, C, Abi>,
+        link: LinkCellOf<L>,
+        #[cfg(feature = "queryable")] generation: u64,
+    ) -> Self {
         #[cfg(feature = "threads")]
         face.words.actions_placed.store(true, Ordering::Release);
+        #[cfg(feature = "queryable")]
+        face.words.generation.store(generation, Ordering::Relaxed);
         // The link holds the kernel the placing wrote in its own row, until it joins a face.
         #[cfg(wz_face_joins)]
         {
@@ -6509,6 +6532,12 @@ trait SessionRowOwn<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     #[cfg(wz_owes_answers)]
     fn owed_spent(&self) -> bool;
 
+    #[cfg(feature = "queryable")]
+    fn generation(&self) -> u64;
+
+    #[cfg(wz_owes_answers)]
+    fn answers_unsent(&self, unsent: &wz_session_core::query_plane::UnsentFinal) -> bool;
+
     #[cfg(any(feature = "listen", feature = "group"))]
     fn word_due_us(&self, epoch_us: u64) -> u64;
 
@@ -6839,6 +6868,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(any(wz_face_places, wz_send_lock))]
             addr_of_mut!((*at).words.up_from_take).write(AtomicU64::new(0));
+            #[cfg(feature = "queryable")]
+            addr_of_mut!((*at).words.generation).write(AtomicU64::new(0));
             #[cfg(wz_owes_answers)]
             addr_of_mut!((*at).words.owed_since_us).write(AtomicU64::new(0));
             #[cfg(wz_owes_answers)]
@@ -6900,6 +6931,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owes_answers)]
     fn owed_spent(&self) -> bool {
         self.words.owed_spent.load(Ordering::Relaxed)
+    }
+
+    /// The generation of the link the row holds (`DirectWords::generation`), zero for none.
+    #[cfg(feature = "queryable")]
+    #[inline(always)]
+    fn generation(&self) -> u64 {
+        self.words.generation.load(Ordering::Relaxed)
+    }
+
+    /// Whether a Final left in its query's row goes on the link the row holds: its query came on
+    /// that link, which the face still holds (`Self::generation`). Zero is no link's generation,
+    /// and the key of no Final a link's query left.
+    #[cfg(wz_owes_answers)]
+    fn answers_unsent(&self, unsent: &wz_session_core::query_plane::UnsentFinal) -> bool {
+        let generation = self.generation();
+        generation != 0 && unsent.is_of(generation)
     }
 
     /// When the row's link's due word says the link is next due, in microseconds from
@@ -7158,6 +7205,15 @@ pub(super) struct DirectWords<
     /// (`plan::FaceLegs`): a column of the face table, so a plan keeps no list of its faces.
     #[cfg(wz_plans)]
     legs: super::plan::FaceLegs,
+    /// The generation of the link the row holds, which the queries it carries are answered under:
+    /// written by the link's placing (`PlacedActions::of`), made zero by its loss
+    /// (`DirectIo::lose`), as the face's facts go, and zero while the row holds none. Read with no
+    /// lock by the read of the link's records (`DirectSink::link`), which holds the row's read slot,
+    /// and by the send of what the face owes, which holds its send place (`Session::send_owed_at`),
+    /// as the place's hold orders the placing ahead of it. The engine's record of the face keeps
+    /// the generation in its facts as well: the session's state, which reads them, reaches no row.
+    #[cfg(feature = "queryable")]
+    generation: AtomicU64,
     /// When the read of the face's link last found it owing answers it had no room for, in the
     /// engine's microseconds, and zero while it owes none (`Session::face_owes`): written by the
     /// holder of its read slot at each walk's end, and read by each send of what is owed, which past
@@ -7309,7 +7365,14 @@ where
     // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
     actions.reopen_peer(unsafe { face.common.place().as_ref() });
     let tx = part(actions.clone());
-    let placed = PlacedActions::of(face, held);
+    // A group's queries are answered under the generation of its join, which the group's row
+    // keeps: the row's link answers none of its own.
+    let placed = PlacedActions::of(
+        face,
+        held,
+        #[cfg(feature = "queryable")]
+        wz_session_core::query_plane::LOCAL_QUERY,
+    );
     let make = move || DirectParts {
         tx: RowSend::of(RowTx::Group(tx)),
         link: Some(LinkCells {
@@ -8252,7 +8315,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     records.actions.open_stats_transport(registry)
                 });
             }
-            state.bring_up_with(at, now_us, |apart| records.up_facts(apart));
+            // The facts keep the generation the link's placing wrote in the row.
+            #[cfg(feature = "queryable")]
+            let generation = self.face.generation();
+            state.bring_up_with(at, now_us, |apart| {
+                records.up_facts(
+                    #[cfg(feature = "queryable")]
+                    generation,
+                    apart,
+                )
+            });
             // The lease task of the link's path owes it a turn before its first tick ends.
             #[cfg(feature = "link-tasks")]
             self.engine.ring_path_leases(at);
@@ -8468,6 +8540,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .fetch_add(1, Ordering::Relaxed);
                 state.note_link_lost(at, cause);
             }
+            // The face's facts go with its link: what its queries left owed is sent on no link
+            // the row holds from here (`DirectWords::generation`).
+            #[cfg(feature = "queryable")]
+            self.face.words.generation.store(0, Ordering::Relaxed);
             state.lose_face_link(at, id, cause, closed_whole_of(self.slot));
             state
                 .engine
@@ -13832,7 +13908,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "router"))]
         let walked = read.walk_beside(input, pass.now_ms, as_rx, |records| {
             self.hand_of(
-                #[cfg(any(wz_owes_answers, wz_place_waits))]
+                #[cfg(any(feature = "queryable", wz_place_waits))]
                 face,
                 records,
                 #[cfg(feature = "query")]
@@ -13848,7 +13924,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             as_rx,
             |records| {
                 self.hand_of(
-                    #[cfg(any(wz_owes_answers, wz_place_waits))]
+                    #[cfg(any(feature = "queryable", wz_place_waits))]
                     face,
                     records,
                     #[cfg(feature = "query")]
@@ -13899,7 +13975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn hand_of<'a>(
         &'a self,
-        #[cfg(any(wz_owes_answers, wz_place_waits))] face: &'a DirectFace<L, C, Abi>,
+        #[cfg(any(feature = "queryable", wz_place_waits))] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut RowRecords<L, C, Abi>,
         #[cfg(feature = "query")] read_us: u64,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
@@ -13907,7 +13983,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match records {
             RowRecords::Link(records) => Some(DirectSink::link(
                 self,
-                #[cfg(any(wz_owes_answers, wz_place_waits))]
+                #[cfg(any(feature = "queryable", wz_place_waits))]
                 face,
                 records,
                 #[cfg(feature = "query")]
@@ -14258,7 +14334,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         DirectSink::link(
             self,
-            #[cfg(any(wz_owes_answers, wz_place_waits))]
+            #[cfg(any(feature = "queryable", wz_place_waits))]
             face,
             records,
             #[cfg(feature = "query")]
@@ -14531,12 +14607,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.owed_place_waits.fetch_add(1, Ordering::Relaxed);
         #[cfg(wz_place_waits)]
-        let Some(mut turn) = self.try_place_turn() else {
+        let Some(turn) = self.try_place_turn() else {
             return false;
         };
         #[cfg(not(wz_place_waits))]
-        let mut turn = self.place_turn();
-        let (key, session) = turn.split();
+        let turn = self.place_turn();
+        let key = turn.key();
         #[cfg(wz_place_waits)]
         let mut send = match face.site.try_hold_send_under(key) {
             Lend::Lent(send) => Some(send),
@@ -14560,6 +14636,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(RowSend { part }) = send.as_mut().and_then(|send| send.tx()) else {
             return left(self.write_owed(at, None, ask, ask, true, &none));
         };
+        #[cfg(feature = "group")]
+        let mut joined = None;
         let on = match part {
             RowTx::Link(session) => Some(OwedOn::Link(&session.actions)),
             #[cfg(feature = "group")]
@@ -14568,16 +14646,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 for _ in 0..face.words.owes.take_drops() {
                     group.count_reply_drop();
                 }
+                joined = Some(&*group);
                 Some(OwedOn::Group(&*group))
             }
         };
-        // Read under the face's place, which keeps the link it holds.
+        // Read under the face's place, which keeps the link it holds, or the group's join, with
+        // nothing of the session's state held.
         let answers = |of: &wz_session_core::query_plane::UnsentFinal| {
-            Some(
-                session
-                    .read(|core| core.answers_unsent(of))
-                    .unwrap_or(false),
-            )
+            #[cfg(feature = "group")]
+            if let Some(group) = joined {
+                return Some(group.answers_unsent(of));
+            }
+            Some(face.answers_unsent(of))
         };
         left(self.write_owed(at, on, ask, ask, true, &answers))
     }
@@ -15562,7 +15642,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The place held no parts from the drop of the last link; the link's go in whole, as the
         // parts' making takes it, the parts made where the place keeps them, and what was left to
         // the last link is let go of (`SitePlacing::fill`).
-        let placed = PlacedActions::of(face, link_cell);
+        let placed = PlacedActions::of(
+            face,
+            link_cell,
+            #[cfg(feature = "queryable")]
+            state.plane.next_generation(),
+        );
         #[cfg(feature = "threads")]
         let reader = self.link_reader(face.at());
         let make = move || DirectParts {

@@ -11387,8 +11387,6 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
             // lets them go before the session's state, which owns the plane.
             #[cfg(feature = "queryable")]
             plane: unsafe { self.plane.share() },
-            #[cfg(feature = "queryable")]
-            generation: self.plane.next_generation(),
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
             // A new link: nothing of its peer's naming is kept yet.
@@ -12126,14 +12124,6 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     where
         C: Clone;
 
-    /// Whether the face at the place a Final left in its row goes to is up on the session its
-    /// query came on ([`Self::answer_wire`], read off the generation's key the row keeps), or is
-    /// the group the query came in on, under the same join of it.
-    #[cfg(wz_owes_answers)]
-    fn answers_unsent(&self, unsent: &wz_session_core::query_plane::UnsentFinal) -> bool
-    where
-        C: Clone;
-
     /// Ask the members of the group at place `at`, which came up, what a new link is asked, through
     /// `push`, the group's send part as the read's hold of the group's row's send place reaches it,
     /// with the session taken after that place (`Session::look`): the members' keyexprs, where the
@@ -12354,24 +12344,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             return Some(fallback_group(self, &reach, node, groups));
         }
         groups
-    }
-
-    #[cfg(wz_owes_answers)]
-    fn answers_unsent(&self, unsent: &wz_session_core::query_plane::UnsentFinal) -> bool
-    where
-        C: Clone,
-    {
-        #[cfg(feature = "group")]
-        if let Some(group) = group_at(&self.faces, unsent.place()) {
-            return group.answers_unsent(unsent);
-        }
-        let Some(place) = self.faces.face(unsent.place()) else {
-            return false;
-        };
-        matches!(
-            (FaceRec::up(place), place.facts.get()),
-            (Some(_), Some(facts)) if unsent.is_of(facts.generation)
-        )
     }
 
     #[cfg(feature = "group")]
