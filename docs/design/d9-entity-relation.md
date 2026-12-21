@@ -1,6 +1,8 @@
-# D9: the session's declared entities as one relation keyed by (kind, id)
+# The session's declared entities as one relation keyed by (kind, id)
 
-Status: refused by measurement and folded back to its base, 2026-12-03 (section 9); the lane's
+Status: reference, 2026-12-11.
+
+Design D9, refused by measurement and folded back to its base, 2026-12-03 (section 9); the lane's
 state against main and the verdict of every remaining step are section 10. Designed 2026-12-02,
 base `origin/main` `3af2362244`. Sections 1 to 8 are the design as written then.
 Every byte figure is read from the readings lane D8 took at `a770e5724a` (on main): `nm -S` of the

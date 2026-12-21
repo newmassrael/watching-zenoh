@@ -1,6 +1,8 @@
-# D4: a session's declarations, sent once and transferred whole
+# A session's declarations, sent once and transferred whole
 
-Status: built, read in main's code on 2026-12-13: every step of section 7, D4.0 to D4.5, is on
+Status: reference, 2026-12-13.
+
+Design D4, built: read in main's code on 2026-12-13, every step of section 7, D4.0 to D4.5, is on
 main, and none is left. Accepted as a design by the main session on 2026-12-02 with its ruling on
 R1 (section 4); the sections below are the design as it was written. Lane D4 of the
 whole-image structural lanes (D1 to D9). The structure is chosen as the owner asked on 2026-12-02:

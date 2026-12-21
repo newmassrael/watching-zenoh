@@ -1,6 +1,8 @@
-# D1.10: a face's fragments rejoined in pico's shape, and the receive layers they leave
+# A face's fragments rejoined in zenoh-pico's shape, and the receive layers they leave
 
-Fixed 2026-12-04 before any code of the step (coordinator, the same day), on `f3c2fab616`. It
+Status: in progress, 2026-12-14.
+
+Step D1.10, fixed 2026-12-04 before any code of the step (coordinator, the same day), on `f3c2fab616`. It
 replaces the D1.10 row of `receive-one-reader.md` section 8, whose named deletes were gone
 before the step began: `431653cc63` deleted `dispatch_copied` and made the unit's one dispatch
 (`drive::read_unit`, `dispatch_unit`), a control message is an arm of it, and a rejoined

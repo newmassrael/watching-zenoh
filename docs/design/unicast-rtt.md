@@ -1,14 +1,14 @@
-# The unicast receive and the get: what a pass pays beside the message (lane ucast-lane-1201)
+# What a unicast receive and a get pay beside the message
 
-Status: design and first steps, 2026-12-01, on `int-perf-1201` (main with the multicast lane,
-`docs/design/multicast-rtt.md`). Scope: the cells where arm W (the pico ABI on the cooperative
-engine, the shipped form without `std`) loses to zenoh-pico 1.10.2 over tcp: a received message,
+Status: in progress, 2026-12-01.
+
+Scope: the cells where arm W (the zenoh-pico ABI on the cooperative engine, the form without
+`std`) loses to zenoh-pico 1.10.2 over tcp, on the loop of `docs/design/multicast-rtt.md`: a received message,
 a get and the get's peer, and the tcp `rtt` rows of the Linux matrix (`rtt_p50` 8 B batching on
 14.38 us against 12.24, 1.175; batching off 1024 B 1.194; pong cpu per rtt 1.11 to 1.17). The
 instruction counts below are the main session's `callgrind` runs of `scripts/pico-compare.sh` with
-`PICO_CMP_TRANSPORT=tcp` on `int-perf-1201`, decomposed by this lane from their profiles; the lane
-measured nothing itself, and the effect of each step is reasoned from those readings until the
-main session reads the arm again (section 5).
+`PICO_CMP_TRANSPORT=tcp` on `int-perf-1201`, decomposed from their profiles; the effect of each step not
+measured is reasoned from those readings until the arm is read again (section 5).
 
 ## 1. Readings
 
@@ -92,7 +92,7 @@ The pass reads what it needs once, where it needs it, and carries nothing by val
   the read is handed out by that thread's delivery. A build with a round enters as before. Made.
 - **U5. The Push's body read where its record lies.** `read_push` copies the decoded `MsgPutView`
   (168 bytes) twice after `read_with` returns it, two `memcpy` of 30 Ir a message (read off the
-  shipped library's disassembly: `mov $0xa8,%edx` before each call). The view is to be read into
+  library's disassembly: `mov $0xa8,%edx` before each call). The view is to be read into
   the place its caller keeps it. The read is generated code (`out/wz-codecs`), so the change is the
   codec generator's, made with an SCE session. Left to that session.
 - **U6. One word for what the session's due is read off: not made.** Read again, `left_due_ms`

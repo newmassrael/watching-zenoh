@@ -1,15 +1,16 @@
 # Connection events: the formal model against the engine, and the parts the ruling left open
 
-Status, 2026-11-28. The model is `docs/formal/conn-events/` (`ConnEventsService.tla`, the promise;
+Status: reference, 2026-11-28.
+
+The model is `docs/formal/conn-events/` (`ConnEventsService.tla`, the promise;
 `ConnEvents.tla`, the protocol; one configuration per part; `models.json`), written and run by
 hand by the formal track after the owner's second ruling on CN4
 (`docs/c-abi-migration/feat-conn-scout.md`, section 8). Since 25c40fbc26 it also states an
 inductive invariant, `IndInv`, proved by Apalache at three sizes for every length of execution,
 and section 4 is written against it. Sections 1 and 2 read that copy, at 25c40fbc26. The formal
 track's run of R1 to R8 came back the same day (0fbcc9a1f3); section 4.1 reads it against the
-engine at this lane's base (9a858b26e4). This file holds two things the model's
-README asks of wz: its assumptions about the engine, each read against the code at this branch's
-base (8d1720b2cf), and a design for each of the four parts the ruling left open. Section 3 opens
+engine at 9a858b26e4. This file holds two things the model's
+README asks of wz: its assumptions about the engine, each read against the code at 8d1720b2cf, and a design for each of the four parts the ruling left open. Section 3 opens
 with DEC2, the decisions of 2026-11-28 on two of those parts, and section 4 is the one request to
 the formal track that follows from the comparison and from DEC2. It edits no section of
 `feat-conn-scout.md`.
@@ -554,7 +555,7 @@ that is a finding, and it comes back to this file. `Delivered`, `DialReturns`, `
 
 The formal track applied R1 to R8 and ran every run of its manifest by hand, outside the judge
 (`docs/formal/conn-events/`, with its revision that makes the dial role's reserve a parameter of a
-run; its README has each run's answer). The code cited here is this lane's base, 9a858b26e4, where
+run; its README has each run's answer). The code cited here is that of 9a858b26e4, where
 sections 3.1 to 3.4 are in the code.
 
 **What came back.**
@@ -672,6 +673,3 @@ departures. Each is the engine's shape and is taken here:
 - The measurements of 3.1's removal (the told notes and the replay rows), which this file does not
   claim.
 - `IndInv`'s step and implies at the wider size, still running when section 4.1 was written.
-- `feat-conn-scout.md` still describes K3 as a capability (its section 5 row and section 8's "K3's
-  off form, recorded for the owner's ruling"); DEC2 makes it the one structure, an explicit
-  exception, and that file's lane restates it.

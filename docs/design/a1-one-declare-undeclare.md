@@ -1,11 +1,11 @@
-# A1: the entity's one declare and one undeclare, what is left
+# One declare and one undeclare for every entity kind
 
-Status: design, 2026-12-06, on `origin/main` `364679925`. Size lane, step A1 of
-`api-one-body-per-job.md` section 3.1 (`l3-parity.md` E1 and E2). Nothing here was built by
-this note. Byte figures are `nm -S` of main's images (the main session's reading of
-`364679925`, 2026-12-06; "reading P"; twin = `pico-api-coop-nostd`, client =
-`pico-client-coop-nostd`) and the call lists of `peerit-1206`'s shipped twin read with
-`objdump -d`. A range no reading holds is named an estimate.
+Status: in progress, 2026-12-06.
+
+Step A1 of `api-one-body-per-job.md` section 3.1 (`l3-parity.md` E1 and E2). Byte figures are
+`nm -S` of main's images at `364679925` ("reading P"; twin = `pico-api-coop-nostd`, client =
+`pico-client-coop-nostd`) and the call lists of `peerit-1206`'s twin read with `objdump -d`. A
+range no reading holds is named an estimate.
 
 ## 1. What landed of A1
 
@@ -29,7 +29,7 @@ undeclaration read once). `l3-parity.md` section 4's cluster stood at 18,664 B b
 | the rest (`release_keyexpr` x2, `undeclare_slot`, `let_go_of_keyexpr`, `undeclare_write_filter`, `undeclare_entity`, `remove_row_at`, closure) | 1,495 | 1,049 | |
 | **sum** | **20,379** | **13,002** | |
 
-Beside them, read on `peerit-1206`'s shipped images (not reading P):
+Beside them, read on `peerit-1206`'s images (not reading P):
 `declare_filter_matching_listener` 1,808 B on the twin and 732 on the client, which inlines
 `declare_matching_listener` with the listener's put again (`number_and_hold`).
 

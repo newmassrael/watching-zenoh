@@ -1,4 +1,6 @@
-# Sessions: one send path
+# One send path for a session's messages
+
+Status: in progress, 2026-12-11.
 
 **Superseded for the zenoh-pico preset** by `docs/design/session-pico-preset.md` (2026-12-09): a
 build of the preset compiles no lock form (its stage 1). What this note says of the lock form

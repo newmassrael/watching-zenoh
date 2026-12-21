@@ -1,14 +1,17 @@
-# Request to bx: [land] stamp, run in the integrator's worktree and folded into the merge
+# A bx request: a [land] stamp folded into the merge
 
-From watching-zenoh, 2026-12-04. Design: `docs/design/ledger-entry-at-author-time.md`.
+Status: design, 2026-12-04.
 
-## What
+The bx change that `docs/design/ledger-entry-at-author-time.md` depends on: a stamp run in the
+integrator's worktree and folded into the merge commit.
+
+## 1. What
 
 A `[land]` key that runs one command in the integrator's own candidate worktree after the item
 is put on the base, and folds what it changes into the candidate's last commit (the merge
 commit under `strategy = "merge"`). It is neither a fleet action nor a separate commit.
 
-## Why
+## 2. Why
 
 wz files a ledger round per item with `derive = ["file-round"]`. Each derive is
 `bx --actions` on the fleet (minutes of fixed cost, `land/attempt.rs` `run_actions`) plus a
@@ -17,7 +20,7 @@ into the author's commit under a content id. What remains for the integrator is 
 write: stamp each new entry's round (`seq`). `derived = "commit" | "return"` cannot express
 "fold a local step into the merge".
 
-## Interface
+## 3. Interface
 
 ```toml
 [land]
@@ -40,7 +43,7 @@ stamp_outputs = ["docs/.atomic/**"]             # the only paths it may change
 - Lease and stop: under the same watch as `derive`.
 - Both `stamp` and `derive` may be declared; stamp runs first.
 
-## How wz verifies it
+## 4. How wz verifies it
 
 1. A rehearsal queue (`[land] ref` = a scratch branch) with two items, each adding one ledger
    entry. Expected: both land, each merge commit carries its entry with `seq` = high water + 1, no

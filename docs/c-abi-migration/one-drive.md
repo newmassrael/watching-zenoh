@@ -113,7 +113,7 @@ is the larger story. The twin's driver area by owner (1128m): `wz_runtime_coop::
 
 Not in either measured case, so not this lane's bytes: `drive_core` and `FacePump`
 (`crates/wz-runtime-tokio/src/session_glue.rs @ async fn drive_core<`, the zenoh-c family's;
-`capi-c-engine.md` 4.4 step 4 moves the TCP and UDP faces from the first to the second). The
+the zenoh-c family's faces now run on the cooperative engine, `docs/design/tokio-engine-exit.md` T3). The
 periodic job table `Tickers` (`crates/wz-capi-coop/src/engine/ticker.rs`) has one user left, the
 advanced publisher's block and subscriber host (the advanced lane's).
 

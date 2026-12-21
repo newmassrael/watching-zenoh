@@ -1,15 +1,17 @@
-# zext: six mechanisms at the edges of a session's life and its send and receive paths
+# zext session edge mechanisms
 
-Six problems a program meets at the edges of a session's life and of its receive and send
+Status: reference, 2026-12-22.
+
+Five problems a program meets at the edges of a session's life and of its receive and send
 paths, each fixed here by one general mechanism of wz's, in wz's own words, beside the upstream
 surface it extends. Every mechanism is opt-in: a program that does not ask for it gets the
 behaviour of the preset it builds (zenoh-pico's for the pico preset, zenoh-c's for the c preset),
 and a preset's defaults do not move.
 
-Each section has four parts: the problem in one sentence; the mechanism wz gives; what a product
-built on wz keeps for itself (its own names, arguments and configuration, which live in that
-product's repository on top of the mechanism, never here); and how the claim that the mechanism
-does the job better is measured. Nothing here says "better" before the measurement it names.
+Each section has three parts: the problem in one sentence; the mechanism wz gives (names,
+arguments and configuration specific to one application stay outside wz, on top of the mechanism);
+and how the claim that the mechanism does the job better is measured. Nothing here says "better"
+before the measurement it names.
 
 ## 1. A close that can be finished
 
@@ -110,11 +112,6 @@ only one a program's own code can hold without end. It does not bound the sends 
 which wait as any send does, for as long as the session's queue settings let a blocking message wait
 on a link that takes nothing.
 
-**The product's part.** A product whose own close is a state machine (a closing state that
-refuses its data plane, a generation counter, a busy answer while its own executors run) maps
-it onto these two members and its own bookkeeping; its state names, codes and the order of its
-own drains stay in its repository.
-
 **Measured by.**
 - A named test per member: with `KEEP_OPEN` and an undeclare made to fail, the session still
   delivers to an entity left declared, and a second `zext_close` closes it; each entity's
@@ -132,12 +129,11 @@ own drains stay in its repository.
 discovery took back for the rest of its life, while its sessions keep running.
 
 **Upstream.** zenoh-pico's scout keeps its window in its caller's frame and its Hellos on the
-heap (`vendor/zenoh-pico/src/session/scout.c` @ `_z_scout_t scout;`). wz keeps no heap: a scout's
-table of Hellos and the buffer it reads each datagram into are the library's static memory,
-claimed by one window at a time (`crates/wz-capi-pico/src/scout.rs` @
-`static TABLE: Region = Region(UnsafeCell::new(HelloTable::new()));`), 10,840 B on the default
-limits (`docs/design/scouting-one-window.md`, 3.3). That memory is never the program's: a static
-image that scouts once carries it for its whole life.
+heap (`vendor/zenoh-pico/src/session/scout.c` @ `_z_scout_t scout;`). wz keeps no heap: before this
+mechanism a scout's table of Hellos and the buffer it reads each datagram into were the library's
+static memory, claimed by one window at a time, 10,840 B on the default limits
+(`docs/design/scouting-one-window.md`, 3.3). That memory was never the program's: a static image
+that scouted once carried it for its whole life.
 
 **The mechanism.** The window runs over a table and a buffer it is lent for one scout, and the
 static table and buffer are removed: lent memory is the only way a scout gets its memory, so no
@@ -163,17 +159,13 @@ beside it. The claim that let one window at a time hold the
 static table goes with it: two scouts on two threads hold two storages and do not wait for each
 other, and a scout asked from a scout's callback is no longer refused for want of the table.
 
-**The product's part.** A product that hands discovery a memory block from its own memory plan
-and later asks for it back lends that block to `zext_scout_in` for each scout; its "give back"
-step is then a check that no scout of its own runs, and its pool layout stays in its repository.
-
 **Measured by.**
 - A named test: a scout through `zext_scout_in` finds the same Hellos as `z_scout` on the same
   peers, writes nothing outside `storage`, and holds nothing after it returns (the storage
   zeroed by the test and scouted again gives the same result; a second scout on another thread
   with its own storage does not wait).
 - The image's `.bss` before and after, read from the size ledger's rows of the pico and MCU
-  builds (the static window is 10,840 B on the default limits today); the frame `z_scout` takes,
+  builds (the static window was 10,840 B on the default limits); the frame `z_scout` takes,
   read from the stack-bound rows. Neither number is stated before the
   rows are read.
 
@@ -199,10 +191,6 @@ members appended to `zext_channel_counts_t`: `held_bytes` and `most_held_bytes`.
 that wants a worker per link makes a channel per link, each with its own bound, and routes in its
 callback by `zext_sample_get_link_peer`; the session's read task never waits for a worker
 (the fifo refuses rather than blocks, `docs/design/zext-channels-in-program-memory.md`, 1).
-
-**The product's part.** A product that declares its receive dispatch as a setting of its memory
-plan (one dispatcher per link group, a pending-bytes limit) builds that setting from per-link
-channels with `max_bytes` and its own routing table; its names and limits stay in its repository.
 
 **Measured by.**
 - A named test: payloads of known sizes into a channel with `max_bytes` set; `held_bytes`
@@ -254,7 +242,7 @@ across a reconnect, read for unicast links only: a group's member reads
   departure, whether or not a listener is declared, so a link lost before the program declared
   its listener is counted too.
   It is an operating observation, not a test's verdict: a test judges link lives by a harness
-  that causes them and watches them, and a product that wants a count from its own start
+  that causes them and watches them, and a program that wants a count from its own start
   subtracts the value it read then.
 - `declared_links_lost` (summary only): of those, the links whose peer the session had begun to
   tell its declarations. A link that went between the end of its handshake and that first telling
@@ -287,11 +275,6 @@ members it has. Upstream counts no lost link: its link events listener
 (`zenoh/src/api/info.rs` @ `pub fn link_events_listener(&self) -> LinkEventsListenerBuilder<'_, DefaultHandler> {`,
 unstable) tells each link that goes to a listener declared before it went, and keeps no count; so
 does wz's (`zext_declare_link_events_listener`), which also takes a listener place.
-
-**The product's part.** A product that reports a single number of lost messages for its whole
-application reads the summary's `messages_lost_this_life`, and one that reports the links it lost reads
-`links_lost`; the names of its calls and its error codes stay in
-its repository.
 
 **Measured by.**
 - A named test per rule: a frame of n messages dropped by the link's writer moves
@@ -345,11 +328,6 @@ Under `link-activation` `at-first-run` the start hands the links on to the task'
 instead of opening them. `zext_open_options_t` gains `start` and a reserved word after its three
 words, so a program compiled before them has the one step.
 
-**The product's part.** A product whose own start fixes a memory plan and its geometry first,
-then arms its arrival watches, then opens, maps the first step onto `zext_open` with `LATER` and
-its own declarations, and the second onto `zext_session_start`; its plan's validation and names
-stay in its repository.
-
 **Measured by.**
 - A named test: a link events listener and a subscriber declared between `zext_open` with
   `LATER` and `zext_session_start` are told the first link's arrival and receive the first sample
@@ -358,16 +336,3 @@ stay in its repository.
 - What arrives unseen between the open and the last declaration: nothing, by the order the doors
   impose, against what one-step open loses in that interval (counted in the test with the
   one-step open as the control).
-
-## 6. Steps
-
-| step | what | where |
-|---|---|---|
-| 1 | this note | `docs/design` |
-| 2 | messages lost before the wire, links lost (section 4) | `wz-session-core` (the count), `wz-capi-pico` and `wz-capi-core` (the facts, the header), the ABI register |
-| 3 | a close that can be finished (section 1) | `wz-capi-pico` (`zext_close`, the code), `wz-capi-core` (the header), the ABI register |
-| 4 | a byte bound on a channel (section 3) | `wz-capi-pico` (the channels), `wz-capi-core` (the header), the ABI register |
-| 5 | scouting in lent memory (section 2) | `wz-session-core` (the window over lent parts), `wz-capi-pico` (the door, the static window removed), the capability, the ABI register |
-| 6 | a start in two steps (section 5) | `wz-capi-coop` (the prepared session), `wz-capi-pico` (`zext_open`, the door), `wz-capi-core` (the header), the ABI register |
-
-Each step lands with its named tests, each of which turns red when its rule's line is undone.

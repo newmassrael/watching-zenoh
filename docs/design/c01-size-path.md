@@ -1,9 +1,9 @@
-C01 asks WIN on the like-for-like library: wz's text under zenoh-pico's, ratio < 1.0 (a TIE or a LOSS fails). Now: x64 -337.5K, x86 -403.2K, Linux proxy -157.7K.
+# Code-size path to the like-for-like ratio
 
-# C01 size path: what the like-for-like ratio needs, cell by cell
+Status: design, 2026-12-09.
 
-The design of the code-size path to C01 (`deploy/pico_host_ceiling.json`, decision D1). It changes
-no code. It reads one listing of every body of the Linux twin of the like-for-like library, splits
+The design of the code-size path to C01 (`deploy/pico_host_ceiling.json`, decision D1): a WIN on the
+like-for-like library, wz's text under zenoh-pico's, ratio < 1.0 (a TIE or a LOSS fails). It reads one listing of every body of the Linux twin of the like-for-like library, splits
 each cell's bytes into copies made by form and the rest, lists the work in the rest that zenoh-pico
 does not do, and proposes, area by area, the structural replacement the gap needs. Figures marked
 [measured] are read from the listing; figures marked [estimate] are this note's.
@@ -120,8 +120,8 @@ so no key of the preset is left to turn off. What remains is work no preset key 
 | R2: `LinkPlace::stream` | 664 | the stream link's cells | no. Design: the template of the first row (-100) [estimate] |
 | R2: `dial_step`, `Dial::answer_on` | 356 | reading the endpoint and the host walk | no; already one non-generic body |
 | the lock form beside the read task: plans written after the session's lock, room waits with nothing held (cell `(w)`; cfgs `wz_plans`, `wz_behind_waiters` in `crates/wz-capi-coop/build.rs`) | at least 7,494 (375 on the client) | a read task beside the program's calls steps each face under the face's own locks, so a call writes while the read runs; zenoh-pico's read task reads under one lock (`build.rs`, the head of the file) | not by a preset key: the form is the target's (`face_locks()`), withheld only by `WZ_COOP_VALUE_LOCKS=off` (the one-lock form, `wz_one_lock`). A choice of how reads and calls interleave, so the coordinator's; `docs/design/d6-one-lock.md` owns the locks. Its net is unread: the one-lock form has code of its own |
-| the panic report (`wz_cdylib_runtime::PanicReport`, `reported_at`) | about 771 | a panic in Rust code writes where it stopped before the abort; C code has none | not by a preset key; a release form that aborts with no report is the owner's call on diagnostics |
-| the tables' memory at the open (`CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y`) against on use | none | the twin takes the release's form | already the smaller: the client on use reads 207,452 against 201,996 at the open (+5,456) |
+| the panic report (`wz_cdylib_runtime::PanicReport`, `reported_at`) | about 771 | a panic in Rust code writes where it stopped before the abort; C code has none | not by a preset key; a form that aborts with no report is the owner's call on diagnostics |
+| the tables' memory at the open (`CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y`) against on use | none | the twin takes the at-open form | already the smaller: the client on use reads 207,452 against 201,996 at the open (+5,456) |
 
 The R2 rows are zcrash's list (6,633 B, main `cae3e0e06`, `pico-client-coop-nostd`): six bodies,
 one each, no generic copy. Nothing in it can be turned off; the design candidates sum to about

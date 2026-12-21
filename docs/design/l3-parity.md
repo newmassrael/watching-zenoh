@@ -1,10 +1,13 @@
-# The L3 session's unpriced clusters at zenoh-pico's bytes (lane L3P)
+# The L3 session's unpriced clusters at zenoh-pico's bytes
 
-Status: design, 2026-11-30, on `def2719abe`. It prices and steps the clusters of the L3 session job of
-`pico-api-coop-nostd` (167,726 B against zenoh-pico's 54,576 B) that the closure analysis of
+Status: in progress, 2026-12-17.
+
+Read on `def2719abe`; H1, H2, H2b, P1, E1a and L1 are built (section 11).
+It prices and steps the clusters of the L3 session job of `pico-api-coop-nostd`
+(167,726 B against zenoh-pico's 54,576 B) that the closure analysis of
 2026-11-30 found named by a design but priced and stepped by none: the record hand-off
 (`RecordHand`), the delivery pass, the entity declare and undeclare, the put's routing, and the
-engine's leftovers. Nothing here was built or measured by this lane.
+engine's leftovers.
 
 **Measured** means read from the size ledger of the tree `def2719abe`: a body's whole bytes summed over
 every area of `explain-pico-api-coop-nostd.json`, and, where a body is split into the calls inlined
@@ -17,7 +20,7 @@ written body and every step's range.
 What this note does not take, so that no body is counted twice (the closure analysis's rule: one body,
 one step):
 
-- U1 (`docs/design/u1-one-session-core.md` on the U1 lane's branch; its sections are cited as "U1 3.3"
+- U1 (`docs/design/u1-one-session-core.md`; its sections are cited as "U1 3.3"
   and so on) S1 (the pump, `look`, `walk`, `face_turn`, `read_faces`, `hold_faces`), U1 R1 (the open's
   lend), U1 P1 (`<CoopEngine as SessionEngine>::declare_entity` 3,254 and the port's other
   forwarding), entity-machine E1 as the closure analysis's E-tell (`announce_row`, `retract_at`,
@@ -422,7 +425,7 @@ measured inline frames; "writes" are section 2 to 6's estimates.
 | **D3a** | face changes owed by the look; the event read at the call from the face's record | the face places' part of `next_face_change` (7,928 less D3b's 4,777): 3,151 | 400 to 700 | -2,751 / -2,451 | none (today's `Face::untold`); U1 K3 moves the mark into the face row's `told` | `tests/faces.rs`, `crates/wz-capi-pico/tests/observation_links.rs`; new: changes of two faces told in the order the face table made them; a departed place given up only after its departure is told; a face refused for places that all owe a departure, observed by its outcome (the counter of such refusals withdrawn: nothing read it) |
 | **D3b** | a group member's changes owed as a face row's | `first_untold` 1,999, `take_untold` 2,778 inlined in `deliver::{closure#0}`: 4,777 | 0 to 200 | -4,777 / -4,577 | U1 S2 and twin-sessions B2 (members as peers of a group row) | `tests/group.rs`; new: a member's arrival and departure told once, ordered with the unicast faces' |
 | **E1** | one declare and one undeclare in the tables, `KindFacts`; the write filter a kind of the relation | the cluster less E2's frames: 16,818 | 3,100 to 4,750 | -13,718 / -12,068 | none of U1 (entity-machine E3's table has landed); E-tell is the tell it calls | `tests/entity_tables.rs`, `tests/closure_drops.rs`, `tests/held_keys.rs`, `tests/liveliness.rs`, `tests/local.rs`, `crates/wz-session-core/src/session_tables/tests.rs`; new: each kind refused by its full bound hands its callback back and spends no id; a key whose declaration's holds are full refuses with nothing kept; a build without `queryable` or `liveliness` refuses that kind by its `KindFacts` row |
-| **E1k** | E1's first step: a request's key step and its entity under one take of the session, as zenoh-pico's `_z_register_subscriber` declares the key and registers the entity in one call; `CoopEngine::declare_entity` and `declare_filtered` override the port's bodies (`declare_request::declare`, `declare_filtered`), which take the session twice with a `KeyHold` between; the port keeps them, and the rule that no engine overrides them, for an engine that declares a key apart, its key step one shared reading (`OwnKeyStep`, `OwnDeclaration`) | `declare::<CoopEngine>` 2,955, `declare_filtered::<CoopEngine>`, the port's key step and settle for the engine, the refused hold's `release_keyexpr` take: measured at its landing | 300 to 900 | measured at its landing; no growth of the pico or the Windows release accepted | none | `tests/held_keys.rs`; new: a request that declares its key takes the session as often as one on a key the caller declared (`takes`), for an entity and for a write filter; a refused entity gives back only the hold its key step took; the port's key step names what declares a prefix already |
+| **E1k** | E1's first step: a request's key step and its entity under one take of the session, as zenoh-pico's `_z_register_subscriber` declares the key and registers the entity in one call; `CoopEngine::declare_entity` and `declare_filtered` override the port's bodies (`declare_request::declare`, `declare_filtered`), which take the session twice with a `KeyHold` between; the port keeps them, and the rule that no engine overrides them, for an engine that declares a key apart, its key step one shared reading (`OwnKeyStep`, `OwnDeclaration`) | `declare::<CoopEngine>` 2,955, `declare_filtered::<CoopEngine>`, the port's key step and settle for the engine, the refused hold's `release_keyexpr` take: measured at its landing | 300 to 900 | measured at its landing; no growth of the pico or the Windows library accepted | none | `tests/held_keys.rs`; new: a request that declares its key takes the session as often as one on a key the caller declared (`takes`), for an entity and for a write filter; a refused entity gives back only the hold its key step took; the port's key step names what declares a prefix already |
 | **E2** | the groups' asks and retractions through the one tell over face rows | `ask_filter` 497, `retract_from_group` 1,048, `end_liveliness_ask` 301 (frames): 1,846 | 0 to 300 | -1,846 / -1,546 | U1 S2, entity-machine E1 | `tests/group.rs`, `tests/replay.rs`; new: a group's face row is told an entity's declaration and its retraction once |
 | **P1** | one put form decided once (`SessionState::put`), the plan read once or gone | `put_on_faces` but its face and group legs, `decide_put`, `put_on_links`, `decide_alone`, `filter_active_in`, the closure: 5,001 | 500 to 1,100 | -4,501 / -3,901 | none of U1 | `tests/plain_put.rs` (its counts of takes and peer looks, read again), `tests/congestion.rs`, `tests/local.rs`, `tests/one_face.rs`; new: a publish stating what the engine does not honour sends nothing; a held-back filter sends nothing and answers `Suppressed`; a plain put a local subscriber wants goes the general way |
 | **P2** | the legs written per face row through U1 K4, groups as face rows | `on_face_legs` 496, `put_on_groups` 313, `mark_faces_up` 212, `any_awake` 114: 1,135 | 200 to 400 | -935 / -735 | U1 K4, U1 S2 | `tests/congestion.rs`, `tests/group.rs`; new: a put to two up faces and a group writes one leg per row, a stale row's leg answers `WriterGone` |
@@ -489,7 +492,7 @@ reads both cases.
 ## 11. What each step removed
 
 Each entry names the bodies a step's commit deleted and what it left for a later step, so the
-reading on main's explain at its SHA is a lookup. Nothing below was built or measured by this lane.
+reading on main's explain at its SHA is a lookup.
 
 - **H1.** Removed: `CoopEngine::hand_lent` (its `Lent` match and per-kind glue), `Registry`'s
   `Dispatch::lend_record` with the `Lent`, `LentFor` and `RecordRoom` types it answered through,

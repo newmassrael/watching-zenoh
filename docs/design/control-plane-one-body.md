@@ -1,17 +1,14 @@
-# The control plane as one non-generic body (lane CP)
+# The control plane as one non-generic body
 
-Status: being built, read in main's code on 2026-12-13: CP-1, the owed writer of CP-5, part of CP-6
-and the first part of CP-7 (`28258c7278`, `75ff393c8e`, `4bd9047b6e`) are on main; the rest of CP-5
-to CP-7 and CP-8 are left (section 4).
+Status: in progress, 2026-12-13 (CP-1, the owed writer of CP-5, part of CP-6 and the first part of
+CP-7 are on main; the rest of CP-5 to CP-7 and CP-8 are open, section 4).
 
-The coordinator's decision of 2026-12-09, option (b): the session's control plane is separated from
-its data plane as a matter of structure, not of size levels. The control plane is made non-generic
-over the host's callback type, and over the link and clock types as well, so that it is compiled
-once, in its own crate, whatever the engine is instantiated with. This document is the design that
-decision asked for, written before any code: the boundary, the steps, the size expected, and how
-the lane relates to D3 (`docs/design/d3-one-call-path.md`), U1 (`docs/design/u1-one-session-core.md`)
-and T9 (`docs/design/tokio-engine-exit.md`). The coordinator read it on 2026-12-09;
-section 8 holds the decisions taken on it.
+The design of the session's control plane as functions with no type parameter over the host's
+callbacks, the links or the clock, compiled once in `wz-session-control` whatever the engine is
+instantiated with (coordinator, 2026-12-09, option (b)): the boundary, the steps, the size
+expected, and how the work relates to D3 (`docs/design/d3-one-call-path.md`), U1
+(`docs/design/u1-one-session-core.md`) and T9 (`docs/design/tokio-engine-exit.md`). The code
+owns what is built; the readings here are dated.
 
 ## 1. What this lane is, and what it is not
 
@@ -27,8 +24,8 @@ section 8 holds the decisions taken on it.
   the root's level. Cell M1 read this on 2026-11-26: code moved into a crate built at
   `opt-level = "s"` read -1,899 bytes where it left and +1,875 where it arrived
   (`docs/size/win-budget/text.md`, section 1 and section 9, O1). So the crate this lane makes buys no
-  size level in any shipped library. A per-crate level is honoured only in a profile without fat
-  LTO (`release`, `lto = "thin"`), which ships nothing; cell CP-M2 reads it there before anyone
+  size level in any library built with those profiles. A per-crate level is honoured only in a
+  profile without fat LTO (`release`, `lto = "thin"`), which no size case reads; cell CP-M2 reads it there before anyone
   relies on it. The crate is for ownership, and for making "one body" a property the dependency
   graph enforces (section 3.5).
 - **Not PGO.** Profile-guided optimisation binds the build to a training input, costs
@@ -153,7 +150,7 @@ The crate does not make the code smaller (section 1); it makes "the plane names 
 `Abi`" a fact the build checks, because the plane cannot name a type of a crate it is not built
 against. Each step moves into the crate what names none of the three; what still names one stays in the engine's
 crate until the step that frees it, and CP-8 moves the last of it. The rows name `Abi` for good:
-their callbacks are the ABI's, and the bodies that touch them stay with the shells (3.6). The rule that a product's name carries no `wz` is for products; this crate is internal.
+their callbacks are the ABI's, and the bodies that touch them stay with the shells (3.6).
 
 ### 3.6 The rows' callback column (CP-4, not needed)
 
@@ -215,7 +212,7 @@ the column's place with the head's; the typed face gains a column view addressed
 handle. A removed callback is handed back by value to its caller, as `remove` hands back a row
 today, so its drop stays the program's and runs with no lock held.
 
-Neither form is built (coordinator, 2026-12-09). Every shipped image instantiates the engine with
+Neither form is built (coordinator, 2026-12-09). Every image built today instantiates the engine with
 one `Abi`, so the type parameter is the right abstraction: the engine is statically polymorphic
 over the C ABI's form, and the column would pay nothing. One callback set for every ABI, with the
 parameter deleted (U-ABI), was read and rejected: a marshal builds the object the program is
@@ -274,7 +271,7 @@ Each step lands alone and is judged by section 6's criteria.
 | CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi`, and lives in the crate this step makes | none | the second walk over the kinds |
 | CP-5 | the replay as plane functions, `Abi` left in the rows (3.6), in parts that land apart: (a) `ControlMsg` and `write_control`, the link-state list and the keep-alive messages beside a change; (b) the clock out, `redeclare` taking `now_ms` from its shell; (c) the transfer's walk over the places as a plane value the shell steps; (d) the walk of the faces, a face's step decided by the plane from its `FaceUp`, and `Replays<L, C, Abi>`'s methods split into plane functions over the tables and a face's facts and shells that walk and send | CP-1 | the replay's `L` and `C` |
 | T-ROWS | text.md S2 (`docs/size/steps/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
-| CP-4 | not needed: every shipped image instantiates one `Abi`, so the rows keep their callbacks and the engine stays generic over the ABI's form (3.6) | - | - |
+| CP-4 | not needed: every image built today instantiates one `Abi`, so the rows keep their callbacks and the engine stays generic over the ABI's form (3.6) | - | - |
 | U-ABI | rejected: one callback set for every ABI and the `Abi` parameter deleted would move pico's object layer below the port for 0 B an image (3.6) | - | - |
 | CP-6 | control in (section 3.7): `ControlParts` and one `#[cold]` `control_in` for the Declare, Interest, ResponseFinal and OAM arms and the events with no record, an Interest's answer a walk the shell steps; `Abi` left in the rows as in CP-5 | CP-5 | the control arms of the generic receive |
 | CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them, `Abi` left in the rows as in CP-5 | CP-5 | the open's and the close's parameters |
@@ -304,8 +301,8 @@ of section 2:
 
 Where the engine is instantiated more than once with other link or clock types, each further
 instantiation now copies the whole control plane; after the split it copies the shells alone.
-That is the larger effect, and it is the one T9 needs (section 6). No shipped image instantiates
-it with more than one `Abi` (3.6). CP-M1 can move these numbers in either direction; it is read
+That is the larger effect, and it is the one T9 needs (section 6). No image built today
+instantiates it with more than one `Abi` (3.6). CP-M1 can move these numbers in either direction; it is read
 before CP-6, and this table is rewritten with it.
 
 ## 6. Relation to D3, U1 and T9
@@ -341,17 +338,3 @@ before CP-6, and this table is rewritten with it.
    with the reachability classification of section 2, and reports them against section 5's table.
 4. **The tests.** The engine's replay, declaration, interest, open and close tests pass unchanged; a
    step that changes what a face is sent changes no test's expectation of the wire.
-
-## 8. Decisions
-
-1. No callback runs inside a walk; an event whose answer a walk's result depends on takes a
-   `&mut dyn HostCalls` for itself alone and is named in section 3.2 (coordinator, 2026-12-09).
-2. The crate is `wz-session-control`, made in CP-1 (coordinator, 2026-12-09).
-3. This lane writes CP-6 and CP-7 (coordinator, 2026-12-09).
-4. CP-2 and CP-3 are parts of CP-5; CP-5 goes first with `Abi` left in the rows, then T-ROWS,
-   which this lane opens, then CP-4 (coordinator, 2026-12-09).
-5. CP-6 and CP-7 come before CP-4, as plane functions with `Abi` left in the rows; CP-4 waits for
-   the reading of an image of two ABIs (3.6) (coordinator, 2026-12-09).
-6. CP-4 is not needed and U-ABI is rejected: every shipped image instantiates one `Abi`, and the
-   engine's type parameter over the ABI's form is the abstraction kept (3.6) (coordinator,
-   2026-12-09).

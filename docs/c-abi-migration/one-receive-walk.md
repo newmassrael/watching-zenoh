@@ -48,7 +48,8 @@ The structure, per `twin-budget.md` section 3.0, L3:
    `WalkedRecord::Lent(view)` and the sink receives it as `InPlaceRecord` = the view plus the
    frame's place (reliability, SN, priority, sender), with no per-kind conversion. The kind is data:
    `InPlaceRecord::kind()` answers a `RecordKind` every build has, as `msg->_tag` is zenoh-pico's.
-   Declare enters the view as `DeclareView` (the codec lane's RD3, `codec-forge.md`), which deletes
+   Declare enters the view as `DeclareView` (the codec lane's RD3; the codec's design is
+   `docs/size/steps/codec-parity.md`), which deletes
    the eager lent Declare's chain read.
 2. **One walk.** `pull::hand_records` is the record walk of every face: a link's frame, a rejoined
    message, a group member's frame (B2 folds the group's walk into it). Each record is handed before

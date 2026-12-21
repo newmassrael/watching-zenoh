@@ -1,6 +1,8 @@
-# The router's fan-out under congestion: hold the bytes, not a message per destination
+# The router's fan-out under congestion
 
-Status: design, 2026-12-09, on the base `a65c97f3d8`. Lane of the AP superiority matrix's losing
+Status: in progress, 2026-12-11.
+
+A held destination keeps the fan-out's bytes, not a message of its own. Lane of the AP superiority matrix's losing
 cell `router/fanout/r1/16` (`docs/ap-superiority-matrix.md`). Each figure below is READ from a
 committed table, COUNTED by a committed test whose run is named, or an ESTIMATE named as one.
 No wall-clock figure of this tree has been taken; the steps below are judged by the instruments of

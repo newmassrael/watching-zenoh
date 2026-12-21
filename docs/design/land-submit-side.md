@@ -1,6 +1,8 @@
 # The submit side of a landing does only what is cheap and decided by the item
 
-Status: design, 2026-12-10, branch `landsubmit-1210`. Owner direction of 2026-12-10: a
+Status: reference, 2026-12-20.
+
+Owner direction of 2026-12-10: a
 landing must not spend the session machine's memory or CPU when the fleet has a machine for
 the work; cost is not the measure, the lasting structure is.
 

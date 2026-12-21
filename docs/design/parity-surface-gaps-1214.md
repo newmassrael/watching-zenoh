@@ -1,16 +1,18 @@
-# Parity-surface gaps of 2026-12-14: triage of ten capability claims
+# Triage of ten extension-surface gaps
 
-Ten generic gaps of the release library's extension surface (`zext/*.h`), A to K, over 26 rows.
-This note reads each against what wz already has, so that each can be decided before any code is
-written. Each row ends with its next step or the question its decision answers.
+Status: design, 2026-12-14.
 
-Verdicts: **(1)** exists under another name; **(2)** partly exists; **(3)** absent. "Release"
-says whether the release library's profile (`configs/profiles/host-peer-ext-admin.conf`, the
-build `scripts/lib/ship_image.py` ships) carries the capability today; a door that exists in wz
-but not in that profile reads to a program as absent.
+Ten generic gaps of the host library's extension surface (`zext/*.h`), A to K, over 26 rows, read
+on 2026-12-14. This note reads each against what wz already has, so that each can be decided before
+any code is written. Each row ends with its next step or the question its decision answers.
+
+Verdicts: **(1)** exists under another name; **(2)** partly exists; **(3)** absent. "Host profile"
+says whether the profile `host-peer-ext-admin` (`configs/profiles/host-peer-ext-admin.conf`, the
+build `scripts/lib/ship_image.py` links) carries the capability today; a door that exists in wz but
+not in that profile reads to a program as absent.
 
 Read for it: `crates/wz-capi-core/include/zext/*.h`, `deploy/Kconfig.capabilities`,
-`deploy/Kconfig.policies`, `deploy/Kconfig.limits`, the release profile, and the engine code each
+`deploy/Kconfig.policies`, `deploy/Kconfig.limits`, the host profile, and the engine code each
 row cites. Design documents searched by keyword (task attributes, poll period, deadlines, crossing,
 path, readiness, dispatch, history gate, locality, metadata, targets, link report, prepared session,
 lost counts): every file of `docs/design/`, `docs/c-abi-*.md`, `docs/c-abi-migration/` and
@@ -18,7 +20,7 @@ lost counts): every file of `docs/design/`, `docs/c-abi-*.md`, `docs/c-abi-migra
 
 ## Summary
 
-| item | verdict | release today | nearest seam | design doc | new switch (default off) | estimate |
+| item | verdict | host profile today | nearest seam | design doc | new switch (default off) | estimate |
 |---|---|---|---|---|---|---|
 | A1 path, listener, group receive tasks | (1) | no: `link-tasks` not in the profile | `zext_config_set_path` (`links.h:576`) | `link-paths.md` 4 | none; profile carries `link-tasks` | profile line, size reading |
 | A2 priority, stack, affinity | (2) | program-made threads yes; library-made no | task doors (`session.h:269`, `session.h:279`) | `zext-memory-and-topology.md` (198-199) | `task-attributes` | medium, 3 crates, ABI +1 |
@@ -49,8 +51,8 @@ lost counts): every file of `docs/design/`, `docs/c-abi-*.md`, `docs/c-abi-migra
 
 "ABI +1" is one `@abi-revision` record (`docs/design/abi-revision-at-landing.md`): every change
 here appends to a sized struct, adds a constant or adds a door, so none moves `ZEXT_ABI_MAJOR`
-(`revision.h:21`). Every estimate is of code and tests; the size of the release image is the
-coordinator's reading, and each row that adds a capability to the release profile owes one.
+(`revision.h:21`). Every estimate is of code and tests; the size of the `ship` image is the
+coordinator's reading, and each row that adds a capability to the host profile owes one.
 
 ## A. The tasks of links, paths, listeners and groups
 
@@ -58,9 +60,9 @@ coordinator's reading, and each row that adds a capability to the release profil
 (`zext_config_set_path`, `links.h:576`) and asks a receive task, a lease task and a dispatch task
 (`zext_path_tasks_t`, `links.h:534`). A listener's own task is a path of the listener alone, a
 group's a path of its endpoint (`docs/design/link-paths.md` section 4, last paragraph). The
-receive task is `link-tasks` (`Kconfig.capabilities:944`), which the release profile does not turn
+receive task is `link-tasks` (`Kconfig.capabilities:944`), which the host profile does not turn
 on: a program's call of the door answers `ZEXT_ERR_UNSUPPORTED` (`links.h:561-562`). Decision: carry
-`link-tasks` (and `concurrent-reads`, which it implies, already carried) in the release profile.
+`link-tasks` (and `concurrent-reads`, which it implies, already carried) in the host profile.
 
 **A2 (2).** A program that places its own threads (stack, priority, affinity, an RTOS task) arms
 each task and runs it on its own thread (`zext_session_task_arm`, `session.h:269`;
@@ -95,7 +97,7 @@ the policy is off), and a profile that asks path receive tasks turns the policy 
 core changes.
 
 **A6 (1).** Past 8 paths that ask a task the open refuses with
-`ZEXT_ERR_CONFIG_INVALID_VALUE` (`links.h:570`). Release: as A1.
+`ZEXT_ERR_CONFIG_INVALID_VALUE` (`links.h:570`). Host profile: as A1.
 
 ## B. Listener and transport settings
 
@@ -149,7 +151,7 @@ fixed (`crates/wz-capi-coop/src/engine/path_tasks/dispatch.rs:151`), and its eve
 callback budget are the session's delivery-lane limits (`Kconfig.limits:114`; the event slots
 are a build constant, so a path may state fewer events than the build's, never more). Missing:
 `dispatch_events`, `dispatch_callbacks` and `dispatch_overload` appended to `zext_path_tasks_t`,
-and a reader of each path's refused counts. Under `link-dispatch` (default off; not in the release
+and a reader of each path's refused counts. Under `link-dispatch` (default off; not in the host
 profile, as A1). Small-medium.
 
 ## E. Publication history gate and admission retry
@@ -172,12 +174,12 @@ held by a test rather than read from the code.
 
 ## F. Locality ANY in publisher, queryable and subscriber settings
 
-**(1) in wz, absent in the release.** `zext_subscriber_set_settings` / `zext_queryable_set_settings`
+**(1) in wz, absent in the host profile.** `zext_subscriber_set_settings` / `zext_queryable_set_settings`
 (`routing.h:669`, `entity-settings`) and `zext_publisher_set_settings` take `Z_LOCALITY_ANY` in a
 build with `local-subscriber` / `local-queryable` (`Kconfig.capabilities:362`, `:369`); without
 them the door answers `ZEXT_ERR_UNSUPPORTED`
 (`crates/wz-capi-pico/src/entity_settings.rs:89`, `:142-143`;
-`crates/wz-capi-pico/src/publisher_settings.rs:219`). The release profile turns on none of
+`crates/wz-capi-pico/src/publisher_settings.rs:219`). The host profile turns on none of
 `local-subscriber`, `local-queryable` and `entity-settings`: the first two by the owner's
 delegated ruling of 2026-12-03 (`docs/release-proof-pico-windows.md` section 9.1, rows
 `local-queryable` and `local-subscriber`), because pico's switch of the same name adds
@@ -187,8 +189,8 @@ The delivery and the layout are already two switches: `locality-options-sub` sel
 `local-subscriber` and not the reverse (`Kconfig.capabilities:376-381`), and the policy
 `local-subscriber` opens off under run-time selection (`Kconfig.policies:1701-1705`).
 `docs/design/behaviour-capabilities-as-policies.md` Q2 recommends exactly that split for the
-release: carry the delivery as a behaviour, its policy at pico's off, and keep pico's default
-layout. No new switch. Change: the release profile carries `local-subscriber`,
+host profile: carry the delivery as a behaviour, its policy at pico's off, and keep pico's default
+layout. No new switch. Change: the host profile carries `local-subscriber`,
 `local-queryable` and `entity-settings`; code only if an entity's `ANY` must deliver locally
 while the session's policy stays off (today the session policy decides). Question for the owner:
 reopen the 2026-12-03 ruling for the delivery half, layout unchanged.

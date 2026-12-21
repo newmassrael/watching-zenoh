@@ -1,6 +1,8 @@
-# The query area as one structure, body for body against zenoh-pico
+# The query area as one structure, against zenoh-pico
 
-Lane `sz-get`. The query family of the api case (`pico-api-coop-nostd`) is 1.4 to 1.5 times
+Status: in progress, 2026-12-17.
+
+The query family of the api case (`pico-api-coop-nostd`) is 1.4 to 1.5 times
 zenoh-pico's, and the F5 steps of `docs/design/f5-get-one-row.md` take it back a few hundred
 bytes at a time inside the old structure. This note replaces that path: it pairs each job of the
 area with the zenoh-pico bodies that do it, sets the structure that does each job in as many bodies
@@ -210,10 +212,6 @@ verdict reads data and bss beside the text.
 - A full room: a reply admitted from inside the call of a subscriber whose sample's pin filled the
   room (`PINNED_ROWS` subscribers) reaches its get, its walk keeping no room. Red where the reply
   waits for a room or is dropped.
-
-**Commits.** This memo; the walk's two arms and the five producers with the deleted bodies, in one
-commit of the cooperative engine; the "as built" note.
-
 **Q3 as built.** `Walk` names the ABI and gains `Reply(&ReplyRef, GetCall)` and
 `Ended(&mut EndedGet)`; `call_pinned` takes its room as `Option`, and a get's arm hands its
 reply, or what the ended get held then its timeout, through the call in the walk or the row in hand
@@ -331,5 +329,5 @@ replies; a Request the session drops whole sends no Final; a keep past the most 
 refused, the row unchanged; `z_query_accepts_replies` answers the arrival's reading after the
 parameters' bytes are let go of.
 
-**Commits.** This memo and the register's rows; then each of Q5a to Q5d, new body and deleted
-bodies in one commit, landed as it is ready.
+Q1 to Q4 are built (each "as built" above); Q5a and Q5b are open, Q5c and Q5d withdrawn, and the
+register rows `qa-Q5*` (`deploy/size-steps/register/`) hold their state.

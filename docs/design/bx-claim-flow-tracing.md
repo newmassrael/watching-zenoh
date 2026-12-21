@@ -1,10 +1,10 @@
-# Claim to bx: every step of the development flow is a span, so its bottleneck is measured
+# Request to bx: the development flow as traced spans
 
-From watching-zenoh, 2026-12-10. Status: draft of a bx RFC, for the bx session to take, adopt or
-answer. Owner instructions of 2026-12-10: what is the bottleneck must always be answerable from a
-record ("어떤 게 병목이 되는지 항상 조사 가능하게 기록"), designed as the long-term, textbook
-structure, cost aside; and bx must support all of it, measurably ("bx 에서 모든 걸 지원해야 한다,
-측정 가능하게"). bx runs the builds, the worktrees, the landings and the provisioning, so bx is the
+Status: design, 2026-12-10.
+
+A draft of a bx RFC, for the bx session to take, adopt or answer. Owner instructions of 2026-12-10:
+what is the bottleneck must always be answerable from a record, designed as the long-term, textbook
+structure, cost aside; and bx must support all of it, measurably. bx runs the builds, the worktrees, the landings and the provisioning, so bx is the
 producer and the owner of the record. watching-zenoh keeps no trace store, collector or analyzer
 of its own; its part is section 10, the steps of its own scripts that go through bx's door.
 

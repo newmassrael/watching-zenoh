@@ -1,7 +1,10 @@
-# zext: what a session's links, declarations and gets tell the program
+# zext session observability
 
-Within one ABI major the C ABI grows by additions alone (`docs/design/capi-abi-baseline.md`). This
-note fixes the doors that pay `debt-capi-ext-session-observability` before they are written: what a
+Status: reference, 2026-12-22.
+
+What a session's links, declarations and gets tell the program. Within one ABI major the C ABI grows
+by additions alone (`docs/design/capi-abi-baseline.md`). This note gives the doors that pay
+`debt-capi-ext-session-observability`: what a
 program reads of each link of its session (which side opened it, whether the two ends have told each
 other what they hold, what it lost after the session took it), batching that a link made later
 takes, one entity's declaration told again, a declaration watch narrowed to a key with the phase of
@@ -380,7 +383,7 @@ hands messages out of the session's round (`wz_round`) keeps no face with them
 (P5): both answer the doors `ZEXT_ERR_UNSUPPORTED`, not `ZEXT_ERR_NOT_FOUND`, so a program does not
 read a message of a link as one of no link.
 
-**Size.** The capability is off by default and named by no release profile. Without it no view,
+**Size.** The capability is off by default. Without it no view,
 marshal or held reply keeps a byte of the peer, so the default build's sample, query and reply
 objects keep their sizes; with it each grows by the `Option<SessionZid>` it keeps. Measured on
 x86_64 Linux at d74c07ffb8, the default build against the same build with `link-peer`:
@@ -419,8 +422,8 @@ congestion control says. `hold` false lets them go, from the thread that took th
 already held, a release with none, or a release from another thread; `Z_ERR_SESSION_CLOSED`. A link
 that comes up after is not held. A test door of `zext_testing.h` (rule H4 of
 `docs/design/zext-conventions.md`), exported by a build with `testing-doors`, wz's test hooks; the
-engine's hold is a capability of its own, `transmit-hold`, which implies `testing-doors`. No release
-profile names either.
+engine's hold is a capability of its own, `transmit-hold`, which implies `testing-doors`. No profile
+of the package's `RELEASE_PROFILES` names either.
 
 **Engines.** The cooperative engine keeps the hold where each link's send place is a lock of its own
 that a read task beside the program's calls waits on: the multi-threaded arm without the round
@@ -487,35 +490,16 @@ session held back and answers `ZEXT_ERR_UNSUPPORTED` (`docs/c-abi-engine-and-mem
 door judges the array, drops every closure and consumes the config first, as on every refusal.
 
 **Its switch.** `open-declared`, off by default and in the zenoh-pico preset, as zenoh-pico has no such
-door; the capability is declared in `deploy/wz-config.toml` and the release library carries it once a
-profile names it with its size row.
+door; the capability is declared in `deploy/wz-config.toml`.
 
-## 10. Order and what needs a ruling
+## 10. What each engine leaves out
 
-- Sections 1, 2, 3 and 5 rest on facts each engine holds already; they land first, each in its own
-  commit with its tests. Section 2's lost-frame count follows in a commit of its own, with the word
-  of the link's transmit half it reads; section 5 lands without the report and with `fallback`
-  taking 0 alone, as section 6 says.
-- Section 6's destination is honoured on the cooperative engine: a get addressed to one node is asked
-  of that node's face alone, of no group and of none of the session's own queryables, by the
-  engine's own `get-to-peer` (which the pico `get-to-peer` selects), and a node no face reaches is
-  asked nothing; a target that names no node is refused by name. The group fallback and
-  the report (`zext_send_report_t` of the publication options' lane, appended to
-  `zext_get_options_t` past the others) are not landed: `fallback` still takes 0 alone.
-- Section 4 landed in its own commit: the key held by both engines, the phase carried from the
-  catch-up and the live paths, the undeclaration's key handed to the observers by the peer tables.
-- Sections 7, 8 and 9 change what an engine carries; each is its own commit, and what is not
-  landed with this lane is carried by the debt under its section. What each needs:
-  - 7: landed in its own commit behind its own capability, off by default (the ruling: the default
-    build's objects keep their sizes, a build that names it grows), on the cooperative engine's
-    form that reads each record off its face; the round and the tokio engine refuse it. An
-    advanced subscriber's samples handed through its machine are not yet shown to carry it.
-  - 8: landed in its own commit, on the forms section 8 names; the single-threaded arm, the round
-    and the tokio engine refuse it.
-  - 9: landed in its own commit on the cooperative engine; the tokio engine refuses it. Its close
-    answers the first failed step's code rather than leaving the entities for a later call.
-- The generated configuration (the Kconfig, the `ZEXT_FEATURE_*` defines) and the ABI baselines are
-  written by the integration.
+- Section 7 is carried by the cooperative engine's form that reads each record off its face; the
+  round and the tokio engine refuse it. An advanced subscriber's samples handed through its machine
+  are not yet shown to carry it.
+- Section 8 holds on the forms it names; the single-threaded arm, the round and the tokio engine
+  refuse it.
+- Section 9 is the cooperative engine's; the tokio engine refuses it.
 
 ## 11. The id of the request a query came in
 

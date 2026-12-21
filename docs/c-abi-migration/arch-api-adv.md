@@ -1,12 +1,13 @@
-# The API twin's advanced plane, read by body, and the steps it gives
+# The advanced plane of the zenoh-pico API image, by body
 
-Status: a reading and the steps it gives, 2026-12-09. Two runs of
-`size_ledger_gate.py --explain --bodies 'wz_ext_pubsub::|[Aa]dvanced|advanced_|...'` on
-`pico-api-coop-nostd`, zenoh-pico `6a881c21dad1` as the same build: at `656ffb75fd` (main's
-plane, `f5d1102e86`) and at `533721acc5` (branch `m2b-1209`, the subscriber's hold-back and
-the cache in chunk chains of the session's table, on the same base). Nothing here was built or
-measured beyond those runs. It follows `feat-adv.md` and
-`advanced-as-kind.md` and reads what is left of their parts today.
+Status: design, 2026-12-09.
+
+What the advanced plane costs in `pico-api-coop-nostd` against zenoh-pico's `advanced_*` files,
+and the steps it gives. Read by two runs of `size_ledger_gate.py --explain --bodies
+'wz_ext_pubsub::|[Aa]dvanced|advanced_|...'` against zenoh-pico `6a881c21dad1`: at `656ffb75fd`
+(main) and at `533721acc5` (branch `m2b-1209`, the subscriber's hold-back and the cache in chunk
+chains of the session's table). The plane's structure is `advanced-as-kind.md`'s; current figures
+are the size register's (`docs/size/README.md`).
 
 ## 1. The reading
 

@@ -1,11 +1,13 @@
-# One owner per value: the session's turn and each face's turn (design O1)
+# One owner per value: the session's turn and each face's turn
 
-Status: design, fixed before code; of its steps only O0, a reading, was taken, and the turn of 4.2
+Status: design, 2026-12-14.
+
+Of its steps only O0, a reading, was taken, and the turn of 4.2
 stands unused (`crates/wz-host-sync/src/turn.rs`). Ruling of 2026-12-13 (10.1): steps O1 to O4 are
 folded in the zenoh-pico preset and kept as the design of the zenoh-side presets; O5 was read with
 D6.4 and closed there with no code. Figures marked [measured] are read from
 the size ledger's explain of the twin `pico-api-coop-nostd` at `8e0b3c7fac` (the Linux twin of the
-Windows release library, `scripts/lib/size_ledger_gate.py` @ `twin_case("pico-api-windows-x64", ledger_ids) == "pico-api-coop-nostd"`);
+Windows library, `scripts/lib/size_ledger_gate.py` @ `twin_case("pico-api-windows-x64", ledger_ids) == "pico-api-coop-nostd"`);
 figures marked [estimate] are this note's and are what the steps are measured against, not
 results. Line numbers are those of `c8549f339c`.
 
@@ -326,12 +328,12 @@ every build, and a face's turn is what the program's hold of every link's transm
 ## 5. Steps
 
 Each step builds in every form, deletes what it replaces in the same series, adds the tests named,
-and does not raise the twin's or the Windows release's text: a step that would is sent with the step
+and does not raise the twin's or the Windows library's text: a step that would is sent with the step
 that pays it back, as one landing. Each is measured against O0's bar.
 
 | step | change | deletes | tests (red when) | est. B (twin) |
 |---|---|---|---|---:|
-| O0 | measure, no code (6.1): the bar, today's release form, and the one-lock form beside it | nothing | none | 0 |
+| O0 | measure, no code (6.1): the bar, today's form, and the one-lock form beside it | nothing | none | 0 |
 | O1 | the turn (4.2, 4.4, 4.5) as the session's owner in `CoreLock`'s place; `live`, `planned*`, `unreleased` become `run` at every door (3.1); the seat becomes the session's `reading` field (4.6) | `CoreGuard`, `SeatHeld`, `seat.rs`' lock (its condition stays as the session's `Condition`) | the turn's tests of 11.6 in `wz-host-sync`; `a_read_beside_a_reading_read_answers_at_once_with_the_policy_off`; the doors' tests, unchanged | -500 to -2,000 |
 | O2 | the face's turn: a face's send place and read slot become its one turn; readers step faces by `try_run` (4.6) | `hold_slot`, `try_slot`, `FacePlace`'s lock, `leader_seat.rs`, `LentSet` | `two_readers_step_two_faces_side_by_side` (red when one waits for the other); `a_reader_skips_a_face_whose_turn_is_held`; `a_face_waits_for_the_session_and_never_the_reverse` (11.4's order, a build failure when a session's operation takes a face's turn by `run`) | -500 to -2,000 |
 | O3 | sends by the face's turn (4.3, 4.7) | `plan.rs`, `write_plan`, `write_leg`, `legs_unheld`, `room_wait.rs`, `wz_behind_waiters`, `wz_plans`, `wz_face_places`, `wz_transmit_hold`; the features `face-send-places` and `transmit-hold` and the door `zext_session_hold_transmit` (7) | `a_blocking_send_with_no_room_is_written_when_its_face_finds_room` (red when a turn waits); `a_droppable_send_with_no_room_is_dropped`; `a_face_is_told_in_the_order_the_session_decided` (red when a post is made after the session's turn is let go); `a_put_to_two_faces_writes_the_free_one_at_once` | -4,000 to -9,000 |
@@ -347,7 +349,7 @@ jobs of the code that reads them; the total is what the coordinator measures.
 
 ## 6. Performance
 
-| case | today (the release's face locks) | after O3 | read on |
+| case | today (face locks) | after O3 | read on |
 |---|---|---|---|
 | a call with nothing else running | one take and one release of the session's lock | one compare-exchange each on the session's turn | the doors' Ir, the matrix's latency cells |
 | a call while a reader steps a face | waits for the session's lock, held for decisions; its writes beside the reader under the face's place | the same shape: the session's turn for the decision; the face being read takes the write as a record and runs it at its let-go, the others are written at once | put latency with a reading session |
@@ -365,7 +367,7 @@ owners.
 
 ### 6.1 O0: what is measured
 
-- **The bar**: today's release form (face locks), at the base of the series, with no environment
+- **The bar**: today's form (face locks), at the base of the series, with no environment
   set. It is the closest form to the owners: faces written and read in parallel.
 - **Beside it, the one-lock form** (`WZ_COOP_VALUE_LOCKS=off`): every face under the session's lock.
   Its size by job says what the face's own holds cost today; its cells say which cells the faces'
@@ -373,12 +375,12 @@ owners.
 - **Size**: the twin's explain by job (system, tasks, sessions, doors), both forms.
 - **Linux performance**: the engine pair's matrix (`bx.toml` @ `[commands.pico-parity-c-engines]`),
   both forms.
-- **Windows**: the release package and the same package built with `WZ_COOP_VALUE_LOCKS=off`, each
+- **Windows**: the full-capability library and the same library built with `WZ_COOP_VALUE_LOCKS=off`, each
   planned by `perf_matrix.py windows-plan` and run by `scripts/host-bench/windows/perf_matrix.ps1` on
   the Windows host (`docs/pico-perf-matrix.md` 6), judged against
   `deploy/pico_perf_ceiling_windows.json`.
 
-### 6.2 O0's Linux bar, the release form
+### 6.2 O0's Linux bar, today's form
 
 Measured 2026-12-07 at tree `c7c018e604` by `bx.toml` @ `[commands.pico-parity-c-engines]`:
 `wz-capi-c` on the cooperative engine (`os-host`, arm W) against the same library on the tokio
@@ -409,7 +411,7 @@ the Windows host.
 ## 7. Public ABI
 
 O3 deletes the door `zext_session_hold_transmit` (`crates/wz-capi-pico/src/transmit_hold.rs:52`,
-a testing door, `testing-doors`, not in the release's lists) and the capability `transmit-hold`:
+a testing door, `testing-doors`, not in the full-capability profiles' lists) and the capability `transmit-hold`:
 a break, recorded in `abi_register` with `approved_by` `owner 2026-12-07` and the reason (a face's
 turn is the hold; a hold of every face across the program's calls is a second owner of each face,
 which the owners do not have), its header, documents and examples changed on the same branch, in the

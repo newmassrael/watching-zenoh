@@ -1,6 +1,10 @@
-# The codec catalog on the cooperative engine (Layer F after the tokio engine)
+# The codec catalog on the cooperative engine
 
-Status: proposed, 2026-12-12. Asks the coordinator for one decision (section 5) before code.
+Status: in progress, 2026-12-13.
+
+Where the codec catalog's switches (Layer F) land once the tokio engine goes. Subject B (section 3)
+is taken; steps 1 to 3 of section 4 are built (the facade's `runtime-coop-host` and the query,
+liveliness and scouting forwards), steps 4 to 6 are open. `crates/wz/Cargo.toml` owns the forwards.
 
 ## 1. What is asked
 
@@ -69,7 +73,7 @@ which the zenoh API's cooperative arm and the two C ABIs call. The facade takes 
 dependency; `preset-ap-client`'s engine becomes it; each catalog feature forwards to the engine's
 coarse feature where one exists and to a new feature of the engine for each member it fixes today.
 The engine's `default`, and the features each C ABI and `wz-zenoh` name, name those members, so
-every shipped image is the same build (size-verdict 0 on `nostd`, `api`, `pdef`; the C1cs cases
+every image the size gates read is the same build (size-verdict 0 on `nostd`, `api`, `pdef`; the C1cs cases
 unchanged). No decision of another lane moves.
 
 **C. Retract the fine catalog.** Keep the lanes the engine can honour today (the four coarse
@@ -98,14 +102,14 @@ claiming that a host build can leave out its pub/sub or declaration codecs.
 Each step lands alone; a forward added beside the tokio one leaves the tokio build as it is, so no
 step waits on the router's swap.
 
-## 5. The decision asked
+## 5. Why B
 
-B, A or C. The reasons for B: the catalog's claim is about bytes the engine and the session core
+The catalog's claim is about bytes the engine and the session core
 own; A undoes `wz-zenoh`'s choice to be upstream's preset and measures a baseline with a router in
-it; C removes a claim the catalog makes today. If A, the T7 lane is asked first.
+it; C removes a claim the catalog makes today.
 
 ## 6. What this note does not claim
 
-- Nothing was built or measured. The counts are the manifests' `[features]` read at
-  `origin/main` on 2026-12-12.
+- The counts of section 2 are the manifests' `[features]` read at `origin/main` on 2026-12-12,
+  before steps 1 to 3.
 - That the engine compiles with each fixed member off. Step 4 finds out, one member at a time.

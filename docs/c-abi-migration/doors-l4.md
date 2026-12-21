@@ -1,14 +1,15 @@
-# The doors as rows: one body per door family, the door a row (doors-l4)
+# The doors as rows: one body per door family
 
-This is the lane design of L4 in `twin-budget.md` section 3.0 (the owner's ruling of
-2026-11-29): a door is a thin boundary that validates its arguments, maps them to a session
-command and maps the answer to the preset's code, with one body per door family and the type as
-data. It reads how zenoh-pico writes the same doors, prices wz's door bodies family by family,
-states the structure that replaces each family, the bodies the replacement deletes and the bytes
-each case is expected to keep, and orders the steps.
+Status: in progress, 2026-12-18.
 
-Nothing in this document was built or measured by it. "Measured" numbers are the readings of
-section 1; "est." numbers are estimates with their basis beside them.
+The design of L4 in `twin-budget.md` section 3.0 (the owner's ruling of 2026-11-29): a door is a
+thin boundary that validates its arguments, maps them to a session command and maps the answer to
+the preset's code, with one body per door family and the type as data. It reads how zenoh-pico
+writes the same doors, prices wz's door bodies family by family, states the structure that
+replaces each family, the bodies the replacement deletes and the bytes each case is expected to
+keep, and orders the steps. Sections 11 and 12 are the design home of the size register's rows
+that cite them (`deploy/size-steps/register/`). "Measured" numbers are the readings of section 1
+or of the section that names them; "est." numbers are estimates with their basis beside them.
 
 ## 1. Readings
 
@@ -22,7 +23,7 @@ section 1; "est." numbers are estimates with their basis beside them.
 - The per-feature run of 11-29 (`per-feature-1129.txt`): the doors cells, wz less zenoh-pico,
   advanced +32,458, query +10,723, queryable +7,358, scout +5,466, liveliness +1,285,
   liveliness-get +881, multi-thread +574.
-- Base of this lane: `1a462b7ffa` with ext-doors `4509c0b563` merged (`5654a01317`).
+- Base of these readings: `1a462b7ffa` with ext-doors `4509c0b563` merged (`5654a01317`).
 
 ## 2. How zenoh-pico writes a door
 
@@ -110,7 +111,7 @@ measures smaller.
 
 ### 3.5 What the doors area holds that is not a door family
 
-Read by owner of the bodies, so the remainder is not mistaken for this lane's:
+Read by owner of the bodies, so the remainder is not mistaken for this note's:
 
 | part | wz (doors) | zenoh-pico | the structure that removes it | lane |
 |---|---:|---:|---|---|
@@ -169,10 +170,10 @@ case is reverted.
   about -2,200 with E2/E3, so the doors area's target is about 103,000 B before the ledger's
   attribution rows (keyexpr, bytes, about 11,000), about 92,000 after them, against zenoh-pico's
   61,195.
-- The client's doors: -60 to -180 from this lane; its base excess (`z_open`, `keyexpr`, `pubsub`)
+- The client's doors: -60 to -180 from these steps; its base excess (`z_open`, `keyexpr`, `pubsub`)
   is client-l2's and open-next's.
 
-## 7. Edits outside this lane's files
+## 7. Files the steps touch
 
 The declarations' rows live in `pubsub.rs`, `liveliness.rs` and `query.rs` beside the kinds'
 types (the doors are there); the get's in `get.rs` and `querier.rs`. get-querier and twin-query
@@ -192,7 +193,7 @@ change `get.rs` too: L4-2 moves the bodies they diet into one, so their next ste
 | L4-6 | `4a0aa3a9af` `refactor(capi-pico): Emit every closure's doors over one body each` | `abi::tests::one_body_makes_and_one_calls_every_closure` |
 | L4-7 | `295fcb4038` `refactor(capi-pico): Read a get's session and key through one body` | `liveliness::tests::a_liveliness_get_on_no_session_drops_its_closure_once` |
 
-## 9. The families after L4-3, and what the lane cannot reach
+## 9. The families after L4-3, and what the steps cannot reach
 
 ### 9.1 Steps L4-4 to L4-7
 
@@ -226,7 +227,7 @@ walk goes through the row's sink, not through `z_closure_*_call`).
 
 ### 9.3 The doors area against its target
 
-After L4-1 to L4-7 the lane's families total -3,450 to -7,000 B est. in the twin (sections 5
+After L4-1 to L4-7 the door families total -3,450 to -7,000 B est. in the twin (sections 5
 and 9.1), from 136,959 B to about 130,000 to 133,500 B. The target of about 92,000 B (section 6)
 is not reachable by door families: what is left over zenoh-pico in the doors area is work held
 below the doors, each part owned by the structure that replaces it:
@@ -245,8 +246,7 @@ Each door kind's function (section 4) is the one place a lane's structure plugs 
 make a declaration one session call with the kind as data, each row's `declare` is that call and
 its place's fill, and no door body changes.
 
-Nothing of L4-1 to L4-7 was built or run by this lane; main compiles each SHA, and each is a
-coherent measurement point.
+Each of L4-1 to L4-7 is a coherent measurement point.
 
 ## 10. The open and the scout, read against zenoh-pico's
 
@@ -298,7 +298,7 @@ locators: copied into owned strings (`to_hello`), checked, then written into the
 | SC-2 | the scouting machine compiled, its window a straight-line loop as `_z_scout_inner` | the table engine's `ScoutingPolicy` instance, `HelloTable::stage`'s staging | -1,500 to -2,500 | B1 (SCE ADR 0159 follow-up) |
 | OP-1 | the open's `pico_*` numbers read once into the region plan the build fixes, where no config of the build states a limit | the derivations at each open | -800 to -1,500 twin, -300 to -600 client | open-next with B1 |
 
-SC-2 and OP-1 need the compiled machines and the region plan's owner; this lane takes SC-1.
+SC-2 and OP-1 need the compiled machines and the region plan's owner; SC-1 is taken here.
 
 | step | commit | tests |
 |---|---|---|
@@ -312,7 +312,7 @@ take there:
 
 - Neither case has a source of a stated policy or limit: `pico-client-coop-nostd` is built with
   `abi/os-host,abi/link-udp` alone, and `pico-api-coop-nostd` with `pico_windows_package.py`'s
-  `LIKE_PROFILE`, which leaves `config-policy` and `config-limits` to the release library
+  `LIKE_PROFILE`, which leaves `config-policy` and `config-limits` to the all-doors library
   (`scripts/lib/capability_cost_gate.py` @ `Nor \`config-limits\`, one of wz's doors`;
   `scripts/lib/pico_windows_package.py` @ `"app-transport", "config-document", "config-policy"`).
 - Without both, `OpenSnapshots` is the zero-sized form (`crates/wz-capi-pico/src/session.rs` @
@@ -329,7 +329,7 @@ What `z_open` holds over zenoh-pico's `z_open` and `_z_open` is the open itself:
 composed, the engine's config written field by field, the arena assembled and its handshake
 turned. Its structure is L2's (one transport state per link, its machines compiled) and the open's
 turns (`open-next.md` sections 5 and 7), not the doors'. B1, the compiled machines, is SCE's: the
-follow-up of SCE ADR 0159 that prints each shipped machine as its transition bodies; wz's half is
+follow-up of SCE ADR 0159 that prints each machine a build carries as its transition bodies; wz's half is
 the seam that calls the printed machine where the table engine runs today
 (`docs/c-abi-migration/sce-seam.md`), and it waits on that SCE pin.
 
@@ -344,7 +344,7 @@ the seam that calls the printed machine where the table engine runs today
 
 ### 10.6 What is left in the doors area, by owner
 
-Read on the twin's bodies at `c0142831b6` (doors area, whole bodies): no door family of this lane is
+Read on the twin's bodies at `c0142831b6` (doors area, whole bodies): no door family of this note is
 left with a body per door. The largest remaining door bodies are held work of other lanes:
 `z_open` and `open_request` (the open, L2 and open-next), `z_scout` and `ScoutConfig::read` (the scout
 window, B1 and twin-edge), `z_owned_query_t::keep_copy` and `QueryMarshal::reply` (the query object,
@@ -456,15 +456,15 @@ Two parts have no body in zenoh-pico and stay, so every other job has to pay for
 
 | step | what | state |
 |---|---|---|
-| LD-1 | the seconds of a history get by one 64-bit product | this branch |
-| LD-1b | R5: the `@adv` keys by one writer of chunks; a chunk's name a non-zero word, and a cache's queue read where it lies | this branch |
-| LD-2 | R1: an entity's place lent zeroed, the advanced states and what they keep `ZeroEmpty`; R2: the subscriber's rows and the publisher's cache made where they stay | this branch |
-| LD-3 | R3 and R4 in the get family: what a get is asked under, lent to its source | this branch |
-| LD-4 | R3 and R2 in the open: the session placed from its request where the request lies | this branch |
-| LD-5 | R2 in the publisher's declaration: one body for the plain, the advanced and the beacon publisher | this branch |
-| LD-6 | R4 in the advanced publish: an admitted sample kept or withdrawn at one end. R5: the five chunks of an `@adv` key by one walk, and a source named once. R1: a kept sample and a kept query written in their place | this branch |
-| LD-7 | R2 and R4 in the advanced publisher's declaration: what it holds of its cache waits in one place, let go of at one way out; its own key by one body. A pool's share walked by a call a step, and a key judged yes or no with no refusal's text | this branch |
-| LD-8 | R3 in the rest: the put's options, a get's question and a cache's sample lent to the body that reads them; a miss listener's record handed out once; a fraction of a second written by one body for the query's text and the time range's. R5: a key judged yes or no asks nothing of the body that names its refusal | this branch |
+| LD-1 | the seconds of a history get by one 64-bit product | landed |
+| LD-1b | R5: the `@adv` keys by one writer of chunks; a chunk's name a non-zero word, and a cache's queue read where it lies | landed |
+| LD-2 | R1: an entity's place lent zeroed, the advanced states and what they keep `ZeroEmpty`; R2: the subscriber's rows and the publisher's cache made where they stay | landed |
+| LD-3 | R3 and R4 in the get family: what a get is asked under, lent to its source | landed |
+| LD-4 | R3 and R2 in the open: the session placed from its request where the request lies | landed |
+| LD-5 | R2 in the publisher's declaration: one body for the plain, the advanced and the beacon publisher | landed |
+| LD-6 | R4 in the advanced publish: an admitted sample kept or withdrawn at one end. R5: the five chunks of an `@adv` key by one walk, and a source named once. R1: a kept sample and a kept query written in their place | landed |
+| LD-7 | R2 and R4 in the advanced publisher's declaration: what it holds of its cache waits in one place, let go of at one way out; its own key by one body. A pool's share walked by a call a step, and a key judged yes or no with no refusal's text | landed |
+| LD-8 | R3 in the rest: the put's options, a get's question and a cache's sample lent to the body that reads them; a miss listener's record handed out once; a fraction of a second written by one body for the query's text and the time range's. R5: a key judged yes or no asks nothing of the body that names its refusal | landed |
 
 The branch is measured at its tip, and a step that leaves an image larger is undone.
 
@@ -476,7 +476,7 @@ The branch is measured at its tip, and a step that leaves an image larger is und
 | `2ca2378001` (LD-7 too) | `8e94dc5bee` | -7,145 | -1,132 | -464 |
 | `73a05d3e2e` (LD-8 too) | `8e94dc5bee` | -8,466 | -1,132 | -464 |
 
-Flash; RAM is the same in the three images at each. The release DLL reads -8,792 B at
+Flash; RAM is the same in the three images at each. The all-doors DLL reads -8,792 B at
 `73a05d3e2e` against `8e94dc5bee`, its RAM the same.
 
 The targets of 11.3 take back 7,940 B in the api image, and **the tip takes back 8,466 B, so the

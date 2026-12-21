@@ -1,5 +1,7 @@
 # The slot profile's host node and MCU acceptor on the cooperative engine
 
+Status: design, 2026-12-19.
+
 Three rows of `docs/design/second-engine-callers.md` (section 2) move onto the cooperative engine
 before stage 4 of the one-engine replacement can delete the second engine: I1
 (`deploy/host-slot-node`), I2 (the declared nodes, `deploy/nodes/*.toml` and
@@ -275,7 +277,7 @@ Neither is deleted; each keeps its id and changes what builds it.
   pico library's cooperative engine (`wz-capi-pico` with `os-host`), whose host is the same list
   of systems (`crates/wz-capi-pico/Cargo.toml:230-231`: Linux, Android, QNX Neutrino, macOS,
   Windows), so `os` can grow. The package that builds it is the existing `deploy/host-slot-node`
-  with its front ends rewritten (2.1), renamed only when the slot profile is gone. The consumers of
+  with its front ends rewritten (2.1), renamed only when the slot profile is gone. The readers of
   the row (`scripts/lib/wz_package.py:2356`, `:2890`; `abi_stamp_gate.py:104`) read the id and
   need no change.
 - **The node declaration's target `slot`** (`scripts/lib/wz_node.py:147`, `TARGETS` `:782`). The

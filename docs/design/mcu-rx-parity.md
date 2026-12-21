@@ -1,11 +1,12 @@
 # MCU receive and the kit's pico C ABI images at zenoh-pico's instructions, RAM and stack
 
-Status: design, 2026-11-30, on `6e0274026f`. It designs the two MCU cells no design covered (the
+Status: design, 2026-12-10.
+
+Read on `6e0274026f`. It designs the two MCU cells no design covered (the
 closure analysis of 2026-11-30, its section 7): the instructions per received sample of the MCU speed
 matrix, and the RAM and reserved stack of the kit's queryable image. It reads beside
-`docs/design/mcu-parity.md` (branch `mcu-parity-1130`, `908ea27c15`), `docs/coop-mcu-stack.md`,
-`docs/c-abi-no-heap-pools.md` section 9 and `docs/rx-sample-cost.md`. Nothing here was built, booted
-or measured: every instruction figure that is not a committed reading is an estimate from the shape of
+`docs/design/mcu-parity.md`, `docs/coop-mcu-stack.md`,
+`docs/c-abi-no-heap-pools.md` section 9 and `docs/rx-sample-cost.md`. Every instruction figure that is not a committed reading is an estimate from the shape of
 the code, marked "est.", and section 5 names the readings that replace them.
 
 ## 0. What the two cells are
@@ -197,7 +198,7 @@ Each step is one commit that builds and keeps every test, and is read on arm W b
 |---|---|---|---:|---|---|
 | R1 | **One pass for a receive that does not wait.** Zephyr's `try_recv` is one `recvfrom` asked not to wait (`MSG_DONTWAIT`), its "nothing queued" read off `errno` by the board's `wz_net_recv_timed_out`, as the POSIX runtime's is; the `poll` of no time and the `readable` mark go | none | -500 to -1,200 | `wz-runtime-zephyr` (`net.rs`) | host: the outcome of a `recvfrom` return (`read_outcome`) is nothing for a quiet -1, a failure for any other -1, the datagram and its source otherwise (red if a quiet -1 reads as a failure or a failure as quiet); target: Layer Qzp's boot and the speed matrix's sub cells deliver |
 | R2 | **The wait is the read.** A read that waits on one face's socket alone waits in the link's `recv_waiting`, the timeout re-armed only when the bound changes (`set_receive_timeout`), the datagram held for the walk that follows; a read over several keeps `poll` | U1 S1 (the pump's wait over face rows is where the choice lives) | -500 to -1,200 | `wz-runtime-coop` (`udp_link`, the link's wait), `wz-capi-coop` or S1's pump | a read of one face makes one socket call a datagram (a counting socket in `wz-runtime-coop`'s tests: red at two); a bound that does not change sets no timeout (red if every wait sets one); a face beside another waits by `poll` (red if one face's read starves the other) |
-| R3 | **The Push's fields from the one walk.** `SubscriberPeer::lend_in_place` reads the attachment, the source and the timestamp off the entries the reader marked, as H2 does for the Response and H2b for the Request | L3 H2 and H2b landed (branch `l3-parity-1130`) and their Push arm | -150 to -400 | `wz-session-core` (`pubsub/in_place.rs`, the reader) | for every order of a Push's chain, the fields the view hands equal the owned decode's (red if an entry is read from a second walk that a test counts); an unknown mandatory extension is still refused |
+| R3 | **The Push's fields from the one walk.** `SubscriberPeer::lend_in_place` reads the attachment, the source and the timestamp off the entries the reader marked, as H2 does for the Response and H2b for the Request | L3 H2 and H2b (landed) and their Push arm | -150 to -400 | `wz-session-core` (`pubsub/in_place.rs`, the reader) | for every order of a Push's chain, the fields the view hands equal the owned decode's (red if an entry is read from a second walk that a test counts); an unknown mandatory extension is still refused |
 | R4 | **The Push's reader printed in place.** The frame head, the frame and the Push are hot roots whose bodies are printed where they are read; the cursor's one-byte ZInt inline | codec-parity's hot roots (SCE ADR 0139, 0140; F1, F3) | -200 to -400 | `wz-session-core`, `out/wz-codecs` | the codec's corpus decodes equal before and after (red on any field); the instruction count is the speed matrix's |
 | R5 | **One look a due.** The read's face row holds one due (U1 3.2); a read before it tells the lease by one store and steps the walk with no look, the session's dues read from one word; the look runs at the due | U1 S1 | -700 to -1,500 | `wz-session-core` (`SessionState::look`, `FaceRead::walk`), the pump | a read of a datagram before any due makes no look (a counter in the core's tests: red at one); the lease and the keep-alive fire at their due within one read of it (red if late); a get's deadline still ends it |
 | R6 | **The calls made where they were pinned.** One owed list (L3 D1); the pinned calls made in the table's order with no reverse; `deliver` reads one word when nothing is owed | L3 D1 | -200 to -400 | `wz-capi-coop` (`pinned.rs`, `deliveries`) or the core | order and undeclare-during-call tests of `tests/direct_receive.rs` and `tests/closure_drops.rs` unchanged (red if a row is called out of order or dropped twice) |

@@ -1,6 +1,8 @@
-# F6: a group is one face of the transport
+# A multicast group as one face of the transport
 
-Lane `l3-group-1215`, fact F6 of `docs/design/l3-sessions-1215.md` section 2: a group's members and
+Status: in progress, 2026-12-15.
+
+Fact F6 of the session plan. Lane `l3-group-1215`, fact F6 of `docs/design/l3-sessions-1215.md` section 2: a group's members and
 its step. Coordinator ruling of 2026-12-15: the area is judged by its job, wz's `multicast` job
 against zenoh-pico's (`jobs` of `deploy/size_ledger.json`, the same owner rows on both sides).
 

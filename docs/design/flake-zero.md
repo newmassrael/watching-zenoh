@@ -1,7 +1,9 @@
-# Flake zero: a test suite where a flaky verdict cannot arise
+# A test suite with no flaky verdict
 
-Status: design, stage F1 landed with it (the test layer gate holds every crate and shared state;
-section 5). Owner direction 2026-12-10: flakiness is to be absent by construction, at any cost,
+Status: in progress, 2026-12-10.
+
+Stages F0 and F1 landed (the test layer gate holds every crate and shared state, section 5); the
+rest are in section 6. Owner direction 2026-12-10: flakiness is to be absent by construction, at any cost,
 in the structure that stays right longest. The policy of 2026-12-05 is unchanged and is the
 premise here: a pass after a retry is recorded as a failure, and nothing is re-run to turn a red
 green (`docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md` section 5.5, the receipt store's flaky standing).

@@ -1,6 +1,8 @@
-# One hold per entity row (replacement ONE-decl-hold)
+# One hold per entity row
 
-A declared entity's row in the one table of entities (`SessionTables`,
+Status: reference, 2026-12-20.
+
+Replacement `ONE-decl-hold`, built. A declared entity's row in the one table of entities (`SessionTables`,
 `crates/wz-session-core/src/session_tables.rs`) held two key expression declarations: the
 caller's, the key was announced on (`EntityKey::prefix`), and the entity's own
 (`EntityKey::named`). zenoh-pico's entity holds one. This note reads the two side by side, states

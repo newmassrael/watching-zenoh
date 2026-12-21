@@ -1,8 +1,9 @@
-# The API twin at zenoh-pico's bytes: one body per job, a ceiling per job, a reading per landing
+# Job ceilings for the API twin
 
-Status: design, 2026-12-06, on `origin/main` `0efe6839fb`. Size lane, for the case
-`pico-api-coop-nostd` (the twin). Nothing here was built by this note. Every byte figure is one of
-three things:
+Status: in progress, 2026-12-14.
+
+The plan that brings the case `pico-api-coop-nostd` (the twin) to zenoh-pico's bytes: a ceiling per
+job, one body per job and kind, and a reading per landing. Every byte figure is one of three things:
 
 - the main session's `size_ledger_gate.py --explain pico-api-coop-nostd` run of `0efe6839fb` (bx,
   2026-12-06; "reading O");
@@ -75,8 +76,8 @@ How the ceilings are used:
   - entity declare and undeclare: 9,483;
   - the put's routing: 758.
   
-  For the jobs `api-jobs-parity.md` section 1 split by name: open and close 10,804; query and reply
-  23,635 (spread over session, codec and doors).
+  For the jobs a split of both libraries by body name gives (2026-11-30, `08a844299f`): open and
+  close 10,804; query and reply 23,635 (spread over session, codec and doors).
 - These sub-ceilings are whole-body readings. The ledger's job is line-owned. The two differ by a few
   percent (`edge-parity-2.md` section 0 measured 0.8 % to 5.3 %). The ledger's job figure is the one
   graded.
@@ -102,8 +103,7 @@ reading O (12 % of it in areas other than sessions). Its bodies are the job bodi
 
 - `CoopEngine::declare_row`, `undeclare_row`, `put_on_faces`, `get_on`, the delivery closure,
   `SessionDrive::close`, `drive_link`, `open_links`;
-- 1 to 10 in the twin's body table of 2026-12-04 (`api-jobs-parity.md` section 2 named this cause on
-  2026-11-30).
+- 1 to 10 in the twin's body table of 2026-12-04.
 
 **T2. At most one body per (job, kind). No body per holder. Each body is small because it calls the
 shared steps out of line.**
@@ -368,7 +368,7 @@ estimate, not set against MP11 alone. Order: D4a, D4c, D4d, then D5.
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1120-1127`) |
+| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1126-1132`) |
 | E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | closed, 2026-12-13: the cooperative engine links no loop of `driver_loop` or `session_drive` (`run_session` 0 B, read at `31b7dd7981`); what is left of an executor is 89 B of empty rows |
 
 Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `driver_loop`, `session_drive`, `faces`): no two bodies of the tasks job do one job. `TransportState::open_group`'s 1,392 B are `state.rs` lines inlined into the group's open, a multicast job's work the line rule files under tasks.
@@ -527,71 +527,14 @@ From 2026-11-30 to 2026-12-05 the twin's C1cs read FAIL on sessions and on 13 jo
 continued (reading A's log), and steps priced as savings netted +48 KB. Rule 1 started 2026-12-06 for
 the total (the main session's landing criterion). This note extends it to every job.
 
-### 5.3 Open: where +34.7 KB came from
+### 5.3 Where +34.7 KB came from
 
-The interval `def2719abe` to `0efe6839fb` is being read on the first-parent chain: seven points first,
-then the intervals over 3 KB bisected. Each result is recorded here with the commit range it names, so
-that each growth is classed as:
-
-- (a) a structural step that a later step takes back;
-- (b) accidental, fixed at its owner;
-- (m) a move between jobs.
-
-Readings (bytes as section 1 counts them; positions count back from `0efe6839fb` on its first-parent
-chain; the module rows are the explain's largest 30 modules of each area, so a module renamed reads as
-a pair):
-
-| position, commit | total | change |
-|---|---:|---:|
-| 525 `def2719abe` | 582,686 | |
-| 450 `7a514058da` | 568,575 | -14,111 |
-| 375 `1d89a8e9cf` | 597,995 | +29,420 |
-| 300 `8542e61baa` | 598,346 | +351 |
-| 250 `9d43228b47` | 585,450 | -12,896 |
-| 200 `33769dde3a` | 605,535 | +20,085 |
-| 145 `fac5e66f2f` | 624,623 | +19,088 |
-| 130 `5250a0aefa`, 143 | 624,623 | 0 |
-| 95 `f9506de29b` | 629,676 | +5,053 |
-| 59 `ecad8ad83b` | 630,729 | +1,053 |
-| 30 `7b80cb8818` | 624,679 | -6,050 |
-| 0 `0efe6839fb` | 617,380 | -7,299 |
-
-Positions 300 to 200 lie on the receive lane (`d1-receive-1202`), 173 to 181 on the region lane and
-145 to 172 on `int-batch-1204`: a lane's point lacks the main work it merges later, and several of
-its mid-lane commits do not build the twin (165, 178, 179, 394, 412, 431). The intervals read:
-
-- 450 to 375, +29,420, (a): the u4-1201 lane's face table and the advanced subscriber's machine as a
-  column of its row (`006a5e9458`, positions 394 to 420). `face_table` +11,130 (new),
-  `engine::group` +6,077, `advanced_subscriber::state` +4,009, `engine` +3,454,
-  `engine::registry` +2,847, `slot_map` +2,061; `multicast_dispatch` -6,224, `lodge` -2,457,
-  `face_plane` -2,296. 375 to 300 took back `face_table` -5,811 and added `engine` +3,714,
-  `engine::direct` +2,113.
-- 300 to 200, +7,189 net, (m) and (b): the receive lane's own steps (`engine::plan` +3,429,
-  `35dd3ffc5d`; `once_rows` +2,672, `64663b2bfd`; `multicast_dispatch` +4,440;
-  `link_region` +3,052, `bcff4ea1ba`), then main's work arriving at its merges (doors +26,423:
-  `admin_space` +8,365, `capi_pico::session` +3,795, `advanced_subscriber::state` +3,443,
-  `pico_time_range` +2,473). The admin space is the contract's: `bc20fead8b` made the twin's
-  profile `host-peer-admin` (the owner's delegated ruling of 2026-12-03), and zenoh-pico's reference
-  moved with it, 281,808 to 302,040 (its `src/api/admin_space.c` 13,091 B against wz's 6,169 B).
-- 200 to 145, +19,088: codec +9,786 at the SCE pointer move `9a7fdf3507` (`1121462803` to
-  `b0b4161823`; `sce_forge_runtime::table::layout` +4,027, new), and the session's
-  `slot_map` +6,587, `session_tables` +3,775, `group_send` +3,153 (`bfb7399099`, new),
-  `face_rejoin` +2,268 (`c968e89ef0`, new); `reassembly_dispatch` -3,909. At the interval's
-  merges (192 `92e15f8f70` 610,451; 184 `32c836d01b` 621,664; 182 `39bb5296b9` 623,063;
-  160 `9640988222` 624,999; 152 and 149 625,842; 173 does not build):
-  - 200 to 192, +4,916: `engine::direct` +1,636, `row_callback` +1,514, `engine::deliveries` +1,494.
-  - 192 to 184, +11,213, (a): the merge at 184 brings the D5 view lane's tables, each lent its rows by
-    one view (`002c82aa54`, `76c4638e75`, `db2eb46481`, `110b6feac9`): `slot_map` +5,848,
-    `session_tables` +3,214, `multicast_rx` +1,828.
-  - 184 to 182, +1,399, (m): `face_rejoin` +2,273 and `endpoint` +1,645 against
-    `reassembly_dispatch` -3,908 and `capi_pico::endpoint` -1,731.
-  - 182 to 160, +1,936: codec +9,919 (the SCE pointer move at 178 and `table::layout` +4,027) and
-    `group_send` +3,153, against driver -3,493, doors -2,759 and transport -1,804.
-  - 160 to 145, -376.
-- 145 to 95, +5,053: `session_actions` +2,271, `transport_tx` +1,676, `stream_link` +1,440,
-  `engine` +2,609; `face` -2,858, `admin_space` -2,237.
-- 95 to 0, -12,296: `engine` -5,202, `multicast_dispatch` -3,075, `session_tables` -3,025,
-  `slot_map` -3,008, doors -5,092.
+The interval `def2719abe` to `0efe6839fb` was read on its first-parent chain, seven points and then
+the intervals over 3 KB bisected, each growth classed as (a) a structural step a later step takes
+back, (b) accidental, fixed at its owner, or (m) a move between jobs. The largest were the u4-1201
+lane's face table (+29,420, (a)), the receive lane's steps with main's admin space arriving at its
+merges (+7,189 net, (m) and (b)), and the SCE pointer move `9a7fdf3507` with the D5 view lane's
+tables (+19,088). The per-interval figures are in the history of this file.
 
 What the design takes from it:
 

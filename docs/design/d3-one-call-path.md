@@ -1,6 +1,8 @@
-# D3: one call path from a C door to the session (the façade collapsed onto L3)
+# One call path from a C door to the session (the façade collapsed onto L3)
 
-Status: built: section 11.12 reads each step in main's code, and no step that moves the image is
+Status: reference, 2026-12-21.
+
+Design D3, built: section 11.12 reads each step in main's code, and no step that moves the image is
 left. Design of 2026-12-02, on `origin/main` `2ba62534de`, kept below as it was written. Deliverable 1 of the D3 lane: the design the
 owner rules before any of its code is written. It is step S3 of
 `claudedocs/size-whole-image-breakdown-2026-12-02.md` (section 6; the report) and finishes step 5 of
@@ -490,7 +492,7 @@ line whose undoing turns a test red. Order follows dependencies; steps in one ro
 | **D3-5** | The get by one call: the get's record is L3's get row (closure column, fan entry); `GetPlace`, `ReplyCallback`, `keep_reply_copy`, the door's reply gate gone; a kept reply a count | U2 G1, U6-2 (one reply stage) | -4 to -7 KB / 0 |
 | **D3-6** | The port's stores into L3 rows, in the row layout D5 owns: `ext_listeners`, `decl_watch`, `listeners`, `face_record`/`face_rows`, `observation`, `held_tick`, `held_key`, `held_slab`; D5 is told which stores move, in one message, before the step | U1 K1, D3-2, D5.2 | -3 to -6 KB / -0.5 to -1.5 KB |
 | **D3-7** | The platform out of the port: `os`, `sync`, `tls_material` to L0 (`wz-platform`), `time_base` to `wz-node-time`, `runtime_limits` to L3's `process_limits` (11.3) | none | 0 (structure) |
-| **D3-8** | The doors over `SessionApi`: the contract crate holds the one trait, the doors are generic over it, the pico release instantiates it with the cooperative session; `impl SessionEngine/KeyHolds/Tickers/SessionDrive for CoopEngine` go | D3-2 to D3-6 | -3 to -8 KB / -1 to -3 KB (the read-back halves of the 17 / 11 engine bodies) |
+| **D3-8** | The doors over `SessionApi`: the contract crate holds the one trait, the doors are generic over it, the pico library instantiates it with the cooperative session; `impl SessionEngine/KeyHolds/Tickers/SessionDrive for CoopEngine` go | D3-2 to D3-6 | -3 to -8 KB / -1 to -3 KB (the read-back halves of the 17 / 11 engine bodies) |
 | **D3-9** | With P5: the tokio engine path of the C libraries deleted; the contract trait leaves the pico crate graph | P5's preconditions | 0 in the image; the tokio legs leave the tests |
 | **D3-10** | The door's wait goes (to `REMOVED`): the join is L3's one path (D1.6); the self case's detection is the engine's `Deliveries`, and the door's mark of a thread in a callback has no room since D1.6b (G4); `zext_callbacks_refused` behind the `zext` door's features, answering 0 | D1.6 | the client: the table went with D1.6b, the wait to measure; the api twin: to measure |
 

@@ -1,7 +1,8 @@
-# The Windows cells wz loses to zenoh-pico, by cause (lane perf-1209)
+# The Windows cells wz loses to zenoh-pico, by cause
 
-Status: reading and design, 2026-12-09, on `origin/main` `a6db769dd5`. Nothing here was built, run or
-measured by this lane. The figures of section 1 are those of one run made by the main session; the verdicts
+Status: design, 2026-12-12.
+
+Read on `origin/main` `a6db769dd5`. The figures of section 1 are those of one run made by the main session; the verdicts
 were worked out from its `perf.json` by the gate's rule (`perf_matrix.py` `readings`, `verdict_of`; with three
 repetitions a side the bootstrap's 2.5 and 97.5 percent ends are the ratio of the extremes), not by running the
 gate. Every attribution is marked: **R** read from the code, **E** a reading an earlier lane made (the note it
@@ -13,8 +14,8 @@ what reading decides it. It extends `docs/size/win-budget/win-io-structure.md` (
 ## 1. The reading
 
 Run `windows-20261208T005522` on pc3-win (Windows x64, kernel 10.0.26300, timer 1.0 ms, power plan balanced),
-3 repetitions, client side on CPUs 2 to 5, server side on 6 to 9. Arm W the zenoh-pico preset package
-`wz-capi-pico-0.1.0-zenoh-pico-preset-windows-x64-nostd-92e555aca2` (plan made at `5b33b9ef64`; features
+3 repetitions, client side on CPUs 2 to 5, server side on 6 to 9. Arm W the zenoh-pico preset of
+`libwz_capi_pico`, the x64 Windows build without `std` at `92e555aca2` (plan made at `5b33b9ef64`; features
 `lease-expiry-close, link-udp, liveliness, liveliness-get, multi-thread, multicast-transport, os-host, peer,
 query, queryable, scout, tables-on-use`, so `threads` without `read-team`), arm P zenoh-pico `6a881c21dad1`
 built by MSVC 19.44 as the same build. 180 cells measured, none lost, none disturbed.
@@ -174,15 +175,11 @@ datagram on the subscriber and 2.3 to 6.5 us on the round trip's minimum (two ho
 
 ### 3.1 C1: a publisher's put is a write its declaration prepared
 
-**What.** What a put of a declared publisher decides (its filter's answer, the faces and groups it reaches,
-the Push head for each face's key form, the QoS it rides with) is a value the publisher's entity row keeps,
-written by the declaration and by every change of the tables that moves it, under the session's lock, with a
-word the change moves (the epoch `Declarations::publish_verdicts` already forgets plans by). A put reads the
-word once (an Acquire load); while it stands, the put holds each reached face's send place in turn and writes
-the kept head, the payload's length and the payload into that face's open frame through the concrete frame
-writer, with no take of the session's lock and no look-up of the filter's row. A word that moved sends the put
-the present way, which writes the value again. A put is then what zenoh-pico's is: one lock a face and an
-encode, less zenoh-pico's two counted operations on the session.
+**What.** What a put of a declared publisher decides (its filter's answer, the faces and groups it
+reaches, the Push head for each face's key form, the QoS it rides with) is a value written by the take that
+plans it and forgotten by every change that moves it, so a bare put writes the kept head and payload into each
+reached face's open frame with no take of the session's lock and no look-up of the filter's row: one lock a
+face and an encode, as zenoh-pico's put.
 
 **Why there.** It is the one part of a put zenoh-pico does not have (2.1): the session's take, the row's look-up
 and the plan's check each put, between the door and the face's place. The rest (the send place, the frame
@@ -191,15 +188,6 @@ append) is the same work on both sides.
 **Expected (estimate).** The batched put's user time to P's or under: `tcp/on/thr/8` and `/64` from 1.35 and
 1.15 to at most 1.0 on `msgs_per_s`; the unbatched rows' 0.2 to 0.4 us a put, 1.1 to 1.5 percent of their
 throughput, to 0 or below. C2 (b) goes with it, the ping's put taking nothing the seat holds after a delivery.
-
-**Size (estimate).** The kept value is some 24 to 48 bytes a publisher's row; the put's path loses the general
-decide-and-plan step for a plain put whose word stands, and gains the word's check: about level text,
-**M** on the size ledger's `pico-api-coop-nostd` case. Decided by L-M1 and W-M2 first: if the 100 ns is in
-the frame append and not before it, the structure is the append's (`text.md` X1) and not this.
-
-**Lanes it touches.** D3-8d (`docs/design/d3-one-call-path.md`) moves the port's put methods; this sits below
-that seam, in the engine, and is written after D3-8d or with its owner. `ir-send-query.md` S2 and S3 and
-`text.md` X1 state parts of it; what of them landed is read in the code before the first commit.
 
 **As built.** The value lives beside the filters' verdict words, not in the entity row: `PreparedPuts`
 (`crates/wz-session-core/src/filter_verdicts.rs`), one slot a write filter row, its words written under a
@@ -406,7 +394,7 @@ What it says:
    `getsockname` gave its send socket, never equal, so its transport decodes and drops it in user time. Both
    side receives it alike in W and P, and the pong, which receives one too, is not lost.
 
-**The arm, C1g** (`perf-1209-g`, `941c7b3160` on `33c7c5fa6e`): a take that sends a filter's bare put to
+**C1g, the group's prepared put.** A take that sends a filter's bare put to
 every group keeps the key, the declaration the groups are told it by and the facts (`PreparedPuts::keep_group`,
 one word more a slot), and the bare puts after it go to the group rows with nothing of the session taken
 (`Session::put_prepared_group`); every hold that moves what it stands on forgets it, as C1's, and a link set
@@ -415,8 +403,8 @@ three packages (main, C1, C1g) part the shares: C1 against main the stream's, C1
 Expected: the ping's kernel time on `multicast/*/rtt/*` to P's (estimate); `multicast/*/thr/*`'s publisher's
 user time down by the take. W-M1 on `multicast off rtt 8` reads the ping's `NtWaitForAlertByThreadId` and
 `NtAlertThreadByThreadId` a round trip, above zero on main and C1 and zero on C1g; W-M2's ReadyThread reads a
-second readying of the ping's thread a round trip, by the seat, from `RawLock::lock_contended`. It is a
-change of the engine, not a measurement build: it lands only on that reading.
+second readying of the ping's thread a round trip, by the seat, from `RawLock::lock_contended`. It is in the
+engine (`Session::put_prepared_group`); its effect on the cells is that reading's.
 
 **Size.** L: a mode of the same slot in `windows/posted.rs` (the event, the post with its low bit) and of
 `WindowsWaits::waited` (one socket and the wake), the wake's event in `Port::post_wake`; Windows only, no
@@ -456,8 +444,7 @@ section 1 or of the newest preset package of main.
   (main's first-parent pair around W5's arrival, 71 commits, W5 the one change to the Windows wait),
   `windows-plan` with the two and their udp packages, 6 repetitions, `-Transports tcp,multicast -Workloads rtt
   -Batching off -Sizes 8` then `-Workloads thr`.
-- **L-M0, the Linux table**: no Linux reading since 2026-12-01 and every row of `deploy/pico_perf_ceiling.json`
-  is null. `PERF_SMAPS=1 scripts/pico-compare.sh perf 3` on a host held alone, then `perf_matrix.py --gate`.
+- **L-M0, the Linux table**: read in `docs/design/perf-cells-linux-1209.md` section 1.
 - **L-M1, a batched put's instructions**: the traced cells of `scripts/pico-compare.sh run-text`
   (`perf_matrix.py run --trace-text`) keep each probe's callgrind profile; `callgrind_annotate --inclusive=yes`
   of the publisher of `tcp/on/thr/8` in each arm, divided by its puts, and of the ping of `tcp/off/rtt/8`.
