@@ -6033,7 +6033,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// unless a cause was told before, so the peer's answer or the link's end that follows is not
     /// read as the peer's close. A handshake's end keeps its own reading ([`Self::handshake_loss`]).
     #[cfg(feature = "codec-close")]
-    #[inline(always)]
+    // Out of line: the machine's close, the session's own ask and a link's end told from outside
+    // share one body of the note and the write.
+    #[inline(never)]
     fn close_here(&self, at: &str, reason: u8) {
         self.note_close_sent(at, reason);
         if self.link.reached_session() {
