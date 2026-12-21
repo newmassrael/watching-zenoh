@@ -23,7 +23,7 @@ Two parts:
   behind THAT link or group declared a match. A deployment whose peers declare nothing (keys
   bound by fixed ids, no declarations on the wire) turns the filter off.
 
-## 2. What exists
+## 2. What existed before part A
 
 - `wz_session_core::link_restriction` (`crates/wz-session-core/src/link_restriction.rs`) is the
   value every engine shares: `LinkSlot` (a number below `LINK_SLOTS`, 64),
@@ -31,22 +31,17 @@ Two parts:
   `RowLinks` (a row's set, checked on receive). The policy `entity-link-restriction`
   (`deploy/wz-config.toml`) refuses a stated set while it is off.
 - The tokio engine (`crates/wz-capi-core/src/faces.rs`) honours a set on the put, the
-  declarations, the replay to a face that comes up later and the query. It numbers a face by how
-  it came to be (`link_slot_of_face`): the dialling role is slot 0, listener n is slot n+1, and
-  the faces a listener accepts share its slot. **A multicast group has no slot**, so a restricted
-  entity never uses a group.
-- The cooperative engine (`crates/wz-capi-coop`) refuses every stated set by name
-  (`StatementNotHonoured::Links`, in `put_on_links` and `ask_legs`, and through the port's
-  default `declare_entity_on_link_set` and `get_on_link_set`); `src/tests/link_sets.rs` pins
-  the refusal. Its faces are numbered by one sequential counter, and which listener accepted a
-  face is not kept. Its table rows hold `RowLinks::ANY` and receive with `FaceLink::UNNAMED`.
-- The C ABI of the tokio engine has the doors (`wz_capi_c_*_ext`, `crates/wz-capi-c/src/switch_doors.rs`,
-  a `link_mask` per entity). The pico ABI, whose default engine is the cooperative one, has none.
-- The write filter is one verdict per publisher or querier for the whole session in both engines:
+  declarations, the replay to a face that comes up later and the query. It numbered a face by how
+  it came to be (`link_slot_of_face`): the dialling role slot 0, listener n slot n+1, the faces a
+  listener accepts its slot, and a multicast group no slot. Its C ABI has the doors
+  (`wz_capi_c_*_ext`, `crates/wz-capi-c/src/switch_doors.rs`, a `link_mask` per entity).
+- The cooperative engine refused every stated set by name and numbered its faces by one counter;
+  part A (4) replaced both.
+- The write filter was one verdict per publisher or querier for the whole session in both engines:
   it opens when any peer of any face or group declared a match, and then the put goes to every
   link and every group. The tokio engine alone adds zenoh's peer routing step after it (a peer
   that ended its initial declarations without a match is not written to); it is not the filter and
-  it does not look at groups.
+  it does not look at groups. Part B (5) adds the verdict per link.
 
 ## 3. One name space for links and groups
 
@@ -166,8 +161,8 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
   `zext_liveliness_declare_subscriber`, `zext_get` and `zext_put` (`crates/wz-capi-pico/src/
   link_sets.rs`, `publication.rs`, `get_end.rs`). Each is the upstream call with its options
   struct as one more argument and refuses a set while `entity-link-restriction` is off, as the C ABI doors do. They are admitted
-  by the capability `switch-doors`, whose ABIs include pico, and the release library
-  (`configs/profiles/host-peer-ext.conf`) carries it. A querier keeps its set in its place; an
+  by the capability `switch-doors`, whose ABIs include pico, and the profile
+  `configs/profiles/host-peer-ext.conf` turns it on. A querier keeps its set in its place; an
   entity hands its set to the engine in the one declaration request every kind is declared by
   (`wz_capi_port::DeclareRequest::links`).
   A publisher's handle is pico's block of four words, full on a 32-bit target, so its set is kept
