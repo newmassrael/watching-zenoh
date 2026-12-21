@@ -221,6 +221,20 @@ impl Run {
         // SAFETY: as this function states.
         core::ptr::slice_from_raw_parts_mut(unsafe { Self::rows(run) }.as_ptr(), len)
     }
+
+    /// The head of `run` and its rows, apart.
+    ///
+    /// # Safety
+    /// `run` is the head of a run linked into a table, every row of it written, and the caller its
+    /// one reach for as long as it holds either.
+    unsafe fn parts<'a>(run: NonNull<Run>) -> (&'a mut Run, &'a mut [Row]) {
+        // The rows first: finding them reads the head's length, and that read would end a
+        // reference to the head made before it.
+        // SAFETY: as this function states; the rows lie past the head, apart from it.
+        let rows = unsafe { &mut *Self::slice(run) };
+        // SAFETY: as this function states.
+        (unsafe { &mut *run.as_ptr() }, rows)
+    }
 }
 
 /// A walk of a table's rows: the heap's, then each lent run's, the latest first. One walk for
@@ -614,7 +628,7 @@ impl Rows {
             slot = &mut head.next;
         };
         // SAFETY: the run is linked, every row of it written, and `&mut self` its one reach.
-        let (head, rows) = unsafe { (&mut *run.as_ptr(), &mut *Run::slice(run)) };
+        let (head, rows) = unsafe { Run::parts(run) };
         if !head.withdrawn || rows.iter().any(|row| row.handle != 0) {
             return false;
         }
@@ -626,7 +640,7 @@ impl Rows {
             }
         }
         // SAFETY: the rows are written, and the run is unlinked, so nothing reaches them after.
-        unsafe { core::ptr::drop_in_place(Run::slice(run)) };
+        unsafe { core::ptr::drop_in_place(rows) };
         head.next = self.retired;
         self.retired = Some(run);
         true
@@ -651,14 +665,14 @@ impl Drop for Rows {
             // SAFETY: the run is linked, every row of it written, and the table, which goes, is
             // the one reach of it; it is moved to the retired ones once its rows are gone.
             unsafe {
-                let head = &mut *run.as_ptr();
+                let (head, rows) = Run::parts(run);
                 next = head.next;
                 if let Some(memory) = head.memory {
-                    for row in &mut *Run::slice(run) {
+                    for row in rows.iter_mut() {
                         row.link.give_back_block(memory);
                     }
                 }
-                core::ptr::drop_in_place(Run::slice(run));
+                core::ptr::drop_in_place(rows);
                 head.next = self.retired;
             }
             self.retired = Some(run);
