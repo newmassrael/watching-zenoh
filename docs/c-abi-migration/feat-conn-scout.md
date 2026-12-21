@@ -97,7 +97,9 @@ last (the engine's face watch). Section 8 says why SC7 and CN2 changed.
 Each behaviour of these planes that zenoh-pico lacks is a row of `contract-switches.md`, which
 holds its evidence in the pinned zenoh-pico tree, its cost, its switch and its defaults: K1, the
 window's group socket (`scout-group-socket`), is its C66, and K2, the verdicts on the datagrams a
-window does not take (`scout-rx-verdicts`), its C67. K3, a listener's history read outside the
+window does not take (`scout-rx-verdicts`), its C67; the estimates read from the code were K1
+800 to 1,500 B (`bind_scout_group`, `joined_on`'s join and the group's bind) and K2 600 to
+1,200 B (`classify_ignored_scout_rx`, the per-verdict arms, `IgnoredCounts`). K3, a listener's history read outside the
 engine's lock so a callback in it may read the connection list, is no switch: zenoh-pico replays
 under its peer lock (`src/api/connectivity.c` @ `_z_connectivity_replay_transport_history`), and
 the owner's ruling keeps one form, an explicit exception, because the off form deadlocks or inverts
