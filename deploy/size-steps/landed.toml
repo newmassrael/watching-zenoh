@@ -1673,3 +1673,11 @@ change = "Ib733d59f0180f2863b35af1129dbb59a2ed29c8f"
 [[landed]]
 step = "RL-6"
 change = "I2fc1315eda5973c47ca50a53fed86c81619ea753"
+
+[[landed]]
+step = "LC-2"
+change = "Id4a1d1d5ad603e2d9c3f71ba7d598ca64c1d15de"
+
+[[landed]]
+step = "PC-6"
+change = "I5c80ad3aff65f14828e28a7d8d8b346279f9185a"
