@@ -5439,8 +5439,8 @@ pub(crate) struct FrameEmit {
 }
 
 /// A message's reliability class as its frame is cut by it ([`FrameEmit::class`]): its value is
-/// the bit at which a link's words hold the class's budget ([`LinkWords`]), so the frame of each
-/// put reads its budget there with no shift of the class's own.
+/// the reliable flag its message carries to the place, which takes it as it is, with no compare,
+/// and a link's words hold its budget sixteen bits along per class ([`Self::shift`]).
 #[cfg(wz_data_send)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -5448,7 +5448,7 @@ pub(crate) enum FrameClass {
     /// [`crate::reliability::Reliability::BestEffort`].
     BestEffort = 0,
     /// [`crate::reliability::Reliability::Reliable`].
-    Reliable = 16,
+    Reliable = 1,
 }
 
 #[cfg(wz_data_send)]
@@ -5476,27 +5476,24 @@ impl FrameClass {
         }
     }
 
-    /// Whether the class is the reliable one: its bit taken down to the flag's, which a message
-    /// carries as it is, with no compare of the class.
+    /// Whether the class is the reliable one: the class's own byte, which a message carries as
+    /// its flag.
     #[inline(always)]
     pub(crate) const fn is_reliable(self) -> bool {
-        (self as u8) >> 4 != 0
+        matches!(self, Self::Reliable)
     }
 
     /// The bit at which a word of both classes' budgets holds this one's.
     #[cfg(any(target_has_atomic = "64", test))]
     #[inline(always)]
     const fn shift(self) -> u32 {
-        self as u32
+        (self as u32) << 4
     }
 
     /// The class's place among `[best effort, reliable]`.
     #[inline(always)]
     const fn index(self) -> usize {
-        match self {
-            Self::BestEffort => 0,
-            Self::Reliable => 1,
-        }
+        self as usize
     }
 }
 
@@ -5708,10 +5705,11 @@ mod tx_limits_tests {
     use crate::sn::{mask_from_res, SN_RES_WIDEST};
 
     /// Each reliability is one class and back, each class at its own bit and place, the reliable
-    /// one past every bit of the best-effort budget. Turned red by a class that reads the other's
-    /// budget, or one whose bit is not its place's 16 bits.
+    /// one past every bit of the best-effort budget, and the class's byte the reliable flag. Turned
+    /// red by a class that reads the other's budget, one whose bit is not its place's 16 bits, or
+    /// one whose flag is not its reliability.
     #[test]
-    fn a_class_is_its_reliability_at_its_own_bit() {
+    fn a_class_is_its_reliability_and_its_budget_is_at_its_bit() {
         for reliability in [Reliability::BestEffort, Reliability::Reliable] {
             assert_eq!(FrameClass::of(reliability).reliability(), reliability);
         }
@@ -5720,6 +5718,7 @@ mod tx_limits_tests {
         assert_eq!((BestEffort.shift(), BestEffort.index()), (0, 0));
         assert_eq!((Reliable.shift(), Reliable.index()), (16, 1));
         assert!(Reliable.is_reliable() && !BestEffort.is_reliable());
+        assert_eq!((BestEffort as u8, Reliable as u8), (0, 1));
     }
 
     /// Each class frames by its own budget and both by the ring the link was settled at last,
