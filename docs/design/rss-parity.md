@@ -672,3 +672,103 @@ RAM is +0 in all four. Pages 537 (the records, link rooms, runtime state and end
 711 B), 545 and 546 (read waits, port rows, the first face row) and 560 (the ABI's tables, 37 B)
 are what C1 leaves. A session's report of its memory counts a table's links in the state row now,
 since they no longer share a row with the record.
+
+## 11. The code a run executes, together whatever the build (C4)
+
+Status: design, 2026-12-22, after C1 of section 10. Nothing was built or run for this section;
+its figures are the judge machine's reading of the numeric dial host fix (`c048b7912fe` against
+`d9c30d7c65`, `PERF_MEM` and `smaps_rollup`, the median of three runs a cell).
+
+### 11.1 Reading
+
+| reading | value |
+|---|---|
+| the library's `.text` | 148,796 B against 148,926: less than a page more |
+| libc's code resident, the dialling roles (`pub`, `ping`) | 1,184 KiB against 1,120 (-64), every run |
+| libc's code resident, the listening roles (`sub`, `pong`) | unchanged |
+| the library's code resident, every role and cell | +88 to +176 KiB, the listening roles too |
+| the whole resident set | +36 to +180 KiB; one cell 0 |
+
+The text grew by a few hundred bytes and the library's resident code by up to 44 pages, in roles
+that run none of the new code. A read fault on the text maps the 64 KiB window around it (6.1); a
+text of 145 KiB is three windows, so the code a process holds is the number of windows its run's
+functions fall in, a whole window each, and a shift of a few hundred bytes moves a function the run
+executes across a window's edge. That is a property of the binary, not of the host: three runs of
+one build read the same, so a median of three removes the host's noise and none of this, and two
+builds compared differ by their layouts as well as by their code.
+
+### 11.2 What exists, and why it did not hold here
+
+Sections 6 and 7 built the means: a list of the functions a traced run executed, laid out ahead of
+`.text` (`.text.run`, `run_text.py`), made by path so it holds across crate hashes (6.3 S1), ordered
+so each role holds the windows from the run's head to its own last function (S2); and L4 (7.2),
+each link of the library laid out by its own trace, whose matrix half landed (`PICO_CMP_RUN_TEXT=own`,
+`perf_matrix.pair_layout`) and whose release half did not. What the judge reads is neither: a
+library a pinning repository builds with its own features (7.1, third point), linked by wz's
+committed list, made from another build's trace and read STALE (6.3 S4), or by none. Its run's
+functions lie in the linker's order, so its residency moves with any change of code before them.
+What is missing is not a means but three uses of it: the release half of L4, a trace for a build
+wz does not make, and a reading that tells layout from code.
+
+### 11.3 The structure
+
+**The order, and what keeps it from decaying.** The order is the measured call order of the build
+it lays out: L4's short trace of each cell under callgrind, the functions each process executed,
+ordered by S2. The committed artifacts are the generator and its inputs (`run_text.run_text_plan`,
+the cells and message counts of `perf_matrix.py`), which no landing makes stale; the list itself
+is an intermediate of the build, kept in its target directory by its key (`run_text.plan_key`). A
+committed list was the first form and decays with every landing that moves a function on the run's
+path (7.1: four hand edits, a regeneration that outlasts its job, 277 of 639 lines matching), and
+it lays out the trace of one feature set in builds of others. Kept by construction: link B's
+functions and their sizes are link A's (`run_text.py same`), and the share of the plan's lines that
+name a function of the build is 1 (`run_text.check_listed`), so a build whose plan names another
+build's functions fails rather than ships. Until the release half lands, the committed list is
+held by the size gate's finding for a list that placed nothing (`capability_cost_gate.link_findings`).
+A pinning repository's library is laid out by the same steps over its own programs
+(`capi_library_build.release_command --run-text`, from `run_text.py make` of their trace): wz gives
+it the steps and their selftests, not a list.
+
+**Hot and cold apart.** The trace places what a run executes; what it does not execute (refusals,
+diagnostics, the config's parse, the paths only a failure takes) lies after `.text.run` without a
+mark. Two things the order cannot reach are marked in the code: a function only those paths call,
+which in a build with no plan (a development link, a consumer without a trace) still lies among the
+run's, and a cold block inside a function the run executes, which keeps the function's window
+whole. The first is `#[cold]` with `#[inline(never)]`, whose function LLVM puts in
+`.text.unlikely.<name>` and GNU ld's own script lays together ahead of `.text.*`; the second is P1
+of 7.4 (LLVM's hot-cold splitting), adopted where the release case's bytes do not rise.
+
+**Each linker.**
+
+| linker | where | how the order is applied | cold code |
+|---|---|---|---|
+| GNU ld 2.42 (`-fuse-ld=bfd`) | the Linux release form (`capi_library_build.RELEASE_FORM`), arm W | the plan as an INSERT script before `.text` (`-T`) | its default script lays `.text.unlikely.*` together |
+| lld (ELF) | a pinning repository that links with it | the same INSERT script (6.3 S1: the same `.text.run` from both); `--symbol-ordering-file` takes exact names and is not used | read on a link before C4-4 relies on it: lld keeps `.text.unlikely` apart only under `-z keep-text-section-prefix` |
+| mold 2.30 | development builds only | none: it reads no SECTIONS script and has no ordering option (`mold --help`); the size gate refuses a release form it linked (`link_findings`) | none |
+| lld-link | the Windows DLL (`crates/.cargo/capi-nostd.toml`) | `/ORDER:@file` of exact COFF names from link A's map (`/lldmap`, `/demangle:no`), L4-3 (`capi_library_build.ordered_link_args`) | a function a COMDAT, placed after the order |
+| MSVC link.exe | a pinning repository that links the DLL with it | the same `/ORDER:@file`, the names read from its `/MAP`, a form `run_text.link_sections` does not read yet | as lld-link |
+
+**A reading that layout does not sway.**
+
+- R1. A residency reading is of a laid-out library: it refuses one with no `.text.run`, one whose
+  plan's held share is below 1, and one whose `.comment` names a linker the table gives no order.
+- R2. Both sides of a comparison are laid out, each by its own trace (`perf_matrix.pair_layout`);
+  never one laid out and one not.
+- R3. The resident set is read by part, each step judged on the part it changes: anonymous memory
+  (C1 to C3), the library's code, libc's code, the rest. The library's code is judged by windows:
+  `perf_matrix.py resident-text` exits 0 (no page past the window of the run's last function) and the
+  windows the run spans, a number of the binary and its trace, not of the host.
+- R4. A cross-check on the judge machine with fault-around off (`fault_around_bytes` 4096, root)
+  reads the pages a run touched without the 64 KiB rounding, so a change of code is seen page by
+  page.
+
+The median of three stays for the host's noise; it is not a remedy for layout.
+
+### 11.4 Steps, after C1
+
+| step | what | judged by |
+|---|---|---|
+| C4-1 | the reading of R1 to R3 in the judge's measurement | the judge machine (its own tree) |
+| C4-2 | the release half of L4: the release form links by its own plan; the committed list and the fixed path of `capi-run-text.toml` go | R3 on the release library; the size gate (alignment alone, 5.4) |
+| C4-3 | a pinning repository's library laid out by the same steps over its own programs; wz's part is the command and its selftests | R3 on that library |
+| C4-4 | `#[cold]` and `#[inline(never)]` on the functions only refusal, diagnostic and parse paths reach; then P1 | the size verdict (images at 0 or less) and R3 |
+| C4-5 | the Windows DLL's second link by its order file (L4-3), its working set read on Windows | the Windows reading |
