@@ -4454,7 +4454,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
             #[cfg(feature = "storage-profile")]
-            held: crate::reply_hold::HeldChain::default(),
+            held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -7534,7 +7534,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
-            &mut self.held.lend(held).of(&mut row.held),
+            &mut self.held.lend(held).of(row.held.get_mut()),
             reply,
             &mut |_| {},
         );
@@ -7619,7 +7619,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
-        let mut held = row.held;
+        let mut held = row.held.get();
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
