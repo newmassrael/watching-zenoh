@@ -653,3 +653,22 @@ front, the bodies the open does not write after them.
 Each step is judged by the run of section 5 (`PERF_MEM`, the median of three) and by this test's
 pages, its images and static RAM at 0 or less. C2 first reads which fields of the state lie on the
 pages 0, 3, 4 and 6 (`-Zprint-type-sizes` of the twin's build).
+
+### 10.4 C1, measured
+
+C1 is two steps (register row `rss-C1`). The first laid the head's rows at the arena's front and
+the bodies after them. The second gives each transport table's record a slot of its own at the
+head's front, a constant of the build (`TableRecord`), and lays the table's links with its cells
+in the body. The record holds the distances to both. So the plan keeps one place for each table.
+The ABI's tables keep their walking cursor: their records take one head row past the runtime state.
+
+| | the listener's block | pages outside the image head | images (nostd, pdef, api, ship) |
+|---|---|---|---|
+| before C1 | 12 pages | 8 | |
+| step 1 | 8 pages | 4 | +16, +16, +768, +792 |
+| steps 1 and 2 | 8 pages: 0, 3, 4, 6, 537, 545, 546, 560 | 4 | +64, +16, +800, +840 |
+
+RAM is +0 in all four. Pages 537 (the records, link rooms, runtime state and endpoint texts,
+711 B), 545 and 546 (read waits, port rows, the first face row) and 560 (the ABI's tables, 37 B)
+are what C1 leaves. A session's report of its memory counts a table's links in the state row now,
+since they no longer share a row with the record.

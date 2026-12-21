@@ -1,0 +1,18 @@
+title = "the block's rows the open writes at the arena's front, each table's record in a slot"
+design = "docs/design/rss-parity.md"
+section = "10.3"
+status = "branch"
+branch = "rss-c1-1221"
+change = "Ia831e278089a96cb39a534de92183bb715ce7ca0"
+families = ["open-close"]
+cases = ["*"]
+owner = "rss-c1-1221"
+# C1 of the pages an open writes, two steps on one branch. Step 1 laid the head's rows (each
+# table's record, the small rows the open writes) at the arena's front, the bodies after them:
+# a listener's block 12 pages to 8, images nostd +16, pdef +16, api +768, ship +792, RAM +0.
+# Step 2 gives each transport table's record a constant slot at the head's front, lays its links
+# with its cells in the body and keeps one place per table in the plan: pages 8 to 8. Measured
+# at 19f145bd97 against the merge base d9c30d7c65, both steps; the tip differs by this row and
+# the note. RAM +0 in all four.
+deletes = ["ArenaRow::record", "ArenaPart::record"]
+measured = ["nostd=+64", "pdef=+16", "api=+800", "ship=+840"]
