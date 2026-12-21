@@ -16129,7 +16129,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_behind_waiters)]
         let mut behind = BehindWaiters::new(droppable && !whole, self.wait_before_drop_us);
-        for (at, face) in self.direct.walked_at() {
+        // The faces are walked by the bits of the set the pass is for, those a pass after the first
+        // offers the leg again to or else those the take found up, and no other row is read, as
+        // zenoh-pico's put reads its one transport and walks no table. A set that stands for every
+        // face names no place by its bits, so it walks the rows.
+        let walked = again.unwrap_or(reached);
+        let next = |from: usize| {
+            if walked.is_every() {
+                self.direct
+                    .walked_at()
+                    .map(|(at, _)| at)
+                    .find(|at| *at >= from)
+            } else {
+                walked.next_from(from)
+            }
+        };
+        let mut from = 0;
+        while let Some(at) = next(from) {
+            from = at.wrapping_add(1);
+            let Some(face) = self.direct.get(at) else {
+                continue;
+            };
             if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
                 continue;
             }

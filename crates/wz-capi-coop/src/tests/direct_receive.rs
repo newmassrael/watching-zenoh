@@ -2326,6 +2326,52 @@ fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_i
     });
 }
 
+/// A walk of a take's faces reads the faces its set names and no other row: a set of no place
+/// hands no leg and tries no face's place, and a set that stands for every face, which names no
+/// place by its bits, hands the face that is up its leg. The CONTROL is the take on every link,
+/// whose set names that face. Turned red by a walk of the set's bits that walks nothing for a set
+/// of every face, or by one that tries a place the set does not name (`Session::walk_face_legs`).
+#[cfg(all(wz_reached_faces, wz_face_places))]
+#[test]
+fn a_walk_of_a_takes_faces_reads_the_faces_its_set_names() {
+    use wz_session_core::link_restriction::LinkRestriction;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let reached = engine.faces_reached_on(LinkRestriction::Any);
+        assert_eq!(
+            engine.legs_of_take(&reached),
+            1,
+            "CONTROL: seed {seed:#x}: the take on every link reached the dial role's face"
+        );
+        let tried = engine.takes.place_tries.load(Ordering::Relaxed);
+        let none = crate::arena::DroppedOn::none(reached.as_of());
+        assert_eq!(
+            engine.legs_of_take(&none),
+            0,
+            "seed {seed:#x}: a set of no place hands no leg"
+        );
+        assert_eq!(
+            engine.takes.place_tries.load(Ordering::Relaxed),
+            tried,
+            "seed {seed:#x}: a set of no place tries no face's place"
+        );
+        let mut every = crate::arena::DroppedOn::none(reached.as_of());
+        every.insert(usize::MAX);
+        assert!(
+            every.is_every(),
+            "seed {seed:#x}: a place past the words is every face"
+        );
+        assert_eq!(
+            engine.legs_of_take(&every),
+            1,
+            "seed {seed:#x}: a set of every face hands the face that is up its leg"
+        );
+    });
+}
+
 /// A callback of a record the read's step hands out finds the link's send place free: the step
 /// holds the link's receive part alone, so a send made there, or by another thread meanwhile,
 /// waits for no step and no callback. Turned red by a step that holds the send place while it
