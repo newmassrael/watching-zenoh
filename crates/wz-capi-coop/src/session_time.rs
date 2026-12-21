@@ -3,7 +3,9 @@
 
 //! A session's time, made once for every C ABI over this engine: the clock every timer of the
 //! session reads, the program's word that it moved (`time-base`), and the links made over that
-//! clock, which go to the one engine the open assembles of them ([`Session::assemble_timed`]).
+//! clock as the argument of the one engine the open assembles of them
+//! ([`Session::assemble_timed`]). A scout's window, which lives no longer than its call, runs on
+//! the same clock ([`SessionTime::within_call`]).
 //!
 //! A clock on the program's time base reads it through a reference that holds nothing
 //! ([`crate::time_base::TimeBaseClock`]): the session's hold of the time base is the room its word
@@ -14,7 +16,7 @@
 
 use crate::arena::{OpenStorage, RegionSet};
 use crate::open_source::OpenInput;
-use crate::{ClockMovesWord, ClockSource, CoopLinks, EngineHold, OpenError, OpenKeyIds, Session};
+use crate::{ClockSource, CoopLinks, EngineHold, OpenError, OpenKeyIds, Session};
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::session_runtime::LinksEntropy;
 use wz_session_core::policy::SessionPolicy;
@@ -27,21 +29,23 @@ pub type SessionClock<H> = crate::time_base::TimeBaseClock<H>;
 #[cfg(not(feature = "time-base"))]
 pub type SessionClock<H> = H;
 
-/// The program's time base a session's open is handed ([`ClockedLinks::of`]).
+/// The program's time base a session's open is handed ([`SessionTime::time_base`]).
 #[cfg(feature = "time-base")]
 pub type TimeBaseHold = wz_node_time::time_base::TimeBaseHold;
-/// What [`ClockedLinks::of`] is handed in a build without `time-base`: no program supplies a time
-/// base, so the type has no value and an open hands `None`, the same text in either build.
+/// What [`SessionTime::time_base`] holds in a build without `time-base`: no program supplies a
+/// time base, so the type has no value and an open hands `None`, the same text in either build.
 #[cfg(not(feature = "time-base"))]
 pub enum TimeBaseHold {}
 
-/// What makes the links of a session over the clock its timers read: each ABI's own links.
+/// What makes the links of a session over the clock its timers read: each ABI's own links, or a
+/// scout's window, which runs within its call ([`SessionTime::within_call`]).
 ///
 /// # Safety
 ///
 /// [`Self::make`] keeps the clock it is handed, and every copy of it, in the links it answers alone:
 /// those go to the engine that holds the session's word, and a copy kept anywhere else could read
-/// a time base whose last hold is gone.
+/// a time base whose last hold is gone. A maker run within a call answers nothing (`()`), so it
+/// keeps no copy past its `make`.
 pub unsafe trait MakeLinks<C> {
     /// The links made.
     type Links;
@@ -52,54 +56,74 @@ pub unsafe trait MakeLinks<C> {
     fn make(self, clock: &C) -> Result<Self::Links, Self::Refused>;
 }
 
-/// Why a session's time was not made, which refuses its open.
+/// The time a session's links are made on: the program's time base its open hands, or the host's
+/// clock where it hands none, and what makes the links over that clock. Nothing is made of it
+/// until the engine is assembled ([`Session::assemble_timed`]), whose argument the links are made
+/// as, or a scout's window is run ([`Self::within_call`]).
+pub struct SessionTime<'t, H, M> {
+    /// The program's time base, or `None` for a session on the host's clock.
+    pub time_base: Option<&'t TimeBaseHold>,
+    /// The host's clock, which a session handed no time base reads.
+    pub host: H,
+    /// What makes the links over the session's clock.
+    pub links: M,
+}
+
+/// Why a session on its time was not assembled, which refuses its open.
 #[derive(Debug)]
-pub enum TimeRefused<E> {
+pub enum NotAssembled<E> {
     /// The heap refused the room the open sets aside in the time base for the program's word.
     Room,
     /// The links were refused, for the reason their maker gives.
     Links(E),
+    /// The engine refused the open.
+    Open(OpenError),
 }
 
-/// A session's links, the clock they and the session read, and the program's word that it moved,
-/// made of one time base, for the engine [`Session::assemble_timed`] opens with them. The fields
-/// drop in their order, the word last: the links' copies of the clock go before the hold their
-/// time base is read through.
-pub struct ClockedLinks<L, H> {
-    links: L,
-    clock: SessionClock<H>,
-    moves: Option<ClockMovesWord>,
+/// The clock of a session handed `time_base`, or `host` where it was handed none: the one place a
+/// clock on a program's time base is made.
+///
+/// # Safety
+///
+/// As `TimeBaseClock::of`: the clock and every copy of it are read only while a hold of the time
+/// base stands.
+#[cfg(feature = "time-base")]
+#[inline]
+unsafe fn clock_of<H>(time_base: Option<&TimeBaseHold>, host: H) -> SessionClock<H> {
+    // SAFETY: the caller's.
+    unsafe { crate::time_base::TimeBaseClock::of(time_base, host) }
 }
 
-impl<L, H> ClockedLinks<L, H> {
-    /// The time of a session on `time_base`, or on `host` when its open hands none, and its links
-    /// as `make` makes them over its clock. The word's room is set aside first: a heap that
-    /// refuses it refuses the open before a link is made.
-    pub fn of<M>(
-        time_base: Option<&TimeBaseHold>,
-        host: H,
-        make: M,
-    ) -> Result<Self, TimeRefused<M::Refused>>
-    where
-        M: MakeLinks<SessionClock<H>, Links = L>,
-    {
-        #[cfg(feature = "time-base")]
-        let moves = crate::time_base::clock_moves(time_base).map_err(|_| TimeRefused::Room)?;
-        #[cfg(not(feature = "time-base"))]
-        let moves = time_base.map(|none| match *none {});
-        // SAFETY: the clock is kept in this value, handed to the links `make` makes, which keep it
-        // there alone (`MakeLinks`), and with them to the engine `assemble_timed` opens with the word
-        // of the same time base, which keeps the contract (`TimeBaseClock::of`).
-        #[cfg(feature = "time-base")]
-        let clock = unsafe { crate::time_base::TimeBaseClock::of(time_base, host) };
-        #[cfg(not(feature = "time-base"))]
-        let clock = host;
-        let links = make.make(&clock).map_err(TimeRefused::Links)?;
-        Ok(Self {
+/// The host's clock: a build without `time-base` is handed no time base.
+///
+/// # Safety
+///
+/// None beyond the build with `time-base`'s, whose text the callers share.
+#[cfg(not(feature = "time-base"))]
+#[inline]
+unsafe fn clock_of<H>(time_base: Option<&TimeBaseHold>, host: H) -> SessionClock<H> {
+    if let Some(none) = time_base {
+        match *none {}
+    }
+    host
+}
+
+impl<H, M> SessionTime<'_, H, M>
+where
+    M: MakeLinks<SessionClock<H>, Links = ()>,
+{
+    /// Run the maker over the session's clock within this call, as a scout's window runs: no word
+    /// is set aside, as the borrow of the time base holds it for the call.
+    pub fn within_call(self) -> Result<(), M::Refused> {
+        let SessionTime {
+            time_base,
+            host,
             links,
-            clock,
-            moves,
-        })
+        } = self;
+        // SAFETY: the time base is borrowed for this call, and the maker answers nothing that
+        // could keep the clock and keeps no copy past its `make` (`MakeLinks`).
+        let clock = unsafe { clock_of(time_base, host) };
+        links.make(&clock)
     }
 }
 
@@ -109,24 +133,52 @@ where
     SessionClock<H>: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    /// [`Self::assemble`] of the links and the clock of `time`, the session's config given the word
-    /// of the time base they read: the one way a session on a time base is assembled.
+    /// [`Self::assemble`] on the session's `time`: the word's room set aside first, so a heap that
+    /// refuses it refuses the open before a link is made, then the clock, then the links, made as
+    /// the assembly's argument itself, and the config given the word. The one way a session of
+    /// any C ABI is assembled.
     #[inline]
-    pub fn assemble_timed<S: RegionSet + ?Sized>(
-        time: ClockedLinks<L, H>,
+    pub fn assemble_timed<M, S: RegionSet + ?Sized>(
+        time: SessionTime<'_, H, M>,
         entropy: <L as LinksEntropy>::Source,
         mut input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
-    ) -> Result<EngineHold<Self>, OpenError> {
-        let ClockedLinks {
+    ) -> Result<EngineHold<Self>, NotAssembled<M::Refused>>
+    where
+        M: MakeLinks<SessionClock<H>, Links = L>,
+    {
+        let SessionTime {
+            time_base,
+            host,
             links,
-            clock,
-            moves,
         } = time;
+        #[cfg(feature = "time-base")]
+        let moves = crate::time_base::clock_moves(time_base).map_err(|_| NotAssembled::Room)?;
+        #[cfg(not(feature = "time-base"))]
+        let moves = time_base.map(|none| match *none {});
         input.config.clock_moves = moves;
-        Self::assemble(links, clock, entropy, input, policy, key_ids, storage)
+        // SAFETY: the clock goes to the links the maker makes, which keep it there alone
+        // (`MakeLinks`), and with them to the engine assembled here, whose config holds the word of
+        // the same time base, which keeps the contract (`TimeBaseClock::of`). A refusal drops them
+        // within this call, while the caller's borrow of the time base holds it.
+        let clock = unsafe { clock_of(time_base, host) };
+        Self::assemble(
+            // Made as the argument itself, never a value of this frame that is read and then
+            // handed on: a value read once is copied where it is handed on by value.
+            match links.make(&clock) {
+                Ok(links) => links,
+                Err(refused) => return Err(NotAssembled::Links(refused)),
+            },
+            clock,
+            entropy,
+            input,
+            policy,
+            key_ids,
+            storage,
+        )
+        .map_err(NotAssembled::Open)
     }
 }
 
@@ -134,7 +186,6 @@ where
 mod tests {
     use super::*;
     use core::cell::Cell;
-    use std::rc::Rc;
 
     /// A host clock that reads one time, so a read of it is told from a read of the program's.
     #[derive(Clone, Copy)]
@@ -146,110 +197,83 @@ mod tests {
         }
     }
 
-    /// Links that keep a copy of the clock they are made over and read it as they drop, into
-    /// `dropped`; refused with `refuse` where it is set.
-    struct Kept<C: ClockSource> {
-        clock: C,
-        dropped: Rc<Cell<Option<u64>>>,
-    }
-
-    impl<C: ClockSource> Drop for Kept<C> {
-        fn drop(&mut self) {
-            self.dropped.set(Some(self.clock.now_us()));
-        }
-    }
-
-    struct Make {
-        dropped: Rc<Cell<Option<u64>>>,
+    /// A window that writes the time it reads into `read`, or is refused with `refuse` where it
+    /// is set.
+    struct Window<'a> {
+        read: &'a Cell<Option<u64>>,
         refuse: bool,
     }
 
-    // SAFETY: the clock's copy is kept in the links answered alone.
-    unsafe impl<C: ClockSource + Clone> MakeLinks<C> for Make {
-        type Links = Kept<C>;
+    // SAFETY: the clock is read within `make` alone, and nothing is answered.
+    unsafe impl<C: ClockSource> MakeLinks<C> for Window<'_> {
+        type Links = ();
         type Refused = &'static str;
 
-        fn make(self, clock: &C) -> Result<Kept<C>, &'static str> {
+        fn make(self, clock: &C) -> Result<(), &'static str> {
             if self.refuse {
                 return Err("refused");
             }
-            Ok(Kept {
-                clock: clock.clone(),
-                dropped: self.dropped,
-            })
+            self.read.set(Some(clock.now_us()));
+            Ok(())
         }
     }
 
-    fn make(refuse: bool) -> (Make, Rc<Cell<Option<u64>>>) {
-        let dropped = Rc::new(Cell::new(None));
-        (
-            Make {
-                dropped: Rc::clone(&dropped),
-                refuse,
-            },
-            dropped,
-        )
-    }
-
-    /// A session given no time base runs on the host's clock, its links made over it, and waits
-    /// for no word; links that are refused refuse the time with their reason. Turned red by a
-    /// clock other than the host's handed the links, or a word made for a session on the host's
-    /// clock.
+    /// A window given no time base runs on the host's clock, and one that is refused answers its
+    /// reason. Turned red by a clock other than the host's handed the window, or a refusal lost.
     #[test]
-    fn a_session_given_no_time_base_runs_its_links_on_the_hosts_clock() {
-        let (links, dropped) = make(false);
-        let time = ClockedLinks::of(None, Host(5), links).expect("the links are made");
-        assert_eq!(
-            time.links.clock.now_us(),
-            5,
-            "the links read the host's clock"
-        );
-        assert_eq!(time.clock.now_us(), 5);
-        assert!(time.moves.is_none(), "the host's clock moves by itself");
-        drop(time);
-        assert_eq!(dropped.get(), Some(5));
-        let (refused, _) = make(true);
-        assert!(matches!(
-            ClockedLinks::<Kept<SessionClock<Host>>, Host>::of(None, Host(5), refused,),
-            Err(TimeRefused::Links("refused"))
-        ));
+    fn a_window_given_no_time_base_runs_on_the_hosts_clock() {
+        let read = Cell::new(None);
+        let time = SessionTime {
+            time_base: None,
+            host: Host(5),
+            links: Window {
+                read: &read,
+                refuse: false,
+            },
+        };
+        assert_eq!(time.within_call(), Ok(()));
+        assert_eq!(read.get(), Some(5), "the window read the host's clock");
+        let refused = SessionTime {
+            time_base: None,
+            host: Host(5),
+            links: Window {
+                read: &read,
+                refuse: true,
+            },
+        };
+        assert_eq!(refused.within_call(), Err("refused"));
     }
 
-    /// A session on a time base runs its links on the program's time and holds the program's
-    /// word, whose room is the last hold of the time base: the links read the program's time as
-    /// they drop, after the program's own hold went. Turned red by links handed the host's clock,
-    /// a time with no word, or a word that drops before the links' copies of the clock.
+    /// A window on a time base runs on the program's time, not the host's. Turned red by a window
+    /// handed the host's clock where the program hands a time base.
     #[cfg(feature = "time-base")]
     #[test]
-    fn a_session_on_a_time_base_drops_its_links_before_its_word() {
+    fn a_window_on_a_time_base_runs_on_the_programs_time() {
         use core::ffi::c_void;
         use std::sync::atomic::{AtomicU64, Ordering};
 
-        unsafe extern "C" fn read(context: *mut c_void) -> u64 {
+        unsafe extern "C" fn now(context: *mut c_void) -> u64 {
             // SAFETY: the test's own time, alive for the test.
             unsafe { (*(context as *const AtomicU64)).load(Ordering::SeqCst) }
         }
         let now_ns = AtomicU64::new(4_000_000);
         let context = &now_ns as *const AtomicU64 as *mut c_void;
         // SAFETY: `now_ns` outlives every hold of the time base.
-        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let (links, dropped) = make(false);
-        let time = ClockedLinks::of(Some(&time_base), Host(5), links).expect("the links are made");
+        let time_base = unsafe { wz_node_time::time_base::over_calls(context, now, None) };
+        let read = Cell::new(None);
+        let time = SessionTime {
+            time_base: Some(&time_base),
+            host: Host(5),
+            links: Window {
+                read: &read,
+                refuse: false,
+            },
+        };
+        assert_eq!(time.within_call(), Ok(()));
         assert_eq!(
-            time.links.clock.now_us(),
-            4_000,
-            "the links read the program's time"
-        );
-        assert!(
-            time.moves.is_some(),
-            "a session on a time base waits for its word"
-        );
-        drop(time_base);
-        drop(time);
-        assert_eq!(
-            dropped.get(),
+            read.get(),
             Some(4_000),
-            "the links read the time base while the word still held it"
+            "the window read the program's time"
         );
     }
 }

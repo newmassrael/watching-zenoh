@@ -121,7 +121,8 @@ mod window {
         crate::session::survey(time_base, ask, sockets_of(plan, policy), |hello| {
             each(hello);
             true
-        })
+        });
+        true
     }
 }
 

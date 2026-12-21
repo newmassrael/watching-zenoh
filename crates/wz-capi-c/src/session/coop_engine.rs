@@ -12,6 +12,7 @@
 
 use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
+use wz_capi_coop::session_time::NotAssembled;
 use wz_capi_coop::{ComposedLinks, CoopDrive, LeaseBesideRead, LeaseTask, OpenError, Session};
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 use wz_open_plan::session_defaults::SessionDefaults;
@@ -690,24 +691,26 @@ pub(super) unsafe fn open(this_: *mut z_owned_session_t, config: *mut z_moved_co
 /// scout's config names or the host's, lending each Hello to `each` until it declines or the
 /// budget passes: zenoh's scout (`wz_capi_coop::scout::survey`), which `z_scout` runs. A window
 /// is a deadline of its own, and a program that runs its sessions on its time runs their
-/// discovery on it too. `false` where the heap refuses the room the time base's clock is read
-/// from.
+/// discovery on it too.
 #[cfg(feature = "scout")]
 pub(crate) fn survey<F>(
     time_base: Option<&wz_capi_coop::session_time::TimeBaseHold>,
     ask: wz_capi_port::ScoutAsk,
     sockets: wz_capi_coop::scout::AskSockets<'_>,
     each: F,
-) -> bool
-where
+) where
     F: FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
 {
-    wz_capi_coop::session_time::ClockedLinks::of(
+    match (wz_capi_coop::session_time::SessionTime {
         time_base,
-        host::clock(),
-        Survey { ask, sockets, each },
-    )
-    .is_ok()
+        host: host::clock(),
+        links: Survey { ask, sockets, each },
+    })
+    .within_call()
+    {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
 }
 
 /// A scout's window, run over the clock it is made on: what `z_scout` makes of that clock, as an
@@ -1436,7 +1439,7 @@ fn open_planned(
         liveliness_to_self: Some(wz_capi_coop::LivelinessToSelf),
         #[cfg(not(feature = "liveliness"))]
         liveliness_to_self: None,
-        // The word of the session's time base, which its clocked links hand the assembly.
+        // The word of the session's time base, which its assembly sets (`Session::assemble_timed`).
         clock_moves: None,
         lease_beside_read: lease,
     };
@@ -1539,48 +1542,13 @@ fn open_planned(
     let opened_policy = policy;
     #[cfg(feature = "peer-scouting")]
     let scouting_policy = policy;
-    // The session's clock and the program's word that it moved, on the time base the config
-    // names, and its links over that clock: material that cannot make a channel refuses the open
-    // here, as a heap that refuses the word's room does.
+    // The time base the config names, which the session's clock reads and its word is watched
+    // from: the links are made over that clock as the engine is assembled, and material that
+    // cannot make a channel refuses the open there, as a heap that refuses the word's room does.
     #[cfg(feature = "time-base")]
     let time_base = time_base.as_ref();
     #[cfg(not(feature = "time-base"))]
     let time_base = None;
-    let clocked = wz_capi_coop::session_time::ClockedLinks::of(
-        time_base,
-        host::clock(),
-        HostMade {
-            policy: &policy,
-            link_socket_buffers,
-            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            tls: &tls,
-            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            material: &material,
-            #[cfg(feature = "transport_tls")]
-            session_tls: wz_platform::tls_material::SessionTls {
-                session: material
-                    .as_ref()
-                    .map_or_else(|| tls.clone(), |material| material.tls.clone().into_owned()),
-                endpoints: own_tls,
-            },
-            #[cfg(feature = "transport_tls")]
-            accept_ms: config.timeouts.accepting_inactivity_ms,
-            #[cfg(feature = "transport_ws")]
-            accept_pending: config.accept_pending,
-            #[cfg(all(feature = "transport_unixpipe", unix))]
-            unixpipe_file_mask,
-            #[cfg(feature = "app-transport")]
-            transport,
-            #[cfg(feature = "app-transport")]
-            app_limits: &limits,
-            #[cfg(all(feature = "app-transport", feature = "time-base"))]
-            time_base,
-        },
-    )
-    .map_err(|refused| match refused {
-        wz_capi_coop::session_time::TimeRefused::Room => NotOpened::Engine(OpenError::HeapRefused),
-        wz_capi_coop::session_time::TimeRefused::Links(refused) => refused,
-    })?;
     // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
     // and resident only as the session writes it, so the tables a peer's bounds lay out for links
     // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
@@ -1601,8 +1569,38 @@ fn open_planned(
         .iter()
         .map(|join| join.with_endpoint(String::as_str))
         .collect();
-    let engine = Session::assemble_timed(
-        clocked,
+    let engine = Engine::assemble_timed(
+        wz_capi_coop::session_time::SessionTime {
+            time_base,
+            host: host::clock(),
+            links: HostMade {
+                policy: &policy,
+                link_socket_buffers,
+                #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+                tls: &tls,
+                #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+                material: &material,
+                #[cfg(feature = "transport_tls")]
+                session_tls: wz_platform::tls_material::SessionTls {
+                    session: material
+                        .as_ref()
+                        .map_or_else(|| tls.clone(), |material| material.tls.clone().into_owned()),
+                    endpoints: own_tls,
+                },
+                #[cfg(feature = "transport_tls")]
+                accept_ms: config.timeouts.accepting_inactivity_ms,
+                #[cfg(feature = "transport_ws")]
+                accept_pending: config.accept_pending,
+                #[cfg(all(feature = "transport_unixpipe", unix))]
+                unixpipe_file_mask,
+                #[cfg(feature = "app-transport")]
+                transport,
+                #[cfg(feature = "app-transport")]
+                app_limits: &limits,
+                #[cfg(all(feature = "app-transport", feature = "time-base"))]
+                time_base,
+            },
+        },
         host::entropy(),
         wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
             .joining(&group_views),
@@ -1613,8 +1611,12 @@ fn open_planned(
             plan: wz_capi_coop::arena::PlanFrom::config(),
         },
     )
-    .and_then(|engine| Session::open_assembled_until(engine, until))
-    .map_err(NotOpened::Engine)?;
+    .map_err(|refused| match refused {
+        NotAssembled::Room => NotOpened::Engine(OpenError::HeapRefused),
+        NotAssembled::Links(refused) => refused,
+        NotAssembled::Open(refused) => NotOpened::Engine(refused),
+    })
+    .and_then(|engine| Session::open_assembled_until(engine, until).map_err(NotOpened::Engine))?;
     let drive = Session::into_drive(engine);
     // The session declares its subscribers and publishers under the document's aggregates, before
     // the program can declare anything.

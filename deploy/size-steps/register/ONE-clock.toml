@@ -5,8 +5,8 @@ status = "not-started"
 families = ["open-close"]
 cases = ["*"]
 owner = "hosted-red-1221"
-# The replacement: each ABI's clock, word and links made by ClockedLinks::of over the ABI's
-# MakeLinks impl, each step a move of the ABI's bodies. Judged here, when the pico step lands:
+# The replacement: each ABI's clock, word and links made by Session::assemble_timed over the
+# ABI's MakeLinks impl, each step a move of the ABI's bodies. Judged here, when the pico step lands:
 # one unsafe clock in the tree, no ABI's own, every image at or below the base, RAM +0.
 estimate = [0, 200]
 deletes = ["coop_engine::session_clock", "time_base::session_clock"]
