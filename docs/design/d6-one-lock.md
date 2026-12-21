@@ -1,6 +1,8 @@
-# One lock: one raw lock, one session monitor, values with one holder (design D6)
+# One lock: one raw lock, one session monitor, values with one holder
 
-Status: built but for step D6.4, the side tables under the session's monitor, which was closed with
+Status: reference, 2026-12-21.
+
+Design D6, built but for step D6.4, the side tables under the session's monitor, which was closed with
 no code on 2026-12-13, and O5 of `o1-one-owner.md` with it: section 13 reads each step in main's
 code, and each side lock's reader outside the monitor. The sections before 13 are the design as it was fixed before code. Figures marked [measured] are read
 from the size ledger's explain files (the 12-02 ruler, loaded bytes, owner lines) of the case named;
@@ -536,7 +538,7 @@ What goes:
   steps of the faces each hold the session's lock and so wait for one another as one reader's do.
 
 `WZ_COOP_VALUE_LOCKS=off` stays, with its meaning narrowed to the one-lock form on a host: it is the
-one host build of the form an image ships, and its suites run there under the lockset check (a2),
+one host build of the form an image is built in, and its suites run there under the lockset check (a2),
 which is what shows every value a link is lent is taken under the session's lock in that form. Q1
 had it deleted with the round; it is kept for that leg alone.
 

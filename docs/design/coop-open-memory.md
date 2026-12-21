@@ -1,6 +1,8 @@
-# The cooperative engine's open memory on the host: a ledger of the zenoh-c peer
+# Open memory of the cooperative engine's zenoh-c peer on the host
 
-Status: S1 and S1b adopted and landed (steps C1 to C4, section 6); measured after them in one
+Status: in progress, 2026-12-07.
+
+S1 and S1b are adopted and landed (steps C1 to C4, section 6); measured after them in one
 process on 2026-12-07 (section 8), the parity run's cell (C5) pending. Drafted 2026-12-06 on branch
 `coopmem-1206`. Goal set by the owner on 2026-12-06:
 the cooperative engine wins every cell against the tokio engine, and a structure that ends at a tie

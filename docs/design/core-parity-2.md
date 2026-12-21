@@ -1,6 +1,8 @@
-# Core parity 2: the session, tasks and system jobs at zenoh-pico's bytes, worst case
+# The session, tasks and system jobs at zenoh-pico's bytes, worst case
 
-Status: design, 2026-11-30, base `6e0274026f`. It closes what the second closure analysis of the
+Status: design, 2026-11-30.
+
+Read on base `6e0274026f`. It closes what the second closure analysis of the
 size ledger's jobs found no step owns, for three jobs of the twin (`pico-api-coop-nostd`) and the
 client (`pico-client-coop-nostd`): `session`, `tasks` and `system`. The steps with no unmet
 prerequisite are built on this branch; nothing was built or measured by this note.

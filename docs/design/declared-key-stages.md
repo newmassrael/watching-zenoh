@@ -1,5 +1,7 @@
 # When a declared key goes on the wire, and when it leaves
 
+Status: design, 2026-12-09.
+
 Two session policies decide when the peers are told a key expression the program declares, and
 when they are told it went: `declared-key-announce` and `declared-key-retire`. Both default to
 upstream's behaviour, which zenoh-pico shares, and the runtime profile `extended` turns both on.

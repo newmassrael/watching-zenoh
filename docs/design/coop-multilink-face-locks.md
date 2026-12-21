@@ -1,6 +1,8 @@
-# Multilink on the cooperative engine under the face's locks (design draft)
+# Multilink on the cooperative engine under the face's locks
 
-Status: design draft, 2026-12-07, on `af0d8d67c9` (4.1 of `docs/design/coop-fanin-cost.md`, queued).
+Status: design, 2026-12-07.
+
+Read on `af0d8d67c9` (4.1 of `docs/design/coop-fanin-cost.md`, queued).
 Nothing here is built. It serves row 17 of `docs/design/tokio-engine-exit.md` section 3.8, whose
 state reads: waits for 4.1, "after its lock structure, in a form whose join does not make the
 session's lock hold every face (`wz_face_joins` makes a threads build `wz_one_lock` today)".

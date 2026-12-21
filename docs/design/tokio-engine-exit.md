@@ -277,7 +277,7 @@ calls the engine's read, step and due time and nothing else.
 The zenoh-c ABI runs over `wz-capi-port` and the cooperative engine, as `wz-capi-pico` does: the
 `os-host` form (`wz-capi-pico/Cargo.toml:233`) over `wz-runtime-posix`, on Linux and on Windows. Its
 doors reach the session through the receiver pico's doors use. That is the port's traits today, and
-D3's `SessionApi` once D3-8 lands (`docs/design/d3-one-call-path.md:418`, row G1), so one change moves
+D3's `SessionApi` once D3-8 lands (`docs/design/d3-one-call-path.md:421`, row G1), so one change moves
 both ABIs.
 
 - **Contract differences from pico** are a driver form and the preset's policies, never a second rule.
@@ -1537,7 +1537,7 @@ that name two files are refused.
 | U5-4, left (`:467`) | `wz-host-net`'s `multicast` and `link_interfaces::unicast_addresses_of_multicast_interfaces`, read by the tokio runtime's group sockets (`wz-runtime-tokio/src/lib.rs:3835`, `:3918`) and by wz-capi-c's scouting stand-in (`wz-capi-c/tests/it/scout_stand_in.rs:20`) | T9: the stand-in moves first to the socket the cooperative host joins a group with (`wz-runtime-posix/src/multicast.rs` @ `pub fn lay_link<S: MulticastSocket>(`), then the module goes with the tokio runtime |
 | U5-5, left (`:468`) | the tokio beacon's own `encode_join` | T6, and T9 for `multicast_glue` |
 | U4-21 (`:454`) | the Rust door's `periodic_list` in `wz-runtime-tokio/src/advanced_subscriber.rs` | T7 |
-| D3 G1 and K7 (`docs/design/d3-one-call-path.md:418`, `:471`), D3-9 (`:493`) | a second engine behind the doors | T2 for pico, T6 for zenoh-c; `SessionApi` then has one instantiation |
+| D3 G1 and K7 (`docs/design/d3-one-call-path.md:421`, `:474`), D3-9 (`:496`) | a second engine behind the doors | T2 for pico, T6 for zenoh-c; `SessionApi` then has one instantiation |
 
 The steps the exit waits on:
 

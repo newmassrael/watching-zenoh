@@ -1,6 +1,8 @@
-# The cooperative engine's fan-in: where each message's cost goes (design draft)
+# Where each message's cost goes in the cooperative engine's fan-in
 
-Status: design draft, 2026-12-06, on origin/main `eb6b065edd`. Nothing here is built or measured
+Status: design, 2026-12-06.
+
+Read on origin/main `eb6b065edd`. Nothing here is built or measured
 by this note but 4.1's **Measured**; 4.2 has landed since the reading (its **Landed**), so section 1
 reads a tree without it. Section 1 is the one reading it starts from; sections 2 to 4
 are read off the code, file:line on that commit; the effects in section 4 are estimates marked

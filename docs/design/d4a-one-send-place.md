@@ -1,6 +1,8 @@
-# D4a: one send place for every transport
+# One send place for every transport
 
-Status: built, read in main's code on 2026-12-13: D4a to D4d are on main. Of the slot calls the
+Status: reference, 2026-12-13.
+
+Built, read in main's code on 2026-12-13: D4a to D4d are on main. Of the slot calls the
 links keep, `tx_slot_send` and `tx_slot_abort` go with the slots themselves
 (`link-tx-ring.md` 4.2, step ltx-S5r). Written 2026-12-06 as design and record. Owner: the D4
 lane (branch `d4-1206`). The steps below
@@ -60,7 +62,7 @@ What 2e-2 settled, approved by the owner's delegate:
 - A chain's first fragment is written in the frame's slot.
 - A lend-only frame meeting a slot shorter than it is refused `NoTxSlot`, not cut into a chain.
 - A build with the heap but without `transport-tx-lend` copies each frame once more, into the
-  place's own buffer. No shipped image is that build (the tokio, cooperative and no-heap images all
+  place's own buffer. No image built today is that build (the tokio, cooperative and no-heap images all
   lend), so the copy is accepted. The note is in the module doc of `transport_tx/link_place.rs`.
 - 2e-2 also tests the multilink conduit move against upstream zenoh's multilink: a transport's
   links share its priority queues.
@@ -218,7 +220,7 @@ Out of scope:
   free, unless its session keeps it in its place (`link::SESSION_KEEPS_REFUSED`).
 - Left open:
   - A build without `transport-tx-lend` hands every batch over as bytes, so its batches wait in the
-    cell too. A batch behind a full cell is lost there. No shipped form is that build.
+    cell too. A batch behind a full cell is lost there. No form built today is that build.
 - A link taken down at once (`close_and_take_down`) gets its Close through the same last
   write in every profile, the lend-only one included. Upstream's close pushes a Close on every
   link (`io/zenoh-transport/src/unicast/universal/transport.rs` @

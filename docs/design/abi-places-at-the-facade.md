@@ -1,8 +1,10 @@
-# 6a: the ABI's places as the façade's own tables (design)
+# The ABI's places as the façade's own tables
 
-Status: design, fixed before code. Nothing below is built yet. Read on `aeb1524596` (main
-`38ed7c45b7` with the router's local face on top). The code of 6a lands after the m2b2 lane
-(section 7), on its tip.
+Status: in progress, 2026-12-22.
+
+Step 6a of `docs/c-abi-architecture.md` section 5: 6a-0, 6a-1, 6a-1d and 6a-2 are built, their
+measured deltas in `deploy/size-steps/register/abi-6a-*.toml`; 6a-3 and the lookup's row (6b) are
+open.
 
 ## 1. What 6a is
 
@@ -26,38 +28,17 @@ The fact register (`deploy/fact_owners.json`) files seven rows under step 6a:
 | `wz-capi-coop::region` | keys | `StateRegion.keys` | 6a-3 |
 
 This note designs 6a-1 in full and fixes the frame 6a-2 and 6a-3 follow. The coordinator's
-rulings on its three questions (2026-12-09) are in section 9 and written through the note. 6a-2
-follows 6b's steps, all of which are built (`docs/c-abi-migration/arch-l0-driver.md`).
+rulings of 2026-12-09 on its three questions (Q1 to Q3) are written into sections 3.3, 3.5 and
+3.6.
 
-## 2. What stands today
+## 2. What 6a-1 replaced
 
-The ABI states its places as a value the engine's plan reads
-(`crates/wz-capi-coop/src/arena.rs` @ `pub struct HeldPlaces {`): a layout for its handle of the
-session, one for each kind of entity whose object it keeps in a place of the session's
-(`entities`, indexed by the port's `EntityKind`), one for the one value of its own the engine
-keeps for the session's life (`abi_value`), and, with `lookup-walk`, one for the sockets a dial
-walk looks its node up by (`lookup`). The pico ABI builds it as a constant
-(`crates/wz-capi-pico/src/object_slot.rs` @ `pub(crate) const fn held_places(handle: core::alloc::Layout)`);
-the C ABI over the cooperative engine passes `HeldPlaces::NONE`
-(`crates/wz-capi-c/src/session/coop_engine.rs` @ `&wz_capi_coop::arena::HeldPlaces::NONE,`).
+Before 6a-1 the engine held the ABI's places as its own state: a `HeldPlaces` value the plan read
+per open, `EntityPlaces` claimed and given back through the port's `PlaceLender`, the ABI's one
+value (`AbiValue`) and the handle's place (`handle_place`). Two of the port's fourteen
+`EntityKind`s kept a place, pico's advanced publisher and advanced subscriber.
 
-The plan turns it into rows (`PlaceRows`: `handle_bytes`, `entity_bytes` by kind, `held`,
-`abi_value_bytes`, `lookup_bytes`), lays one record and one table of places for each, and the open
-lends them into `PlaceTables` (`arena.rs` @ `pub(crate) fn lent_from(&self, lend: &mut TableLender<'_>, rows: EntityRows) -> PlaceTables {`).
-The engine then holds each part:
-
-| part | held by the engine as | reached by the ABI through |
-|---|---|---|
-| the handle's place | `handle_place` of the session and of its drive (`engine.rs` @ `handle_place: Option<HandlePlace>,`) | `CoopDrive::handle_place` |
-| the ABI's one value | `abi_value: AbiValue`, its drop run after the session's state (`engine.rs` @ `struct AbiValue {`) | the port's `SessionApi::keep_abi_value` |
-| the entities' places | `places: EntityPlaces` in the session's state (`engine.rs` @ `places: EntityPlaces,`), two forms: tables of the arena, or one allocation per place where the tables take their memory on use (`arena.rs` @ `pub(crate) struct EntityPlaces {`) | the port's `PlaceLender` (`crates/wz-capi-port/src/entity_place.rs` @ `pub trait PlaceLender {`), as `&dyn PlaceLender` or by name, each call under the session's lock (`engine.rs` @ `self.lock().0.engine.places.claim(kind)`) |
-| the lookup's sockets | `PlaceTables.lookup`, opened by the engine's dial walk | the engine alone (`crates/wz-capi-coop/src/look_up.rs` @ `pub port: &'static LookupPort,`) |
-
-Of the fourteen kinds the port's `EntityKind` names, two keep a place
-(`entity_place.rs` @ `pub const fn keeps_place(self) -> bool {`): the advanced publisher and the
-advanced subscriber, both pico's objects. The other twelve are the session's rows and need no place.
-
-What is wrong with it, by the architecture's own rules:
+What was wrong with it, by the architecture's own rules:
 
 1. **An L4 fact held below L4.** The places, their layouts, their counts and who holds which are
    the façade's (section 5 step 6's table), and the engine keeps them as state, claims and gives
@@ -276,29 +257,10 @@ Each in the commit that makes its branch, asserting what the code does:
 Measured, not assumed, before it is called a gain: the size ledger of `pico-api-coop-nostd` and of
 the C ABI's coop image, the families the dyn crossing and the place parts lie in.
 
-## 7. Overlap with the lanes on `arena.rs`
-
-The base is m2b2-1209 (`46c5bd0232`, merge base `764beb29cb`); m2b-1209 (`533721acc5`) is
-absorbed into it; doors-1209 (`ac5725a357`) holds the same chunk-table change (`242edce067`)
-without the hold-back share. None of them touches a place; they touch the parts beside them.
-
-| file, item | m2b2-1209 | doors-1209 | 6a-1 | kind of overlap |
-|---|---|---|---|---|
-| `entity_place.rs`: the advanced caches' trait | the ring's trait becomes the chunk table's, over the chunk module's `CacheTable` (an arena since, `wz_session_core::cache_arena`) | the same | removes `PlaceLender`, `EntityPlace`, `keeps_place` from the same file | text: neighbouring hunks |
-| `arena.rs` `ArenaPart`: the cache ring's two parts | become the chunk table's two parts and their limits | the same | removes the place parts beside them | text |
-| `arena.rs` `ARENA_ROWS` and the row constants | `CACHE_RING_ROWS` renamed for the chunk table | the same | removes `ENTITY_PLACE_ROWS`, `HANDLE_ROWS`, `ABI_VALUE_ROWS` from the same sum and keeps `LOOKUP_ROWS` (6b's) | text, one expression |
-| `arena.rs` `SessionRows`: `cache_bytes` | adds a hold-back share for each advanced subscriber, read by `EntityKind::AdvancedSubscriber` of the session's rows | the chunk table without the share | keeps `EntityRows`; `EntityKind` has moved to L3 in 6a-0 | the share's read of `EntityKind` takes the new path: one import |
-| `arena.rs` `CacheSpan` and its `claimed` | `CacheChunkSpan`, a table over its span | the same | the place tables used the same helper to claim a buffer for good; the ABI's tables keep their own | text |
-| `engine.rs` the session's fields | `cache: Mutex<CacheRing>` becomes the chunk table | the same | removes `handle_place`, `abi_value`, `places` beside it | text: neighbouring fields |
-
-Order: m2b2 lands first; 6a-1 is written on its tip. 6a-0 touches none of these items but the
-imports of `EntityKind`, so it may land before m2b2; whichever lands second takes the new path.
-6a-1d then takes m2b2's chunk table itself into the pico ABI's places (section 3.6).
-
 ## 8. Steps
 
 - **6a-0.** `EntityKind` moves from the port to `wz-session-core`, its own commit, every user's
-  import with it; the port re-exports nothing of it. Independent of 6a-1, so it may go first.
+  import with it; the port re-exports nothing of it. Built.
 - **6a-1a.** The port's contract: `EngineCallbacks` with `type Places: AbiPlaces`, `AbiPlaces`,
   its `()`; the engine plans and keeps `Abi::Places` and offers `with_places`; every set but
   pico's takes `()`. `HeldPlaces` still feeds pico's type for one commit.
@@ -307,18 +269,9 @@ imports of `EntityKind`, so it may land before m2b2; whichever lands second take
   `HeldPlaces` (but the lookup's layout), `AbiValue`, `handle_place` and the port's
   `PlaceLender`, `EntityPlace`, `keeps_place` go. The abi-places row's six sites paid and
   `REPAY_CEILING` lowered by six in the same commit, the lookup's among them (section 3.5).
+  6a-1a and 6a-1b built.
 - **6a-1d.** After m2b2: the advanced caches' chunk table becomes a kind of the pico ABI's
   places, the port's chunk trait absorbed, the register's replay row paid (section 3.6). Built.
 - **6a-2** as section 5: the links' records in L2's crate, the register's four link rows paid.
   Built. **6a-3** as section 5.
 - **6b** moves the lookup's row with the dial walk (section 3.5).
-
-## 9. Rulings (coordinator, 2026-12-09)
-
-- **Q1, the lookup's row.** Re-filed to 6b. The path that does the work, the dial walk, decides
-  the owner; moving the row alone in 6a would have 6b move it again (section 3.5).
-- **Q2, the advanced caches' chunk table.** Joins the pico ABI's places in the step after 6a-1,
-  after m2b2 lands: one place, the façade's places, owns the memory of the ABI's objects, and the
-  port's chunk trait is absorbed as one kind of them (section 3.6, step 6a-1d).
-- **Q3, `EntityKind`.** Moves to L3 (`wz-session-core`) in its own commit, independent of 6a-1
-  and free to go first: the limits of the row counts are the session's (step 6a-0).

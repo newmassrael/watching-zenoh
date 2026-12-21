@@ -1,6 +1,8 @@
-# The AP presets against upstream zenoh: where each losing cell's cost lies, and the priced steps
+# Cost of the AP presets' losing cells against upstream zenoh
 
-Status: design note, 2026-11-30, on the base `6e0274026f`. Nothing in it was built or run for it. Every
+Status: design, 2026-11-30.
+
+Read on the base `6e0274026f`. Every
 figure is READ from a committed table or test (named where it is used), COUNTED from the source of this
 tree and of upstream zenoh at `UPSTREAM_VERSION` (1.10.2, the tree `upstream_root()` resolves), or an
 ESTIMATE named as one. It prices, cell by cell, the target that `docs/ap-architecture.md` states as
@@ -22,9 +24,7 @@ reading, the first full run of decision D13:
 
 The arms' medians of R1 are not in the tree: `--fill` writes the bound, and the run's `reading.json` was
 not committed. The point ratios (wz's median cost over upstream's) of some rows of the same reading are
-recorded in `docs/router-fanout-cost.md` section 1: the fan-out to 16 subscribers 32.8 (throughput) and
-20.7 (CPU), to one 3.3, the router at 8 B 3.2, multi-hop 3.9, scaling 5.3, 2.7, 1.45 and 1.23 at 1, 2, 4
-and 8 cores, the router's heap peak 3.0. R1 was taken before the changes that note records (2026-11-22,
+recorded in `docs/router-fanout-cost.md` section 1. R1 was taken before the changes that note records (2026-11-22,
 after the fill: the routing thread does no destination's I/O, the fan-out's carrier is encoded once, a
 frame's messages share a read of the tables, a Put's key is lent), so every row below is older than the
 tree of this note. So the "value" of each row below is its held bound, the ratio wz's cost is held at
@@ -49,82 +49,82 @@ row. Its single readings, for orientation only:
 
 ### 1.2 The 47 rows, by cause
 
-Every row is from R1 (2026-11-22, the tree of section 1.1). The last column names the steps of section 3
-that move it.
+Every row is from R1 (2026-11-22, the tree of section 1.1); its held bound is the row's in
+`deploy/ap_superiority.json`. The last column names the steps of section 3 that move it.
 
 **G1. The router's data path** (15 rows): a received Put routed and written to its destinations, in the
 router pair (upstream's programs on both sides, the router changed).
 
-| row | held | steps |
-|---|---:|---|
-| `router/thr/r1/8/msgs_per_s` | 3.426 | AP-2, AP-3, AP-4, AP-5, AP-6 |
-| `router/thr/r1/8/cpu_ns_per_msg` | 3.385 | AP-2, AP-3, AP-4, AP-5, AP-6 |
-| `router/thr/r1/1024/msgs_per_s` | 2.79 | AP-2, AP-3, AP-4, AP-5, AP-6 |
-| `router/thr/r1/1024/cpu_ns_per_msg` | 2.62 | AP-2, AP-3, AP-4, AP-5, AP-6 |
-| `router/thr/r1/65536/msgs_per_s` | 1.848 | AP-2, AP-3, AP-4, AP-5, AP-6 |
-| `router/thr/r1/65536/cpu_ns_per_msg` | 1.59 | AP-2, AP-3, AP-4, AP-5, AP-6 |
-| `router/fanout/r1/1/msgs_per_s` | 3.636 | AP-2, AP-3, AP-4, AP-5, AP-6 |
-| `router/fanout/r1/1/cpu_ns_per_msg` | 3.532 | AP-2, AP-3, AP-4, AP-5, AP-6 |
-| `router/fanout/r1/16/msgs_per_s` | 35.84 | AP-1, AP-2, AP-3, AP-5, AP-6 |
-| `router/fanout/r1/16/cpu_ns_per_msg` | 21.324 | AP-1, AP-2, AP-3, AP-5, AP-6 |
-| `router/multihop/r2/8/msgs_per_s` | 4.006 | AP-4, AP-6 |
-| `router/scaling/r1/1/msgs_per_s` | 7.388 | AP-6 |
-| `router/scaling/r1/2/msgs_per_s` | 2.9 | AP-6 |
-| `router/scaling/r1/4/msgs_per_s` | 1.522 | AP-6 |
-| `router/scaling/r1/8/msgs_per_s` | 1.554 | AP-6 |
+| row | steps |
+|---|---|
+| `router/thr/r1/8/msgs_per_s` | AP-2, AP-3, AP-4, AP-5, AP-6 |
+| `router/thr/r1/8/cpu_ns_per_msg` | AP-2, AP-3, AP-4, AP-5, AP-6 |
+| `router/thr/r1/1024/msgs_per_s` | AP-2, AP-3, AP-4, AP-5, AP-6 |
+| `router/thr/r1/1024/cpu_ns_per_msg` | AP-2, AP-3, AP-4, AP-5, AP-6 |
+| `router/thr/r1/65536/msgs_per_s` | AP-2, AP-3, AP-4, AP-5, AP-6 |
+| `router/thr/r1/65536/cpu_ns_per_msg` | AP-2, AP-3, AP-4, AP-5, AP-6 |
+| `router/fanout/r1/1/msgs_per_s` | AP-2, AP-3, AP-4, AP-5, AP-6 |
+| `router/fanout/r1/1/cpu_ns_per_msg` | AP-2, AP-3, AP-4, AP-5, AP-6 |
+| `router/fanout/r1/16/msgs_per_s` | AP-1, AP-2, AP-3, AP-5, AP-6 |
+| `router/fanout/r1/16/cpu_ns_per_msg` | AP-1, AP-2, AP-3, AP-5, AP-6 |
+| `router/multihop/r2/8/msgs_per_s` | AP-4, AP-6 |
+| `router/scaling/r1/1/msgs_per_s` | AP-6 |
+| `router/scaling/r1/2/msgs_per_s` | AP-6 |
+| `router/scaling/r1/4/msgs_per_s` | AP-6 |
+| `router/scaling/r1/8/msgs_per_s` | AP-6 |
 
 **G2. The Rust API's data path** (16 rows): a put by `z_pub_thr` and its delivery to `z_sub_thr`, both
 built against `wz-zenoh`; in `r1` the router is zenohd in both arms, so only the two clients differ.
 
-| row | held | steps |
-|---|---:|---|
-| `api/thr/p2p/8/msgs_per_s` | 4.544 | AP-8, AP-9 |
-| `api/thr/p2p/8/cpu_ns_per_msg` | 4.895 | AP-8, AP-9 |
-| `api/thr/p2p/1024/msgs_per_s` | 5.193 | AP-7, AP-8, AP-9 |
-| `api/thr/p2p/1024/cpu_ns_per_msg` | 4.324 | AP-7, AP-8, AP-9 |
-| `api/thr/p2p/65536/msgs_per_s` | 4.175 | AP-7, AP-8, AP-9 |
-| `api/thr/p2p/65536/cpu_ns_per_msg` | 2.264 | AP-7, AP-8, AP-9 |
-| `api/thr/r1/8/msgs_per_s` | 4.217 | AP-8, AP-9 |
-| `api/thr/r1/8/cpu_ns_per_msg` | 5.543 | AP-8, AP-9 |
-| `api/thr/r1/1024/msgs_per_s` | 3.917 | AP-7, AP-8, AP-9 |
-| `api/thr/r1/1024/cpu_ns_per_msg` | 4.334 | AP-7, AP-8, AP-9 |
-| `api/thr/r1/65536/msgs_per_s` | 1.433 | AP-7, AP-8, AP-9 |
-| `api/thr/r1/65536/cpu_ns_per_msg` | 1.498 | AP-7, AP-8, AP-9 |
-| `api/fanout/r1/1/msgs_per_s` | 4.214 | AP-8, AP-9 |
-| `api/fanout/r1/1/cpu_ns_per_msg` | 5.448 | AP-8, AP-9 |
-| `api/fanout/r1/16/msgs_per_s` | 2.607 | AP-8, AP-9 |
-| `api/fanout/r1/16/cpu_ns_per_msg` | 4.642 | AP-8, AP-9 |
+| row | steps |
+|---|---|
+| `api/thr/p2p/8/msgs_per_s` | AP-8, AP-9 |
+| `api/thr/p2p/8/cpu_ns_per_msg` | AP-8, AP-9 |
+| `api/thr/p2p/1024/msgs_per_s` | AP-7, AP-8, AP-9 |
+| `api/thr/p2p/1024/cpu_ns_per_msg` | AP-7, AP-8, AP-9 |
+| `api/thr/p2p/65536/msgs_per_s` | AP-7, AP-8, AP-9 |
+| `api/thr/p2p/65536/cpu_ns_per_msg` | AP-7, AP-8, AP-9 |
+| `api/thr/r1/8/msgs_per_s` | AP-8, AP-9 |
+| `api/thr/r1/8/cpu_ns_per_msg` | AP-8, AP-9 |
+| `api/thr/r1/1024/msgs_per_s` | AP-7, AP-8, AP-9 |
+| `api/thr/r1/1024/cpu_ns_per_msg` | AP-7, AP-8, AP-9 |
+| `api/thr/r1/65536/msgs_per_s` | AP-7, AP-8, AP-9 |
+| `api/thr/r1/65536/cpu_ns_per_msg` | AP-7, AP-8, AP-9 |
+| `api/fanout/r1/1/msgs_per_s` | AP-8, AP-9 |
+| `api/fanout/r1/1/cpu_ns_per_msg` | AP-8, AP-9 |
+| `api/fanout/r1/16/msgs_per_s` | AP-8, AP-9 |
+| `api/fanout/r1/16/cpu_ns_per_msg` | AP-8, AP-9 |
 
 **G3. Resident memory** (12 rows): peak RSS of the programs of a `thr` or `fanout` cell, and an idle peer.
 
-| row | held | steps |
-|---|---:|---|
-| `api/thr/p2p/8/rss_kib` | 1.375 | M3, AP-10 |
-| `api/thr/p2p/1024/rss_kib` | 1.375 | M3, AP-10 |
-| `api/thr/p2p/65536/rss_kib` | 1.375 | M3, AP-10 |
-| `api/thr/r1/8/rss_kib` | 1.375 | M3, AP-10 |
-| `api/thr/r1/1024/rss_kib` | 1.375 | M3, AP-10 |
-| `api/thr/r1/65536/rss_kib` | 1.375 | M3, AP-10 |
-| `router/thr/r1/8/rss_kib` | 1.375 | M3, AP-10 |
-| `router/thr/r1/1024/rss_kib` | 1.375 | M3, AP-10 |
-| `router/thr/r1/65536/rss_kib` | 1.375 | M3, AP-10 |
-| `router/fanout/r1/1/rss_kib` | 1.235 | M3, AP-10 |
-| `router/fanout/r1/16/rss_kib` | 1.235 | M3, AP-10 |
-| `api/idle/p2p/0/rss_kib` | 1.089 | M3, AP-10 |
+| row | steps |
+|---|---|
+| `api/thr/p2p/8/rss_kib` | M3, AP-10 |
+| `api/thr/p2p/1024/rss_kib` | M3, AP-10 |
+| `api/thr/p2p/65536/rss_kib` | M3, AP-10 |
+| `api/thr/r1/8/rss_kib` | M3, AP-10 |
+| `api/thr/r1/1024/rss_kib` | M3, AP-10 |
+| `api/thr/r1/65536/rss_kib` | M3, AP-10 |
+| `router/thr/r1/8/rss_kib` | M3, AP-10 |
+| `router/thr/r1/1024/rss_kib` | M3, AP-10 |
+| `router/thr/r1/65536/rss_kib` | M3, AP-10 |
+| `router/fanout/r1/1/rss_kib` | M3, AP-10 |
+| `router/fanout/r1/16/rss_kib` | M3, AP-10 |
+| `api/idle/p2p/0/rss_kib` | M3, AP-10 |
 
 **G4. Heap peak** (2 rows): the `thr` cell at 1,024 B again, with `heap_peak.so` preloaded.
 
-| row | held | steps |
-|---|---:|---|
-| `router/heap/r1/1024/heap_peak_kib` | 3.52 | M3, AP-10 |
-| `api/heap/p2p/1024/heap_peak_kib` | 1.983 | M3, AP-10 |
+| row | steps |
+|---|---|
+| `router/heap/r1/1024/heap_peak_kib` | M3, AP-10 |
+| `api/heap/p2p/1024/heap_peak_kib` | M3, AP-10 |
 
 **G5. Session open** (2 rows): `zenoh::open` in `z_put`, timed around the call.
 
-| row | held | steps |
-|---|---:|---|
-| `api/open/p2p/0/open_us` | 3.173 | M2, AP-11 |
-| `api/open/r1/0/open_us` | 1.589 | M2, AP-11 |
+| row | steps |
+|---|---|
+| `api/open/p2p/0/open_us` | M2, AP-11 |
+| `api/open/r1/0/open_us` | M2, AP-11 |
 
 ## 2. Per message, upstream against wz
 

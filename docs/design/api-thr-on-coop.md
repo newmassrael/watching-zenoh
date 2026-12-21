@@ -1,7 +1,10 @@
-# The Rust API preset's throughput on the cooperative engine, by stage (lane apithr-1209)
+# Throughput of the Rust API preset on the cooperative engine
 
-Status: reading and design, 2026-12-10, on the batch 33 integration tip `7675d0bce5`. Nothing here was
-built, run or measured by this lane. Every attribution is marked: **R** read from the code, **L** read
+Status: in progress, 2026-12-22.
+
+Where the API throughput cells lose to upstream, stage by stage, read on `7675d0bce5`, and the steps
+that follow: S1 is built (the window's turns on `DrivenSession` in `wz-capi-port`, run by the tokio
+driver as by the engine's thread); S2 to S4 wait on M-A1. Every attribution is marked: **R** read from the code, **L** read
 from the run named in section 1, **M** a measurement asked for in section 6. A cause still **M** is a
 candidate and says which reading decides it.
 
@@ -190,6 +193,6 @@ From the repository root, through `bx` on the host of section 1; M-A1 and M-A3 h
 
 ## 7. What this note does not claim
 
-- No figure here is this lane's; A1 is read from the code, and M-A2 under strace did not confirm it.
+- A1 is read from the code, and M-A2 under strace did not confirm it.
 - No step is claimed to make a cell WIN: S1 removes a write a put, and what is left (A2 to A4 and the
   op-cost lane's send body) is read by M-A1 on its tip before the next step is chosen.
