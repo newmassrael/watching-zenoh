@@ -269,8 +269,8 @@ python3 scripts/lib/size_ledger_gate.py --measure pico-api-coop-nostd
 python3 scripts/lib/size_ledger_gate.py --measure pico-client-coop-nostd
 ```
 
-`--measure` prints the `heap` rows to paste into `deploy/size_ledger.json` and each case's jobs.
-After the rows are filled, `--check` grades both.
+`--measure` prints the rows of a new area to set in `deploy/size_ledger.json` and each case's
+jobs; `--check` grades the filled rows.
 
 ## 7. Open
 
