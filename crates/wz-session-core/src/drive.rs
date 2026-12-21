@@ -183,7 +183,7 @@ impl<R: SessionRuntime, T: TimeSource> Copy for ReadFor<'_, R, T> {}
 // The engine's state is read only by the handshake checks, which a build without the Init body
 // has none of.
 #[cfg_attr(not(feature = "codec-init-body"), allow(unused_variables))]
-fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChainRead>(
+fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChainRead<'f>>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     facts: &crate::inbound::ControlFacts<'_>,
     chain: C,
@@ -206,9 +206,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // InitAck, and so are the other three theirs.
     // The peer's chain is read once for every reader below: its patch level and its region
     // identity off an Init as one walk answers them (some for every Init; a chain read where it
-    // lies answers what the walk of its read found), and, for the readers of a slice of owned
-    // entries that the extensions a build with an allocator negotiates take, the chain made owned
-    // once.
+    // lies answers what the walk of its read found). The readers of the extensions a build
+    // negotiates walk the entries the chain yields (`chain.entries()`), where they lie; the
+    // authentication and multilink stages read the chain made owned once.
     #[cfg(feature = "codec-init-body")]
     let (peer_patch, peer_region) = match facts {
         crate::inbound::ControlFacts::Init(_) => {
@@ -217,50 +217,14 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         }
         _ => (None, None),
     };
-    #[cfg(any(
-        all(
-            feature = "codec-init-body",
-            any(
-                feature = "transport-lowlatency",
-                feature = "transport-qos",
-                feature = "session-extqos",
-                feature = "session-extcompression",
-                feature = "session-extshm",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        ),
-        all(
-            feature = "codec-open-body",
-            any(
-                feature = "session-extshm",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        )
+    #[cfg(all(
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-extauth", feature = "transport-multilink")
     ))]
     let owned_chain = chain.held();
-    #[cfg(any(
-        all(
-            feature = "codec-init-body",
-            any(
-                feature = "transport-lowlatency",
-                feature = "transport-qos",
-                feature = "session-extqos",
-                feature = "session-extcompression",
-                feature = "session-extshm",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        ),
-        all(
-            feature = "codec-open-body",
-            any(
-                feature = "session-extshm",
-                feature = "session-extauth",
-                feature = "transport-multilink"
-            )
-        )
+    #[cfg(all(
+        any(feature = "codec-init-body", feature = "codec-open-body"),
+        any(feature = "session-extauth", feature = "transport-multilink")
     ))]
     let held: &[crate::transport_profile::ExtEntryOwned] = &owned_chain;
     // R311kc — initiator InitAck params validation (zenoh-pico
@@ -565,9 +529,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // arm matches any Init frame.
     #[cfg(all(feature = "transport-lowlatency", feature = "codec-init-body"))]
     if let crate::inbound::ControlFacts::Init(_) = facts {
-        read_for
-            .actions
-            .negotiate_lowlatency_against_peer(crate::extlowlatency::peer_offered_lowlatency(held));
+        read_for.actions.negotiate_lowlatency_against_peer(
+            crate::extlowlatency::peer_offered_lowlatency(chain.entries()),
+        );
     }
     // transport-qos — the same `&=` merge for the Z_EXT_QOS
     // offer on every admitted Init frame (zenoh "both sides
@@ -580,7 +544,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     if let crate::inbound::ControlFacts::Init(_) = facts {
         read_for
             .actions
-            .negotiate_qos_against_peer(crate::extqos::peer_offered_qos(held));
+            .negotiate_qos_against_peer(crate::extqos::peer_offered_qos(chain.entries()));
     }
     // session-extqos — the z64 `QoSLink` half: merge the
     // peer's priority band / reliability into ours under
@@ -596,7 +560,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     if let crate::inbound::ControlFacts::Init(crate::inbound::InitFacts { is_ack, .. }) = facts {
         if let Err(err) = read_for
             .actions
-            .negotiate_qos_link_against_peer(*is_ack, held)
+            .negotiate_qos_link_against_peer(*is_ack, chain.entries())
         {
             *to_engine = Some(E::EstablishmentExtRejected);
             return DriverLoopOutcome::QosLinkRejected(err);
@@ -610,7 +574,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     #[cfg(all(feature = "session-extcompression", feature = "codec-init-body"))]
     if let crate::inbound::ControlFacts::Init(_) = facts {
         read_for.actions.negotiate_compression_against_peer(
-            crate::extcompression::peer_offered_compression(held),
+            crate::extcompression::peer_offered_compression(chain.entries()),
         );
     }
     // session-extshm — the same `&=` merge for the SHM
@@ -620,7 +584,7 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     if let crate::inbound::ControlFacts::Init(_) = facts {
         read_for
             .actions
-            .negotiate_shm_against_peer(read_for.actions.shm_peer_offered(held));
+            .negotiate_shm_against_peer(read_for.actions.shm_peer_offered(chain.entries()));
     }
     // session-extshm (R311y507) — the CHALLENGE-RESPONSE,
     // which supersedes the capability `&=` above whenever an
@@ -638,9 +602,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     #[cfg(all(feature = "session-extshm", feature = "codec-init-body"))]
     if let crate::inbound::ControlFacts::Init(crate::inbound::InitFacts { is_ack, .. }) = facts {
         if *is_ack {
-            read_for.actions.shm_recv_init_ack(held);
+            read_for.actions.shm_recv_init_ack(chain.entries());
         } else {
-            read_for.actions.shm_recv_init_syn(held);
+            read_for.actions.shm_recv_init_syn(chain.entries());
         }
     }
     // session-extshm (R311y507) — the Open phase, where BOTH
@@ -658,9 +622,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     #[cfg(all(feature = "session-extshm", feature = "codec-open-body"))]
     if let crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts { is_ack, .. }) = facts {
         let refused = if *is_ack {
-            read_for.actions.shm_recv_open_ack(held)
+            read_for.actions.shm_recv_open_ack(chain.entries())
         } else {
-            read_for.actions.shm_recv_open_syn(held)
+            read_for.actions.shm_recv_open_syn(chain.entries())
         };
         if refused.is_err() {
             *to_engine = Some(E::EstablishmentExtRejected);

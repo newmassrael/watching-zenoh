@@ -78,6 +78,9 @@ and is the last step (A5).
 ## 4. Steps
 
 Every step keeps the tests green. Each is a behaviour-preserving change of a reader's input.
+A1 and A2 are one commit on `nh-ext-1222`: the entries a chain yields carry the chain's lifetime
+(`ExtChainRead<'f>`, its `Entry: ExtEntryBytes<'f>`), which the shared memory readers that hand
+back the `Shm` body need, so the two steps share the trait's change.
 
 - **A1**: readers 1 to 8 and 10 take the entries a chain yields. `drive.rs` hands them
   `chain.entries()`. The owned chain is still made for 9, 11 and 12.

@@ -1388,7 +1388,7 @@ mod tests {
 
         // The peer's Init carries no QoS ext at all.
         primary
-            .negotiate_qos_link_against_peer(false, &[])
+            .negotiate_qos_link_against_peer::<&ExtEntryOwned>(false, &[])
             .expect("a NoQoS peer is not an error");
         assert_eq!(
             primary.qos_link_metadata(),
