@@ -1,0 +1,11 @@
+title = "receive step 1: entries kept under a bound of no time"
+design = "docs/design/receive-step.md"
+section = "3.1"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl"
+# Judged on instructions per operation: the session's hold gone from each step of a session the
+# application drives (note 3.1). A defect fix: its bytes are measured with it.
+estimate = [0, 50]
+deletes = ["Session::seat_wait's hold at each step of a session the application drives"]
