@@ -1416,7 +1416,8 @@ fn a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other
 
 /// A session with two peer faces that closes while the stream of one holds part of a put's frame
 /// tells each peer its end: the cut face's peer hears the put whole and reads the Close behind it,
-/// and the other face's peer hears the same, whichever lock a send to a face is made under. CONTROL:
+/// and the other face's peer hears the same, whichever lock a send to a face is made under. Where a
+/// link keeps no rest the put wrote that frame whole, and the close finds nothing held. CONTROL:
 /// one write was cut, longer than what the stream took. Turned red by a close of one face that
 /// waits for another's, or by a link of one record (`RING_RECORDS`) that keeps no Close for it
 /// (`StreamFlow::write_kept_close`).
@@ -1438,6 +1439,9 @@ fn a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame() {
             sim.rest(&publisher);
             sim.cut_the_next_write(STAND_IN_AT, cut);
             let last = payload(9, 0, PAYLOAD);
+            if !KEEPS_REST {
+                sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+            }
             publisher
                 .publish_on_wire_all(
                     KEY,
@@ -1446,7 +1450,9 @@ fn a_close_tells_both_peers_while_one_stream_holds_part_of_a_frame() {
                     &put(CongestionControl::Block),
                 )
                 .expect("the put before the close is sent");
-            sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+            if KEEPS_REST {
+                sim.beside_withheld_room(|| room_again(STAND_IN_AT));
+            }
             SessionDrive::close(&*publisher);
             assert_one_write_cut(&sim, cut);
             sim.turns_to_rest();

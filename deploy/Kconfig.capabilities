@@ -1519,7 +1519,7 @@ config WZ_CAP_READER_NEVER_WAITS
 	bool "reader-never-waits"
 	default n
 	help
-	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies.
+	  The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is closed, as its peer would read what follows as the rest. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies.
 	  Exported by: pico.
 
 config WZ_CAP_PREPARED_GROUP_PUTS

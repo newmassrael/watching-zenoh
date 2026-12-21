@@ -3,7 +3,8 @@
 Status: design, 2026-12-20, branch `group-session-note-1220`. Kind: **structural replacement
 ONE-group, the design tip**. Cell: the group's session in `pico-api-coop-nostd`. It takes the
 place of the targets and of the step order of `group-one-face.md`, which stays as the record of
-what was read before. Step 1 is written (register row `ONE-group-1`); the steps after it are not.
+what was read before. Step 1 is written (register row `ONE-group-1`) and the send half of step 2
+(`ONE-group-2a`, section 4.1); the receive half of step 2 and the steps after it are not.
 
 Every wz byte is a whole symbol of the size verdict's receipt of `bc7647560a` merged with main
 `c8ba9d124d` (api 479,224 B, 9,353 under that main; nostd +0, RAM +0). Every zenoh-pico byte is a whole symbol of the explain
@@ -177,13 +178,70 @@ group's: `iface` found, the extra groups of `join`, the family of each checked a
 Each lands by itself with its tests green and its measured bytes on the register's row, and none
 leaves the old path beside the new one.
 
-| step | what stays | what it deletes, B today |
-|---|---|---|
-| 1. the life | `UnicastLink`, `Session::look` | `JoinLife`, `group_look`, `move_group_life`, `open_groups`, `first_group_steps`, `judge_group`, `open_group_join`: read as about 4,900 and measured at 320, the making of a join being inlined in the one look until step 4. `group_turn` stays until step 2, whose record the link's turn steps |
-| 2. the record | `SessionLinkActions`, `StreamFlow::receive`, `dispatch_unit`, the link's upkeep and close | `StepReads`, `GroupStep`, `step_group`, `group_step`, `GroupPlace`, `GroupPump`, `RowSends`, `GroupTxCore`'s copies, `GroupRow`, `leave_group_rows`, `SessionFsmMulticast`: about 14,000 |
-| 3. the writers | the link's writers of a declaration, an Interest and a reply | `tell_group`, `LendTx`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member`: about 4,200 |
-| 4. the open | `open_links`, `place_link_session` | `join_group`, `GroupRows`, what is left of `settle_groups`: about 3,100 |
-| 5. the locator | `read_endpoint` | `read_udp` and `parse_group_locator`'s own reading: about 1,460 |
+| step | what stays | what it deletes | net, at most |
+|---|---|---|---:|
+| 1. the life | `UnicastLink`, `Session::look` | `JoinLife`, `group_look`, `move_group_life`, `open_groups`, `first_group_steps`, `judge_group`, `open_group_join` | 320, measured |
+| 2. the record | `SessionLinkActions`, `StreamFlow::receive`, `dispatch_unit`, the link's turn, upkeep and close | `StepReads`, `GroupStep`, `step_group`, `group_step`, `group_turn`, `GroupPlace`, `GroupPump`, `GroupRow`, `GroupRows`, `join_group`, `RowSends`, `GroupTxCore`'s copies, `leave_group_rows`, `SessionFsmMulticast` | 17,208 |
+| 3. the writers | the link's writers of a declaration, an Interest and a reply | `tell_group`, `LendTx`, `StageReplies`, `GroupNotes`, `MemberAnswer`, `next_group_member` | 4,217 |
+| 4. the open | `open_links` | `make_groups`, `settle_groups`, `make_group_face`, `groups_open` | 2,444 |
+| 5. the locator | `read_endpoint` | `read_udp` and `parse_group_locator`'s own reading | 1,462 |
+
+The last column is what the bodies deleted take less what replaces them, the targets of section 1,
+which bound it and are read nowhere yet: 25,651 in all. A size of the deleted bodies alone says
+nothing of a step: step 1's were 4,900 and it gave 320, the making of a join having moved into the
+one look. Read with each piece of a group's open out of line, over step 1:
+
+| part | B | goes with |
+|---|---:|---|
+| the group's own record made, opened, ended and let go of | 4,799 | step 2 |
+| the open's walk of the groups | 2,444 | step 4, before what it adds to the link's walk |
+| the plan, the parameters and the judgment of a group refused | 981 | stays |
+
+Step 2 is the receive (9,791 to 2,390), the send (2,530 to 250), the beacon (888 to 950), what is
+left of the turn (4,090 to 200) and the record's part above (4,799 to the 1,100 of section 3.4). It
+is done when `join_group`, `GroupPlace::open`, `GroupRow::place`, `GroupPump` and `GroupRows`
+are in no image, and the group's row takes 10,968 B or less on the host.
+
+### 4.1 The two halves of step 2
+
+The send half lands first (`ONE-group-2a`). A group's row holds a link's record in the place of the
+group's own transmit state: `SessionLinkActions` over the stack's datagram link, or over a datagram
+socket where the device is another (raw Ethernet, a program's link). `GroupTxCore`, `TxWire`,
+`GroupDriver`, `GroupSide`, the second batch buffer and the three clocks of a wait are gone from this
+engine. No sender is written for a group; what is named for it calls the bodies a link has:
+
+| of the group | calls, of the link |
+|---|---|
+| `send_join` | `advertise` for the sequence numbers, `send_unframed` for the message |
+| `send_message` | `dispatch_network_message_in`, `flush_express` |
+| `end_behind` | `flush_open_batch`, `send_unframed` of a Close, `leave_established` |
+| `count_link_as` | `TransportMetrics::open_link` |
+| `end_auto_batching` | `close_and_drain`, `flush_open_batch` |
+
+One stage was added to `DispatchStage`, `OfGroup`: a group is offered each message of a session
+where a link is sent its own, and its sender waits for the link's room where it stands, the group
+having no peer whose acknowledgement ends the wait.
+
+Read at `fdc478ee5c` over main `bb10d98c37`: api -1,861, pdef -1,310, nostd +0, RAM +0 in each. The
+ring a group's link sends from is the group's own, of the group's batch, claimed beside its receive
+buffer, so a link's slots keep the links' batch; over `1bbd4f667f` that cost -48 of the api. The
+bodies of `GroupTxCore` and its driver took 2,388 of the api. `GroupTx` grew by 1,215, most of it
+`join_at_once` 1,170, into which the JOIN's encoding went; `place_group_link` takes 1,038, and
+`place_actions` 697 is a body of its own, which `place_link_session` held inlined before.
+
+The receive half is what is left. In the api at `2b2d19c132`:
+
+| part | B now | target |
+|---|---:|---:|
+| the receive: `StepReads` 5,970, `meet_join_seated` 1,067, `RejoinPair` and `RejoinBuf` 795, the member's lookup, leave and duties 1,421 | 9,253 | 2,390 |
+| the turn: `step_group` 2,739, `group_step`, `group_turn`, `read_group`, `let_group_go`, `leave_group_row`, `write_own`, `own_sends` | 3,757 | 200 |
+| the record: `TransportState::open_group` 2,069, `place_group_link` 1,038, `GroupRows::over` 579, `group_at` 63 | 3,749 | 1,100 |
+| **the receive half** | **16,759** | **3,690** |
+
+It deletes the names the step is done by that are left: `join_group`, `GroupPlace::open`,
+`GroupPump` and `GroupRows`; `GroupRow::place` went with the send half. It also takes the copy of
+the group's parameters out of the row: the row is 11,224 B on the host with it and 10,968 or less is
+asked.
 
 The member table and its rows stay, as zenoh-pico's list does. No type is added: the group's
 sockets are a kind of the link's placed sockets, and its session is the link's record placed at the
@@ -223,7 +281,7 @@ the bodies above, so a switch would give back no more than these.
 |---|---|---|
 | `engine/direct.rs` | `row_turn`, `look`: the group's arms gone; `seat_wait` and `session_turn` not changed | the drive's |
 | `drive.rs`, `session_actions.rs` | `ReadFor`'s peer by the source; JOIN in `control_unit`; the member arm of `lease_deadlines` | the receive's |
-| `erased_socket.rs`, `stream_link.rs` | a placed socket that gives a source and sends by a second socket | the link's |
-| `transport_tx.rs`, `send_place.rs` | the JOIN's sequence numbers read off the link's sender | the sender's |
+| `erased_socket.rs`, `stream_link.rs` | done in the send half: a group's link is a datagram link over a socket that sends to one address. A socket that gives a source is the receive half's | the link's |
+| `session_actions.rs` | done in the send half: `advertise`, `send_unframed`, the stage `OfGroup` | the sender's |
 | `DirectSink::retract_member` | called as today | the declarations' |
 | `app_link_table.rs`, `app_transport.rs`, `app_link.rs` | not changed; `parse_group_locator` keeps its signature | the application link's |

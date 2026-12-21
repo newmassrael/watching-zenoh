@@ -34,7 +34,7 @@ pub struct PosixRawEth {
 
 impl RawEthDevice for PosixRawEth {
     // A full device queue is `EAGAIN` or `ENOBUFS`: nothing was sent, and the frame waits for room.
-    fn send_frame(&mut self, frame: &[u8]) -> GroupSend {
+    fn send_frame(&self, frame: &[u8]) -> GroupSend {
         loop {
             // SAFETY: `frame` is live and readable for its length.
             let sent = unsafe { libc::send(self.fd, frame.as_ptr().cast(), frame.len(), 0) };
@@ -51,7 +51,7 @@ impl RawEthDevice for PosixRawEth {
 
     // A frame longer than `buf` is cut to it, as a datagram socket cuts one. An error is a quiet
     // socket: pico's raweth link reports no carrier, and its receive drops what it cannot read.
-    fn recv_frame(&mut self, buf: &mut [u8]) -> Option<usize> {
+    fn recv_frame(&self, buf: &mut [u8]) -> Option<usize> {
         loop {
             // SAFETY: `buf` is live and writable for its length.
             let got = unsafe { libc::recv(self.fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
@@ -62,6 +62,15 @@ impl RawEthDevice for PosixRawEth {
                 return None;
             }
         }
+    }
+
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        crate::measured(|| crate::net::poll_writable(self.fd, timeout_us))
+    }
+
+    #[cfg(feature = "fragment-pacing")]
+    fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
+        crate::hold_for(timeout_us)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {

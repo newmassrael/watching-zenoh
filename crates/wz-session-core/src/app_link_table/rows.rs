@@ -247,8 +247,8 @@ struct Walk {
 }
 
 impl Walk {
-    /// The next row, out of line: one body for every walk of the rows.
-    #[inline(never)]
+    /// The next row.
+    #[inline]
     fn step(&mut self) -> Option<NonNull<Row>> {
         while self.left == 0 {
             let run = self.next?;
@@ -385,16 +385,16 @@ impl Rows {
         })
     }
 
-    /// The row of `handle`; none for 0, which names no link. Out of line, as [`Self::find_mut`]
-    /// is: nearly every call of the table begins with one of the two.
-    #[inline(never)]
+    /// The row of `handle`; none for 0, which names no link. In line, as [`Self::find_mut`] is:
+    /// nearly every call of the table begins with one of the two, so the call is the cost.
+    #[inline]
     pub(super) fn find(&self, handle: LinkHandle) -> Option<&Row> {
         let (row, _) = self.reach(self.heap.as_ptr().cast_mut(), handle)?;
         // SAFETY: as `Self::iter` states.
         Some(unsafe { row.as_ref() })
     }
 
-    #[inline(never)]
+    #[inline]
     pub(super) fn find_mut(&mut self, handle: LinkHandle) -> Option<&mut Row> {
         self.find_marked(handle).map(|(row, _)| row)
     }

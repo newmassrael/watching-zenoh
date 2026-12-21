@@ -947,11 +947,12 @@ pub(crate) unsafe fn declare_publisher_stated(
         };
         let Ok((row, loan)) = engine.declare_row(
             ke,
-            KeyStated::Own {
+            KeyStated {
                 cut: OwnPrefix::Whole,
                 held: caller_declared,
                 retracts: false,
                 announced: false,
+                gated: true,
             },
             links,
             RowAsk::WriteFilter {

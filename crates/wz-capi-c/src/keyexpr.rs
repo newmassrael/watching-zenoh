@@ -1042,7 +1042,7 @@ pub(crate) unsafe fn keyexpr_mapping(
 }
 
 /// The declaration `z_declare_keyexpr` bound the key `ke` lends, as a declaration of an
-/// entity on `engine`'s session names the caller's (`KeyStated::Own`'s `held`): its
+/// entity on `engine`'s session names the caller's (`KeyStated`'s `held`): its
 /// id, its row and the whole key it covers. `None` for a view, a key no one declared, and one
 /// declared on another session, whose id names nothing on this one.
 ///

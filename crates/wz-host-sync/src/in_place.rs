@@ -124,6 +124,17 @@ impl<T, R: RawMutex> Mutex<T, R> {
         }
     }
 
+    /// The lock within `wait_ns` of waiting for it ([`RawMutex::try_lock_for`]): `None` once that
+    /// time ran out with another thread holding it.
+    #[inline]
+    pub fn try_lock_for(&self, wait_ns: u64) -> Option<MutexGuard<'_, T, R>> {
+        if self.raw.try_lock_for(wait_ns) {
+            Some(MutexGuard::taken(self))
+        } else {
+            None
+        }
+    }
+
     /// [`Self::lock`], as the host's and a kernel's locks answer it: every take of `RawLock` is a
     /// call of its one body already, so a caller with many sites has no other take to choose.
     pub fn lock_called(&self) -> CalledGuard<'_, T, R> {

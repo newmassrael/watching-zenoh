@@ -22,18 +22,18 @@ use crate::{CoopConfig, EngineHold};
 
 /// How long a message that may not be dropped waits for room, in microseconds: well inside the
 /// session's lease.
-const WAIT_US: u64 = 50_000;
+pub(super) const WAIT_US: u64 = 50_000;
 /// The most a closed link waits for its stream to take what it owes, its Close among it: the
 /// keep-alive interval of the lease the tests open with, in microseconds
 /// (`TxPipeline::close_wait_us`).
-fn drain_us() -> u64 {
+pub(super) fn drain_us() -> u64 {
     super::client_config().lease_ms * 1_000 / 3
 }
 
 /// A client rested on its link to a stand-in, which has room still; a spent wait settled as
 /// `keeps` says. A lane of its link holds one batch, as a link of the arena does whatever its queue
 /// says, so a blocking send finds no room where a link has lanes of its own (`link-pipeline`) too.
-fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
+pub(super) fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
     let client = sim.open_ip(

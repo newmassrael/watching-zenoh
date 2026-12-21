@@ -500,12 +500,19 @@ impl<F: CellFlag> TxLanes<F> {
         })
     }
 
-    /// The byte at `at` of the record lent as `slot`.
-    pub(super) fn byte(&self, slot: TxSlot, at: usize) -> Option<u8> {
+    /// [`TxRegion::read`](super::records::TxRegion::read) of a record of the lanes.
+    pub(super) fn read<T>(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        read: impl FnOnce(&[u8]) -> T,
+    ) -> Option<T> {
         let (_, base, room) = self.lent(slot)?;
+        let end = start.checked_add(len)?;
         // SAFETY: the record is the writer's, lent `room` bytes from `base`, which stay where they
-        // are while it holds it; `at` is inside them.
-        (at < room).then(|| unsafe { base.add(at).read() })
+        // are while it holds it; `start .. end` is inside them.
+        (end <= room).then(|| read(unsafe { core::slice::from_raw_parts(base.add(start), len) }))
     }
 
     /// Let the record lent as `slot` go unsent.

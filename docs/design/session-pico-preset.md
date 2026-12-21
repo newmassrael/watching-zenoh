@@ -186,7 +186,7 @@ coordinator reads the ledger after each, and its reading replaces the stage's es
 
 `face-send-places` decides the multi-threaded library too. Before it, a `threads` build kept each
 face's send place whatever was named, and with it the plans. After it, a
-`threads` build of a target with the host's locks that takes faces past the dial role's keeps each
+`threads` build of a target with the host's locks keeps each
 face's own place only where the switch is named; otherwise it takes zenoh-pico's locks, the
 send-lock form (`wz_send_lock`, `crates/wz-capi-coop/build.rs`). A first cut of this stage put
 those builds in the one-lock form (`wz_one_lock`), one lock for session and transmit; it is not
@@ -225,9 +225,12 @@ held under the session's lock is a bug; a debug build on `std` fails such a send
 get, reply), the step's own sends and the batch window's flush; a batch window of a session none of
 whose faces is awake takes neither lock, as zenoh-pico's multicast batch takes no session lock.
 
-The dial role's face alone (a client) keeps its form: its send place apart from the session's lock
-is already zenoh-pico's one transport with one transmit lock, and `pico-client-coop-nostd` does not
-move.
+The dial role's face alone (a client) with a read task takes the send lock too, as zenoh-pico's
+unicast transport of a client has the same `_mutex_tx`: its KeepAlives and the sends of its step are
+made under that lock and not under the face's place, so a put under the place alone would write the
+link beside them. A client whose reader waits for no room (`reader-never-waits`) keeps its send place
+apart from the session's lock, and its link holds its own ring for each send. A client of one thread
+has no second sender, and `pico-client-coop-nostd` does not move.
 
 Not compiled in a preset build with `threads` that takes faces (whole bodies of the case, every
 job they lie in, 24,669 B [measured]): `write_leg` 4,875, `send_answers_owed` 3,838, `told_of` 3,471,

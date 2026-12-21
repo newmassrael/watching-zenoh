@@ -104,9 +104,9 @@ impl DatagramPeer {
         };
         // The socket names its kind where a build has more than `udp/` (`DatagramSocket::LINK`);
         // a build without `dtls` has `udp/` alone.
-        #[cfg(feature = "dtls")]
+        #[cfg(any(feature = "dtls", feature = "raweth"))]
         let kind = socket.datagram_link().kind;
-        #[cfg(not(feature = "dtls"))]
+        #[cfg(not(any(feature = "dtls", feature = "raweth")))]
         let kind = LinkProto::Udp.kind();
         wz_session_core::link::LinkSubject::ip(
             kind,
@@ -664,9 +664,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// The kind of link a datagram link is: `udp/`, or the kind of the layer its socket's
     /// datagrams cross (`DatagramSocket::LINK`).
     pub(super) fn datagram_kind(&self) -> wz_session_core::link::LinkKind {
-        #[cfg(feature = "dtls")]
+        #[cfg(any(feature = "dtls", feature = "raweth"))]
         let kind = self.datagram_socket().datagram_link().kind;
-        #[cfg(not(feature = "dtls"))]
+        #[cfg(not(any(feature = "dtls", feature = "raweth")))]
         let kind = LinkProto::Udp.kind();
         kind
     }
@@ -677,8 +677,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// (`link_mtu` bounds the session's send budget, so a message past it fragments instead of
     /// being encoded into a slot too short for it).
     ///
-    /// Whatever its storage, a frame is one datagram, so it is held to UDP's link MTU as
-    /// zenoh-pico's is: storage sized to the batch (65,535 bytes at zenoh-pico's host value) would
+    /// Whatever its storage, a frame is one datagram, so it is held to what one carries, UDP's link
+    /// MTU as zenoh-pico's is: storage sized to the batch (65,535 bytes at zenoh-pico's host value) would
     /// let a full batch past what the socket sends, and a refused send ends the link's writer.
     pub(super) fn datagram_mtu(&self) -> usize {
         let storage = if self.tx.lends() {
@@ -687,10 +687,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             DEFAULT_LINK_MTU
         };
         // A layer over the datagrams takes its own part of each (a `dtls/` record's header and
-        // tag), which the socket's type states.
-        #[cfg(feature = "dtls")]
+        // tag), and an Ethernet frame carries more than UDP's: the socket's type states it.
+        #[cfg(any(feature = "dtls", feature = "raweth"))]
         let mtu = self.datagram_socket().datagram_link().mtu;
-        #[cfg(not(feature = "dtls"))]
+        #[cfg(not(any(feature = "dtls", feature = "raweth")))]
         let mtu = wz_session_core::link::UDP_LINK_MTU;
         storage.min(mtu)
     }
@@ -709,11 +709,27 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// the link's ring holds only the frames the session holds lent, which the session's own sends
     /// settle: it always has room, and never waits under the session's lock. A link that paces its
     /// fragments keeps a fragment not due yet in the record it was lent: its sender waits only
-    /// while those fill the ring.
+    /// while those fill the ring, and on one that keeps what its socket had no room for while it
+    /// keeps any.
     pub(super) fn datagram_room(&self, peer: &DatagramPeer, wait: RoomWait) -> RoomAnswer {
         #[cfg(feature = "fragment-pacing")]
         if let Some(answer) = self.wait_paced(peer, wait) {
             return answer;
+        }
+        // A group's link over a program's transport, whose socket refuses a datagram rather than
+        // hold its sender.
+        #[cfg(feature = "app-link")]
+        if self.datagram_socket().room_is_asked() {
+            let (RoomWait::Drop { wait_us } | RoomWait::Block { wait_us }) = wait;
+            let (room, waited_us) = self.datagram_socket().wait_writable(wait_us);
+            return RoomAnswer {
+                room: if room {
+                    LinkRoom::Free
+                } else {
+                    LinkRoom::Congested
+                },
+                waited_us,
+            };
         }
         let _ = (peer, wait);
         RoomAnswer::at_once(LinkRoom::Free)

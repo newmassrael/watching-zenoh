@@ -222,11 +222,12 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                     .spoken_in(WireDialect::Pico),
             );
             sim.turns_until("the session to hold its face", || session.faces_up() == 1);
-            let key = KeyStated::Own {
+            let key = KeyStated {
                 cut: OwnPrefix::Whole,
                 held: None,
                 retracts: true,
                 announced: false,
+                gated: true,
             };
             let mut order = Some(ListenerAsk::token(()));
             let (token, _) = session

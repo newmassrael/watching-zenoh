@@ -3240,6 +3240,21 @@ pub struct Vacant<'a, K, T> {
 }
 
 impl<'a, K, T> Vacant<'a, K, T> {
+    /// The slot as one of a table of rows of `Of`, named by kind `Named`: its own table's, which
+    /// a body that takes a slot of one of several tables answers apart from its rows' type.
+    ///
+    /// # Safety
+    /// The slot is written, if at all, as one of the table it was taken of.
+    pub(crate) unsafe fn retyped<Named, Of>(self) -> Vacant<'a, Named, Of> {
+        let taken = core::mem::ManuallyDrop::new(self);
+        // SAFETY: the one read of the slot taken, which `taken` never drops.
+        let raw = unsafe { core::ptr::read(&taken.raw) };
+        Vacant {
+            raw,
+            kind: PhantomData,
+        }
+    }
+
     /// The handle the row will have once written, read before it is.
     pub fn handle(&self) -> Handle<K> {
         self.raw.handle.tag()

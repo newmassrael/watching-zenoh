@@ -218,7 +218,7 @@ put deleted. So the plan stays, and the list is cut in two:
 | step | deletes | keeps, and why |
 |---|---|---|
 | SND-2a | a get's own walk of the faces (the put's `write_lane` is the one), `TxRoute::write` apart from the push, the flush of a frame the place sends itself, the second claim of a chain's first fragment, the drain of an express message in a build of one conduit | the conduit's lock and the plan |
-| SND-2b | the conduit's lock and its sender flag | closed, not built: without the lock 0 / -128, before what the read needs to take the send lock |
+| SND-2b | the conduit's lock, where every send is made under the send lock | the lock in the form of `reader-never-waits`, and the sender's flag: built once the read's sends took the send lock (`put-locks.md` section 7) |
 | SND-2c | the buffers between the place and a message's writer, and the bytes kept apart to be copied in (section 9) | the copies of the batch's end that the link owns |
 
 The plan is read under the send lock alone where the faces share one. The lock of its own
@@ -251,8 +251,8 @@ read's KeepAlive share, and with the conduit under no lock of its own the check 
 `settle_class` reaches no conduit: the limits lie with the link.
 
 zenoh-pico's KeepAlive takes the transmit lock a put takes (`vendor/zenoh-pico/src/transport/common/tx.c`
-@ `z_result_t _z_transport_tx_send_t_msg(`). A read that took the send lock for it here would try it, as the read waits on no send
-(`Session::try_send_for_read`).
+@ `z_result_t _z_transport_tx_send_t_msg(`). The read does too since LNK-2a, and waits for it, so SND-2b holds the
+conduit under that lock: `put-locks.md` section 7.
 
 ## 9. The sends of a get: one buffer under one writer
 

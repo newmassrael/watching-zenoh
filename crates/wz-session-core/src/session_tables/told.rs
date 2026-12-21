@@ -454,6 +454,14 @@ pub enum Quota {
     AggregateFilters,
 }
 
+impl Quota {
+    /// Whether it is a write filter's, counted in the filters' table. The filters' bounds are
+    /// stated after every entity's.
+    pub(super) const fn is_filter(self) -> bool {
+        self as u8 >= Self::Publishers as u8
+    }
+}
+
 /// The told set of one row, of the generation of the row it was written for, and the mark of the
 /// row's going: `0` while the row stands, otherwise the count its going was given, which orders
 /// the retractions owed in the order the rows went, and the bound the slot it keeps counts under.

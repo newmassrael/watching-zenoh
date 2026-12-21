@@ -202,7 +202,11 @@ impl<R: RxReassembly> FacePump<R> {
         if self.engine.is_in_final_state() {
             return Some(DriverOutcome::Terminated);
         }
-        if wz_session_core::drive::check_out_of_band(&self.actions, &mut self.engine) {
+        if wz_session_core::drive::check_out_of_band(
+            &self.actions,
+            &mut self.engine,
+            &mut wz_session_core::driver_loop::Unread,
+        ) {
             return None;
         }
         self.state_host_wake(extra_ms);

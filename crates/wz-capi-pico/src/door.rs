@@ -577,12 +577,13 @@ pub(crate) fn declare_by(
     let Some(retracts) = facts.retraction.names_key(role) else {
         return Err(Z_ERR_GENERIC);
     };
-    let stated = KeyStated::Own {
+    let stated = KeyStated {
         cut: facts.key_rule(keys).own,
         held: existing
             .and_then(|existing| existing.held_on(engine, RowLinks::keeping(links.set()))),
         retracts,
         announced,
+        gated: true,
     };
     engine
         .declare_row(keyexpr, stated, links, ask)
