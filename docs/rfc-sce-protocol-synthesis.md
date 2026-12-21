@@ -3381,7 +3381,7 @@ through Phase 2.
 
 ### 6.2 Testing requirements (new)
 
-#### §6.2.1 Cross-backend parity
+### §6.2.1 Cross-backend parity
 
 Every `algorithm` and `codec` kind
 with a `<sce:test-vector>` must round-trip identically in both Rust
@@ -3389,14 +3389,14 @@ and C backends. Enforced by a shared test runner consuming the SCXML
 sources, generating both backends, executing both, and diffing byte
 vectors.
 
-#### §6.2.2 Wire replay
+### §6.2.2 Wire replay
 
 A new test mode in `sce-build/src/conformance.rs`
 accepts a pcap file and a mapping of packet → expected event
 sequence, replays bytes into the generated stack, and asserts event
 emission and outbound byte shape.
 
-#### §6.2.3 Upstream interop (project-level, not SCE)
+### §6.2.3 Upstream interop (project-level, not SCE)
 
 `watching-zenoh`
 owns CI that runs `zenohd` in Docker and verifies generated AP
@@ -3404,7 +3404,7 @@ backend can SCOUT → HELLO → OPEN → Established. Not an SCE
 responsibility but an acceptance criterion for §7 Phase rollout
 gating.
 
-#### §6.2.4 No-alloc guard (layered)
+### §6.2.4 No-alloc guard (layered)
 
 MCU-built output enforces the
 no-heap invariant through five layers, each catching what the
@@ -3436,7 +3436,7 @@ Diagnostics:
 - `noalloc/exceptions-not-disabled` — `-fno-exceptions` missing
   from build configuration; libstdc++ exception path could link
 
-#### §6.2.5 Adversarial fuzz harness
+### §6.2.5 Adversarial fuzz harness
 
 Every codec kind that uses VLE,
 TLV chain, length-prefix, variant, or borrow `parse-mode` (§5.B)
@@ -3493,7 +3493,7 @@ Diagnostics:
   justification reference; F1-only fuzzing is permitted but warns
   loudly because it cannot find architecture-specific bugs
 
-#### §6.2.6 Generated source drift detection
+### §6.2.6 Generated source drift detection
 
 Every emitted file
 carries a header of the form:
