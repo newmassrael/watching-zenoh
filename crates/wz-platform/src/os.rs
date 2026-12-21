@@ -421,12 +421,6 @@ mod kernel {
         unsafe { wz_os_sleep_ms(us.div_ceil(1_000)) }
     }
 
-    /// How many CPUs the calling thread may run on: `None`, as the image's functions tell none,
-    /// so a team takes the width its preset names.
-    pub fn cpus() -> Option<usize> {
-        None
-    }
-
     /// The bytes a kernel object of `WORDS` words is placed in: the image states that its
     /// object fits (module doc), and the place is the owner's, where the object stays.
     #[repr(C, align(8))]
@@ -860,12 +854,6 @@ mod sys {
     /// Pause the calling thread `us` microseconds before it tries again what another may make room
     /// for, zero letting another thread run (`wz_host_sync::pause_us`).
     pub use wz_host_sync::pause_us;
-
-    /// How many CPUs the calling thread may run on, which the threads it starts inherit
-    /// (`wz_host_sync::cpus_allowed`): `None` where the host tells none.
-    pub fn cpus() -> Option<usize> {
-        wz_host_sync::cpus_allowed()
-    }
 
     #[cfg(test)]
     mod tests {

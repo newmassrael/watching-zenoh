@@ -81,13 +81,14 @@ static ONE_RUN: Mutex<()> = Mutex::new(());
 /// Where the faces go to the process's pool of owners, name it one owner wider than the threads
 /// a run blocks, if it is not already: the owner left takes the dialers' faces off the blocked
 /// ones (`wz-capi-coop`'s `src/engine/owners.rs`), as it would any face whose read slot is
-/// free. A pool as wide as the host's CPUs is two on a host of two, and the run then blocks all of
-/// it. Asked once the listener is open, as the pool reads the process's runtime variable at the
-/// first open, and before any face is given to it.
+/// free. A pool no count names is two wide, and the run then blocks all of it. Asked once the
+/// listener is open, as the pool reads the process's runtime variable at the first open, and
+/// before any face is given to it.
 fn leave_the_dialers_an_owner() {
     #[cfg(feature = "concurrent-reads")]
     if wz_capi_coop::read_team_width() <= READERS {
-        wz_capi_coop::name_read_team(core::num::NonZeroUsize::new(READERS + 1));
+        wz_capi_coop::name_read_team(core::num::NonZeroUsize::new(READERS + 1))
+            .expect("the build holds an owner past the blocked ones");
     }
 }
 

@@ -661,9 +661,12 @@ config WZ_LIMIT_MOST_RECEIVE_OWNERS
 	  The most threads that own the faces of a process's sessions in a build
 	  whose read task is a team of owners (the C ABI's cooperative engine with
 	  `read-team`): the places of the process's owner pool, each of which the
-	  pool keeps in static memory whether a thread runs in it or not. A width
-	  the program names, or the runtime variable names, past it is held to it,
-	  and a pool an executor drives makes an owner of each face up to it.
+	  pool keeps in static memory whether a thread runs in it or not. The width
+	  the pool runs at is a policy apart: two unless the program or the runtime
+	  variable names one. A width named past the places is refused (the program's
+	  name, and every open where the runtime variable names it), not narrowed to
+	  them; a pool an executor drives makes an owner of each face up to them.
+	  At least 2, the width the pool runs at where nothing names one.
 
 config WZ_LIMIT_MAX_TICKERS
 	int "MAX_TICKERS"

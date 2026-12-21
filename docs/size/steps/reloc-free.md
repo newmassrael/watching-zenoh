@@ -209,15 +209,20 @@ contract names a process-wide instrument is read in the step, and cited there, b
 
 - **Form.** `MOST_OWNERS` is the limit `MOST_RECEIVE_OWNERS` (`deploy/wz-config.toml`, Kconfig
   `CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`), default 16, the bound the pool had. The per-owner arrays
-  and the state's slots are that many places. A width named, read from `ZENOH_RUNTIME` or taken
-  from the CPUs past it is held to it (`OwnerPool::width`); no owner is refused, a face goes to
-  the owner holding the fewest (`OwnerPool::choose`).
+  and the state's slots are that many places. The width is a policy apart (owner's ruling
+  2026-12-22): the program's name, else `ZENOH_RUNTIME`'s rx workers, else 2, whatever the host's
+  CPUs (`OwnerPool::width`), as upstream's receive runtime has two workers unless the variable
+  names more. A width named past the places is refused, not narrowed: `name_read_team` answers
+  `ReadTeamRefused` and keeps the width it had, and an open under a variable that names more
+  answers `RuntimeVariableRefused::PastPlaces`, as every open after it. On a host of three CPUs or
+  more the default width is 2 where it was the CPUs; the test that holds it is
+  `the_pool_is_two_wide_where_nothing_names_a_width_whatever_the_cpus`.
 - **zenoh-pico.** No pool: each session's transport runs its own read task
   (`src/transport/unicast/read.c:379`), as many as the sessions; `[limit.pico]` says so.
 - **Bytes.** The default images hold no pool (no `read-team`): 0 B. A build with the pool holds
   about 74 B a place (34 B of per-owner words, 35 with `driven-reader`, and a slot of about 40 B):
-  a profile that states 2 takes about 1,036 B off. Stating fewer places than the host's CPUs
-  narrows the default width, which is a change of behaviour and the profile owner's to decide.
+  a profile that states 2 takes about 1,036 B off, and runs the default width; a program or
+  variable that names more is then refused at the name or the open.
 
 #### 3.8.2 Who owns a face, said once (RL-6, step 2)
 
