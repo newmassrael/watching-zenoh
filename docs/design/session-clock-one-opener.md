@@ -1,0 +1,49 @@
+# One opener of a session's clock, word and links
+
+A cooperative session on a program's time base reads its clock through a reference that holds
+nothing (`TimeBaseClock`, `crates/wz-capi-coop/src/time_base.rs`): what keeps the time base alive
+is the session's word, the room its engine is woken from (`clock_moves`), which the engine lets go
+of after every other part of its state. So the clock is sound only where every copy of it lives
+inside the engine that holds the word. Each C ABI made that clock itself, with its own
+`unsafe { TimeBaseClock::of(..) }`, its own word, and its own links over the clock, and its own
+safety argument for why no copy escaped. This replacement makes the three one.
+
+## 1. The structure
+
+`crates/wz-capi-coop/src/session_time.rs` holds the one place the clock is made:
+
+- `MakeLinks<C>`, an `unsafe trait`: what makes a session's links over the clock its timers read.
+  The implementor carries the contract (the clock and its copies stay in the links it answers),
+  the standard form for a contract the caller of a generic cannot check. Each ABI's existing body
+  that makes its links becomes the trait's `make`; no new link-making body is written.
+- `ClockedLinks::of(time_base, host, make)`: sets aside the word's room first (a heap that refuses
+  it refuses the open before a link is made), then makes the clock by the one
+  `TimeBaseClock::of`, then the links. Its fields drop links, clock, word, in that order.
+- `Session::assemble_timed`: `Session::assemble` of the clocked links, the config given the word.
+- `scout::scouted::start_on_session_clock`: the one start of a session's scouting, on a copy of
+  the engine's own clock, taken in the thread that holds the engine. For a session on no time
+  base the engine's clock is the host's, so an ABI that timed its scouting by the host's clock
+  reads the same time (`tests/scouting_clock.rs`).
+
+A build without `time-base` has the same text: the time base is an uninhabited type, so an open
+hands `None` in either build and feature unification cannot split the signature.
+
+## 2. Steps
+
+| Step | ABI | What it deletes |
+|------|-----|-----------------|
+| ONE-clock-1 | zenoh (`crates/wz-zenoh/src/api/session/coop_engine.rs`) | `session_clock` (both forms), the open's own `unsafe` clock and `clock_moves`, the ABI's `SessionClock` form; `links::made` becomes `links::Made`'s `make`. The zenoh-c ABI's scouting start moves to `start_on_session_clock` here too, so `scouted::start` has no caller outside the opener. |
+| ONE-clock-2 | zenoh-c (`crates/wz-capi-c/src/session/coop_engine.rs`) | its `SessionClock` form, the open's `clock_moves` and `unsafe` clock; its links' body becomes a `MakeLinks` impl. |
+| ONE-clock-3 | pico (`crates/wz-capi-pico/src/session.rs`, `time_base.rs`) | `time_base::session_clock`, its `SessionClock`, the open's `clock_moves` and clock; the links' body becomes a `MakeLinks` impl. The scout call's clock (`scout.rs`) is call-scoped and holds no word; it is read in that step. |
+
+## 3. The verdict
+
+A structural replacement (owner rulings 2026-11-29, 2026-12-17): each step lands when ready, its
+four images measured and written in its register row. The finished replacement is judged on: one
+`unsafe` clock in the tree (`ClockedLinks::of`) and one per ABI in its `unsafe impl`, no ABI
+that makes a clock of its own, every image at or below the base, and RAM +0. The bodies are moved,
+not added, so the target is 0 B on every image; a step whose inlining moves bytes says so in its
+row.
+
+The opener is tested where Miri reads it (`session_time::tests`, `std` and `time-base`): the
+links read the host's clock with no time base, the program's with one, and drop before the word.
