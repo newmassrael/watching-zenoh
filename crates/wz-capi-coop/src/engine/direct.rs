@@ -6173,6 +6173,20 @@ pub(super) trait SessionRow<
     Abi: EngineCallbacks,
 >
 {
+    // Read where a walk finds a face by its place and not off the set it walks: a send under the
+    // send lock, a get's legs, a whole put's judgement, a promise's recheck and an offer again.
+    #[cfg(any(
+        all(wz_send_legs, wz_send_lock),
+        all(wz_request_after_take, not(wz_send_lock)),
+        all(wz_face_places, wz_drops_whole),
+        all(feature = "publish-targets", wz_promises, wz_face_places),
+        all(
+            feature = "push",
+            feature = "admission-retry",
+            feature = "listen",
+            wz_face_places
+        )
+    ))]
     fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool;
 
     #[cfg(wz_face_writes)]
@@ -6186,6 +6200,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the take of a publish that read `reached`, the face at place `at` among them,
     /// found the link the face's place holds now (`Self::up_from_take`): whether the publish
     /// sends the face its leg.
+    #[cfg(any(
+        all(wz_send_legs, wz_send_lock),
+        all(wz_request_after_take, not(wz_send_lock)),
+        all(wz_face_places, wz_drops_whole),
+        all(feature = "publish-targets", wz_promises, wz_face_places),
+        all(
+            feature = "push",
+            feature = "admission-retry",
+            feature = "listen",
+            wz_face_places
+        )
+    ))]
     #[inline(always)]
     fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool {
         reached.names(at, self.words.up_from_take.load(Ordering::Relaxed))
