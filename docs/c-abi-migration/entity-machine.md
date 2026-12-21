@@ -5,7 +5,7 @@ Status: in progress, 2026-11-29.
 The API twin `pico-api-coop-nostd` spends 223,349 B in its sessions area against zenoh-pico's
 55,128 (4.05x, main's reading of 11-29); the client `pico-client-coop-nostd` 49,263 against
 27,508 (the newest whole-case explain of both, 11-28). This note is the L3 row of the owner's
-ruling (`twin-budget.md` section 3.0: one session, every face a row, entities and gets rows, the
+ruling (`api-twin-budget.md` section 3.0: one session, every face a row, entities and gets rows, the
 kind data, one receive walk, one sink, one transmit walk; shared state holds data only) applied to
 the part of the sessions area that is per kind: the declaration, the retraction, the telling, the
 peers' declarations, the fan of a record to its rows and the doors. It reads how zenoh-pico does
@@ -40,9 +40,9 @@ The steps whose sessions share is the kinds' (twin, per feature, 11-29):
 The sessions area is not all the kinds'. Its largest owners in the twin's explain: the engine
 44,246, `engine::direct` (the link walk) 24,771, `session_tables` 15,227, `slot_map` 13,727,
 `engine::group` 13,610, `row_pool` 9,947, `multicast_dispatch` 9,737, `engine::registry`
-5,864, `time_range` 5,769, `face` 5,429. The group's second session (`twin-sessions.md`, B2),
+5,864, `time_range` 5,769, `face` 5,429. The group's second session (`group-as-face.md`, B2),
 the walk and sinks (B), the table cores (B6, T6c) and the selector's time range (a behaviour
-section 2.4 of `twin-budget.md` prices) are other lanes' rows. This note's part is section 2.
+section 2.4 of `api-twin-budget.md` prices) are other lanes' rows. This note's part is section 2.
 
 ## 2. What zenoh-pico spends, and what wz spends, per job
 

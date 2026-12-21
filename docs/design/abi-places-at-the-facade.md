@@ -144,7 +144,7 @@ watcher, and a test holds the order (section 6).
 ### 3.4 One session lock
 
 The façade's tables are a field of the session's state, so the session's lock is theirs: the
-lock D6 makes the session's one monitor (`docs/design/d6-one-lock.md` section 4.2, "side tables of
+lock D6 makes the session's one monitor (`docs/design/one-lock.md` section 4.2, "side tables of
 the session ... become fields of the state, under the monitor"). The façade takes it through
 `with_places` and holds nothing of its own. This is zenoh-pico's shape: every table of a session
 lies in its `_z_session_t` under one mutex

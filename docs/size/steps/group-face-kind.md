@@ -233,7 +233,7 @@ twin at `83cff1b351`), in three shares:
 | GKN-2, the walk: the group step read against `rx.c` and `lease.c` (`arch-api-mcast.md` MC-3) | `GroupStep::read_one`, `::begin`, `::settle` | 6,009 + 2,359 + 675 | `_z_multicast_handle_transport_message` 3,043, `lease.c` 1,928 | about 4,000 |
 | GKN-3, one locator: the group's endpoint read by the link's one endpoint parse | `parse_group_locator`, `is_group_endpoint`, `opened_group` | 1,712 + 98 + 224 | `_z_endpoint_udp_multicast_valid` 172, `__get_ip_from_iface` 310 | about 1,500 (section 6.2: what folds) |
 | GKN-4, one transmit: the group's transmit the link's, with the group's addressing (`api-one-body-per-job.md` 3.4 D4): its transmit state a `TxRoute` over the group's link, as a link's is; the framer is one body already (`send_place.rs` `as_body`, D4a) | `GroupTxCore` (`join_at_once`, `push_encoded`, `send_unframed`, `own_sends`, its counts and its `SendCell`), `TxWire`, the MCU's `LentCore`, `multicast_tx_declaration` | 1,670 + 448 + 597 (read at `bfa2e5beed`: the four bodies, `multicast_tx_declaration`, `TxWire::offer` with the group's `IoOf` adapter) | the common `tx.c` | about 2,700 (withdrawn: closed, not built, below) |
-| GKN-5, the member table as zenoh-pico's peer list, and the table of groups laid by the arena's plan: (a) the dispatcher's named bodies folded into one body of the member's peer row (D5 of `api-one-body-per-job.md` 3.4 less the machine, which stays in its row until U5-7); (b) the groups' rows taken zeroed with the image, their zero the empty row, so the open writes none (`d5-build-time-open.md` D5-L1) | `MulticastDispatcher` (`ingest_join_qos`, `find_by_src`, `depart`, `session_duties`, `judge_rejoin`), `let_go_of_member`, `join_patch`, `OpenHold::group_table` | 1,764 + 187 + 201 + 295 (read at `bfa2e5beed`) | `rx.c`'s peer entries, `_z_multicast_transport_create`'s list | about 2,400 |
+| GKN-5, the member table as zenoh-pico's peer list, and the table of groups laid by the arena's plan: (a) the dispatcher's named bodies folded into one body of the member's peer row (D5 of `api-one-body-per-job.md` 3.4 less the machine, which stays in its row until U5-7); (b) the groups' rows taken zeroed with the image, their zero the empty row, so the open writes none (`session-laid-out-by-build.md` D5-L1) | `MulticastDispatcher` (`ingest_join_qos`, `find_by_src`, `depart`, `session_duties`, `judge_rejoin`), `let_go_of_member`, `join_patch`, `OpenHold::group_table` | 1,764 + 187 + 201 + 295 (read at `bfa2e5beed`) | `rx.c`'s peer entries, `_z_multicast_transport_create`'s list | about 2,400 |
 
 **Acceptance of GKN-4 and GKN-5, one branch (fixed before the code, 2026-12-14).** Both are judged
 at the branch's finished tip, by the coordinator's measurement, against the main it merged:
@@ -288,7 +288,7 @@ About 1 KB removed against an estimated 2,500 to 4,500 B added, eight send place
 compare on every unicast message: the move loses by its structure, so it is not built and the
 row's figure is withdrawn. `transport_tx::GroupTx` stays the tokio engine's
 (`crates/wz-runtime-tokio/src/multicast_pipeline.rs:152`) and is deleted by T9, as
-`docs/design/d4a-one-send-place.md` states.
+`docs/design/one-send-place.md` states.
 
 **The engine's group behaviour this branch keeps (about 4,600 B):** the rejoin's pace and the
 judgement of a refused join (`upkeep_group`, `group_refused`), a member's departure told to the
@@ -450,7 +450,7 @@ types of its own: `AwaitedWalk`, `GroupHand`, `AwaitedGroup` and the traits and 
 `GroupStep::begin`, `LendTx`'s calls, `LinkRx::leave_group` and the `await_input` bodies they are 10,619 B
 in `pico-api-coop-nostd` on 2026-12-13. The target is 6,000 B or less, the eight named gone: the row's step
 reads a group's datagrams as it reads a link's. The group's arms of the look (4,414 B) are counted
-apart, in `docs/design/d6-one-lock.md` 14.1.
+apart, in `docs/design/one-lock.md` 14.1.
 
 Recounted on 2026-12-14 at `9e87b15e86`: 7,130 B, so the 6,000 is not met. The bodies the 10,619 named
 are 5,856 of it (`Session::group_step` 4,493 with `begin` and `await_input` inside it, `LendTx`'s calls

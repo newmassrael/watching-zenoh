@@ -23,7 +23,7 @@ fixes the acceptance criteria before any code, under the 12-02 ruler.
 | the open's assembly: `CoopEngine::assemble` 5,025, `PartsAt::init` 3,201, `wz_capi_coop::arena`, `lend_session` | 9,858 | 5,100 | breakdown 3.1 (3), 3.9 |
 | no-heap cells (`link_cells`, `byte_cells`, `object_slot`, `process_pool`, `kept`) against the allocator zenoh-pico's image links | 4,128 | 1,496 | breakdown 3.6 |
 | the allocator entry and what is inlined around it (`wz_capi_pico::os`; ledger module row) | 4,929 | 2,584 | breakdown 3.3 (4c), 3.9 |
-| the open, every job (door, config read, texts, zid, assembly, dial), against zenoh-pico's 7,093 | | 19,995 | `docs/c-abi-migration/sz-open.md` 2 (2026-11-27) |
+| the open, every job (door, config read, texts, zid, assembly, dial), against zenoh-pico's 7,093 | | 19,995 | `docs/c-abi-migration/session-open.md` 2 (2026-11-27) |
 
 zenoh-pico's own assembly (`_z_session_init`, `_z_new_transport`, `_z_unicast_transport_create`,
 `_zp_start_transport_tasks`) is 2,216 bytes. The client's on-use form was 3.7 KB larger than its
@@ -41,7 +41,7 @@ region's head is a struct the build lays out (`crates/wz-capi-coop/src/region.rs
 - `lend_session` lends the spans form's tables out of the arena after the head: `lend_peer_pools`,
   `Sets::reserved`, the face peer rows, `Departed::lent`.
 - `SessionLent` and `LentHold` are written field by field and moved into `Core`, which
-  `engine_of` writes again (`sz-open.md` 3.1: the same tables moved three times).
+  `engine_of` writes again (`session-open.md` 3.1: the same tables moved three times).
 - `lay_out_open` lays out the holds.
 
 In a build without `runtime-plan` each offset that walk computes, each count it writes and each
@@ -202,7 +202,7 @@ unreached bytes. D5.0 records that figure beside the census.
 
 | alternative | why not |
 |---|---|
-| A. Keep the run-time lend and shorten it (`sz-open.md` O2 to O4, O9) | bounded at about -2,200 to -4,500 on the client by that lane's own estimate; the interpreter stays and every new table adds a line to its walk |
+| A. Keep the run-time lend and shorten it (`session-open.md` O2 to O4, O9) | bounded at about -2,200 to -4,500 on the client by that lane's own estimate; the interpreter stays and every new table adds a line to its walk |
 | B. A generator outside the compiler writes the offsets (`wz_config.py` emits Rust consts) | it cannot know `size_of` and `offset_of` of Rust types; two sources of truth for one layout. `wz_config.py` keeps generating the limits, as now |
 | C. One static image in `.bss` (no allocation at all) | one session per process, and the RAM paid when no session is open; zenoh-pico opens any number of sessions. Stays the MCU images' own form (`wz-session-mcu`), outside this design |
 | D. zenoh-pico's form: an allocation per object, lists (`_z_list`, `_z_hashmap`) | gives up the bounded tables (a table at its bound refuses as zenoh-pico's full heap does, `subscriber_bound`), generation-checked handles (P3, P10) and O(1) finds, and makes more allocation sites, not fewer |
@@ -219,7 +219,7 @@ unreached bytes. D5.0 records that figure beside the census.
 | a config lowers a session's limits (`config-limits`) | the plan laid out at the open (`runtime-plan`) | stored as differences from the build's bound; with `runtime-plan` the plan function evaluated at the open | `config-limits`, `runtime-plan`: wz's own, off in the zenoh-pico preset (`configs/zenoh-pico_defconfig`) |
 | a callback's drop runs once, after its last call (P11) | row latch plus drop glue | row latch alone; the close walks callback rows | none: kept in every form |
 | a table at its bound refuses with zenoh-pico's code | kept | kept (`crates/wz-capi-pico/tests/subscriber_bound.rs`) | none |
-| the number of sessions open at once is bounded (`ENGINE_ROWS`) | when a reader is built | unchanged here (`sz-open.md` O5 decides it) | none in D5 |
+| the number of sessions open at once is bounded (`ENGINE_ROWS`) | when a reader is built | unchanged here (`session-open.md` O5 decides it) | none in D5 |
 
 No contract of zenoh-pico's is weakened in its preset. No contract stronger than zenoh-pico's is
 added to the preset: `config-limits` and `runtime-plan` stay off there.
@@ -390,7 +390,7 @@ change a site's size (2.4).
 | `docs/c-abi-architecture.md` | 5 (Migration), 9.1 | the open's cell and its owner | D5.3 |
 | `docs/design/u1-one-session-core.md` | 3.6 | `RegionPlan::of` as the image's tail; the image replaces "place the region by the same walk" | D5.4 |
 | `docs/size/steps/heap-native.md` | 2.1, 9.1 | the two forms of 2.5 over one image | D5.3 |
-| `docs/c-abi-migration/sz-open.md` | 4 | O2, O3, O4 and O9 closed by D5.3 (the open no longer lends or moves its tables) | D5.3 |
+| `docs/c-abi-migration/session-open.md` | 4 | O2, O3, O4 and O9 closed by D5.3 (the open no longer lends or moves its tables) | D5.3 |
 | `docs/c-abi-migration/contract-switches.md` | C28 | the at-open form's open as the image | D5.3 |
 
 ## 8. What this note does not claim
@@ -407,7 +407,7 @@ Read by the source at that commit, not by a build.
 | step | on main | evidence |
 |---|---|---|
 | D5.0 | in: the on-use cases are read by the register | `docs/size/README.md` (`pico-client-coop-nostd-on-use`) |
-| D5.2 | in: `place_region` gone, the rows at fixed offsets | `docs/design/d5-2-rows-at-fixed-offsets.md` |
+| D5.2 | in: `place_region` gone, the rows at fixed offsets | `docs/design/region-rows-at-fixed-offsets.md` |
 | D5.3 (the image) | in: the open takes the session's image zeroed (`image::take`, `image::take_with_arena`), `SessionLent` gone; the lent and the region columns are one type | `crates/wz-capi-coop/src/engine/open/region.rs`, `open/on_use.rs`; `crates/wz-session-core/src/bounded.rs` (`SpanVec`, `SpanSlots`) |
 | D5.4 | in as a `const fn` of the limits (`region_plan`, `lay_out_open`) | `crates/wz-capi-coop/src/arena.rs`, `engine.rs` |
 | D5.5 | in for the pace (`PlacedRef<dyn Pace>`, no `Rc`); the member rows are MP11's (section 5) | `crates/wz-capi-coop/src/engine/group.rs` |

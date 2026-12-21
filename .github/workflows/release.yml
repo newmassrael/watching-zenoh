@@ -31,7 +31,7 @@
 # workflow's `package-windows` job runs, and `windows-packages-attach`
 # attaches them to the release with their `.zip.sha256` files and a
 # combined SHA256SUMS once the release job has made it. How a release is
-# cut and checked: docs/release.md.
+# cut and checked: docs/windows-packages.md.
 
 name: Release
 

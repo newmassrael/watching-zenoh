@@ -25,7 +25,7 @@ reverted.
 R1 is older than the three changes `docs/router-fanout-cost.md` section 5 records (the routing
 thread writes no destination's socket; the carrier is encoded once; a Put's key is lent), so 35.8
 is not a figure of this tree. The re-measurement (`ap_matrix.py run --cells 'router/fanout/r1/*'`,
-`docs/design/ap-parity.md` section 4 M1 and M2) is with the coordinator and waits for a quiet
+`docs/design/ap-preset-losing-cells.md` section 4 M1 and M2) is with the coordinator and waits for a quiet
 host. What this note can read now is the path a fan-out runs on in that cell, and its exact cost.
 
 ## 2. The path the cell runs on
@@ -62,7 +62,7 @@ encoded once per destination, into its batch, when there is room.
 
 ## 4. The target, and the instruments
 
-The target is AP-5 of `docs/design/ap-parity.md`, taken from the hold path inward:
+The target is AP-5 of `docs/design/ap-preset-losing-cells.md`, taken from the hold path inward:
 
 - **A held destination holds the fan-out's bytes, not a message.** The carrier's encoding, made once
   for the fan-out, is kept in one counted buffer the first time a destination of the fan-out holds

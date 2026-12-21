@@ -5,7 +5,7 @@
  * wz's party of the application-plane oracle lane (scripts/app-plane-oracle.sh): one side of
  * an exchange of protected frames and replay answers with another implementation's party,
  * over a session on the loopback. The contract, which a deployment's own party speaks too, is
- * docs/app-plane-oracle.md's:
+ * docs/design/app-plane-oracle.md's:
  *
  *   wz_party <role> <check-dir> listen <locator>
  *   wz_party <role> <check-dir> connect <locator> <client|peer>

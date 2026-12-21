@@ -5,7 +5,7 @@ Status: in progress, 2026-12-05.
 Row S9 of the 12-02 whole-image breakdown (the
 largest gap of the twin, `pico-api-coop-nostd`, outside the areas other lanes hold at this date:
 the ledger's advanced job, wz 43,775 against zenoh-pico 29,361 by owner lines). It reads where the
-advanced bytes lie body by body, after U4 (`u456-advanced-group-kinds.md` section 1) landed, and
+advanced bytes lie body by body, after U4 (`advanced-group-kinds.md` section 1) landed, and
 names the steps left. S9-1 (D-S9-1, with `PeriodicJobs` and `NumberOrder`) is built; S9-2 to S9-5
 are open.
 

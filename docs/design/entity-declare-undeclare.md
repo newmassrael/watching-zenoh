@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-06.
 
-Step A1 of `api-one-body-per-job.md` section 3.1 (`l3-parity.md` E1 and E2). Byte figures are
+Step A1 of `api-one-body-per-job.md` section 3.1 (`session-layer-unpriced-clusters.md` E1 and E2). Byte figures are
 `nm -S` of main's images at `364679925` ("reading P"; twin = `pico-api-coop-nostd`, client =
 `pico-client-coop-nostd`) and the call lists of `peerit-1206`'s twin read with `objdump -d`. A
 range no reading holds is named an estimate.
@@ -11,7 +11,7 @@ range no reading holds is named an estimate.
 
 E1a (one declaration of every kind of the one table, `declare_entity_on`, `admit_listener`,
 `put_entity`), H5 (the matching listener a row of the one table) and H6a (an entity's
-undeclaration read once). `l3-parity.md` section 4's cluster stood at 18,664 B before them.
+undeclaration read once). `session-layer-unpriced-clusters.md` section 4's cluster stood at 18,664 B before them.
 
 ## 2. Reading P
 
@@ -33,7 +33,7 @@ Beside them, read on `peerit-1206`'s images (not reading P):
 `declare_filter_matching_listener` 1,808 B on the twin and 732 on the client, which inlines
 `declare_matching_listener` with the listener's put again (`number_and_hold`).
 
-zenoh-pico's for the same job: 9,483 B (`l3-parity.md` section 4.1), four copies of one flow.
+zenoh-pico's for the same job: 9,483 B (`session-layer-unpriced-clusters.md` section 4.1), four copies of one flow.
 
 ### 2.1 `declare_row` by line (A1b)
 
@@ -79,7 +79,7 @@ a step that reads more is folded into the next.
 | A1e | `CoopEngine::undeclare_row`'s two paths one: the tables' undeclaration and the owned filter's release one body under either hold | the step-ended path's own copy | -200 to -500; replaced by A1e' (section 5.5) |
 | A1f | the kind's room and the queryables' share read off one walk of the table (`held_of_kind`) | the second walk (`queryables_held`'s own) | withdrawn: `admit_listener` read +148 B on the client, -292 and -297 on pdef and the twin |
 | A1g | the write filter a kind of the one relation | `put_filter` and the second table's insert and undeclaration | not built (section 5): its ceiling, 1.0 to 1.5 KB, is below what D9.2 added for the same move |
-| E2 | the groups' asks and retractions through the one tell over face rows (`l3-parity.md` E2) | `ask_filter`, `retract_from_group`, `end_liveliness_ask` | -1,546 to -1,846 (`l3-parity.md`) |
+| E2 | the groups' asks and retractions through the one tell over face rows (`session-layer-unpriced-clusters.md` E2) | `ask_filter`, `retract_from_group`, `end_liveliness_ask` | -1,546 to -1,846 (`session-layer-unpriced-clusters.md`) |
 
 Sum: read per step in section 4.1; A1d and A1f withdrawn, A1g not built (section 5). Section 2.1
 puts A1c' first, then A1c and A1e'; each step's range is read again by line before it is written.
@@ -120,14 +120,14 @@ On the twin's debug image of section 2.1, each instruction counted to its innerm
 | the filter's share of the slot code in `declare_row` (580 for both tables, not split by table) | under 580 |
 
 Its ceiling is about 1.0 to 1.5 KB on the twin, as if what replaces it cost nothing. The ceiling
-`d9-entity-relation.md` section 9.2 read for the filters and the listeners together was 948 B client
+`entity-relation.md` section 9.2 read for the filters and the listeners together was 948 B client
 and 1,091 B api.
 
 ### 5.3 What it adds
 
 - **D9.2 built this move** into its relation (`0deef08c7f`) and read client +60 and api +1,111.
   It added 1,008 and 2,202 B for the walk of a kind, the room check of a kind and the views. That
-  build was refused and reverted (`d9-entity-relation.md` sections 9.2 and 10.2).
+  build was refused and reverted (`entity-relation.md` sections 9.2 and 10.2).
 - **The tables still share their untyped core** (`slot_map::Core`, `RawSlots`). A step can
   therefore remove only the typed shell, so the reason D9.2 did not pay still holds on main.
 - **A filter's room is three bounds, not one.** They are a publisher's, a querier's and a key
@@ -135,7 +135,7 @@ and 1,091 B api.
   not give them.
 - **Every row of the one table would be sized by its largest variant.** A filter's row is 168 B,
   against 208 B (api) and 176 B (client) for a row of the one table with an 88 or 56 B
-  `Listener` (`d9-entity-relation.md` section 2.2). The filter's own fields (plane, name, owner,
+  `Listener` (`entity-relation.md` section 2.2). The filter's own fields (plane, name, owner,
   listener count, facts, schema, verdict, plain way) would go into the `Listener` and grow it, and
   with it every row the region lays out.
 - **Every walk of the one table would read the filters' rows too.** That means a sample's pin, the

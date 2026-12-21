@@ -33,7 +33,7 @@ history, not a choice.
   of main once, every lane by its digest, with each lane's receipt and kept log in the clone's
   store (`gate_ledger.py`). A lane whose digest holds a pass is inherited, so a landing that does not
   move a lane's inputs costs that lane nothing.
-- **A reading in a log** (`docs/design/twin-reading-per-landing.md`): Layer C1tw prints the API twin's
+- **A reading in a log** (`docs/design/api-twin-reading-per-landing.md`): Layer C1tw prints the API twin's
   reading on one line of its log, and the sheriff takes it back with `bx --checks ci --show-passing`,
   which hands back a kept pass's log and runs nothing. No artifact channel is needed, so nothing of
   defect 626 is on that path.
@@ -82,7 +82,7 @@ and a reading names its tools in its fingerprint.
 
 The lane reads one tree; the delta of a landing is composed from two readings, the landing's and its
 first parent's. Not a lane that builds both: a verdict of two trees is no function of one tree's
-digest (`twin-reading-per-landing.md`, 3.2), while a reading of one tree is, so a landing that does
+digest (`api-twin-reading-per-landing.md`, 3.2), while a reading of one tree is, so a landing that does
 not move the lane's inputs has the same digest as its parent, the same kept reading, and a delta of
 zero with no build at all. Only a landing that moves what an image is built from builds anything.
 

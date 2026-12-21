@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-18.
 
-The design of L4 in `twin-budget.md` section 3.0 (the owner's ruling of 2026-11-29): a door is a
+The design of L4 in `api-twin-budget.md` section 3.0 (the owner's ruling of 2026-11-29): a door is a
 thin boundary that validates its arguments, maps them to a session command and maps the answer to
 the preset's code, with one body per door family and the type as data. It reads how zenoh-pico
 writes the same doors, prices wz's door bodies family by family, states the structure that
@@ -36,7 +36,7 @@ function, and the work is a call into the session's layer, counted there.
   `@ #define _Z_OWNED_FUNCTIONS_CLOSURE_IMPL_PREFIX` the same for every closure. Measured: 289
   ownership bodies, 6,876 B in the twin; wz's are 88 bodies, 2,805 B, each export a call into
   `abi::obj_null`, `obj_check`, `obj_move`, `obj_drop` with the type's `TypeFacts`, the closures
-  into `closure_check` and `closure_drop` (`twin-budget.md` section 3.7). This family is already
+  into `closure_check` and `closure_drop` (`api-twin-budget.md` section 3.7). This family is already
   rows; it is the seed of the others.
 - A declaration takes the closure, reads its options or their defaults and calls the session's
   one declare. `vendor/zenoh-pico/src/api/api.c`
@@ -100,7 +100,7 @@ querier's place).
 
 `PicoEndpoint::write_text` is generic over its sink and compiled three times: 743 (`text`), 344
 (`kept_text`), 145 (`text_len`), 1,232 B for one loop over the link's keys. zenoh-pico writes a
-link's text once as the peer is made (`twin-budget.md` section 3.7).
+link's text once as the peer is made (`api-twin-budget.md` section 3.7).
 
 ### 3.4 Options defaults
 
@@ -121,7 +121,7 @@ Read by owner of the bodies, so the remainder is not mistaken for this note's:
 | `clone_query_marshal`, `QueryMarshal::reply`, `flush_one` | 3,307 | 359 | the query object a row handle | B12 with B6 |
 | the per-kind key and declaration inside 3.1's bodies, `FilteredKey::declare_at` 859, `declare_queryable_on` 930, `declare_token` 421 | 2,210 | (sessions) | one declare of the session with the kind as data | entity machine (E2, E3), B6 |
 | `keyexpr` bodies of the doors | 7,063 | 1,742 (+ its keyexpr area) | attribution: the twin's keyexpr area is 2,564 under zenoh-pico's | ledger rule |
-| `bytes` | 6,134 | (language area) | attribution (`twin-budget.md` section 2.4) | ledger rule |
+| `bytes` | 6,134 | (language area) | attribution (`api-twin-budget.md` section 2.4) | ledger rule |
 
 ## 4. The structure
 
@@ -240,7 +240,7 @@ below the doors, each part owned by the structure that replaces it:
 | the query object (`clone_query_marshal`, `QueryMarshal::reply`, `flush_one`) | about 2,900 | the query object a row handle (B12 with B6) | twin-query |
 | the get's fan and legs (`issue_get`, `leg_callback::call`, `fan_get`, `ReplyMarshal::deep_copy`) | about 2,500 | the get a row of the table set (B6) | get-querier, twin-tables |
 | the per-kind key and declaration calls inside the door kinds | about 2,200 | one declare of the session with the kind as data (E2, E3) | entity machine |
-| `keyexpr` and `bytes` bodies | about 11,000 | ledger attribution (`twin-budget.md` section 2.4) | ledger rule |
+| `keyexpr` and `bytes` bodies | about 11,000 | ledger attribution (`api-twin-budget.md` section 2.4) | ledger rule |
 
 Each door kind's function (section 4) is the one place a lane's structure plugs in: when E2/E3
 make a declaration one session call with the kind as data, each row's `declare` is that call and

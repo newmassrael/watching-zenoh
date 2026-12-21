@@ -24,7 +24,7 @@ about 14 KB in the api twin (2.4% of the image) and 2.5 KB in the client:
 | `Cell` and `RefCell` borrow flags | 1,810 | 487 |
 | drop, net of zenoh-pico's `_clear`/`_free` functions | about 3,700 | 0 or less |
 
-The allocator shim is lane D5's (`d5-build-time-open.md`) and is not this lane's.
+The allocator shim is lane D5's (`session-laid-out-by-build.md`) and is not this lane's.
 
 ### 1.2 What the same images show, read per instruction
 
@@ -376,7 +376,7 @@ document stays `u32`. No `get_unchecked` in the generated code.
 ## 6. References
 
 - The whole-image breakdown of 2026-12-02 (not committed), sections 1, 5 and 8.4.
-- `docs/design/d5-build-time-open.md` (lane D5), sections 2.2 and 6.
+- `docs/design/session-laid-out-by-build.md` (lane D5), sections 2.2 and 6.
 - Lane D1's receive design (`receive-one-reader.md`), section 7, for the M0 readings and their
   commands.
 - A lock's guard lending `&mut` with no flag: *The Rustonomicon*, "Aliasing".

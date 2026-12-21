@@ -3,7 +3,7 @@
 Status: reference, 2026-12-21.
 
 Design D6, built but for step D6.4, the side tables under the session's monitor, which was closed with
-no code on 2026-12-13, and O5 of `o1-one-owner.md` with it: section 13 reads each step in main's
+no code on 2026-12-13, and O5 of `one-owner-per-value.md` with it: section 13 reads each step in main's
 code, and each side lock's reader outside the monitor. The sections before 13 are the design as it was fixed before code. Figures marked [measured] are read
 from the size ledger's explain files (the 12-02 ruler, loaded bytes, owner lines) of the case named;
 figures marked [estimate] are this note's, read from the bodies they name, and are what the finished
@@ -738,7 +738,7 @@ this lane holds too; the locks are D6.4's.
 |---|---|---|---|---|
 | D6-L1 | D6.4: each plane's place read under the session's monitor, the plane's own lock gone where every reader of the plane holds the monitor | the planes' own locks and their take and release bodies | the planes' existing tests, unchanged; a test that a plane read beside a hold of the session takes no lock of its own (red when the plane's lock is kept: a counting lock reads a take) | 200 to 800 |
 
-**D6-L1 is closed with no code (2026-12-13), with O5 of `o1-one-owner.md`.** Each side lock was read
+**D6-L1 is closed with no code (2026-12-13), with O5 of `one-owner-per-value.md`.** Each side lock was read
 for a reader outside the session's lock, in main's code at `245e758318`, and each has one by
 design:
 

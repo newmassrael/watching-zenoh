@@ -61,7 +61,7 @@ each cell, so that a cell nobody asked is a red and not a silence.
 ## 1. Where this note lives
 
 `docs/` holds the operating notes of a lane at the top (`mutation-testing.md`,
-`pico-stability-lane.md`, `capi-pico-on-coop-engine.md`) and the design of one change under
+`capi-pico-stability.md`, `capi-pico-on-coop-engine.md`) and the design of one change under
 `docs/design/`. This is the note of a lane that will run for as long as the pico ABI exists, so it
 is `docs/capi-pico-differential.md`, and becomes that lane's manual as the steps land. No existing
 note should hold it: `docs/design/capi-abi-baseline.md` excludes behaviour by its first section,

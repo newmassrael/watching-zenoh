@@ -2,9 +2,9 @@
 
 Status: in progress, 2026-12-11.
 
-F2a, T2-1a, T2-2, T2-3 and T2-5 built, T2-4 withdrawn (9). Step E2d of `e2-one-read-turn.md`,
-with CP-F2 and CP-T2 of `core-parity-2.md`. Read on the code at the E2b tip and against the debug
-build of the API twin `pico-api-coop-nostd` (t1al-1205) that `e2-one-read-turn.md` section 1 reads.
+F2a, T2-1a, T2-2, T2-3 and T2-5 built, T2-4 withdrawn (9). Step E2d of `read-turn-over-due-rows.md`,
+with CP-F2 and CP-T2 of `session-tasks-system-job-ceilings.md`. Read on the code at the E2b tip and against the debug
+build of the API twin `pico-api-coop-nostd` (t1al-1205) that `read-turn-over-due-rows.md` section 1 reads.
 
 ## 1. What CP-F2 and CP-T2 name, against the code
 
@@ -17,7 +17,7 @@ build of the API twin `pico-api-coop-nostd` (t1al-1205) that `e2-one-read-turn.m
     `FaceAt`), and `LinkSupervisor` reads each face's link through that handle. Those are
     CP-T2's deletions too; they are stepped once, below (T2-1 to T2-4).
   - `look`, `walk` and `close` at section 1.8's ceilings: the bodies are the accept and the
-    link's life (`e2-one-read-turn.md` section 5), not a second record. Not stepped here.
+    link's life (`read-turn-over-due-rows.md` section 5), not a second record. Not stepped here.
 - CP-T2 deletes `LinkSupervisor`, `FaceSite`, `FaceAt` and `Wire`. Today:
   - `DirectFace` (`engine/direct.rs`), the row of the engine's face table, holds the send place
     (`site`, a `FaceSite`), the read column, the end flags. One per place.
@@ -71,7 +71,7 @@ conflict, not a wait.
 | **T2-4** (withdrawn: 9) | What the supervisor still keeps (ports, the dial's bookkeeping, face ids, the move and generation counts, the tie and admission) is the transport state's, over the engine's one face table | `LinkSupervisor`, `FaceRecord`, `FacePlaces` as traits generic over the record | none | none | 0 to -300 |
 | **T2-5** (built: 9) | Where a face's send place is no lock of its own (the one-lock form, and one thread), no change of it is asked inside a hold, so it keeps none (`UnnestedFlag`); the next-change carry stays where another holder can hold the place across the session's lock: the faces' own locks, and one thread over the program's transport, whose calls a send runs inside its hold (`wz_place_carries`) | `FaceSite`'s carry in those forms | none | none | 0 in the API twin (6); the client's look at the carry alone |
 
-Sum, as first written: -2,850 to -6,600, against `e2-one-read-turn.md`'s -4,000 to -6,000 for E2d.
+Sum, as first written: -2,850 to -6,600, against `read-turn-over-due-rows.md`'s -4,000 to -6,000 for E2d.
 Read to the line (section 6), the API twin's sum is -300 to -1,500.
 
 Order: F2a (the coordinator's order), then T2-1, T2-2, T2-3, T2-4, T2-5. No step waits on D3-8:
@@ -143,7 +143,7 @@ the same record's `link` field, so whichever lands second is rebased on the othe
 ## 7. The twin's form against zenoh-pico's contract (2026-12-06)
 
 The twin's per-face send places do not come from zenoh-pico's preset. They come from the owner's
-ruling of 2026-12-01 (`u1-one-session-core.md` 3.8, `d6-one-lock.md` 4.4 and 10), which
+ruling of 2026-12-01 (`u1-one-session-core.md` 3.8, `one-lock.md` 4.4 and 10), which
 rejected one transport-wide send lock for its head-of-line blocking across faces. zenoh-pico
 1.10.2 (`vendor/zenoh-pico`), multi-threaded arm:
 
@@ -158,7 +158,7 @@ Both forms keep what zenoh-pico shows a program; the face places add isolation b
 form is chosen by the target, not by a feature (`build.rs` @ `let one_lock = threads && !face_locks;`,
 `fn face_locks`; `src/form.rs` @ `type SessionLock = Confined<UnderFaceLocks>;`): a host
 with its lock and 8- and 64-bit atomics takes the face places, an image the one lock
-(`d6-one-lock.md` 11). The twin is the host twin of the pico C ABI's Windows library
+(`one-lock.md` 11). The twin is the host twin of the pico C ABI's Windows library
 (`scripts/lib/capability_cost_gate.py` module doc), so it measures the form that library is built in.
 
 Taking the one lock for the twin would undo the ruling, measure a form the Windows library is not
@@ -329,9 +329,9 @@ Read off the api image's disassembly (`read_node`, `link_to_node`, `up_wire`):
 ### 8.8 T2-4 and the one tell, in order
 
 The one tell is one body owned by these E lanes: A6 (`api-one-body-per-job.md` 3.1, one walk
-tells a face or a group what the tables hold), L3P E2 (`l3-parity.md` 7, the groups' asks and
+tells a face or a group what the tables hold), L3P E2 (`session-layer-unpriced-clusters.md` 7, the groups' asks and
 retractions through it), entity-machine E1 (`entity-machine.md` 5, one `LentDeclaration` sent
-once) and CP-B1 (`core-parity-2.md`, announce, retract and replay one walk of the face rows over
+once) and CP-B1 (`session-tasks-system-job-ceilings.md`, announce, retract and replay one walk of the face rows over
 `&mut dyn SendTo`). zenoh-pico's form is one body for the replay to a new peer and the answer
 to an Interest (`interest.c` 194: four walks and the final).
 
@@ -342,7 +342,7 @@ to an Interest (`interest.c` 194: four walks and the final).
    would have moved. It is the larger cut (the api twin's
    `engine::replay` 13,384 B and `engine::registry` 5,611 B by module, before the reading
    that separates `told`, `faces_added` and `pinned`). The groups' part (L3P E2) follows U1 S2,
-   as `l3-parity.md` orders it.
+   as `session-layer-unpriced-clusters.md` orders it.
 3. **T2-4**, the supervisor's state as the transport state's, is withdrawn (9), so the tell waits
    on nothing of this note.
 
@@ -365,7 +365,7 @@ as they stand.
 - **T2-4.** The supervisor's state stays its own, and the layer with it:
   - Each image makes one supervisor. `FaceRecord` has one impl outside the tests (the engine's
     `Face`) and `FacePlaces` one (`FaceTable`), so the generics copy no body, and the
-    methods' bytes are their walks, inlined where they are called (`e2-one-read-turn.md` 2.2:
+    methods' bytes are their walks, inlined where they are called (`read-turn-over-due-rows.md` 2.2:
     the layer moved or deleted frees about 0 B).
   - The transport state's calls on the supervisor join its own state to the supervisor's (the
     endpoints' texts, the statements of a link, the refusals, the groups), so each body stays

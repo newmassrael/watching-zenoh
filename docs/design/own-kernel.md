@@ -174,7 +174,7 @@ since none of them can be built on a path where nothing was taken (3.2).
 
 ### 3.1 Where it lies
 
-A crate of its own, `crates/wz-own`, layer `sys` (rank 0 of `docs/design/crate-layers.md`),
+A crate of its own, `crates/wz-own`, layer `sys` (rank 0 of `docs/design/crate-layers-and-hooks.md`),
 `no_std`, no allocator, no feature, no dependency but `portable-atomic` where the target has no native
 atomics and, for its own tests under `cfg(loom)`, loom (a dev-dependency, so no other workspace's
 lock file carries it). Every atomic of the kernel goes through one module, `sync`, which is
@@ -350,7 +350,7 @@ bound as its own policy, so the policy is written once and named, not repeated.
   closes it (`Socket`, `FdWake`) is made from the call's success alone, which the eager-shape gate
   refuses lexically; they do not move into the kernel, which holds no system call.
 - **lock**: `wz-host-sync` keeps the lock word, its condition and the model checker (layer `sys`,
-  already model-checked, `docs/design/d6-one-lock.md`); the inventory names it a kernel member,
+  already model-checked, `docs/design/one-lock.md`); the inventory names it a kernel member,
   so its unsafe is held to the kernel's lints and verifiers (OK-6).
 - **heap**: `wz-heap`'s block allocator is a kernel member by the same reading; it moves no code.
 - every other crate: `#![forbid(unsafe_code)]` where it has no `unsafe` today (64 crates, OK-5),

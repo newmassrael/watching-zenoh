@@ -3,7 +3,7 @@
 Status: reference, 2026-12-22.
 
 Presubmit gates a landing, postsubmit judges main. Section 3 fixes the postsubmit tier's interface and section 10 says how `scripts/postsubmit.sh` is
-built against it; the bx changes it needs are asked in `two-tier-verification.bx-request.md`.
+built against it; the bx changes it needs are asked in `bx-request-readable-estimates.md`.
 Section 11 withdraws the presubmit tier as a landing step: no lane runs before `scripts/land.sh`,
 hosted CI judges the lanes on every push to main, and `verify-once.sh` runs again only a red lane
 that run named. Where sections 1 to 8 say otherwise, section 11 holds.
@@ -207,7 +207,7 @@ does not yet hold it:
 - **Trigger.** The main session runs `bash scripts/postsubmit.sh` after each `scripts/land.sh`
   that landed, in a worktree of its own with a detached HEAD. bx's `[land]` has no step after a
   landing, and the integrator's clone does not share the submitter's receipt store; both are
-  asked in `postsubmit.bx-request.md` (1). A run is idempotent per tip: a tip with a record is
+  asked in `bx-request-postsubmit.md` (1). A run is idempotent per tip: a tip with a record is
   not judged again unless `--again` asks.
 - **Some units.** `scripts/postsubmit.sh --only <unit>[,<unit>...]` judges the units named at the
   newest tip of main, through the same steps and into the same store, and writes no record of the
@@ -222,7 +222,7 @@ does not yet hold it:
   same run, as bx's queue confirms a failure (`--unit --confirm`, bx RFC 0083, 4.6). Two fails
   are red, a fail and a pass are flaky: both runs are kept with their logs and machines, and the
   digest is never read as a pass again, here or in a presubmit plan (`gate_ledger.standing`).
-  bx chooses the second run's machine; asking for another one is `postsubmit.bx-request.md` (2),
+  bx chooses the second run's machine; asking for another one is `bx-request-postsubmit.md` (2),
   and until then a red whose two fails ran on one machine is said as `red (same host)`.
 - **Record.** Each receipt is keyed by digest with mode `postsubmit` (or `confirm`, `bisect`) and
   names the log of its bx call, kept in the store by its SHA-256. The tip's record lists each

@@ -4,7 +4,7 @@ Status: reference, 2026-12-13.
 
 Step D4r, built and on main (`191e04dc2f`, `9e1a18174b`, `9d0d7aef2b`, `fc07446f91`):
 a member's datagram and a link's are walked by one body. Design of 2026-12-07, kept below as it was
-written; it asked for D4c and D4d first (`d4a-one-send-place.md` 1). Lines below are at `a4a4faa20f`; bytes are the main session's
+written; it asked for D4c and D4d first (`one-send-place.md` 1). Lines below are at `a4a4faa20f`; bytes are the main session's
 explain of 2026-12-07 at `8e0b3c7fac`, case `pico-api-coop-nostd`, each byte given to its job
 by `deploy/size_ledger.json`'s rows. Both are read again on the tip D4c and D4d land on before
 the first edit.
@@ -76,7 +76,7 @@ source is one, the bytes stay two. There are two forms that make the bytes one:
 The second form is the proposal. It is adopted on measurement, under two rules:
 
 - bytes: `pico-api-coop-nostd` and `pico-client-coop-nostd` each read no more than before;
-- speed: none of `o1-one-owner.md` 6.2's cells (throughput and cpu/msg fan-in, rtt) leaves that
+- speed: none of `one-owner-per-value.md` 6.2's cells (throughput and cpu/msg fan-in, rtt) leaves that
   run's interval on the losing side.
 
 If the static link arm costs a cell, the fallback is the first form. If both forms cost a cell,
@@ -156,7 +156,7 @@ red one being this step's defect. That includes
 - a refused head ends the group's walk with no event, and the link's with its framing error.
 
 Size: `size_ledger_gate.py --explain` on both cases, before and after. Speed: the O0 cells of
-`o1-one-owner.md` 6.2 on the merged tip.
+`one-owner-per-value.md` 6.2 on the merged tip.
 
 ## 7. Order
 

@@ -5,7 +5,7 @@ Status: reference, 2026-12-07.
 Step U2 of the byte plan for `pico-api-coop-nostd` (the twin) under zenoh-pico's 280,287 B, estimated
 there at -35,000 B of the doors area. It applies `docs/c-abi-architecture.md` P7 (the C ABI a façade),
 P10 (one table of result codes per preset), P5 (shared logic a non-generic core with thin typed
-wrappers) and P9 (the area's ratchet), and `twin-budget.md` 3.7 ("a door validates its arguments once,
+wrappers) and P9 (the area's ratchet), and `api-twin-budget.md` 3.7 ("a door validates its arguments once,
 maps the handle to a row, calls one body of the session core and maps the result through its preset's
 one table of codes"). Every figure of section 1 is the size ledger's explain of the twin at
 `0fe9d340b8`, or an estimate named as one; the state of every step is section 4.0.
@@ -140,7 +140,7 @@ open when none are, withdrawn when it was closed without being built. Paths are 
 | A1 | withdrawn | none | closed by measurement (4.3): no accessor is larger than the row that would replace it | nothing |
 | K1 | done (K1a); K1b withdrawn | `e7d893b682` | the owned key is its six words, no box (7.1) | nothing; K1b is closed, not taken (7.1) |
 | O1 | done | `a5728f58db` and the level change | every `*_options_default` door hands the one writer a row (`option_defaults.rs` @ `pub(crate) unsafe fn write_defaults`, `pub(crate) struct Defaults`); a session write's levels are one row of offsets that its read and its default both take (`pubsub.rs` @ `const PUT_LEVELS: LevelFacts`, `const DELETE_LEVELS: LevelFacts`, laid by `LevelFacts::defaults`), so a default and a read of a level cannot name its field apart. The other fields a write's default sets are zero (a null pointer, `false`), which names no field | nothing |
-| S1, S2 | done, by their owners | S1: `ac51facda9` and the commits of `u1-r1-region-open.md` 3.1; S2: `6f6faedabc`, `d73bcbc6cc` | the open is a region in every build that fixes its shape (U1 R1); the scout's window is the session core's (`crates/wz-session-core/src/scouting_host/window.rs` @ `pub struct ScoutWindow`), a scout and an open's lookup run on the one window (B12) | nothing of this note's: neither was a family |
+| S1, S2 | done, by their owners | S1: `ac51facda9` and the commits of `region-open.md` 3.1; S2: `6f6faedabc`, `d73bcbc6cc` | the open is a region in every build that fixes its shape (U1 R1); the scout's window is the session core's (`crates/wz-session-core/src/scouting_host/window.rs` @ `pub struct ScoutWindow`), a scout and an open's lookup run on the one window (B12) | nothing of this note's: neither was a family |
 | X1 | done | `0cab4c23a0` | no `ffi::callback_table`: a thread in a callback is marked with no table to fill, and no callback is refused | nothing |
 | the port's bodies in doors | withdrawn | none | U1 P1 was closed with no bytes (`u1-one-session-core.md` 5.8): the doors reach the engine as its own type, and the contract they name stays (`SessionApi`, `d3-one-call-path.md`) | nothing |
 

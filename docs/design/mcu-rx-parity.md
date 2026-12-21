@@ -6,14 +6,14 @@ Read on `6e0274026f`. It designs the two MCU cells no design covered (the
 closure analysis of 2026-11-30, its section 7): the instructions per received sample of the MCU speed
 matrix, and the RAM and reserved stack of the kit's queryable image. It reads beside
 `docs/design/mcu-parity.md`, `docs/coop-mcu-stack.md`,
-`docs/c-abi-no-heap-pools.md` section 9 and `docs/rx-sample-cost.md`. Every instruction figure that is not a committed reading is an estimate from the shape of
+`docs/c-abi-no-heap-pools.md` section 9 and `docs/design/rx-sample-cost.md`. Every instruction figure that is not a committed reading is an estimate from the shape of
 the code, marked "est.", and section 5 names the readings that replace them.
 
 ## 0. What the two cells are
 
 | cell | committed reading | what it measures |
 |---|---|---|
-| `mps2-an385/{st,mt}/sub/{8,64,1024}/instr_per_sample` | ratchets 2.446, 2.429, 2.226 (st) and 2.321, 2.313, 2.201 (mt), runs of 2026-11-22, stale (`deploy/pico_perf_ceiling_mcu.json`) | busy instructions of every thread but idle over a 2 s window, per sample delivered; absolute 8.6k (P) against 21k (W) at 8 B and 12.8k against 28.5k at 1,024 B (`docs/rx-sample-cost.md`) |
+| `mps2-an385/{st,mt}/sub/{8,64,1024}/instr_per_sample` | ratchets 2.446, 2.429, 2.226 (st) and 2.321, 2.313, 2.201 (mt), runs of 2026-11-22, stale (`deploy/pico_perf_ceiling_mcu.json`) | busy instructions of every thread but idle over a 2 s window, per sample delivered; absolute 8.6k (P) against 21k (W) at 8 B and 12.8k against 28.5k at 1,024 B (`docs/design/rx-sample-cost.md`) |
 | kit `ram` 1.2885, `stack_reserved` 1.4812 | run `20261031T063515` (`deploy/upstream_parity.json`) | the rows of `zephyr-pico-queryable` against `zephyr-pico-queryable-st` |
 
 **The kit row is not a cell of wz.** Its image is `zephyr-pico-queryable`: zenoh-pico's own
@@ -142,7 +142,7 @@ before its copy.
 | | **sum** | **6,550 to 9,250** (8,600 measured, stale) | **8,650 to 13,900** | **1.32 to 1.50 est., each end against the same end** |
 
 The reading of 2026-11-22 (21k) predates the receive's lane removal, the lock words, the marshal's views
-and the direct read on this form (`docs/rx-sample-cost.md` items 1 to 12); the table prices the tree of
+and the direct read on this form (`docs/design/rx-sample-cost.md` items 1 to 12); the table prices the tree of
 `6e0274026f`, so the ratio the batch reads should fall from 2.4 to about that range. Rows 1 and 3 are
 specific to the MCU: the host's receive is 0.79 of zenoh-pico's (`docs/size/readings/closure.md`,
 nostd form), because a host's `poll` and 64-bit division are cheap where Zephyr's and the Cortex-M3's are
@@ -202,7 +202,7 @@ Each step is one commit that builds and keeps every test, and is read on arm W b
 | R4 | **The Push's reader printed in place.** The frame head, the frame and the Push are hot roots whose bodies are printed where they are read; the cursor's one-byte ZInt inline | codec-parity's hot roots (SCE ADR 0139, 0140; F1, F3) | -200 to -400 | `wz-session-core`, `out/wz-codecs` | the codec's corpus decodes equal before and after (red on any field); the instruction count is the speed matrix's |
 | R5 | **One look a due.** The read's face row holds one due (U1 3.2); a read before it tells the lease by one store and steps the walk with no look, the session's dues read from one word; the look runs at the due | U1 S1 | -700 to -1,500 | `wz-session-core` (`SessionState::look`, `FaceRead::walk`), the pump | a read of a datagram before any due makes no look (a counter in the core's tests: red at one); the lease and the keep-alive fire at their due within one read of it (red if late); a get's deadline still ends it |
 | R6 | **The calls made where they were pinned.** One owed list (L3 D1); the pinned calls made in the table's order with no reverse; `deliver` reads one word when nothing is owed | L3 D1 | -200 to -400 | `wz-capi-coop` (`pinned.rs`, `deliveries`) or the core | order and undeclare-during-call tests of `tests/direct_receive.rs` and `tests/closure_drops.rs` unchanged (red if a row is called out of order or dropped twice) |
-| R7 | **The multi-threaded form reads directly on a 32-bit core.** The read task runs the one read body under the kernel's mutex (twin-driver B13); a value lock for a target with no 64-bit atomics (the kernel's mutex through the port, 64-bit counters through the image's critical section), so `wz_round` is never set for `os-zephyr`. Superseded by D6's ruling of 2026-12-03 (`docs/design/d6-one-lock.md` section 4.1.1): an image's threads form is the one-lock form (`Confined<UnderCoreLock>`, the kernel's mutex made in place, no value locks), and D6.5b deletes `wz_round` | U1 S1 | mt: -1,500 to -2,500 | `wz-capi-coop` (`build.rs`, `form.rs`), `wz-runtime-coop` (`sync`) | the build of `os-zephyr,multi-thread` names no `wz_round` (a build-script test: red if the round comes back); the mt image links no round symbol (an `nm` check in Layer Qzp) |
+| R7 | **The multi-threaded form reads directly on a 32-bit core.** The read task runs the one read body under the kernel's mutex (twin-driver B13); a value lock for a target with no 64-bit atomics (the kernel's mutex through the port, 64-bit counters through the image's critical section), so `wz_round` is never set for `os-zephyr`. Superseded by D6's ruling of 2026-12-03 (`docs/design/one-lock.md` section 4.1.1): an image's threads form is the one-lock form (`Confined<UnderCoreLock>`, the kernel's mutex made in place, no value locks), and D6.5b deletes `wz_round` | U1 S1 | mt: -1,500 to -2,500 | `wz-capi-coop` (`build.rs`, `form.rs`), `wz-runtime-coop` (`sync`) | the build of `os-zephyr,multi-thread` names no `wz_round` (a build-script test: red if the round comes back); the mt image links no round symbol (an `nm` check in Layer Qzp) |
 | R8 | **No 64-bit division on the read's path.** Deadlines compared in the clock's own units; a conversion to milliseconds made once a look, not once a read | M2's reading naming the divisions; U1 S1 | -100 to -400 | `wz-session-core` (`session_time`), the pump | the deadlines' tests unchanged; an `nm` count of `__aeabi_uldivmod` call sites under the read's symbols (red if one is on it) |
 
 Order: R1 now. R3 and R6 when L3 lands, R4 with codec-parity. R2, R5, R7 on U1 S1, then R8 after M2's
@@ -325,7 +325,7 @@ The `nm` listing of the `.data` and `.bss` symbols of each pair, split by the ob
 
 - No figure in sections 1.4, 2, 3 or 4 was measured. The instruction prices of a `poll`, a `recvfrom`, a
   mutex pair and a heap pair on Zephyr are estimates from the shape of the calls; M2 replaces them.
-- That the 2026-11-22 ratios hold on this tree: the receive changed after them (`docs/rx-sample-cost.md`).
+- That the 2026-11-22 ratios hold on this tree: the receive changed after them (`docs/design/rx-sample-cost.md`).
 - That the kit's pico C ABI images build or boot today: they have not been through a compare run.
 - That K1's limits are enough for every exchange of the kit's workload: they hold what the program
   declares and what one router writes to one client, as `arm_w.conf` does for the speed program; a refusal

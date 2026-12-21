@@ -490,7 +490,7 @@ path tells no machine an event, and a reassembly slot's turn is the fragment's c
 
 This corrects section 3's S-SCE estimate, which counted all of the copies (about 1,900 B) and a
 share of the shared bodies. Below that are the shared bodies' forms, SCE's to read (`take_event`
-and `run` the largest). The compiled machines of `twin-budget.md` (B1) take this place.
+and `run` the largest). The compiled machines of `api-twin-budget.md` (B1) take this place.
 
 ### 7.4 Candidates read but not built
 

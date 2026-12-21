@@ -10,7 +10,7 @@
 //! (`io/zenoh-transport/src/unicast/universal/link.rs` @
 //! `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), so a message costs one wait and one
 //! read, and the threads are each session's seat and the pool's owners, never sessions times CPUs
-//! (docs/design/coop-fanin-cost.md, 4.4). Each session's seat waits on what no owner owns: the
+//! (docs/design/coop-fanin-message-cost.md, 4.4). Each session's seat waits on what no owner owns: the
 //! ports, the links that read a port's own socket (`udp/`, `quic/`), the faces whose links are not
 //! up yet or whose owner gave them back, the groups and the session's own entry and timers.
 //!

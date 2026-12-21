@@ -5,7 +5,7 @@ Status: in progress, 2026-11-30.
 Lane edge-parity of the byte plan for `pico-api-coop-nostd`
 (the twin, 582,686 B) under zenoh-pico's 280,287 B. Scope: the six jobs outside the L3 session that no
 designed step owns or prices whole: doors, text and interfaces, connectivity, scouting, tasks, system
-and lock. The steps of section 11 are built; `edge-parity-2.md` re-reads the doors, scouting and
+and lock. The steps of section 11 are built; `edge-doors-scouting-links-advanced.md` re-reads the doors, scouting and
 links jobs at `6e0274026f` and its figures supersede sections 1, 2 and 5 here. Every figure is one of
 two kinds:
 **measured**, read from the size ledger's explain report of the twin at `def2719abe` (owner lines by
@@ -14,7 +14,7 @@ named as one with its basis beside it.
 
 Inputs: the closure analysis of 2026-11-30 (its job classifier, its one-step-per-body ownership of
 every wz body, and its section 3 body lists, reused here unchanged so no body is priced twice), the
-designs `u2-doors-as-data.md` (branch u2-doors-1130), `u1-one-session-core.md` (u1-core-1130),
+designs `doors-as-data.md` (branch u2-doors-1130), `u1-one-session-core.md` (u1-core-1130),
 `door-entry.md` (TD4, td4-lock-1130), `u3-closed-link-set.md`, and zenoh-pico's sources at the pin.
 
 ## 1. Readings

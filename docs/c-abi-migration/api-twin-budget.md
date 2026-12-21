@@ -47,7 +47,7 @@ named in section 1; every number marked "est." is an estimate with its basis bes
 | main's `pico-compare.sh opprofile` and `subprofile` readings (callgrind Ir, W/P) | open 1.04 to 1.06, get 0.94, put 0.79 to 0.83, declare 0.59 to 0.72, receive tcp 0.79, the zenoh-c family's receive 1.36 to 1.45 (section 5) |
 | the measure branch `sce-0159-1128` (SCE ADR 0159's prototype) as main read it | client -4,693 B, transport -4,860 B, open 46,083 Ir against P 50,684 (section 6) |
 | Layer Q's `qemu-demo` on thumbv7m at `cd4e64b41a` | 26,520 B against the 11-23 row's 24,876 (`scripts/check-footprint.sh`, the `qemu-demo` rows) |
-| the lane designs: `twin-sessions.md`, `twin-doors.md`, `twin-driver.md`, `twin-edge.md`, `base-transport.md`, `open-next.md`, `capi-c-engine.md` (each on its lane branch), `docs/c-abi-architecture.md`, `docs/c-abi-l3-tables.md` | the causes and the priced steps cited below |
+| the lane designs: `group-as-face.md`, `advanced-feature-parts.md`, `peer-multi-thread-bodies.md`, `connectivity-scouting-cost.md`, `base-transport.md`, `open-next.md`, `capi-c-engine.md` (each on its lane branch), `docs/c-abi-architecture.md`, `docs/c-abi-l3-tables.md` | the causes and the priced steps cited below |
 
 The explain run reads the client's transport 27,063 and codec 30,114 where main's totals read
 27,069 and 30,108 (the write buffer's halves, ruled R-1, moved 6 B between the two); the tables
@@ -120,7 +120,7 @@ section 3's; the steps (B0 to B19) section 4's.
 | queryable | keyexpr | +1,439 | 0 | G: the three reply doors one body, which judges a reply's key once (committed `3d00d9ffe1`; the doors judged it in canon form twice) (B0) |
 | liveliness (+get) | sessions | +13,582 | 0 | E: tokens and liveliness subscribers row kinds (`declare_liveliness_subscriber_on_wire` 2,672, `hand_lent_token` 1,134, the snapshot's fan 3,207 now one fan) (B0, B6) |
 | liveliness (+get) | doors | +2,784 | 0 | G (B12) |
-| advanced | doors | +35,794 | 0, less 2.4's `strtod` | D: the advanced subscriber and publisher rows of the session (AS1 to AS7, `twin-doors.md` 7.3) and one kept-sample form (7.6) (B7, B8) |
+| advanced | doors | +35,794 | 0, less 2.4's `strtod` | D: the advanced subscriber and publisher rows of the session (AS1 to AS7, `advanced-feature-parts.md` 7.3) and one kept-sample form (7.6) (B7, B8) |
 | advanced | sessions | +17,362 | 0 | D: jobs as deadlines with a row (AS4, committed), `hand_history` 2,204 on the get's row; `time_range` 5,769 (2.4) |
 | advanced | driver, language | +4,433, +2,242 | 0 | D: the host's closures (`wz_host_sync::in_place` 3,570, 369 in the client) leave with the counts (B7) |
 | connectivity | sessions | +14,715 | 0 | A, I: a face's row of plain values read where the face table keeps it (`FaceLinkRow::clone` 3,701, `link_of_row` 3,581, `face_plane` 1,776, `told` 1,408) (B0, B14) |
@@ -139,10 +139,10 @@ section 3's; the steps (B0 to B19) section 4's.
 
 | row | kind | cost | basis |
 |---|---|---:|---|
-| D3's member scope (multicast) | wz-only behaviour, kept by the owner | 3,000 to 5,000 est. | `twin-sessions.md` section 5; the module `multicast_member_scope` alone is 1,333 measured |
-| link admission (peer) | wz-only switch (`link-admission`, C23, C24) | 1,842 measured | `twin-driver.md` P5: `node_is_held` 1,004, `read_node` 611, `owing_waits` 227 |
+| D3's member scope (multicast) | wz-only behaviour, kept by the owner | 3,000 to 5,000 est. | `group-as-face.md` section 5; the module `multicast_member_scope` alone is 1,333 measured |
+| link admission (peer) | wz-only switch (`link-admission`, C23, C24) | 1,842 measured | `peer-multi-thread-bodies.md` P5: `node_is_held` 1,004, `read_node` 611, `owing_waits` 227 |
 | zenoh-pico's codecs in its base (query, queryable, peer) | attribution | 5,065 (query) and up to 1,088 (peer) | `feat-query.md` section 1: zenoh-pico compiles its Request, Response, Reply, Err and ResponseFinal codecs whatever its switches say; the client's codec wins (0.85) partly because wz's client carries none |
-| zenoh-pico's `strtod` (advanced's time range) | attribution | not measured | `twin-doors.md` section 2: zenoh-pico's `_z_time_range_*` (2,369) calls the C library's `strtod`, which the gate does not count; wz's reader is `decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877 |
+| zenoh-pico's `strtod` (advanced's time range) | attribution | not measured | `advanced-feature-parts.md` section 2: zenoh-pico's `_z_time_range_*` (2,369) calls the C library's `strtod`, which the gate does not count; wz's reader is `decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877 |
 | `wz_capi_pico::bytes` in doors (client base) | attribution | up to 5,343 | zenoh-pico's payload bodies (`src/collections/bytes.c` 3,125, `bytes.h` 1,242, `arc_slice.h` 1,228) are counted in its language area; the same question R-1 answered for the write buffer |
 
 D-API-1 makes the first two separate rows; the last three are ledger rules (section 7).
@@ -230,14 +230,14 @@ place for a group:
 
 zenoh-pico has one session over two kinds of transport; its multicast member is a peer whose common
 part is a unicast peer's, and its session area grows 264 B for the feature. The structure is
-`twin-sessions.md` section 5: one peer row, one walk, one departure, one send, one telling and drain,
+`group-as-face.md` section 5: one peer row, one walk, one departure, one send, one telling and drain,
 one wait and read, the open in place. Its end state is 15,000 to 21,000 B against zenoh-pico's 11,244
 for the step, from 108,926 (est., the lane's by part).
 
 The same structure answers `peer`: a face the listener accepts is today a session lent from the
 peer pools (`lend_session` 4,574 in the twin against 3,952 in the client; `row_pool` 9,947 against
 107), where it is a row of the one session's face table holding what its peer writes
-(`peer-rows.md`, `twin-driver.md` P3, P4).
+(`peer-rows.md`, `peer-multi-thread-bodies.md` P3, P4).
 
 ### 3.2 B. Two receive walks and four sinks; the target is one walk and one sink
 
@@ -269,7 +269,7 @@ measured within -14,216) decide it once. What is left of C is the groups' legs
 
 Bodies whose name is advanced's: 185, 71,712 B (`declare_subscriber_state` 8,342 against zenoh-pico's
 `ze_declare_advanced_subscriber` 3,297; `ze_declare_advanced_publisher` 5,578 against 2,657;
-`State::admit` 2,538; `put_sample` 2,207; `on_late_publisher` 2,768). `twin-doors.md` 7.2 reads the
+`State::admit` 2,538; `put_sample` 2,207; `on_late_publisher` 2,768). `advanced-feature-parts.md` 7.2 reads the
 one cause: each part keeps its own form of something the session has (a get table beside the
 session's get row, counted contexts beside the entity rows, a second lock and counted ring beside the
 session's region, `Arc<dyn Fn>` jobs beside the engine's deadlines, a listener book beside the
@@ -354,10 +354,10 @@ only folds copies reaches at most this; the plan's bytes are in A to H.
 ### 3.10 I, J, K: text, the threaded read, the open
 
 - **I. Text.** One composer of address text, one reader, a row's text bytes and a length
-  (`twin-edge.md` sections 4 and 5).
+  (`connectivity-scouting-cost.md` sections 4 and 5).
 - **J. The threaded read.** The read task's body (`run_body` 6,405) is the read made a second
   time beside a program's step (`zext_session_step` 2,288); W1 (committed) makes the faces' walk one
-  body for both. The target is the read task running the one read body (`twin-driver.md` M1, M3).
+  body for both. The target is the read task running the one read body (`peer-multi-thread-bodies.md` M1, M3).
 - **K. The open.** The open as its region's plan, built where it lies, the handshake its own turn
   (`open-next.md` N1 to N6, H1); for the client transport, the link's life as the compiled machine's
   actions (`link_life` 2,133, `session_actions` 4,529, `drive` 4,081 in the client).
@@ -373,13 +373,13 @@ of 2026-11-29.
 |---:|---|---|---|---|---|---|---|
 | 1 | **B0** land what is measured and committed | C, I, J, D, F | main (integration) | none | measured -17,277 (driver lane -14,216, edge round two -1,911, doors AD1 and AD2 -1,150); MC4a to MC4c -2,900 to -4,000, T1 -2,800 to -3,800, T2 -500 to -1,100 (est.) | each lane's tests as its record lists | landed |
 | 2 | **B1** compiled machines | H | `sce-0159-1128` with the SCE session | the owner's ruling (section 6), an SCE pin | client -4,693 measured (transport -4,860); twin transport -3,000 to -4,500 est. while `scouting` keeps the table engine, -6,000 to -7,500 once it does not; open 0.91 | `machine_class_tests::the_transport_machines_are_printed_as_their_own_transition_bodies`, `link_life`, `dial_in_flight`, `reassembly_dispatch`'s `duty_tests`, SCE's differential proof over every pair | measured on the branch `sce-0159-1128`, not on main |
-| 3 | **B2** one peer row and one walk for a group (MC5b, MC5c) | A, B | twin-sessions | B0 (MC4) | -8,000 to -14,000: sessions, transport, codec (lane est.) | `multicast_dispatch::tests`, `sn::tests` member gates, the group drive's leg, Layer M | designed (`twin-sessions.md` 6.2, 6.3) |
+| 3 | **B2** one peer row and one walk for a group (MC5b, MC5c) | A, B | twin-sessions | B0 (MC4) | -8,000 to -14,000: sessions, transport, codec (lane est.) | `multicast_dispatch::tests`, `sn::tests` member gates, the group drive's leg, Layer M | designed (`group-as-face.md` 6.2, 6.3) |
 | 4 | **B6** one table set for the cooperative engine | E | new lane twin-tables | B0 | -18,000 to -25,000, mostly sessions; client -3,000 to -6,000 (est., section 3.5) | `session_tables` tests, zenoh-pico's own API tests on wz (16 of 18), the zenoh-c tests on wz-capi-c (24), `subprofile` receive Ir not higher | new; design in `docs/c-abi-l3-tables.md` sections 3 and 6 |
-| 5 | **B7** advanced on the session's rows: AS5, AS6's rest, AS7 | D | twin-doors | B0 (AS2a, AS2b, AS3, AS4) | AS5 -1,200 to -2,000, AS7 about -5,000 to -7,700 (what `declare_subscriber_state` and the publisher's declare hold over zenoh-pico's), doors mostly | `wz-ext-pubsub`'s host and state tests, zenoh-pico's advanced examples against wz | designed (`twin-doors.md` 7.5, 7.7) |
+| 5 | **B7** advanced on the session's rows: AS5, AS6's rest, AS7 | D | twin-doors | B0 (AS2a, AS2b, AS3, AS4) | AS5 -1,200 to -2,000, AS7 about -5,000 to -7,700 (what `declare_subscriber_state` and the publisher's declare hold over zenoh-pico's), doors mostly | `wz-ext-pubsub`'s host and state tests, zenoh-pico's advanced examples against wz | designed (`advanced-feature-parts.md` 7.5, 7.7) |
 | 6 | **B5** the open in place and the group's link at the link lane's form (MC8) | A | twin-sessions with the link lane (T-LINK) | B2, T-LINK | -8,000 to -14,000: driver, sessions (lane est.) | the join's tests, Layer M, regions | designed |
 | 7 | **B12** doors as data: the hello a view (SC7), the scout window in the session core, the querier through the get, `link_of_row` from the face row | G | twin-edge (hello, scout, connectivity), twin-query (querier) | B2 for `link_of_row` | -5,000 to -7,500 est.: doors, sessions | `scouting_host` tests, connectivity's told tests, zenoh-pico's `z_scout` example | new as one step; SC7 named in `feat-conn-scout.md` |
 | 8 | **B11** a peer's face a row (R3b-1z, W4, P3, P4) | A | twin-driver with peer-rows | B0 | R3b-1z -700 to -1,100, W4 -500 to -800 (lane est.); P3 and P4 -6,000 to -10,000 est. | `registry::tests`, `row_pool` tests, the peer preset's library leg | R3b-1z and W4 designed; P3, P4 in `peer-rows.md` |
-| 9 | **B8** one kept-sample form for advanced's ring and held-back samples | D | twin-doors | B7, the owner's answer (section 7) | -6,000 to -12,700 est. (`twin-doors.md` 7.5's remainder) | `advanced_cache` and `State` tests | asked (7.6) |
+| 9 | **B8** one kept-sample form for advanced's ring and held-back samples | D | twin-doors | B7, the owner's answer (section 7) | -6,000 to -12,700 est. (`advanced-feature-parts.md` 7.5's remainder) | `advanced_cache` and `State` tests | asked (7.6) |
 | 10 | **B3** one wait and one read for a group (MC7) | A | twin-sessions | B2 | -4,000 to -7,000: sessions, driver (lane est.) | the group drive's tests | designed |
 | 11 | **B9** the declaration and push writers on `Layout` | F | twin-query | B0 (T1, T2) | -1,500 to -2,500 codec est. | `lent_control` and `lent_push` tests against the codec's encoder, `lent_layout::tests::each_way` | new |
 | 12 | **B10** the lent writers printed by SCE | F, H | new lane codec-forge with the SCE session | B9, an SCE pin | -6,000 to -10,000 codec est. (14,178 B of hand-written writers to one generated form) | the codec's differential tests, every writer against its reader | new (request to SCE) |
@@ -492,7 +492,7 @@ by main to the request; this document has only the three above.
    5,065 B; the accepting handshake) against wz's step that compiles them, or move wz's into its base;
    and place `wz_capi_pico::bytes` in language where zenoh-pico's payload bodies are (as R-1 placed
    the write buffer).
-4. Advanced's kept-sample form (`twin-doors.md` 7.6): one form of a kept sample for the cache's ring,
+4. Advanced's kept-sample form (`advanced-feature-parts.md` 7.6): one form of a kept sample for the cache's ring,
    a subscriber's held-back samples and `z_sample_clone`.
 5. Three new lanes: twin-tables (B6), codec-forge (B10, with the SCE session), client-l2 (B16).
 6. The MCU image's row: whether `qemu-demo` is measured in the no-heap form (another build of

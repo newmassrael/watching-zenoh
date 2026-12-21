@@ -191,7 +191,7 @@ exactly and a stronger guarantee is a switch the preset turns off):
 nothing (which has had the behaviour with `advanced`), `=n` in `configs/zenoh-pico_defconfig`, `=y`
 in `configs/profiles/host-peer-ext.conf`. The behaviour reaches the one body as data the door hands
 it: the Rust and zenoh-c hosts hand zenoh's rule. Which contracts an image links is set by the door
-crates' features (D-S9-1, 2026-12-04, `s9-advanced-on-primitives.md` section 3): each door turns on
+crates' features (D-S9-1, 2026-12-04, `advanced-bytes-by-part.md` section 3): each door turns on
 `wz-ext-pubsub`'s feature of the contract it hands, and an image of one contract alone links no arm
 of the other.
 
@@ -275,7 +275,7 @@ Order: U4-25, U4-22 (landed), then U4-24, U4-23, U4-26, U4-27, U4-28, U4-28b, U4
 ## 2. U5: the multicast group at its end state
 
 The group as a face of the one session is plan row A, stepped by `group-face.md` (G0 to G6) and
-`twin-sessions.md` (MC1 to MC8). U5 is what follows: the end state of section 5.1 there, "the link at
+`group-as-face.md` (MC1 to MC8). U5 is what follows: the end state of section 5.1 there, "the link at
 U3's form, the JOIN, a member's admission and lease, D3's member scope, D2's hold, the demultiplex by
 address: 15,000 to 21,000 B for the step against zenoh-pico's 11,244". No step below deletes a body A,
 U1 S2 or U3's group steps delete; each names its prerequisite among them.
@@ -525,7 +525,7 @@ but for what T9 deletes; U5-7 waits on D5 and TR6.
 |---|---|---|
 | advanced-as-kind B8, S5, U4a to U4g | the same bodies | U4-1 to U4-8 and U4-10 are the lane's steps renumbered; U4-9 and U4-11 are new and the lane's to write |
 | U1 K1, K2, K3, P1, P2, S1, S2 (`u1-one-session-core.md` 5) | the tables, the get's legs, the face row, the core's calls, the step | named as prerequisites; U4-12 is U1 P2 and counted there; no step here deletes a body U1 lists |
-| U2 A1, D1, G1 (`u2-doors-as-data.md` 4) | the doors of the get, the queryable and the liveliness entities | U6 counts the sessions half; the doors halves are U2's |
+| U2 A1, D1, G1 (`doors-as-data.md` 4) | the doors of the get, the queryable and the liveliness entities | U6 counts the sessions half; the doors halves are U2's |
 | U3 G1, G2, TL3 (`u3-closed-link-set.md` 4) | the group's link type and its open | U5-4 is the group's arm of TL3's open from a plan |
 | group-face G0 to G6 | the group's row | prerequisites of U5; U5a and U5b are U5-1 and U5-2, U5c is U5-7 |
 | twin-driver TD4 | the locks' entries in each door | the 3,070 driver bytes of the advanced bodies are TD4's |

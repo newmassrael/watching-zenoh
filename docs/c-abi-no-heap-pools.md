@@ -466,7 +466,7 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   `crates/wz-capi-pico/src/scout.rs`): `z_scout`'s own frame, or memory the program lends
   `zext_scout_in`, whose size `zext_scout_storage_size` answers. The library keeps no table of its own, so no image carries a
   scout's memory past a scout, and two scouts, on two threads or one asked from inside another's
-  callback, run over two storages and wait for nothing (`docs/design/zext-close-scout-channel-loss.md`,
+  callback, run over two storages and wait for nothing (`docs/design/zext-session-edges.md`,
   2). Reading in place took `z_scout`'s frame from 39,096 bytes to about 4,000 (x86-64, the
   default limits), where it had held a read buffer of the largest datagram and a row of every Hello, for
   15 bytes more of `pico-api-coop-nostd` and none of the other judged images: the window's read

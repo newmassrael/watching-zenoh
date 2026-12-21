@@ -190,7 +190,7 @@ so a preset without an allocator cannot hold the path it is on.
 
 The sites were read from the call sites of each `grow_one` body in the twin's library, so they are
 the twin's; the client grows no vector (no `grow_one`), and its three `finish_grow` copies are the
-reserves of its texts. The list goes to the lanes of U1 (`docs/design/u1-r1-region-open.md`,
+reserves of its texts. The list goes to the lanes of U1 (`docs/design/region-open.md`,
 the region open) and PO, which place the columns. The acceptance is the one-body gate's: in the
 commit that takes the last growing vector out of a preset, that preset's case gets the rows
 `<alloc::raw_vec::RawVec>::grow_one` and `<alloc::raw_vec::RawVecInner>::finish_grow` at 0

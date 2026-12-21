@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-18.
 
-Replaces LK2 of `edge-parity-2.md` section 3.4 and the owed-queue reading recorded there; S1 to S4
+Replaces LK2 of `edge-doors-scouting-links-advanced.md` section 3.4 and the owed-queue reading recorded there; S1 to S4
 are built, section 6 is not.
 
 ## 1. What is wrong with the send today
@@ -72,7 +72,7 @@ as today (`begin_frame` at the frame's open); no reserved header room or late pa
    cursor as far as the socket takes them without waiting; a short stream write advances the cursor and
    the rest is the ring's one tail. A datagram link sends one record per call. The driver flushes on its
    own steps (the pump's service, the writable wait) and after each commit; the session never waits.
-   The ring follows the send place (`docs/design/d4a-one-send-place.md` section 1): one place, so one
+   The ring follows the send place (`docs/design/one-send-place.md` section 1): one place, so one
    ring, per transport where the build carries one conduit, zenoh-pico's form; one place and one ring
    per conduit where `transport-qos` holds a place per conduit, as upstream zenoh holds one queue per
    priority (`io/zenoh-transport/src/common/pipeline.rs` @ `// Each priority queue has its own Mutex`).

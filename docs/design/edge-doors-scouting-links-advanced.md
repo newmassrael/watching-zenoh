@@ -23,8 +23,8 @@ client 182,125 B; zenoh-pico `6a881c21dad1` in the same reports) or from the led
 **Estimated** means a range this note or another design gives, with its basis beside it.
 
 Inputs, read whole: closure 2 and its body table (each wz body's bytes split by the ledger's job rules,
-each body given to at most one step group); `u2-doors-as-data.md` (branch u2-doors-1130);
-`edge-parity.md` (edge-parity-1130); `u456-advanced-group-kinds.md` (u456-design-1130);
+each body given to at most one step group); `doors-as-data.md` (branch u2-doors-1130);
+`edge-parity.md` (edge-parity-1130); `advanced-group-kinds.md` (u456-design-1130);
 `u3-closed-link-set.md` (u3-links-1130); `u1-one-session-core.md` (u1-core-1130); zenoh-pico's sources at
 the pin (`vendor/zenoh-pico`).
 

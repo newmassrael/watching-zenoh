@@ -53,7 +53,7 @@ A round trip is then either fast or up to a tick long, few pass 100 ms, ping doe
 20000 of them at a mean of tens of milliseconds run past 274 s. The group's throughput is not stopped
 by it: a publisher that puts back to back fills the stage's lane, and a put that finds the lane full
 runs the session's tasks on its own thread (`GroupTxPace::pass`), which write the stage; the cost
-shows in the figures only (`docs/coop-engine-cpu-cost.md`, row 1).
+shows in the figures only (`docs/design/coop-engine-cpu-cost.md`, row 1).
 
 Which thread wins the race is the scheduler's, and nothing here measured it. The same code runs on
 Linux; a Linux multicast round trip that completes is either a run of a tree that already writes the

@@ -42,12 +42,12 @@ lost counts): every file of `docs/design/`, `docs/c-abi-*.md`, `docs/c-abi-migra
 | H4 failure reasons aborted, acceptance uncertain, no peer | (2) | yes | `zext_send_outcome_t` (`publication.h:262-277`) | `zext-publication-options.md` 1 | under `publication-fallback` | small, ABI +1 |
 | H5 operation result per entry | (2) | yes | `zext_link_outcome_t` (`publication.h:327`) | `entity-node-sets.md` F5 | under `link-report` | small, layout unchanged, ABI +1 |
 | H6 broadcast reply set in group fallback | (3) | no | `ZEXT_GET_FALLBACK_GROUP` (`routing.h:281-287`) | `entity-node-sets.md` F4 (states the opposite target) | under `get-to-peer` | small-medium, ABI +1 |
-| I1 prepared state creates no link, socket or read task | (1), verified | yes (`open-declared`) | `session.rs:5488`, `engine.rs:21495` | `zext-close-scout-channel-loss.md` 5 | none | tests only |
+| I1 prepared state creates no link, socket or read task | (1), verified | yes (`open-declared`) | `session.rs:5488`, `engine.rs:21495` | `zext-session-edges.md` 5 | none | tests only |
 | I2 writes refused before start | (3) | no | write path has no prepared check | none | none (zext-only state) | small |
-| I3 closing: new writes refused, close retried | (2) | declares and gets refused; writes not | `engine.rs:18683`, `engine.rs:19724`, `engine.rs:23161` | `zext-close-scout-channel-loss.md` 1 | none: in the put body every put goes through | small |
+| I3 closing: new writes refused, close retried | (2) | declares and gets refused; writes not | `engine.rs:18683`, `engine.rs:19724`, `engine.rs:23161` | `zext-session-edges.md` 1 | none: in the put body every put goes through | small |
 | K SESSION_LOCAL refused while the local-delivery policy is off | (2) | refused only in a build without the capability | `publisher_settings.rs:219`, `entity_settings.rs:142-143` | `behaviour-capabilities-as-policies.md` Q2 | none | small |
-| J1 loss count of DATA lost to batch or fragment discard | (2) | yes (`link-facts`) | `links.h:793-798`, `transport_tx.rs:932` | `zext-close-scout-channel-loss.md` 4 | under `link-facts` | small-medium, ABI +1 |
-| J2 link-drop count, 64-bit, initial declare and OPEN failures excluded | (2) | yes | `links.h:826`, `engine.rs:13564-13573` | `zext-close-scout-channel-loss.md` 4 | under `link-facts` | small, ABI wording |
+| J1 loss count of DATA lost to batch or fragment discard | (2) | yes (`link-facts`) | `links.h:793-798`, `transport_tx.rs:932` | `zext-session-edges.md` 4 | under `link-facts` | small-medium, ABI +1 |
+| J2 link-drop count, 64-bit, initial declare and OPEN failures excluded | (2) | yes | `links.h:826`, `engine.rs:13564-13573` | `zext-session-edges.md` 4 | under `link-facts` | small, ABI wording |
 
 "ABI +1" is one `@abi-revision` record (`docs/design/abi-revision-at-landing.md`): every change
 here appends to a sized struct, adds a constant or adds a door, so none moves `ZEXT_ABI_MAJOR`
@@ -287,7 +287,7 @@ opens off (all three refused) and one where it is on (all three taken).
 
 **J1 (2).** `messages_lost_this_life` counts every message the session accepted for a link and did
 not put on the wire, any cause on its own side, the want of room included (`links.h:793-798`,
-`docs/design/zext-close-scout-channel-loss.md` section 4). Missing: a count of DATA messages (puts
+`docs/design/zext-session-edges.md` section 4). Missing: a count of DATA messages (puts
 and deletes) lost to a discarded batch or fragment chain alone. The counting point is one
 (`crates/wz-session-core/src/transport_tx.rs:932`, `count_lost_messages`); it needs the cause and
 the message kind passed in. Appended to `zext_link_facts_t` and `zext_session_links_t`; under

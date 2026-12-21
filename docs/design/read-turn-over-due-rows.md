@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-06.
 
-Step E2 of the read turn: E2a and E2b built, E2c not taken, E2d stepped in `e2d-face-site-steps.md`.
+Step E2 of the read turn: E2a and E2b built, E2c not taken, E2d stepped in `face-site-out-of-session-record.md`.
 Read against the debug build of the API twin `pico-api-coop-nostd` (t1al-1205, `capability-cost`,
 with `.debug_line` and `.debug_info`), which carries the same bodies as the stripped twin at the
 same sizes (`session_turn` 7,989, `SessionState::look` 5,940 in both).
@@ -79,7 +79,7 @@ Judgment of R2 ("`faces` and `once_rows` 15.6K beside `FacePlace`", the size not
 - The bytes R2 can free are the face site's second holder of a face's link. That is
   `FaceSite`/`FaceAt`/`Wire`, the lend path inlined at 93 sites, and `once_rows`'s lending at the
   open. They go only where the face row's L0 column holds the link under the one lock
-  (`core-parity-2.md` CP-T2, `u1-one-session-core.md` r3).
+  (`session-tasks-system-job-ceilings.md` CP-T2, `u1-one-session-core.md` r3).
 - At most 9.1 K is line-owned there. What replaces it is the column's read and one wait over the
   rows (CP-T2's target: 1,500 / 900). So R2 is -4,000 to -6,000 at most, and only with U1 r3's
   record in the row. It is not a step of its own.
@@ -130,7 +130,7 @@ Each step is its own commit. Each deletes what it replaces and keeps every test.
 | E2a | One loop of the read. The group-only session's read is a pass of `pump` whose walk meets two places at most, the dial role's (no face) and the group's. Its wait is `pump_wait`'s awaited path: where the group is the transport, `link_wait` asks `Core::group_receive_ms` and gathers no wait over the rows; beside links it reads `awaited_alone` as before. | `group_read`, `group_pass` | -1,200 to -1,600 | a group-only read walks two rows and gathers through `link_wait`: the receive's Ir is measured against the merge base |
 | E2b | One reading of the session's timers. The tickers' and the refused ports' due is read once with the session's word (`Core::left_dues`, cached by `DueInputs`) and kept beside it; `Core::dues` takes it from there and reads only the gets', the replays' and the faces' itself. The gets stay read from the tables, whose due the ledger only follows. | the second reading of the tickers and the ports in `dues` | -150 to -400 | a timer the cache misses is a wait too long: each input `DueInputs` follows is the word's, as today |
 | E2c | Not taken. The open's handshake stays a line of its own (`open_turns`), as zenoh-pico's `_z_unicast_handshake_open` is: nothing is handed out or run before the link is up. Folded into `pump`, a mode argument for the open would eat the saving, as `open_turns` already shares `row_turn`, `link_wait` and the dues' reads. | nothing | 0 | none |
-| E2d | The face site's link in the face row's L0 column under the one lock: CP-T2 with U1 r3 | `FaceSite`, `FaceAt`, `Wire`, `LinkSupervisor`'s walks, `once_rows`'s lending | -4,000 to -6,000 | stepped in `e2d-face-site-steps.md` (F2a, T2-1 to T2-5); none waits on D3-8 |
+| E2d | The face site's link in the face row's L0 column under the one lock: CP-T2 with U1 r3 | `FaceSite`, `FaceAt`, `Wire`, `LinkSupervisor`'s walks, `once_rows`'s lending | -4,000 to -6,000 | stepped in `face-site-out-of-session-record.md` (F2a, T2-1 to T2-5); none waits on D3-8 |
 
 E2a and E2b come to -1,350 to -2,000. With E2d, -5,350 to -8,000. The coordinator's -6,000 to -10,000
 for the read turn holds only with E2d.

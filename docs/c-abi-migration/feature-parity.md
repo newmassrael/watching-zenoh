@@ -177,7 +177,7 @@ engine then answers its groups and drops its links' Interests.
   `LINK_INTEREST_ANSWER` (`wz_capi_coop::engine::Core..::settle_links`) in `pico-api-coop-nostd`;
   its control is pending (`CONTROL_PENDING`) until a case builds the pico library with
   `interest-answer`.
-- Since `docs/design/d4-declarations-once.md` D4.5 a link's Interest is answered in its own arm
+- Since `docs/design/declarations-sent-once.md` D4.5 a link's Interest is answered in its own arm
   (`Dispatch::answer_link_interest`, `replay::answer_link`) and no settle is left:
   `LINK_INTEREST_ANSWER` is in `REMOVED`, forbidden in every case of the engine, and a build
   without `interest-answer` drops a link's Interest unread, the preset among them.

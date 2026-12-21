@@ -2,7 +2,7 @@
 
 Status: design, 2026-12-05.
 
-The design of step D5.2 of `docs/design/d5-build-time-open.md` (lane PO/D5).
+The design of step D5.2 of `docs/design/session-laid-out-by-build.md` (lane PO/D5).
 Sections 1 to 7 were its design; section 8 is the design of its follow-up, D5.3. The sizes are
 estimates; the lane's measurement decides.
 

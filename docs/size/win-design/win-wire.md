@@ -118,9 +118,9 @@ bodies do (**L**):
 | the socket's receive (`StreamFlow::receive`, `LinkRx::take_held`, `serve`, `DatagramFlow::recv_copied`) | 5,181 | 2,197 | 3,865 | 2,171 | `_z_link_recv_t_msg`, `_z_unicast_recv_t_msg`, the read-exact bodies |
 | sum | 31,620 | 4,646 | 9,651 | 3,171 | |
 
-**The read-turn lane's figure.** `docs/design/f8-one-read-turn.md` (lane `l3-readturn-1215`) section 5
+**The read-turn lane's figure.** `docs/design/face-read-turn-and-link-life.md` (lane `l3-readturn-1215`) section 5
 states the one byte figure the lane has: its F8 bodies 23,964 to 18,000 B or less once F8-3 lands, -5,964
-(**L**). Its other steps (`docs/design/l3-one-session-body.md` S1 to S5, section 8.4 steps 0 to 5, section 9.5
+(**L**). Its other steps (`docs/design/one-session-body.md` S1 to S5, section 8.4 steps 0 to 5, section 9.5
 steps 1 to 3) carry no figure. Read against the code, every read-turn step together reaches -10,000 to
 -17,100 B over read, peers and close (section 8, **R**), of which -6,500 to -10,500 in the read: about a
 quarter to two fifths of the read's 26,974. **It does not cover the read.** What it leaves is the look
@@ -481,7 +481,7 @@ The four areas reach 128,055 B at the low estimate and 85,458 B at the high one,
 ## 9. Performance: the send of the losing throughput cells
 
 The cells the pc5 matrix loses are `tcp/on/thr/1024`, `tcp/off/thr/8` and `tcp/off/thr/64`. The last
-reading committed of the two unbatched ones (`docs/design/perf-cells-linux-1209.md` section 1) has the
+reading committed of the two unbatched ones (`docs/design/perf-cells-linux.md` section 1) has the
 reference ahead on messages a second by 1.09 and 1.12: the send's kernel time level (2,610 against 2,663 ns a
 message at 8 B) and the put's user time 306 to 330 ns more, the subscriber's 63 to 90 ns more (**L**). No
 committed reading of `tcp/on/thr/1024` decides (the reference lost its repetitions in that run); the pc5

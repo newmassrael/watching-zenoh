@@ -5,7 +5,7 @@ Status: design, 2026-11-30.
 Read on the base `6e0274026f`. Every
 figure is READ from a committed table or test (named where it is used), COUNTED from the source of this
 tree and of upstream zenoh at `UPSTREAM_VERSION` (1.10.2, the tree `upstream_root()` resolves), or an
-ESTIMATE named as one. It prices, cell by cell, the target that `docs/ap-architecture.md` states as
+ESTIMATE named as one. It prices, cell by cell, the target that `docs/design/ap-target-architecture.md` states as
 layers, and it fits that target to the one sans-I/O session core of lane U1
 (`docs/design/u1-one-session-core.md` on the branch `u1-core-1130`), where K4c to K4e make every send
 resolve its row's link and the tokio profile holds its link in an `OwnedRow`.
@@ -249,13 +249,13 @@ slots and 16 transmit slots of 65,600 B (`out/wz-runtime-tokio/session_rx_pool_a
 is not read here), against upstream's receive pool of `rx_buffer_size / mtu` buffers allocated
 when first taken (`io/zenoh-transport/src/unicast/universal/link.rs` @ `fn rx_task_non_uring(`); the
 router holds per face a `SessionLinkActions`, a `FaceRuntime` with its held queues, and, on the API side,
-a `TokioSession` with its own application tables per face (`docs/ap-architecture.md` section 3). Which of
+a `TokioSession` with its own application tables per face (`docs/design/ap-target-architecture.md` section 3). Which of
 these makes the 3.5 times of the router's heap peak is not read: `scripts/host-bench/heap_sites.py`
 (landed 2026-11-28) reads a peak by allocation site and has not been run (M3).
 
 ### 2.4 G5: the open
 
-Not read here. `docs/ap-architecture.md` section 1.2 counts the open, accept and face lifecycle at
+Not read here. `docs/design/ap-target-architecture.md` section 1.2 counts the open, accept and face lifecycle at
 21,108 lines against upstream's 5,329, and the configuration's reader at 9,177 against 3,081; which of
 them the 3.2 times of `api/open/p2p` is spent in is M2's profile of `z_put`.
 
@@ -264,7 +264,7 @@ them the 3.2 times of `api/open/p2p` is spent in is M2's profile of `z_put`.
 ### 3.1 The target structure
 
 The AP data path is the one session core of U1 run by a driver of the AP's choosing (A6 of
-`docs/ap-architecture.md`):
+`docs/design/ap-target-architecture.md`):
 
 - **A face is a row** (U1 section 3.2): its read half (the walk's cursor, the L2 transport value, the
   reassembly chain) under the face's read slot, its session half under the session's lock, its link in
@@ -304,12 +304,12 @@ step whose share is a profile's to say names that profile as its prerequisite.
 | AP-3 | `behind_held` reads a count of the destination lane's held messages kept beside its queue, stored when the queue is let go, instead of locking the queue (D2) | `router/thr/r1/*`, `router/fanout/r1/*` cpu, msgs | one lock pair fewer per destination per Put; estimate a few percent at 16 subscribers | none | the count follows the queue through push, take and clear; the egress tests |
 | AP-4 | the whole data route as one memo entry per key and source region, made by the writer before it publishes: the client legs, the mesh legs with their crossing verdicts and gateways, the hosted subscribers, the groups; a Put does one lookup and the fan-out (M2, M3) | `router/thr/*`, `router/fanout/*`, `router/multihop/r2/8` | the block computation's share of M2's profile removed; the target is upstream's per-Put cost for this part | M2 names the share; open-debt item 937 counted (a writer that routes through its draft computes without keeping) | the routes of every scene of `peer_differential_tests` equal before and after; one memo lookup per Put (a counter); both table-sharing values |
 | AP-5 | congestion holds bytes, not messages: a destination with no room takes the fan-out's encoded bytes as one counted buffer shared by every destination of the Put, its lane counts bytes, and the publishing face waits on the destination's room word, woken by that destination's writer directly (D3) | `router/fanout/r1/16` msgs, cpu; `router/thr/r1/*` | if M2 shows the hold path carries the fan-out's loss, `router/fanout/r1/16/msgs_per_s` from 35.8 toward the 3.6 of one subscriber | M2 | 16 held destinations share one buffer (one copy); order kept per source and destination; the egress gate and release tests |
-| AP-6 | the router a thread per core: faces partitioned, each core walks its faces' batches in place (U1 `FaceRead::walk`), routes under its kept version, appends each leg to the destination's open batch (another core's through a single-producer ring) and writes its faces' batches itself; no writer task, no loop wake, no gate notify | `router/scaling/r1/{1,2,4,8}`, `router/fanout/r1/{1,16}`, `router/thr/r1/*`, `router/multihop/r2/8` | target 1.0 or under on every one: the per-message work is then upstream's in kind and less in count (no allocation, one lock per destination, no hop on one core where upstream always hops rx to tx) | U1 S1 (pump and face rows) and K4c to K4e (on `u1-core-1130`, not on this base); `docs/ap-architecture.md` S5 (routing without a runtime) and S6 (one face lifecycle) | U1's step tests; a face's batches walked only by its core; the ring keeps a source's order; E7s and Layer M |
+| AP-6 | the router a thread per core: faces partitioned, each core walks its faces' batches in place (U1 `FaceRead::walk`), routes under its kept version, appends each leg to the destination's open batch (another core's through a single-producer ring) and writes its faces' batches itself; no writer task, no loop wake, no gate notify | `router/scaling/r1/{1,2,4,8}`, `router/fanout/r1/{1,16}`, `router/thr/r1/*`, `router/multihop/r2/8` | target 1.0 or under on every one: the per-message work is then upstream's in kind and less in count (no allocation, one lock per destination, no hop on one core where upstream always hops rx to tx) | U1 S1 (pump and face rows) and K4c to K4e (on `u1-core-1130`, not on this base); `docs/design/ap-target-architecture.md` S5 (routing without a runtime) and S6 (one face lifecycle) | U1's step tests; a face's batches walked only by its core; the ring keeps a source's order; E7s and Layer M |
 | AP-7 | the received payload lent: the batch buffer counted (upstream's recycling pool shape), a sample's `ZBytes` a slice of it, the copy in `payload_of_view` gone | `api/thr/*/{1024,65536}` msgs, cpu; `api/fanout/r1/*` | `api/thr/p2p/65536/cpu_ns_per_msg` from 2.26 by the copy's share (M2); target 1.0 | U1 S1 (the pump owns the receive buffer; changing its ownership first is a change S1 makes again) | a sample's payload lies in the batch's buffer; the pool lends another buffer while a sample keeps one; the drop returns it |
-| AP-8 | delivery in place (`docs/ap-architecture.md` S3): a sample handed to the subscriber row's callback from the walk through `RecordHand`; the `FireJob` box, the deferred queue's lock and the observer mutex across the walk go | `api/thr/*/*`, `api/fanout/r1/*` msgs, cpu | with AP-7 and AP-9, target 1.0 on every G2 row; this step's share is two mutex pairs, a queue lock pair and a box per sample | U1 `RecordHand` (its S2 sink and E4 hand-off); `docs/ap-architecture.md` S1 and S2 for the AP session | a callback that declares inside itself; order across planes; an allocation count per delivery of 0 after warm-up (a counting allocator, as `router_hot_path_cost`) |
-| AP-9 | a put through the publisher's held route: the publisher row keeps its write-filter verdict against the routing's version and the faces its legs reach; a put encodes once and writes each leg through the face row's place; no registry lock, no option clones per leg, no owned message | `api/thr/*/*`, `api/fanout/r1/1` msgs, cpu | with AP-7 and AP-8, target 1.0 | U1 K4d and K4e; `docs/ap-architecture.md` S1 | allocations per put 0 after warm-up; a put to a face that left answers its writer gone; the write filter's epoch tests |
+| AP-8 | delivery in place (`docs/design/ap-target-architecture.md` S3): a sample handed to the subscriber row's callback from the walk through `RecordHand`; the `FireJob` box, the deferred queue's lock and the observer mutex across the walk go | `api/thr/*/*`, `api/fanout/r1/*` msgs, cpu | with AP-7 and AP-9, target 1.0 on every G2 row; this step's share is two mutex pairs, a queue lock pair and a box per sample | U1 `RecordHand` (its S2 sink and E4 hand-off); `docs/design/ap-target-architecture.md` S1 and S2 for the AP session | a callback that declares inside itself; order across planes; an allocation count per delivery of 0 after warm-up (a counting allocator, as `router_hot_path_cost`) |
+| AP-9 | a put through the publisher's held route: the publisher row keeps its write-filter verdict against the routing's version and the faces its legs reach; a put encodes once and writes each leg through the face row's place; no registry lock, no option clones per leg, no owned message | `api/thr/*/*`, `api/fanout/r1/1` msgs, cpu | with AP-7 and AP-8, target 1.0 | U1 K4d and K4e; `docs/design/ap-target-architecture.md` S1 | allocations per put 0 after warm-up; a put to a face that left answers its writer gone; the write filter's epoch tests |
 | AP-10 | memory by the link: receive buffers sized by the negotiated batch and taken when first needed, the per-face held queues and session tables reserved lazily; the rest is what M3 names | G3 and G4 rows | by M3's reading; target 1.0 | M3 | the pool sizes follow the link's batch; the idle peer's figure |
-| AP-11 | the open as one plan (`docs/ap-architecture.md` A9 and S6): one resolved plan, the faces' loops started with no registry beside the dispatcher | `api/open/p2p`, `api/open/r1` | by M2's profile of the open; target 1.0 | M2; `docs/ap-architecture.md` S1 and S6 | the open's tests of Z8 and C1cc |
+| AP-11 | the open as one plan (`docs/design/ap-target-architecture.md` A9 and S6): one resolved plan, the faces' loops started with no registry beside the dispatcher | `api/open/p2p`, `api/open/r1` | by M2's profile of the open; target 1.0 | M2; `docs/design/ap-target-architecture.md` S1 and S6 | the open's tests of Z8 and C1cc |
 
 Order: AP-1 to AP-3 now (they need nothing). M1 to M3 at the next integration (section 4), then AP-4 and
 AP-5 by what M2 reads. AP-6 to AP-9 follow U1's landing; AP-10 follows M3 and AP-11 follows M2 and S6.
@@ -338,7 +338,7 @@ The gate exits 0 when every row held, 1 on a row that failed, 3 while a row is n
 table the fill wrote together with the run's `reading.json` (its record names the date, the tree, the
 CPUs and both arms' medians of every cell), so that the next note reads values and not bounds.
 
-**M2. Profiles of the losing families** (decision S0d of `docs/ap-architecture.md`), on a host whose
+**M2. Profiles of the losing families** (decision S0d of `docs/design/ap-target-architecture.md`), on a host whose
 `perf_event_paranoid` lets `perf` record a CPU (the build hosts' setting of 4 does not; such a host is
 chosen for this, not assumed), with the programs of M1:
 

@@ -33,7 +33,7 @@ sessions owners, so the send's gap is partly an owner line, not code zenoh-pico 
 
 The step column names the written step whose "deletes" names the body (`api-one-body-per-job.md`
 section 3: A1 to A7, SP1 to SP3, H3 to H7, K1x, E2x; `link-tx-ring.md` LK2-U S5;
-`d4r-group-receive.md` D4r); "none" is a body no step names. pico is zenoh-pico's body of the same
+`group-receive-as-link-receive.md` D4r); "none" is a body no step names. pico is zenoh-pico's body of the same
 work in the same build.
 
 | # | body | B | job | step | pico |
@@ -195,8 +195,8 @@ bodies hold:
 | | bodies read | client | peer | api x64 | what is left to take |
 |---|---|---:|---:|---:|---|
 | P4 | `resolve_parts` (one copy in every image), `settle_parts`, `resolve_parts_lent`, `_apart`, `admit_key`, `declare_keyexpr_on`/`_where`, `keyexpr_row_by_id`, `keyexpr_row_at`, `acquire_keyexpr` | 2,927 | 3,318 | 4,692 | -300 to -800 api, -200 to -500 client: the resolver's three bodies one, the own table's id search once. `read_declare` (4,042 B in the api) is the Declare's decode, not a holder's walk, and is not P4's |
-| P6 | `engine::replay` (`told_of` 3,295, `delta` 2,381, `send_to` 1,838, ...) and the group face's | 1,173 | 2,658 | 13,199 | the one tell (`core-parity-2.md` CP-B1), which waits on U1 K4 and L3 E1 (`e2d-face-site-steps.md` 8.8); read against the code in 4c |
-| P7 | `session_turn` 8,909, `pump` 5,800, `dial_besides` 1,377 | 666 | 4,344 | 16,086 | E2a and E2b built; E2d read to the line at -300 to -1,500 api (its 6), T2-2 built at -446; T2-4 0 to -300, T2-5 0 in the api. The rest is the accept, the link life and the tickers' work (`e2-one-read-turn.md` 5) |
+| P6 | `engine::replay` (`told_of` 3,295, `delta` 2,381, `send_to` 1,838, ...) and the group face's | 1,173 | 2,658 | 13,199 | the one tell (`session-tasks-system-job-ceilings.md` CP-B1), which waits on U1 K4 and L3 E1 (`face-site-out-of-session-record.md` 8.8); read against the code in 4c |
+| P7 | `session_turn` 8,909, `pump` 5,800, `dial_besides` 1,377 | 666 | 4,344 | 16,086 | E2a and E2b built; E2d read to the line at -300 to -1,500 api (its 6), T2-2 built at -446; T2-4 0 to -300, T2-5 0 in the api. The rest is the accept, the link life and the tickers' work (`read-turn-over-due-rows.md` 5) |
 
 So the client's sum of section 4 falls by 4,600 to 6,300 B, and P6 is the one large share of
 the three, behind the U lane's K4. P4 and P6 were withdrawn once what they name was built (section

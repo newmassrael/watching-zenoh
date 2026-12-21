@@ -6,7 +6,7 @@ Read on `def2719abe`; MP2, MP8 and MP11 are built. Scope: the GROUP job of the t
 (`pico-api-coop-nostd`) and the multicast cells of the Linux performance matrix. It names where the
 group's 45 KB and its extra instructions per message lie, designs one structure that is below
 zenoh-pico on both, and steps there over the designs it must fit: U1 (`u1-one-session-core.md`), U3
-(`u3-closed-link-set.md`), U5 (`u456-advanced-group-kinds.md`), group-face G0 to G6
+(`u3-closed-link-set.md`), U5 (`advanced-group-kinds.md`), group-face G0 to G6
 (`docs/c-abi-migration/group-face.md`) and the Windows I/O structure
 (`docs/size/win-budget/win-io-structure.md`).
 

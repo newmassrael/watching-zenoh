@@ -31,7 +31,7 @@ the verdict.
 - The session layer does not know the group. What the session's watchers of its faces are owed of
   a member is kept in the member's row (its told column, `face_plane::MemberChanges`), which holds
   the row from the member's arrival until its departure is told.
-- When the faces fold into one table of rows (`docs/design/l3-one-session-body.md`, S1), the group
+- When the faces fold into one table of rows (`docs/design/one-session-body.md`, S1), the group
   is a row kind of that table and its member table stays the group row's own table; the group
   row's due is the least of its members' leases, which the group's step computes.
 

@@ -4,7 +4,7 @@ Status: in progress, 2026-12-22.
 
 The open of the client case `pico-client-coop-nostd` read job by job against zenoh-pico's
 (section 2) and line by line (section 3), the steps O1 to O9 that take its doubled work out
-(section 4) and where each stands (section 5). `docs/design/d5-build-time-open.md` D5.3 replaces
+(section 4) and where each stands (section 5). `docs/design/session-laid-out-by-build.md` D5.3 replaces
 O2, O3, O4 and O9 by an open that no longer lends or moves its tables; O7 waits on the order of
 the open's refusals (section 7). The code owns the open (`CoopEngine::assemble`, `z_open`).
 

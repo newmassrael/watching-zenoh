@@ -190,7 +190,7 @@ column at its head's slot index:
 | the invariant "a callback lies at its head's index and lives as long" | held by construction: one free list, one generation, one pin count | held by every caller: the two free lists must stay identical, a column full while the heads have room is a refusal with no meaning, and a generation or pin count that drifts is a callback dropped under a call or a row whose callback was never dropped |
 
 Lane D9 built columns of this kind for the entities and refused them
-(`docs/design/d9-entity-relation.md` section 10): its tables already share their untyped core, so a
+(`docs/design/entity-relation.md` section 10): its tables already share their untyped core, so a
 column view adds a walk, a room check and views at the callers, read at 1,008 B client and 2,202 B
 api for the filters and listeners alone, more than the typed shells it removed. The same holds
 here in an image of one ABI, where no body is instantiated twice: the column pays only where an

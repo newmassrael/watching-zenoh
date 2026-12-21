@@ -17,8 +17,8 @@ basis beside it. `docs/design/one-drive.md` is a later, separate lane of the rea
 | main's per-feature reading of 11-29 (`pico-api-coop-nostd` over `pico-client-coop-nostd`) | the driver area of the twin 83,755 B against zenoh-pico's 26,087 (3.2x); the client's 21,948 against 16,049; each step's driver increment (multicast-transport +17,843, peer +12,869, multi-thread +4,768, advanced +4,531, connectivity +3,924, scout +3,469) |
 | main's `size_ledger_gate.py --explain` of both cases on `int-1128m` `cd4e64b41a` (schema 6, zenoh-pico `6a881c21dad1`) | every body by symbol, area, owner and source line; the driver area of the twin by owner (section 3) |
 | main's whole-body sizes of 11-29 (the twin's and the client's symbol tables of the later tree) | the read's bodies as they stand after the 11-28 trims (`run_body` 6,008, `link_wait` 3,948, `face_turn` 4,161 in the twin; `face_turn` 3,328, `wait_on_faces` 1,146 in the client) |
-| `twin-budget.md` section 3.0 | the ruling this lane builds to |
-| `twin-driver.md`, `twin-sessions.md`, `capi-c-engine.md`, `advanced-as-kind.md`, `entity-machine.md` | what the neighbouring lanes own (section 6) |
+| `api-twin-budget.md` section 3.0 | the ruling this lane builds to |
+| `peer-multi-thread-bodies.md`, `group-as-face.md`, `capi-c-engine.md`, `advanced-as-kind.md`, `entity-machine.md` | what the neighbouring lanes own (section 6) |
 
 ## 2. zenoh-pico's drive, read by line
 
@@ -124,7 +124,7 @@ face below is replaced by the life on events: a face is looked at where its life
 session's timers comes or an event of its own asks, and the read waits on one bound of those
 timers, not on dues gathered from the rows a pass.
 
-Per `twin-budget.md` 3.0 (L0, and the concurrency rule):
+Per `api-twin-budget.md` 3.0 (L0, and the concurrency rule):
 
 - **The platform is a set of calls.** The allocator, the clock, the sleep and the socket wait are
   each one body; a site carries a call. A lock is one body wherever the receive, the put and the get
@@ -320,7 +320,7 @@ section 3 has them):
 | the accept: ask each port, place the connection | `accept_links` 1,298 / 77 | none | the accept task 204, `_z_tcp_accept` 329 |
 | the life's effects carried (dial, put a link, end it) | `drive_link` 1,134 / 24, `end_dial` 207, `drop_face` 185, `end_links` 391 / 187 | `drive_link` 104, `end_dial` 54, `end_links` 196, `put_dial` 84 | `_z_open_link`, the reopen task 123 |
 | the face's turn and its link's placing | `face_turn` 698, `place_link_session` 474 / 444, `DirectSlot` 743, `open_links` 241 / 534 | 159, 246 / 422, 196, 0 / 43 | the read task's own lines |
-| link admission (the node held by another face) | `read_node` 436, `node_is_held` 425 | none | none: wz-only (section 2.4 of `twin-budget.md`) |
+| link admission (the node held by another face) | `read_node` 436, `node_is_held` 425 | none | none: wz-only (section 2.4 of `api-twin-budget.md`) |
 | the send's hold of a face's place | `send_leg_alone` 289, `tell_in_one_lap` 341, `announce_on` 252, `SiteSend` | `SiteSend` 132, `pay_held` 78 | the transmit mutex |
 | the group's | `join_group` (state) 1,129 | none | the group lane's |
 | the rest, bodies under 185 B | about 4,000 / 300 | about 700 | |

@@ -7,7 +7,7 @@ calls a message makes on each side (sections 2 and 3), the resident set (section
 5; S1, S2, S2b, S2c, S4 and R3 are on main, S3 stops on the code, the rest wait on a measurement) and
 how each is measured (section 7). Figures of section 1 are the run it names; every other figure is
 derived from them or read from the code, and says so; a cell with no reading says **measure**. It
-extends `docs/coop-engine-cpu-cost.md`, `docs/windows-multicast-rtt.md` and
+extends `docs/design/coop-engine-cpu-cost.md`, `docs/design/windows-multicast-rtt.md` and
 `docs/c-abi-migration/base-rss.md`; `docs/size/win-budget/win-io-structure.md` carries the I/O
 structure on from here.
 
@@ -334,7 +334,7 @@ the probes' peak working set lines are the reading.
 
 Each names the cells that read it. S3 stops on the code (section 6c); S5 is the lane
 `win-groups-alone`'s (a group's datagram sent with the session let go of), beside the tcp put
-sent so that `win-p99.md` section 4.2 made; S6 is `win-p99.md` sections 4.5 and 4.6, which find no
+sent so that `windows-round-trip-tail.md` section 4.2 made; S6 is `windows-round-trip-tail.md` sections 4.5 and 4.6, which find no
 wait of wz to take away; R1 is a reading; R4 is `base-rss.md`'s.
 
 ### 8.1 S2c: a group's receive timeout armed again past a tick only

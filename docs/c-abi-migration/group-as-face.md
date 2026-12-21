@@ -6,7 +6,7 @@ The feature `multicast-transport` of `pico-api-coop-nostd` read whole (sections 
 read in the code, a second session beside the first (section 4), the structure that leaves the
 feature the group's link and its JOIN (section 5) and the steps (section 6: MC1, MC2, MC2b, MC4a to
 MC4c, MC5a, MC5b' and MC5d landed; MC5c's seams read, measured and partly reverted, 6.6 to 6.8;
-MC6 to MC8 designed). `group-face.md` and `docs/design/u456-advanced-group-kinds.md` carry the group
+MC6 to MC8 designed). `group-face.md` and `docs/design/advanced-group-kinds.md` carry the group
 as a face row on from here. A current figure is **read** from a report or a library named in section
 1; an expected figure is an **estimate** that says its basis. It extends `feat-mcast.md`,
 `mcast-tx1.md` and `docs/size/steps/peer-rows.md` R5.
@@ -431,7 +431,7 @@ MC5c can fold into the links' walk is the Frame and Fragment arms and the record
 decode (1,647 of codec), the admission and the lease stay the group's.
 
 **What the code shows of the three seams**, read with the owner's ruling of 2026-11-29 (the plan
-`twin-budget.md` 3.0: one receive walk and one sink; shared state holds data only, and what
+`api-twin-budget.md` 3.0: one receive walk and one sink; shared state holds data only, and what
 changes per call is the call's context):
 
 - Seam 1 (landed, section 7): the member scope is per-call state, so it is a column the record
@@ -762,7 +762,7 @@ lane and room shared. What it costs and changes:
 - Size: one `walk_lent_payload` instance and one table less in a work-form build that joins groups.
   Neither C1cs case builds the work form (`wz_round`): both 0. Needs main's word on the cell's word.
 
-**(c) The second session's rest.** Section 3.1 of `twin-budget.md` prices bodies of a build before
+**(c) The second session's rest.** Section 3.1 of `api-twin-budget.md` prices bodies of a build before
 MC4b; the fold goes largest first by an explain of this lane's tree. Asked of main: the explain of
 `c43e2423de` for `pico-api-coop-nostd`, the group's bodies by whole-body bytes (`Core::join_group`,
 `GroupRun::step` and its closures, `poll_groups`, `step_group_row`, `GroupPlace::build`, the

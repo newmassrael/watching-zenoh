@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-22.
 
-The receive of the cooperative engine under `twin-budget.md` section 3.0, layer L3 (one session,
+The receive of the cooperative engine under `api-twin-budget.md` section 3.0, layer L3 (one session,
 every face a row, the kind as data, one receive walk, one sink): how zenoh-pico does the job by
 line, the structure that replaced wz's event-wrapped records, the steps (S1 to S5 landed, S6
 open) and the instructions of a Declare after I1 to I7. The code owns the walk
@@ -41,7 +41,7 @@ consumer re-matches the event and then the kind; (b) two enums of the same kinds
 `LentRecord`) and the conversion between them; (c) the group's second walk and second sink
 (B2); (d) a delivery pass after each record that is not a Push.
 
-The structure, per `twin-budget.md` section 3.0, L3:
+The structure, per `api-twin-budget.md` section 3.0, L3:
 
 1. **One record view.** `RecordView`, one enum of the lent kinds, made by the one pull
    (`network_message::pull::hand_records`) where the bytes lie; the walk hands it as
@@ -89,7 +89,7 @@ S1 to S5 landed; S6 is open (the projection and `RX_LENT_ONLY` stand).
 | S2 sink keyed by kind | `DirectSink::hand`'s guard chain over the record (`lent_push`, `response()`, `is_reply()`, `request()`, `declare()` re-matched per record) for one `match record.kind()` in `DirectSink::record`; the record no longer wrapped as an event to reach the sink |
 | S3 registries by record | the in-place arms of the five `dispatch_iteration_event_with_local`, `take_control_of_event`, `dispatch_event_but_samples`, `dispatch_event_beside_subscribers`; `Registry::dispatch_record(face, record)` keyed by kind |
 | S4 DeclareView (RD3) | `read_chain_into`, `ExtEntryIn<Lent>::read_into`, the lent Declare's wire-expression read |
-| S5 copying receive deleted | first the adapter (`OwnedRecords`, `OwnedFrames`, `to_owned_outcome`, `with_ingress_qos`); then, after B2 (`twin-sessions.md` section 6.6, the group's walk lent), the nineteen `owned_records` sites, the registries' and hosts' owned arms, `OWNED_RECORDS` and `owned_records` deleted; not the three `drive.rs` control reads (section 2 item 5); owned batches are gone in every build |
+| S5 copying receive deleted | first the adapter (`OwnedRecords`, `OwnedFrames`, `to_owned_outcome`, `with_ingress_qos`); then, after B2 (`group-as-face.md` section 6.6, the group's walk lent), the nineteen `owned_records` sites, the registries' and hosts' owned arms, `OWNED_RECORDS` and `owned_records` deleted; not the three `drive.rs` control reads (section 2 item 5); owned batches are gone in every build |
 | S6 projection deleted | the owned projection of a lent record (`OwedToProjection`, `project_push`, `project_reply`, `project_request`), once the lent form carries what it exists for: a payload in shared-memory slices, a key past the bounded buffer, the timestamp stack; with it the tokio runtime's `RX_LENT_ONLY` assert |
 
 What lending costs the router, measured after S5 (`wz-runtime-tokio/tests/router_hot_path_cost.rs`,

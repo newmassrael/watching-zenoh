@@ -2,8 +2,8 @@
 
 Status: design, 2026-11-29.
 
-B16 of `twin-budget.md` (the case `pico-client-coop-nostd`, layer L2 of the owner's structure in
-`twin-budget.md` section 3.0). Its door steps C1 to C3 are built (`OpenSnapshots`,
+B16 of `api-twin-budget.md` (the case `pico-client-coop-nostd`, layer L2 of the owner's structure in
+`api-twin-budget.md` section 3.0). Its door steps C1 to C3 are built (`OpenSnapshots`,
 `PRESET_OPEN` and `declaration_prologue` in `wz-capi-pico`; their reasons are those items' doc
 comments). What remains is C4, below; this note holds its plan.
 

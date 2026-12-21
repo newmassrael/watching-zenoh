@@ -82,7 +82,7 @@ a datagram of its own.
 | Windows `sendto` per datagram | One `sendto` a datagram, the same call shape as zenoh-pico's (`WindowsUdpSocket::send_to`, `crates/wz-runtime-posix/src/windows/net.rs`). Its cost is how the cause shows: wz paid it per put, zenoh-pico per batch | The mechanism of the cause, not a cause of its own |
 | The receiver drops: the sequence-number gate | The gate is zenoh-pico's half-window (`precedes`, `crates/wz-session-core/src/sn.rs`): a later number after a gap is taken, so a datagram the host's socket dropped costs that datagram alone | Not a cause |
 | The receiver drops: a full delivery lane | A group's datagram is walked record by record where the host's buffer holds it (`HostGroupTransport::keeps_input` is true), and the lane's gate (`SampleLane::takes_a_read`) stops the walk when one more record has no room, at 64 events (`DELIVERY_LANE_EVENTS`), and the next step goes on from there after the delivery: a batch of 97 samples is two steps and loses none. A build whose group walk reads the datagram whole (one with `transport-stats`, `multicast-declarations`, `routing-namespace` or `multicast-ingress-gate` in the session core, or without `rx-lent-control`, `dispatch_multicast_inbound_kept` in `crates/wz-session-core/src/multicast_rx.rs`) would drop what passes the lane's room and count it (`LaneCounts`); the pico C ABI library on the cooperative engine is built with none of them, by `crates/wz-capi-coop/Cargo.toml`, and its `multicast-declarations` reads each member's keyexprs where the datagram lies, by the member's tag | Not a cause in the pico C ABI library; with batching off, and in the measured library, one sample a datagram cannot fill the lane anyway |
-| The group joined on another interface | `#iface={GUID}` is dropped with a warning on Windows (`docs/windows-multicast-rtt.md`, section 5), the same for both members of arm W, and the cells with batching off carry the group | Not a cause of this gap |
+| The group joined on another interface | `#iface={GUID}` is dropped with a warning on Windows (`docs/design/windows-multicast-rtt.md`, section 5), the same for both members of arm W, and the cells with batching off carry the group | Not a cause of this gap |
 
 ## 4. A difference from zenoh-pico fixed on the way
 
@@ -119,11 +119,11 @@ On the Windows host, with the run, the plan and the host of `docs/pico-perf-matr
 On Linux, the matrix's own runner gives the same comparison without the Windows host, the group
 joined on the loopback (`scripts/host-bench/perf_matrix.py run ... --transports multicast --workloads
 thr --batching off,on --sizes 8,64,1024`), with arm W built on the cooperative engine (section 6 of
-`docs/coop-engine-cpu-cost.md`); and the tests hold the counts:
+`docs/design/coop-engine-cpu-cost.md`); and the tests hold the counts:
 `cargo test -p wz-session-mcu --features transport-multicast,codec-push --lib group_drive::stage::tests`
 and `cargo test -p wz-capi-coop --features group,app-transport --lib tests::group::woken`.
 
 What is left of the gap once the cause is gone is the per-message cost, which batching makes the
 bound: on the publisher the owned Push each put on a group still builds and boxes
-(`docs/coop-engine-cpu-cost.md`, row 2), on the subscriber the delivery's fixed work a step. Neither is
+(`docs/design/coop-engine-cpu-cost.md`, row 2), on the subscriber the delivery's fixed work a step. Neither is
 measured here.

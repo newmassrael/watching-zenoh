@@ -5,7 +5,7 @@ Status: design, 2026-12-04.
 Where the round's gates run is `land-submit-side.md` section 2 (on the integrator), which supersedes
 the author-time gates of section 1; the stamp serves that flow equally. Depends on mnemosyne Round
 1349 (content-id keys, `seq`, schema 50), on a mnemosyne verb that proves a store diff is a stamp
-(section 2), and on one bx change (`ledger-entry-at-author-time.bx-request.md`).
+(section 2), and on one bx change (`ledger-entry-stamp-bx-request.md`).
 
 ## 1. What changes
 

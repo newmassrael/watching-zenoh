@@ -11,7 +11,7 @@ reverted if the image does not shrink. No budget or ratchet moves.
 
 - **A4** (`docs/design/api-one-body-per-job.md` @ `| A4 | the get one row with its legs, one reply admit |`)
   was carried by U6. **U6-1 to U6-5, U6-3b and U6-2b are all done** on main
-  (`docs/design/u456-advanced-group-kinds.md` section 4.1, @ `| U6-1 | -3,000 to -5,000 | U1 K2, P1 | done (4.1) |`),
+  (`docs/design/advanced-group-kinds.md` section 4.1, @ `| U6-1 | -3,000 to -5,000 | U1 K2, P1 | done (4.1) |`),
   and none of them waits on SCE.
 - **H3** (`docs/design/api-one-body-per-job.md` @ `| H3 | a get's end handed out by the get row in one body (U6-4) |`):
   its first step (`GetsEnder::One`) is done, at -333 B on the twin. Its second step, folding the

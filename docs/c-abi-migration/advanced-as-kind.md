@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-11-30.
 
-Step B7 of `twin-budget.md` section 4 under the owner's ruling of its section 3.0: advanced is an
+Step B7 of `api-twin-budget.md` section 4 under the owner's ruling of its section 3.0: advanced is an
 extension on the one session's rows, with no host of its own. It follows the advanced lane's AS1
 to AS8 (the steps that thinned the host in place) and replaces the host where that lane trimmed
 it: the advanced publisher and subscriber become kinds of the session's entity rows, and their
@@ -39,7 +39,7 @@ parameters, timeout, target, consolidation and reply source info (`crates/wz-ext
 @ `engine-host = [`), which zenoh-pico's base holds under `query`; the `_time` grammar over
 the wall clock (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877,
 `parse_duration_with` 361: 4,874 in sessions) where zenoh-pico calls the C library's `strtod`
-outside its count (`twin-budget.md` section 2.4); the engine's periodic job table, listener rows
+outside its count (`api-twin-budget.md` section 2.4); the engine's periodic job table, listener rows
 and recovery rows. Which of the 23,305 each is, is the step-library explain before and after `advanced` to read.
 
 ## 2. How zenoh-pico does the same job, line by line
@@ -123,7 +123,7 @@ The composition is written once over a plane (`AdvancedPublisherOn<P: AdvancedPu
 | `on_late_publisher`, `on_heartbeat`, `issue_recovery_query`, `issue_get`, `Finish::run`, `periodic_tick`, `on_reply`, `on_live` | 8,270 | the liveliness and heartbeat callbacks, the run query, the drop handlers: about 5,400 |
 | `State::admit`, `drain_timestamped`, `Outlet::hold`, `hold_sequenced`, `flush_sequenced`, `hold_timestamped`, `Outlet::find`, the two `vacant_slot`s | 9,227 | `handle_sample` 2,732 and the flushes it inlines |
 
-The cause is the one `twin-doors.md` 7.2 read: each part keeps its own form of something the
+The cause is the one `advanced-feature-parts.md` 7.2 read: each part keeps its own form of something the
 session has, reached through counts because the plane is a party outside the session. On the
 publisher's side specifically: the key is kept twice as `String`s (the key and the `@adv` key),
 the counter is an `Arc<AtomicU32>` shared with an `Arc<dyn Fn>` tick that holds a weak count of an
@@ -132,7 +132,7 @@ the put is a body of its own beside the plain put rather than the plain put with
 
 ## 4. The target structure
 
-As section 3.0 of `twin-budget.md` writes it, for advanced:
+As section 3.0 of `api-twin-budget.md` writes it, for advanced:
 
 - **An advanced entity is a kind of the session's entity row.** The publisher is the plain
   publisher's row plus an option block (a sequence column, a cache, a beacon, a token); the
@@ -216,8 +216,8 @@ does not settle.
 
 | row | bytes now | why the structure does not remove it | what settles it |
 |---|---:|---|---|
-| the session core's get family the step turns on (`engine-host`: selector parameters, timeout, target, consolidation, reply source info) | part of the 23,305 not named for advanced (section 1) | zenoh-pico's advanced needs `Z_FEATURE_QUERY`, and its query step counts that code; whether the twin's per-feature base for `advanced` holds `query` decides whether this belongs to the step at all | main's per-feature reading with `query` in the base of `advanced` (section 8, item 2); counted in the step, it is an attribution row for the owner (`twin-budget.md` section 7), not a body this lane can delete |
-| the `_time` grammar (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877, `parse_duration_with` 361) | 4,874 | the number itself is already read by the C library's `strtod` on a unix host (`time_number`), as zenoh-pico reads it; what is left is the grammar that refuses a selector zenoh-pico's reader takes as far as it parses | a behaviour row under D-API-1 (`twin-budget.md` section 2.4), cost 4,874 |
+| the session core's get family the step turns on (`engine-host`: selector parameters, timeout, target, consolidation, reply source info) | part of the 23,305 not named for advanced (section 1) | zenoh-pico's advanced needs `Z_FEATURE_QUERY`, and its query step counts that code; whether the twin's per-feature base for `advanced` holds `query` decides whether this belongs to the step at all | main's per-feature reading with `query` in the base of `advanced` (section 8, item 2); counted in the step, it is an attribution row for the owner (`api-twin-budget.md` section 7), not a body this lane can delete |
+| the `_time` grammar (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877, `parse_duration_with` 361) | 4,874 | the number itself is already read by the C library's `strtod` on a unix host (`time_number`), as zenoh-pico reads it; what is left is the grammar that refuses a selector zenoh-pico's reader takes as far as it parses | a behaviour row under D-API-1 (`api-twin-budget.md` section 2.4), cost 4,874 |
 | a miss listener that may retract itself in its own call (`crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs`) | 1,846 over zenoh-pico's 742 | the call is counted so the retraction waits for it; zenoh-pico's intmap has no such wait | a behaviour row under D-API-1, cost at most 1,846 |
 
 With both behaviour rows kept, the finished replacement is at or under +40,468 (33,748 + 4,874 +
@@ -226,10 +226,10 @@ With both behaviour rows kept, the finished replacement is at or under +40,468 (
 ## 6. What structure cannot close
 
 - The session core's get family the step turns on (`engine-host`): zenoh-pico counts the same
-  code in its `query` step's base. An attribution for the owner (`twin-budget.md` section 7), not
+  code in its `query` step's base. An attribution for the owner (`api-twin-budget.md` section 7), not
   a step here.
 - The `_time` grammar over the wall clock (4,874 B in sessions): zenoh-pico's `strtod` is outside
-  its count (`twin-budget.md` section 2.4).
+  its count (`api-twin-budget.md` section 2.4).
 - The miss listeners' calls counted so a listener may retract itself in its own call
   (`crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs`): a behaviour zenoh-pico's intmap lacks; kept.
 
@@ -544,7 +544,7 @@ What each of those bodies weighs now is the explain's to read at this tip; B8c i
 Sum of the ranges: B8 -300 to -900, U4 -2,700 to -5,800: about -3,000 to -6,700 on the twin,
 against the plan's -20,450 for D and U4, with S5 landed as S5b and its reading owed (10.8). The plan priced D as removing the
 held-back samples' and the cache's record form (about 6,000 and 6,700 over zenoh-pico's sorted maps
-and heap ring, `twin-doors.md` 7.5); the owner's ruling keeps the ring as the form both share, and
+and heap ring, `advanced-feature-parts.md` 7.5); the owner's ruling keeps the ring as the form both share, and
 10.2 reads why the no-heap form keeps two spans, so that part of the estimate does not move. S5
 landed as S5b without the delivery turn 10.3 designed.
 The rest of the step's excess stands as 5.2 and 9.2 wrote it.

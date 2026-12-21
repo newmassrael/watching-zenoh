@@ -744,7 +744,7 @@ passed over by what its own slot says, whatever the session's preset.
 
 As built (2026-11-29), in another form than the run below: there is no quiet run beside the read
 (`read_quiet` is gone). The read is one turn over one face table, a quiet face stepped with no look
-in it (`docs/c-abi-migration/one-drive.md` sections 16 and 19); the read task keeps the session's one
+in it (`docs/c-abi-migration/driver-area.md` sections 16 and 19); the read task keeps the session's one
 wait set across its steady passes as the leader of the session's reads, a read on another thread
 waiting behind it (sections 17 and 23); and each face's due and the session's own are words read
 with nothing held (sections 18 and 21). The design that follows is kept as the reasoning it came

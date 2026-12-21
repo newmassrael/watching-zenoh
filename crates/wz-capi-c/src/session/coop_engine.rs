@@ -1562,7 +1562,7 @@ fn open_planned(
     let time_base = None;
     // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
     // and resident only as the session writes it, so the tables a peer's bounds lay out for links
-    // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
+    // and faces it never holds cost no memory (docs/design/coop-zenoh-c-open-memory.md).
     // A session the application drives is taken only as far as its first dial is begun: its steps
     // complete the handshake (`wz_capi_coop::OpenUntil::DialBegun`).
     #[cfg(feature = "config-drive")]

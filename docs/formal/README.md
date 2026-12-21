@@ -45,7 +45,7 @@ promises those levels will be held to.
 | `deliveries/` | 2, protocol, with its own manifest | `StandingDeliveries` (how a session's deliveries hold a let-go deferred behind every call in flight while the read task's thread stands, a hand-out of its taking the owner's place uncounted where it is free and parking by letting it go: no let-go run while a call in flight at its deferral runs, each run once and with no lock held, a let-go linked never left without a call in flight or a payer on its way, every one run under fairness), its configurations and `deliveries/models.json`; its README says what each part keeps |
 | `transport/` | 4, generated, with its own manifest | The proposed transport chart's model as SCE writes it, and the contract modules of its two seams (`transport_seam`, stacked on SCE's `link_tx`, and `session_seam`); its README says what each run checks, the bounds and why they suffice |
 | `DeclarationReplicaService.tla` | 1, promise | What a peer reached through a face or a group may rely on of a session's declarations: told the state once while its destination is up, then every change of a row its link set admits; with the exclusion switch, a told peer holds exactly that state and never an entity without its key expression |
-| `DeclarationReplicas.tla` | 2, protocol | How the session keeps it (`docs/design/d4-declarations-once.md`): one fan-out over the destinations the admit predicate passes, one transfer when a destination comes up, a refusing destination excluded under the switch. `Refines` checks it against the promise |
+| `DeclarationReplicas.tla` | 2, protocol | How the session keeps it (`docs/design/declarations-sent-once.md`): one fan-out over the destinations the admit predicate passes, one transfer when a destination comes up, a refusing destination excluded under the switch. `Refines` checks it against the promise |
 | `DeclarationReplicas*.cfg` | bounded exploration | Two destinations, one key expression, two entities (one limited to one destination), five operations; one configuration per part taken out |
 | `EntityLifecycleService.tla` | 1, promise | What a C program of the zenoh-pico preset may rely on of the life of what it declares, calls made from several threads and from inside a callback: no callback after an end returned, each closure dropped once after its last call, an undeclaration or a close inside a callback that returns, and the answer of each refused call (OK, CLOSED, UNKNOWN) |
 | `EntityLifecycles.tla` | 2, protocol | How the target structure of `docs/c-abi-architecture.md` keeps it: one door of the sans-I/O core that takes each end once, the core's outputs only for live rows, the row's latch of calls, the drop at its last release, the close as an ask answered later. `Refines` checks it against the promise |
@@ -221,7 +221,7 @@ the gate runs the judge once on each manifest under `docs/formal`.
 
 ### A session's declarations at its peers (2026-12-02)
 
-Written before the code of lane D4 (`docs/design/d4-declarations-once.md`, section 8.1), as its
+Written before the code of lane D4 (`docs/design/declarations-sent-once.md`, section 8.1), as its
 acceptance asks. The run without `Exclusion` is the zenoh-pico preset's form (the ruling of
 2026-12-02 on R1 of that design: `declaration-refusal-excludes` off in the preset, on in the
 profiles that name it, such as `configs/profiles/host-peer-all.conf`); it still refines the

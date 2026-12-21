@@ -164,7 +164,7 @@ receive, then decode and hand each transport message until the datagram is spent
 runs at the carrier's due word, not per datagram (`multicast-parity.md` MP5, D10's intent), as
 zenoh-pico's lease and JOIN are futures of their own (`src/transport/multicast/lease.c` @
 `_z_fut_fn_result_t _zp_multicast_lease_task_fn(`). No poll set is gathered where the group's receive
-waits (`Core::group_receive_ms`). The read is the pump's one pass (E2, `e2-one-read-turn.md`):
+waits (`Core::group_receive_ms`). The read is the pump's one pass (E2, `read-turn-over-due-rows.md`):
 its walk meets two places at most, the dial role's, which holds no face, and the group's.
 
 ### 2.4 One write: a monitor over the carrier's send place
@@ -410,7 +410,7 @@ taken here.
 
 Read by the source at that commit, not by a build. D2-1, D2-2a, D2-2b (`2140746971`,
 `0d70e4eb7e`), D2-3, D2-4a, D2-4b, D2-7 and D2-8 are on main (8.1). D2-5 is on main too, as U5-2
-and U5-3 of `u456-advanced-group-kinds.md`: a declaration is told to the group by the one telling.
+and U5-3 of `advanced-group-kinds.md`: a declaration is told to the group by the one telling.
 MP2 and MP3 of D2-6 are on main: a member's receive row is a link's (`peer_rx::PeerRx`) and a member
 is a peer row of the face table (`registry.rs` @ `fn note_member`). Left:
 
@@ -439,7 +439,7 @@ member cannot take the room of the others.
 | `docs/c-abi-architecture.md` | 8.3, 8.4, 8.8 | a group's read slot and send place are the carrier's in a group session; the lock order is unchanged with the carrier's send place in a face's | D2-2, D2-4 |
 | `docs/design/multicast-parity.md` | 3.2, section 4 | "the group is one face" is the beside form; MP4 to MP10 are D2's steps as section 8 maps them | D2-2 |
 | `docs/c-abi-migration/group-face.md` | section 5 | G1, G4, G5 are the beside form's holder, off the preset's path | D2-2 |
-| `docs/design/u456-advanced-group-kinds.md` | U5 rows | U5-1 to U5-5 land through D2-5 and D2-6 | D2-5 |
+| `docs/design/advanced-group-kinds.md` | U5 rows | U5-1 to U5-5 land through D2-5 and D2-6 | D2-5 |
 | `crates/wz-capi-coop/Cargo.toml`, `crates/wz-capi-pico/Cargo.toml` | `group`, `multicast-transport` comments | "each a face of the session beside its links" holds with the switch only | D2-1 |
 
 ## 10. Interlocks

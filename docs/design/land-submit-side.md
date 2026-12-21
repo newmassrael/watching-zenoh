@@ -249,6 +249,6 @@ the push after the hook had ended. What a gate prints goes to a file and is said
   branch, which is a change of `bx --land`. Until one lands, `land.sh` writes the descriptor
   before the preflight and validates, beside it, the state the commit will make (an index of its
   own), so the commit's hook replays that pass; the step's time is in the records of section 6.
-- docs/design/bx-claim-flow-tracing.md gives land.sh's steps spans of a trace. The records of
+- docs/design/bx-request-flow-tracing.md gives land.sh's steps spans of a trace. The records of
   section 6 are the measure asked for now, in a file a session reads with one command; when the
   spans land, a step's line and its span name the same boundaries.

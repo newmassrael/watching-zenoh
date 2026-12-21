@@ -19,8 +19,8 @@ out by the register in rows of its own; this step counts none of theirs.
 
 | body | peer | api | client | whose |
 |---|---:|---:|---:|---|
-| `Session::walk` | no symbol | no symbol | no symbol | stays: inlined into `Session::row_turn` (1,070 / 1,306 / 857) in every image, it is the face row's one step (`docs/design/l3-one-session-body.md` section 10). Its write mark and its tell are changed by S3-6-4 part 2 (`docs/size/steps/s3-6-put-lane.md` 8.2.1); agreed with that lane on 2026-12-18 that neither changes its signature or its answer |
-| `DirectFace::step_look`, `begin_look` | no symbol | no symbol | no symbol | gone with the look's fold (l3-one-session-body.md section 10, step 1) |
+| `Session::walk` | no symbol | no symbol | no symbol | stays: inlined into `Session::row_turn` (1,070 / 1,306 / 857) in every image, it is the face row's one step (`docs/design/one-session-body.md` section 10). Its write mark and its tell are changed by S3-6-4 part 2 (`docs/size/steps/s3-6-put-lane.md` 8.2.1); agreed with that lane on 2026-12-18 that neither changes its signature or its answer |
+| `DirectFace::step_look`, `begin_look` | no symbol | no symbol | no symbol | gone with the look's fold (one-session-body.md section 10, step 1) |
 | `Session::session_turn`, `walk_dues` | 786, 456 | 2,362, 466 | - | RD-1 |
 | `Session::seat_wait`, `IdleWait::wait` | 1,999, 422 | 3,789, 422 | 976, 581 | l3-W2 (`docs/size/steps/pass-wait.md`) |
 | `net::poll_on` | 446 | | | WP-7 |
@@ -67,7 +67,7 @@ the same places for the read.
 
 ## 3. The structure
 
-**One table** (`docs/design/l3-one-session-body.md` section 3). A place of the session core's
+**One table** (`docs/design/one-session-body.md` section 3). A place of the session core's
 `FaceTable` lays its two parts at one address computed from its number: the part the session's
 lock guards (`FacePlace`, as today) and the part the read and the sends reach without it
 (`DirectFace`, today a row of `PumpRows`). The table keeps one kinds column and one bound of held

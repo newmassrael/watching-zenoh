@@ -54,7 +54,7 @@ What the table says:
 ## 2. Steps
 
 Each lands under its job's bound, the zenoh-pico column (`docs/size/steps/size-steps.md` 2), read on the ledger row
-of the job. None is a step of `control-plane-one-body.md` (CP-1 to CP-8 move the control plane,
+of the job. None is a step of `control-plane-non-generic.md` (CP-1 to CP-8 move the control plane,
 none of these bodies).
 
 | step | change | job | expected |

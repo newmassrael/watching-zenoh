@@ -3,7 +3,7 @@
 Status: in progress, 2026-12-17.
 
 The query family of the api case (`pico-api-coop-nostd`) is 1.4 to 1.5 times
-zenoh-pico's, and the F5 steps of `docs/design/f5-get-one-row.md` take it back a few hundred
+zenoh-pico's, and the F5 steps of `docs/design/get-as-one-session-row.md` take it back a few hundred
 bytes at a time inside the old structure. This note replaces that path: it pairs each job of the
 area with the zenoh-pico bodies that do it, sets the structure that does each job in as many bodies
 as zenoh-pico uses, deletes the old bodies whole, and folds the work wz does beyond zenoh-pico into

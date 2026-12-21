@@ -9,7 +9,7 @@ gate. Every attribution is marked: **R** read from the code, **E** a reading an 
 is in), **M** a cell to measure (section 5). A structure whose cause is still **M** is a candidate, and says
 what reading decides it. It extends `docs/size/win-budget/win-io-structure.md` (W0a to W11e),
 `docs/c-abi-migration/win-perf.md` (S1 to S6), `docs/size/win-budget/ir-send-query.md` and
-`docs/batch-tx-cost.md`; it changes none of them.
+`docs/design/coop-batched-put-cost.md`; it changes none of them.
 
 ## 1. The reading
 
@@ -119,7 +119,7 @@ LOSS of `tcp/on/thr/8` and `/64`. Where one put is one send (batching off, or 10
 is level and the 0.2 to 0.4 us of user time W adds a put is the 1.1 to 1.5 percent of `msgs_per_s`.
 
 **Where (R).** zenoh-pico's put: a weak count upgraded and dropped, the write filter's flag, the transmit
-mutex, the encode into the transport's buffer (`batch-tx-cost.md` section 1). wz's put on this build
+mutex, the encode into the transport's buffer (`coop-batched-put-cost.md` section 1). wz's put on this build
 (`wz_face_places`): `publisher_write` (`crates/wz-capi-pico/src/pubsub.rs`), `put_on_links` (the filter's
 word, `way_of`), `put_on_faces` (one take of the session's lock, `decide_put`, the filter's row and its
 plan), then each face's leg under its send place (`send_leg_alone`) into the open frame of the link
@@ -206,7 +206,7 @@ first two bare puts take the session (the one that plans, the one that prepares)
 nothing. Size: 64 bytes a filter row on a 64-bit host where a set of faces is one word, in `wz_face_places`
 builds alone. It names no `L`,
 `C` or `Abi` and adds no column to a row, so it crosses neither the control plane's boundary
-(`control-plane-one-body.md` 3.5 to 3.7) nor T-ROWS; the plane's `publish_verdicts` gains one call. Its
+(`control-plane-non-generic.md` 3.5 to 3.7) nor T-ROWS; the plane's `publish_verdicts` gains one call. Its
 effect on the cells is not measured yet.
 
 ### 3.2 C2 and C3: a seat's wake on Windows
@@ -444,7 +444,7 @@ section 1 or of the newest preset package of main.
   (main's first-parent pair around W5's arrival, 71 commits, W5 the one change to the Windows wait),
   `windows-plan` with the two and their udp packages, 6 repetitions, `-Transports tcp,multicast -Workloads rtt
   -Batching off -Sizes 8` then `-Workloads thr`.
-- **L-M0, the Linux table**: read in `docs/design/perf-cells-linux-1209.md` section 1.
+- **L-M0, the Linux table**: read in `docs/design/perf-cells-linux.md` section 1.
 - **L-M1, a batched put's instructions**: the traced cells of `scripts/pico-compare.sh run-text`
   (`perf_matrix.py run --trace-text`) keep each probe's callgrind profile; `callgrind_annotate --inclusive=yes`
   of the publisher of `tcp/on/thr/8` in each arm, divided by its puts, and of the ping of `tcp/off/rtt/8`.

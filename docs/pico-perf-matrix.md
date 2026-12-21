@@ -107,7 +107,7 @@ ratio carries tables the other does not. `reference.json` records the linker arg
 **Arm X, an external library of the pico API.** A library this repository does not hold, such as a
 deployment's own build of a library of the pico API, is measured by the same program when the
 environment names it, in the way the application-plane oracle lane takes a deployment's party
-(`docs/app-plane-oracle.md`): the repository holds the mechanism only, and the library, its name, its
+(`docs/design/app-plane-oracle.md`): the repository holds the mechanism only, and the library, its name, its
 paths and its figures stay outside it.
 
 | variable | what it names |

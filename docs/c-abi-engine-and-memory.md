@@ -82,7 +82,7 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   is allocated after the open; the resident set grows, up to the reservation, as the session uses
   its rows. On Linux, which overcommits by default, a first write may find no free memory where
   the reservation did not refuse; Windows charges the commit at the open, so there the open is the
-  whole guarantee (`docs/design/coop-open-memory.md`, section 5).
+  whole guarantee (`docs/design/coop-zenoh-c-open-memory.md`, section 5).
 - **E4. The host libraries are the MCU build plus an OS layer.** The Linux and the Windows host
   libraries become the same `no_std` build as the MCU images over an OS layer (`wz-runtime-posix`
   already covers Linux and Winsock), so `std` leaves the C libraries. pico's platform exports

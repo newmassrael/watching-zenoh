@@ -3,13 +3,13 @@
 Status: design, 2026-12-11.
 
 Read on `origin/main` `a6db769dd5`. The figures of section 1 are those of one run the main session made (L-M0 of
-`docs/design/perf-cells-win-1209.md` section 5); the verdicts are the gate's own lines in that run's log. The
+`docs/design/perf-cells-windows.md` section 5); the verdicts are the gate's own lines in that run's log. The
 per-side figures of section 2 are the same log's (the gate prints each figure of a cell, each side's user and
 kernel seconds and peak resident set among them); what this note divides them into is arithmetic on those lines,
 not a run. Every attribution is marked: **R** read from the code, **L** read from that run's figures, **E** a
 reading an earlier lane made (the note it is in), **M** a cell to measure (section 6). A structure whose cause is
 still **M** is a candidate, and says what reading decides it. It is the Linux companion of
-`docs/design/perf-cells-win-1209.md` (C1 to C3 there) and extends `docs/design/rss-parity.md`; it changes
+`docs/design/perf-cells-windows.md` (C1 to C3 there) and extends `docs/design/rss-parity.md`; it changes
 neither.
 
 ## 1. The reading
@@ -130,7 +130,7 @@ through a group, which C1's structure leaves on the take (section 3.1).
 decides the put, looks up the filter's row and its plan, lets the session go and sends each face's leg under
 the send lock (`Session::fan_out_unheld`, `Session::fan_out_after_take`);
 zenoh-pico's is a counted reference, the filter's flag, the transmit mutex and the encode
-(`docs/batch-tx-cost.md` section 1). **M**: whether C1's structure removes the 306 ns and the 93 to 121 ns (M4 of
+(`docs/design/coop-batched-put-cost.md` section 1). **M**: whether C1's structure removes the 306 ns and the 93 to 121 ns (M4 of
 section 6).
 
 **The put by stage, counted (E).** `pico-compare.sh opprofile` at a65c97f3d8 (8 B over tcp, one send a put;
@@ -285,7 +285,7 @@ arm's library): each side's resident set by part, and which part the ping's movi
 
 ### 3.1 C1: a publisher's put is a write its declaration prepared
 
-The structure of `perf-cells-win-1209.md` section 3.1 (`PreparedPuts`,
+The structure of `perf-cells-windows.md` section 3.1 (`PreparedPuts`,
 `crates/wz-session-core/src/filter_verdicts.rs`; a bare put reads the slot with nothing of the session taken and
 sends to the faces the keeping take reached). It is platform-free: it removes the session's take, the row's
 look-up and the plan's check from each put of a declared publisher whose word stands. A put through a group goes
@@ -531,7 +531,7 @@ path, so its thread is more often still running, or just back in the receive, wh
   default as a switch zenoh-pico does not have), sized from the measured half round trip. It spends CPU for
   latency, the trade P makes by its longer path; it is taken only if M6 shows the reply's wake-up is most of
   the difference and the bounded spin wins the cell on both figures.
-- **For H3, a group's put prepared as a face's is** (C1 for groups, `perf-cells-win-1209.md` 3.1 names the
+- **For H3, a group's put prepared as a face's is** (C1 for groups, `perf-cells-windows.md` 3.1 names the
   group's put as going by the take), written only if H3 holds.
 
 **Steps.** M6 first (H1, H2), the callgrind count second (H3); then the one structure its hypothesis held for,

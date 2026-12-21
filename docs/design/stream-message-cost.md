@@ -59,7 +59,7 @@ run is one message and the call is begun and ended for each.
 
 ## 3. Where the fixed cost a message lies
 
-The last per-side split of the two arms on Linux (**L**, `docs/design/perf-cells-linux-1209.md` 2.1,
+The last per-side split of the two arms on Linux (**L**, `docs/design/perf-cells-linux.md` 2.1,
 zenoh-pico's figures, ns a message):
 
 | cell | publisher user | publisher kernel | subscriber user | subscriber kernel |

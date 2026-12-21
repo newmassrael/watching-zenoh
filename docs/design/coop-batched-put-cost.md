@@ -221,7 +221,7 @@ What is left, and why it stays for now:
   ping listens pays them on the ping side. Taking the connection only when the wait says the port
   is ready needs a wait that names what was ready, which no stack's gives yet.
 * Several links and a group are waited on together, with one `poll` before the step's reads.
-* The second take of the session for the read's wait (item 9 of `docs/rx-sample-cost.md`), which
+* The second take of the session for the read's wait (item 9 of `docs/design/rx-sample-cost.md`), which
   now also lends the buffer, and the look at the handed legs each read, which a test holds as its
   CONTROL (`tests::a_publish_with_nothing_handed_takes_the_session_once_and_not_the_handed_queue`):
   it is what sends a leg a put handed across a stale reading of the word that says one waits.

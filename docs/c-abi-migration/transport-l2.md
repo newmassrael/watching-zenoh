@@ -2,7 +2,7 @@
 
 Status: in progress, 2026-12-22.
 
-The structure it states is `twin-budget.md` section 3.0, layer L2:
+The structure it states is `api-twin-budget.md` section 3.0, layer L2:
 one transport state per link (sequence numbers, batches, fragments), its machines compiled. Every byte
 figure is read off the size ledger's explain documents named in section 2; a step's figure is an
 **estimate** until it is measured. TR1, TR2a to TR2c, TR3 to TR5 (link side) are built (section 6);
@@ -125,7 +125,7 @@ zenoh-pico has two and the target has one).
 
 ## 4. The target structure
 
-Per `twin-budget.md` section 3.0, L2, and its concurrency rule (shared state holds data; what changes
+Per `api-twin-budget.md` section 3.0, L2, and its concurrency rule (shared state holds data; what changes
 per call is the call's context):
 
 1. **One transport value per link.** `Transport<R>`: the kind (`Unicast { role }` or `Group`) and the

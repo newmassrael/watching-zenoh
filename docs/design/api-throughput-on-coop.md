@@ -27,7 +27,7 @@ programs are upstream's in both arms, so the 7 to 9 times of the API cells is no
 
 A CPU of 4 us a message at 8 B is the cost of a system call a message on each side, not of a batch: the
 zenoh-pico preset's own unbatched stream costs 6.9 us a message on the same kind of host and its
-batched one 0.6 us (`docs/design/perf-cells-linux-1209.md` 2.1, **L** of that run).
+batched one 0.6 us (`docs/design/perf-cells-linux.md` 2.1, **L** of that run).
 
 ## 2. The path by stage
 

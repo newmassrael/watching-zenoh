@@ -5,7 +5,7 @@ lane. Every figure is either read from the code (marked **R**), a property of th
 tree does not hold and a trace confirms (**P**), a reading an earlier lane made on pc3-win (**E**,
 with the note it is in), or a cell to measure (**M**, with the method of section 6). It extends
 `docs/c-abi-migration/win-perf.md` (the steps S1 to S6 and R1 to R4, the price of a Winsock call),
-`docs/c-abi-migration/win-p99.md` (the tail, the send left out of the session's lock),
+`docs/c-abi-migration/windows-round-trip-tail.md` (the tail, the send left out of the session's lock),
 `docs/size/win-budget/ir-multicast.md` section 7.12 (the group's own datagrams and the send under the
 lock) and `docs/size/win-budget/ir-receive.md` (the instructions of a receive on Linux); it changes
 none of them. The resident set rows are `win-perf.md`'s R1 to R4 and are not repeated here.
@@ -135,7 +135,7 @@ finds k messages divides the read's entries by k on both sides. Sizes 8, 64 and 
 count (every one fits one batch and one datagram); they change the copies' length only. "Locks"
 counts takes of a lock another thread may hold; "transfers" those that park and are woken. An E
 figure is the last reading (`win-perf.md` section 1, run `windows-20261127T074002`, package
-41988298bc, and `win-p99.md` section 3 at 99c88e8372); the int DLL has none (B0 of section 6).
+41988298bc, and `windows-round-trip-tail.md` section 3 at 99c88e8372); the int DLL has none (B0 of section 6).
 
 | cell | side | zenoh-pico (entries, waits) | wz today (entries, waits, transfers) | read / measure |
 |---|---|---|---|---|
@@ -728,7 +728,7 @@ The plan, the packages, the runner and the gate are `docs/pico-perf-matrix.md` s
 ### 6.1 The host's state, every run
 
 Nothing else measured on the host while a run lasts (no other session's job, no build); the
-foreign-use limit of 0.2% (`WINDOWS_FOREIGN_LIMIT`, `win-p99.md` section 2) with a disturbed cell run
+foreign-use limit of 0.2% (`WINDOWS_FOREIGN_LIMIT`, `windows-round-trip-tail.md` section 2) with a disturbed cell run
 again; the interrupt and DPC share recorded (`irq_share`); the power plan and the effective timer
 resolution recorded (W0a), and a run whose two arms saw different resolutions run again.
 
@@ -755,7 +755,7 @@ the package before (arm B, section 6.4) is read by the same rule and printed, an
 
 Five repetitions, not the matrix's least of three: with three, a cell is WIN only where every
 repetition of wz beats every repetition of P (`pico-perf-matrix.md` section 4), and the tcp rows'
-two host modes of `win-p99.md` section 1 spanned whole intervals. A run of three arms (B1, S-n) takes
+two host modes of `windows-round-trip-tail.md` section 1 spanned whole intervals. A run of three arms (B1, S-n) takes
 six: each repetition starts one arm later than the one before, so six put each arm in each place twice
 and five leave the places uneven.
 

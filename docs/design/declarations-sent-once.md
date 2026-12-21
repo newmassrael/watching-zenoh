@@ -207,7 +207,7 @@ that end, no later delta may reach the destination.
 
 The engine's `declare_row` and `undeclare_row` become: the tables' operation, one
 `fan_out`, and what is let go of after the lock. The per-kind ask they build stays until D9's
-one relation (its design `docs/design/d9-entity-relation.md`, on branch `d9-entity-1202`) takes
+one relation (its design `docs/design/entity-relation.md`, on branch `d9-entity-1202`) takes
 it.
 
 ### 3.4 How the link sets' intent survives

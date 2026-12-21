@@ -365,7 +365,7 @@ and routes answer is read by Z8's `adminspace` file on this engine and owed from
 A node's traffic policy is its router's, both flows (R8d, the C ABI). A rule that names
 `interfaces` is matched against the subject of the face's link (`CoopFace::with_link_subject`),
 which holds the NICs the link's stack names for its local address, read when the link is made
-(`link-interfaces`, `docs/design/coop-link-interfaces.md`), as the tokio engine resolves them
+(`link-interfaces`, `docs/design/coop-link-nics.md`), as the tokio engine resolves them
 as the link opens (`crates/wz-runtime-tokio/src/link_interfaces.rs`, `ip_link_subject`). So a
 node's rule narrowed to the loopback NIC governs a face over loopback and one narrowed to another
 NIC does not (`tests::access_rules_host`,

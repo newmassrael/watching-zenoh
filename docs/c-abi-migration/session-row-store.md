@@ -3,7 +3,7 @@
 Status: reference, 2026-12-22.
 
 The closed structural replacement that put every row of an arena-lent session in one store, the
-slot core, under the owner's ruling of `twin-budget.md` section 3.0 (L3: one session, every face a
+slot core, under the owner's ruling of `api-twin-budget.md` section 3.0 (L3: one session, every face a
 row, entities and gets rows, the kind data) and its section 3.5. Section 1 reads how zenoh-pico
 holds its rows, section 2 names the steps (RS2 to RS5), section 3 states what replaced what and the
 measured sizes. The code (`slot_map`, `id_map`, `bounded`) owns the store; the commits and the

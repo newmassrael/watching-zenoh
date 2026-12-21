@@ -12,7 +12,7 @@ figures marked [estimate] are this note's and are what the steps are measured ag
 results. Line numbers are those of `c8549f339c`.
 
 This note takes up rows C1 and C2 of `docs/design/api-one-body-per-job.md` 3.3 and replaces the
-end state of `docs/design/d6-one-lock.md` 4.3 (three holders: the session's lock, a face's send
+end state of `docs/design/one-lock.md` 4.3 (three holders: the session's lock, a face's send
 lock, the reader's seat, with values two of them write) with one owner for each value: the
 session's turn for what the session holds, a face's turn for what its connection holds. D6's raw
 lock and its address wait are what this note builds on. The coordinator's rulings of 2026-12-07
@@ -354,7 +354,7 @@ jobs of the code that reads them; the total is what the coordinator measures.
 | a call with nothing else running | one take and one release of the session's lock | one compare-exchange each on the session's turn | the doors' Ir, the matrix's latency cells |
 | a call while a reader steps a face | waits for the session's lock, held for decisions; its writes beside the reader under the face's place | the same shape: the session's turn for the decision; the face being read takes the write as a record and runs it at its let-go, the others are written at once | put latency with a reading session |
 | several threads sending to different faces | in parallel, one face's place each | in parallel, one face's turn each | throughput with publishers on several threads |
-| reads of one session's faces by several threads | `concurrent-reads`: leaders and followers on the seat | each reader steps the faces whose turns it takes | the fan-in lane (`docs/design/coop-fanin-cost.md`) |
+| reads of one session's faces by several threads | `concurrent-reads`: leaders and followers on the seat | each reader steps the faces whose turns it takes | the fan-in lane (`docs/design/coop-fanin-message-cost.md`) |
 | a build of one thread | a flag | a flag | nothing changes |
 
 The parallelism the face locks bought is kept, since the face is still an owner of its own; what goes
@@ -404,7 +404,7 @@ Linux host with nothing else running. A cell is W's median against P's, the inte
 Each step is read against this row cell by cell, by the same command and placement: a cell whose
 W / P at the step falls outside this run's interval on the losing side is the step's defect (6).
 The LOSS cells are the cooperative engine's gap to the tokio engine at the base, the fan-in cells
-the fan-in lane's (`docs/design/coop-fanin-cost.md`); O1 to O6 are read for not widening them. Not
+the fan-in lane's (`docs/design/coop-fanin-message-cost.md`); O1 to O6 are read for not widening them. Not
 yet measured: the one-lock form beside it (`WZ_COOP_VALUE_LOCKS=off`), the twin's size by job, and
 the Windows host.
 
@@ -462,9 +462,9 @@ the faces' and the session's dues as 4.6 says.
   the lines they were to delete: its images link no `wz_plans`, `write_plan`, `write_leg`,
   `legs_unheld` or `told_of` (`session-pico-preset.md`, 2026-12-09).
 - **They stay the design of the zenoh-side presets**, whose faces send by places of their own.
-- **O5 is taken in one step with D6.4** of `d6-one-lock.md`: the locks read one by one for a reader
+- **O5 is taken in one step with D6.4** of `one-lock.md`: the locks read one by one for a reader
   outside the session's lock, and the bytes estimated again on the image of that day
-  (`docs/size/steps/step-choice.md` 1), before any code. Read the same day (`d6-one-lock.md` 13):
+  (`docs/size/steps/step-choice.md` 1), before any code. Read the same day (`one-lock.md` 13):
   every side lock has such a reader, so the step is closed with no code in the zenoh-pico preset,
   and stays with O1 to O4 for the presets whose faces own their values.
 

@@ -3,7 +3,7 @@
 (* What a peer reached through a destination of a session (a unicast face  *)
 (* or a multicast group) may rely on of the declarations it holds of that  *)
 (* session (level 1 of SCE ADR 0115, D1). No channel, cursor, mark or      *)
-(* send is in it (docs/design/d4-declarations-once.md, section 3.1).       *)
+(* send is in it (docs/design/declarations-sent-once.md, section 3.1).       *)
 (*                                                                         *)
 (* The session's declarations are one state: key expressions, and the     *)
 (* entities that name them. A destination admits some rows (its link      *)

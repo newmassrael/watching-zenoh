@@ -630,7 +630,7 @@ shim's figure of the same arm, and the idle phase, which no rate moves.
 
 ### 3.3 The structure that brings it down
 
-The principles are `ap-architecture.md`'s (branch `ap-layers-1128`, `d1038fc4af`), A2, A3, A5, A6
+The principles are `ap-target-architecture.md`'s (branch `ap-layers-1128`, `d1038fc4af`), A2, A3, A5, A6
 and A7, over `c-abi-architecture.md` P3. What follows names, for each kind of heap a router holds,
 where the target structure puts it; which kind holds wz's excess is the read's to say (H0), and no
 part is estimated before it.
@@ -666,9 +666,9 @@ part is estimated before it.
   last run, both arms. Each wz module's bytes are given to R1, R2, R3 or R4 by what the module is,
   beside the crates of `zenohd`'s peak; the result is the table of this section with figures, and the
   cell's expected ratio after each step.
-- **H1** (R1) with `ap-architecture.md` S6 (one face lifecycle) and `c-abi-architecture.md` 6a:
+- **H1** (R1) with `ap-target-architecture.md` S6 (one face lifecycle) and `c-abi-architecture.md` 6a:
   the face's plan and region. Judged by the idle and load phases' transport modules.
-- **H2** (R2) with `ap-architecture.md` S3 (delivery in place) and S5 (the routing without a
+- **H2** (R2) with `ap-target-architecture.md` S3 (delivery in place) and S5 (the routing without a
   runtime). Judged by the load phase past the idle phase, and by the AP matrix's allocation cell
   (S0b) at 0 per forwarded sample.
 - **H3** (R3) with S2 and S5. Judged by the routing modules of the load phase.
