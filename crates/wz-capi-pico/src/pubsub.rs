@@ -1931,21 +1931,13 @@ impl PicoLevels for QosLevels {
         reliability: z_reliability_t,
         destination: Locality,
     ) -> Result<Self, ZResult> {
-        // All three read before one judgement, so the refusal is one path.
-        match (
-            crate::qos::congestion_of(congestion_control),
-            crate::qos::priority_of(priority),
-            crate::qos::reliability_of(reliability),
-        ) {
-            (Ok(congestion_control), Ok(priority), Ok(reliability)) => Ok(Self {
-                congestion_control,
-                priority,
-                is_express,
-                reliability,
-                destination,
-            }),
-            _ => Err(crate::result::Z_EINVAL),
-        }
+        Ok(Self {
+            congestion_control: crate::qos::congestion_of(congestion_control)?,
+            priority: crate::qos::priority_of(priority)?,
+            is_express,
+            reliability: crate::qos::reliability_of(reliability)?,
+            destination,
+        })
     }
 
     fn pico_default() -> Self {
