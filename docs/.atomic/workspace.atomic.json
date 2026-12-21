@@ -9068,6 +9068,21 @@
       "carry_forward_bullets": [
         "Structural replacement link-choice: LC-4 is on lc4-1221 (first pass at the caller, class words indexed by class); LC-5 next."
       ]
+    },
+    "Round 6777": {
+      "decision_summary": "The all-features lib of wz-session-core (lane C1g) is green again: three tests held the relay key and the droppable value to rules that changed under them, and two listener tests named a shared row in a type clippy refuses.",
+      "changes_bullets": [
+        "encoded_push tests: a literal relays as it came only under its own key, and a key past u16 is refused under any other; session_init_params test compares droppable from the snapshot and asserts the upstream value where the domain holds it; face_listener_rows tests name the shared declared row by one type alias. Product code unchanged."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --all-features --lib: 6066 passed, 0 failed (with item 3348 beneath); clippy -p wz-session-core --all-targets --all-features -D warnings: 0 (two type_complexity errors on main repaid). The three tests failed the same at e823e5a34ea; attributed to a2582cb7425 (relay key) and 9b088eba9a1 (droppable)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
