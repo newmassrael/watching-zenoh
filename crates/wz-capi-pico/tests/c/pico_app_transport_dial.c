@@ -51,6 +51,7 @@ static int failures = 0;
 static struct {
     z_owned_mutex_t lock;
     zext_owned_transport_t transport;
+    zext_transport_storage_t storage; /* where the transport lies */
     int report;               /* report the dial connected from the task */
     int opens;
     int open_kind;
@@ -156,7 +157,7 @@ static int dial(int report, unsigned long *took_ms) {
     calls.close = on_close;
     calls.drained = on_drained;
     calls.drop = on_drop;
-    CHECK(zext_transport_new(&seen.transport, &calls) == Z_OK, "zext_transport_new");
+    CHECK(zext_transport_new(&seen.transport, &seen.storage, &calls) == Z_OK, "zext_transport_new");
 
     z_owned_config_t config;
     z_config_default(&config);

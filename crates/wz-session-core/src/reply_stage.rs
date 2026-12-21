@@ -320,6 +320,20 @@ pub trait RequestFinals {
     /// dispatched after its lent form was refused) is taken again and holds nothing more.
     fn arrive(&mut self, rid: crate::wire_id::RequestId) -> bool;
 
+    /// [`Self::arrive`] for a request whose `Final` would carry `qos`, a query's with the replies
+    /// it accepts (`accept`, none for a publication): a keeper that keeps what each reply is built
+    /// from in the request's row writes it in the hold that takes the row. Provided as
+    /// [`Self::arrive`], which keeps nothing of it.
+    fn arrive_asked(
+        &mut self,
+        rid: crate::wire_id::RequestId,
+        accept: Option<crate::reply_acceptance::ReplyKeyExpr>,
+        qos: QosLevel,
+    ) -> bool {
+        let _ = (accept, qos);
+        self.arrive(rid)
+    }
+
     /// The request `rid`, taken by [`Self::arrive`], owes its `Final`, carrying `qos`.
     fn owe_final(&mut self, rid: crate::wire_id::RequestId, qos: QosLevel);
 
@@ -373,7 +387,19 @@ impl<'f, F: RequestFinals + ?Sized> Arrival<'f, F> {
         rid: crate::wire_id::RequestId,
         qos: QosLevel,
     ) -> Option<Self> {
-        if !finals.arrive(rid) {
+        Self::asked(finals, rid, None, qos)
+    }
+
+    /// [`Self::answering`] taken by [`RequestFinals::arrive_asked`], a query's with the replies it
+    /// accepts (`accept`): one body for every request a dispatch takes, so a dispatch of both
+    /// kinds inlines one.
+    pub fn asked(
+        finals: &'f mut F,
+        rid: crate::wire_id::RequestId,
+        accept: Option<crate::reply_acceptance::ReplyKeyExpr>,
+        qos: QosLevel,
+    ) -> Option<Self> {
+        if !finals.arrive_asked(rid, accept, qos) {
             finals.refused(rid, qos);
             return None;
         }
@@ -633,6 +659,25 @@ mod tests {
             .close();
         assert!(Arrival::answering(&mut finals, 2, block).is_none());
         assert!(Arrival::of(&mut finals, 3).is_none());
+        assert_eq!(finals.arrived, [1]);
+        assert_eq!(finals.refused, [(2, block)], "told once, with its QoS");
+    }
+
+    /// A query taken by `Arrival::asked` is taken as `Arrival::of` takes it by a keeper that keeps
+    /// nothing of its replies, and one refused is told with its QoS as `Arrival::answering` tells
+    /// it. Turned red by an `asked` that skips the arrival, or drops the refused one's QoS.
+    #[test]
+    fn a_query_asked_is_taken_as_any_request_by_a_keeper_of_none_of_it() {
+        use crate::reply_acceptance::ReplyKeyExpr;
+        let block = crate::declare_ext_qos::QOS_DECLARE;
+        let mut finals = Told {
+            rows: 1,
+            ..Told::default()
+        };
+        Arrival::asked(&mut finals, 1, Some(ReplyKeyExpr::Any), block)
+            .expect("CONTROL: the one row takes the first")
+            .close();
+        assert!(Arrival::asked(&mut finals, 2, Some(ReplyKeyExpr::MatchingQuery), block).is_none());
         assert_eq!(finals.arrived, [1]);
         assert_eq!(finals.refused, [(2, block)], "told once, with its QoS");
     }

@@ -1523,8 +1523,7 @@ library so that no `alloc` is left to link.
 - `GroupJoin::endpoint: String` (`wz-capi-port/src/group.rs`) and its clearing in `plan_group`
   (`engine.rs` 12361); `LookSockets::interface: Option<String>` (`look_up.rs` 97);
   `GroupRx<Vec<u8>, L>` (`host_group.rs` 176).
-- `program_port`'s `Box<dyn AppPort>` and `Box<PortLock>` (`program_port.rs` 78-92);
-  `ClockMovesWord`'s and the link clock's `Arc` (`engine.rs` 1669, `time_base.rs` 90, 130);
+- `ClockMovesWord`'s and the link clock's `Arc` (`engine.rs` 1669, `time_base.rs` 90, 130);
   `SessionSampleJudge`'s `Arc` (`engine.rs` 2034); `HostTls`'s `Vec`s and
   `EndpointDial::endpoint: String` (`tls.rs` 209-403); `OpenKeyIds::links` (`engine.rs` 2925).
 - The test seams of the T rows: into the tests that call them.

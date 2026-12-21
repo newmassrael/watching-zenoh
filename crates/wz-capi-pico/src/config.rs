@@ -927,7 +927,7 @@ pub(crate) struct ConfigState {
     /// The transport the program supplies (`zext_config_set_transport`), which the session opened
     /// from this config uses for every link in place of the system's sockets.
     #[cfg(feature = "app-transport")]
-    pub(crate) transport: Option<alloc::sync::Arc<wz_session_core::app_transport::AppTransport>>,
+    pub(crate) transport: Option<wz_session_core::app_transport::TransportHold>,
     /// The key ids every node of the deployment shares (`zext_config_set_key_ids`) and the
     /// endpoints whose key-wire form is stated apart (`zext_config_set_key_wire_form`), which
     /// the open hands the engine.

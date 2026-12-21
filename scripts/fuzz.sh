@@ -110,8 +110,9 @@ fuzz_rustflags=(
 # The cargo arguments of the features PACKAGE is built with, in the array
 # `FEATURE_ARGS`: the release profile's for a package whose features are the
 # release build's (`fuzz_seeds.py --resolved-packages`), resolved from the
-# profile with the pinned Kconfig interpreter (installed on first use); none for
-# a package whose manifest states its own.
+# profile with the pinned Kconfig interpreter (installed on first use), without
+# the package's own default, which names every row so a plain build compiles;
+# none for a package whose manifest states its own.
 kconfig_provisioned=0
 feature_args_of() {
     local package="$1" features
@@ -126,7 +127,7 @@ feature_args_of() {
     features="$(python3 "$seeds_py" --features-of "$package")" ||
         { echo "fuzz.sh: the features of $package did not resolve" >&2; exit 1; }
     [[ -n "$features" ]] || { echo "fuzz.sh: $package resolved to no feature" >&2; exit 1; }
-    FEATURE_ARGS=(--features "$features")
+    FEATURE_ARGS=(--no-default-features --features "$features")
 }
 
 build() {

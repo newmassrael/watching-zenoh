@@ -78,7 +78,8 @@ pubsub-timestamp = ["wz-session-core/pubsub-timestamp"]
 # The time base a program supplies (`time_base`): the clock a session's timers read and wait on in
 # place of the system's monotonic clock, for a program that runs the session on a time of its own
 # (a simulation, paused or faster or slower than the wall clock). Off, the module is not built.
-# Its pool is the host's lock's, as the event ring's is.
+# Its waits are under the host's lock, as the event ring's are; the time base lies in storage the
+# program gives (`time_base::TimeBaseStorage`).
 time-base = []
 # The time base is called from more than one thread at once: a watch's drop then waits until no
 # other thread wakes a clone of its waker. Off, one thread calls it at a time, and the drop waits for
@@ -113,6 +114,9 @@ uhlc = { version = "0.8", default-features = false }
 # The tests select every value of a policy, which `policy-selection` keeps in its domain for the
 # test build alone.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection"] }
+# Each release of a hold of the host's lock told to the test (`count-takes`): the time base's
+# tests count the holds a word takes.
+wz-host-sync = { path = "../wz-host-sync", features = ["count-takes"] }
 
 [lints]
 workspace = true

@@ -1,0 +1,17 @@
+summary = '''
+A time base the program supplies lies in storage the program gives: `zext_time_base_new` takes a
+`zext_time_base_storage_t *storage` between its handle and its calls, of
+`ZEXT_TIME_BASE_STORAGE_SIZE` bytes on every target, and making a time base takes no memory of the
+library's. The storage is all zero when first given and is never freed nor used for anything else
+while the program runs, since a session may read the time base after its last reference went;
+once the time base's `drop(context)` ran, the program may give it to `zext_time_base_new` again.
+A NULL storage is refused with `Z_ERR_NULL` and a storage whose time base a reference still holds
+with `Z_EINVAL`, the handle left null. The handle is the time base's address.
+'''
+change = "break"
+reason = '''
+A time base was a block of the library's heap, taken from a pool the library kept for as long as
+the process ran. The program now gives the place, as a value's place in an owned type is the
+program's, and the library keeps no pool: a storage the program gives again is the reuse.
+'''
+approved_by = "the owner, 2026-12-21"

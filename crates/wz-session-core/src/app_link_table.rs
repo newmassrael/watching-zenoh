@@ -102,6 +102,20 @@ pub enum AppLinkKind {
 }
 
 impl AppLinkKind {
+    /// The kind whose number (`kind as u8`) is `code`, `None` for a number that names none.
+    pub const fn of_code(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::StreamDial,
+            1 => Self::StreamListen,
+            2 => Self::Datagram,
+            3 => Self::Group,
+            4 => Self::DatagramListen,
+            5 => Self::StreamAccepted,
+            6 => Self::DatagramAccepted,
+            _ => return None,
+        })
+    }
+
     /// Whether the link carries a byte stream (framed by the session), as against datagrams.
     pub const fn is_stream(self) -> bool {
         matches!(self, Self::StreamDial | Self::StreamAccepted)

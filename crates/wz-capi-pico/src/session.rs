@@ -6163,7 +6163,7 @@ struct LinkSources<'a> {
     /// The program's transport, with the clock its links' opens wait on.
     #[cfg(feature = "app-transport")]
     app_transport: Option<(
-        alloc::sync::Arc<wz_session_core::app_transport::AppTransport>,
+        wz_session_core::app_transport::TransportHold,
         Option<wz_capi_coop::app_link::SharedClock>,
     )>,
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]

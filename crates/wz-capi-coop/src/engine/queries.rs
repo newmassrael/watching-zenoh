@@ -152,6 +152,24 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
             .with_holds(|holds| holds.arrive(generation, rid, at))
     }
 
+    fn arrive_asked(
+        &mut self,
+        rid: wz_session_core::wire_id::RequestId,
+        accept: Option<wz_session_core::reply_acceptance::ReplyKeyExpr>,
+        qos: wz_session_core::sample::QosLevel,
+    ) -> bool {
+        let (generation, at) = (self.records.generation(), self.records.face().at());
+        // Every reply to the query, from any thread, is built from what its row keeps
+        // (`Session::reply_query`).
+        self.plane.with_holds(|holds| {
+            let taken = holds.arrive(generation, rid, at);
+            if let Some(accept) = accept.filter(|_| taken) {
+                let _ = holds.answering(generation, rid, accept, qos);
+            }
+            taken
+        })
+    }
+
     fn owe_final(
         &mut self,
         rid: wz_session_core::wire_id::RequestId,
@@ -316,10 +334,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-peer")]
             link_peer: link_peer_of(&held.0.faces, records.face()),
         };
-        let (rid, qos, generation) = (query.rid(), query.qos(), from.generation);
-        // What each reply to the query is built from, read before the walk takes the query and kept
-        // in its row once it reaches a queryable (`Self::answering`).
-        let accept = self.accepts(query.record().parameters);
+        // What each reply to the query is built from is in its row since it arrived
+        // (`Arriving::arrive_asked`).
+        let (rid, qos) = (query.rid(), query.qos());
+        #[cfg(wz_holds_in_call)]
+        let generation = from.generation;
         let mut walk = Walk::Query(query, from);
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
@@ -333,9 +352,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
-        if !whole || !calls.is_empty() {
-            self.answering(generation, rid, accept, qos);
-        }
         self.call_pinned(Some(&mut calls), whole, walk, false);
         // Where each send ends in its call the held replies leave before the Final is owed, so the
         // loss of one is read before its query is ended.

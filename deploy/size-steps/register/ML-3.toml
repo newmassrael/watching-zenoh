@@ -1,11 +1,11 @@
 title = "program step locks 3: a send of the session takes the table once"
 design = "docs/design/program-step-locks.md"
 section = "4.3"
-status = "not-started"
+status = "withdrawn"
 families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "mt-put-locks-1221"
 # Judged on the holds of a put and a get (note section 5); bytes measured with the step.
 estimate = [-100, 100]
 deletes = ["AppTransport::send_once's gate hold"]
-after = ["ML-1"]
+reason = "read line by line a send with no hold of the table keeps the table's gate and answer beside it (a first send, a blocked link, a heap row) and costs 8 bytes a link's holder for the way to its run's word, and 8 a session or a 10-row cap for the word itself: both terms of the finished replacement broken (docs/design/program-step-locks.md section 4.3)"

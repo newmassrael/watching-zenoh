@@ -128,9 +128,8 @@ pub struct RowAnswer {
     pub in_call: bool,
     /// Whether a reply of the call that runs raised the hold on the link's replies already.
     pub raised: bool,
-    /// Whether a reply of the query told as sent was lost ([`FinalHolds::end_held`]): the query
-    /// takes no other.
-    #[cfg(feature = "query-replies-with-final")]
+    /// Whether a reply of the query told as sent was lost ([`FinalHolds::end_held`],
+    /// [`FinalHolds::fall_short`]): the query takes no other.
     pub short: bool,
 }
 
@@ -440,7 +439,6 @@ impl<P: Storage> FinalHolds<P> {
             at: usize::from(row.at),
             in_call: self.in_call(at),
             raised: row.marks.has(Marks::RAISED),
-            #[cfg(feature = "query-replies-with-final")]
             short: row.marks.has(Marks::SHORT),
         })
     }
