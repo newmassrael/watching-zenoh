@@ -1,14 +1,13 @@
-# zenoh-ext over the zenoh crate, on the session's own engine
+# zenoh-ext on the session's own engine
 
-Status: design, 2026-12-07, on `1ed5a3dede`. The coordinator's decision of 2026-12-07 on the first
-row of the cooperative sessions run's refusals (`docs/design/tokio-engine-exit.md`, T9, the table
-"What the cooperative sessions run refuses"): wz ships a crate under upstream's name `zenoh-ext` that
-hosts `wz-ext-pubsub` over the zenoh crate (`wz-zenoh`), and the demo's `advanced_publish` and
-`advanced_subscribe` roles are written over it, so the row "the role is written over the port, its
-entity carried by the zenoh crate's cooperative arm" can go. It is row 23 of section 3.8 of that note.
-The steps are: (1) this note, (2) the publisher, (3) the subscriber, (4) the demo's two roles. Nothing
-here was built or run; every fact is read from the tree at the base, cited where it lies, and upstream
-is the pinned 1.10.2 checkout.
+Status: reference, 2026-12-22.
+
+wz has a crate under upstream's name `zenoh-ext` (`crates/wz-zenoh-ext`) that hosts
+`wz-ext-pubsub` over the zenoh crate (`wz-zenoh`); the demo's `advanced_publish` and
+`advanced_subscribe` roles are written over it (`docs/design/tokio-engine-exit.md`, section 3.8,
+row 23). This note says why it has that shape, the seam it uses, and where its rules differ from
+upstream's. Upstream is the pinned 1.10.2 checkout; line citations into this tree are at
+`1ed5a3dede`.
 
 ## 1. What decides the shape
 
@@ -53,7 +52,7 @@ Two other shapes were read and not taken:
   orchestration would be written a third time beside the port's and the tokio runtime's
   (`crates/wz-runtime-tokio/src/advanced_subscriber.rs`), which is the copy the decision forbids.
 - **Upstream's own zenoh-ext over the zenoh crate.** It builds over the family and is measured so by
-  Z8b (`docs/zenoh-api-on-the-engine.md:1253-1290`), which stays the oracle. As the product it would be a
+  Z8b (`docs/zenoh-api-on-the-engine.md:1253-1290`), which stays the oracle. Carried as this crate it would be a
   second set of rules beside `wz-ext-pubsub`, which the C ABIs read.
 
 ## 3. The seam in the zenoh crate
@@ -79,7 +78,7 @@ A hidden module, `zenoh::internal::advanced_host`, under `internal` and a new fe
   is the conversion the crate's own subscribers deliver with (`port_glue::sample_of`), the session's
   record on an instrumented sample included; it holds nothing of the engine, so the callback the
   engine keeps may hold it. `entity_global_id` reads the engine's identity of an entity into this
-  crate's, and `engine_locality` an origin. These came with step (3).
+  crate's, and `engine_locality` an origin.
 - `hosted_subscriber(&WeakSession, &EntityGlobalId, KeyExpr<'static>, retract) -> Subscriber<()>`:
   a subscriber of the zenoh crate that stands for an entity hosted on the session and is undeclared
   by the host's retraction where the session's own would run (`SubscriberInner::retraction`). It is
@@ -196,7 +195,7 @@ publishers' `@adv` key, as upstream's (`zenoh-ext/src/advanced_subscriber.rs` @
 
 ### 5.3 Where the rules differ from upstream's
 
-These are `wz-ext-pubsub`'s rules, which the C ABIs already ship, and two refusals of this
+These are `wz-ext-pubsub`'s rules, which the C ABIs already follow, and two refusals of this
 crate's own, the heartbeat's and the history age's:
 
 - A sample of a publisher whose node holds no clock is stamped with the wall clock
@@ -322,11 +321,3 @@ querying and the fetching subscriber of liveliness tokens, between two peers and
 subscribers of publications between two sessions, which upstream has no test of, and
 `src/querying_subscriber/tests.rs` the merge of what a fetch brought with what was published
 meanwhile.
-
-## 6. Steps and their tests
-
-| step | what lands | tests |
-|---|---|---|
-| (2) the publisher | the seam's `EngineHold` and `SessionHost`; the publisher host moved out of `CPlane`, `wz-capi-c` calling it; the crate with section 5's publisher items | the builder's mapping onto the plan's options; on each engine, a publisher's cache answering a plain get on its `@adv` key with its samples, stamped and numbered, and its token answering a liveliness get |
-| (3) the subscriber | the seam's `sample_of`; section 5's subscriber items | the options' mapping and the refusals upstream makes (a zero bound); on each engine, a late subscriber's history, and a miss told and recovered between two sessions |
-| (4) the demo | `advanced_publish` and `advanced_subscribe` written over the session port and played by both engines, the row of the refusals table removed | one document key read into the same options on both engines, and the same lines |
