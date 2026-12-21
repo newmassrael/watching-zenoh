@@ -127,9 +127,9 @@
     },
     {
       "id": "layout-past-sink",
-      "where": {"file": "lent_layout.rs", "anchor": "sink(value)"},
-      "callees": "(tx_buf::over_vec|frame_encode::write_fragment|send_place::message_digest|lent_request::RequestWriter>::encode|lent_response::ResponseWriter>::encode)::\\{closure#\\d+\\}$",
-      "why": "a layout in turn hands each store to the closure it was made over (`Layout::past_into_sink`, a `&mut dyn FnMut(&[u8])`): the vector a message is appended to (`tx_buf::over_vec`), the part of a message one fragment carries (`frame_encode::write_fragment`), the digest of a message its sender may send again (`send_place::message_digest`), or the sink a caller hands a writer's `encode`. Each writes bytes of its own and lays nothing out, so no layout is reached from it and the cycle `Layout::bytes`, `past_into_sink`, the closure cannot be drawn. The function is linked only where a layout in turn is made, which is where such a closure's table is"
+      "where": {"file": "lent_layout.rs", "anchor": "crate::thin_fn_mut! {"},
+      "callees": "^<wz_session_core::lent_layout::InTurn>::new::call$",
+      "why": "a layout in turn hands each store to the closure it was made over (`Layout::past_into_sink`, an `InTurn`: the closure's address and the one function that calls it): the trampoline `InTurn::new` made for that closure, which calls it directly, the vector a message is appended to (`tx_buf::over_vec`), the part of a message one fragment carries (`frame_encode::write_fragment`), the digest of a message its sender may send again (`send_place::message_digest`), or the sink a caller hands a writer's `encode`. Each writes bytes of its own and lays nothing out, so no layout is reached from it and the cycle `Layout::bytes`, `past_into_sink`, the closure cannot be drawn. Where the line table places the macro's code on the line that names the macro, the call is on that line of `lent_layout.rs`; where it places it in the macro's own file, `unit-thin-call` claims it"
     },
     {
       "id": "cold-put-u8",
@@ -1029,8 +1029,8 @@
     {
       "id": "unit-thin-call",
       "where": {"file": "wz-session-core/src/thin_call.rs", "anchor": "unsafe { (self.call)(self.ctx $(, $arg)*) }"},
-      "callees": "(session_drive::OnUnit|tx_buf::encode::WireWriter)>::new::call$",
-      "why": "a thin callback calls the closure it borrows through the trampoline its `new` made for that closure's type (`thin_fn_mut!`, `thin_fn!`): in these images two such types are reached, a link's receive handing a unit to the session (`DatagramFlow::recv_copied`, an `OnUnit`, whose one trampoline `OnUnit::new::call` is made over the session's receive) and the writer a send hands its dispatch (`WireWriter`, a trampoline `WireWriter::new::call` for each closure a sender wrote, each calling its closure directly). A thin type of another signature reached here would hold a trampoline of its own name, which this rule does not claim"
+      "callees": "(session_drive::OnUnit|tx_buf::encode::WireWriter|lent_layout::InTurn)>::new::call$",
+      "why": "a thin callback calls the closure it borrows through the trampoline its `new` made for that closure's type (`thin_fn_mut!`, `thin_fn!`): in these images three such types are reached, a link's receive handing a unit to the session (`DatagramFlow::recv_copied`, an `OnUnit`, whose one trampoline `OnUnit::new::call` is made over the session's receive) and the writer a send hands its dispatch (`WireWriter`, a trampoline `WireWriter::new::call` for each closure a sender wrote, each calling its closure directly) and the sink of a layout in turn (`InTurn`, a trampoline `InTurn::new::call` for each closure a layout is made over). A thin type of another signature reached here would hold a trampoline of its own name, which this rule does not claim"
     },
     {
       "id": "run-each-laid",

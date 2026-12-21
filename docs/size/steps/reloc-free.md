@@ -117,14 +117,46 @@ callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engi
   does not name. The library's crates borrow a `dyn FnMut` or `dyn Fn` at 447 places
   (`group_transport.rs` 31, `interfaces.rs` 23, `erased_socket.rs` 13, ...), most of them inlined to
   a direct call where the build has one closure.
-- **Form.** The macros of 3.2, one type per signature, crate by crate; a step that leaves a
-  `&mut dyn FnMut` or `&dyn Fn` parameter in a crate it moved is not taken. A generic `impl FnMut`
-  parameter is not the form: it copies the callee's caller once per closure, where the thin type
-  keeps one body.
+- **Which signatures.** A borrowed callee's signature moves when a closure table of it is in any
+  one of the four images (`nostd`, `pdef`, `api`, `ship`) or the shared library: inlining differs
+  from build to build, so one image does not decide. A signature that moves, moves in every crate
+  in the same step, its definition, every implementor and every caller, and its old form is left
+  nowhere. A borrowed `dyn FnMut` or `dyn Fn` that makes a table in none of them is not touched:
+  the step's cost is the table, a parameter the compiler resolves to a direct call makes none, and
+  a named type there adds a type per signature for no byte. A receipt that later shows a table of
+  an untouched signature moves that signature by this same rule.
+- **Not borrowed.** A callback the program hands to be kept (`zp_start_admin_space`'s queryable,
+  `'static` and `Send + Sync`) is owned: it is not this step's.
+- **The code generator's.** `RunWalk::each` (`&mut dyn FnMut(&[u8])`) and the closure
+  `write_walked` hands it are in `sce_forge_runtime`; the trait is the generator's, so its form is
+  asked of it, and wz's `Run` keeps its `RunWalk` implementation until then.
+- **Form.** The macros of 3.2, one type per signature; a second type of one signature is folded
+  into the first (`CallbackBody` into `thin_call::Step`). A generic `impl FnMut` parameter is not the
+  form: it copies the callee's caller once per closure, where the thin type keeps one body.
 - **zenoh-pico.** A callback is a function pointer and its `void *` argument, held in the
   closure value (`include/zenoh-pico/session/session.h:82`); no constant table.
-- **Deleted.** Every borrowed `&mut dyn FnMut(..)` and `&dyn Fn(..)` parameter of the library's
-  crates (`TableCall` excepted, PC-5's).
+
+The signatures, read on the size receipts of the step's base (`nostd`, `pdef`, `api` at
+`4f6cff8d78`, `ship` at `bb4f2f248d`): a column is the bytes of each `call_once` shim a table of
+the signature points to, `-` where the image has none.
+
+| signature before | type after | table's closure | nostd | pdef | api | ship |
+|---|---|---|---:|---:|---:|---:|
+| `Run::each(&self, &mut dyn FnMut(&[u8]))` | `thin_call::OnBytes` | `Layout::zbuf_run` | 8 | 8 | 8 | 8 |
+| `InTurn` = `dyn FnMut(&[u8]) -> Result<(), CodecError>` | `tx_buf::InTurn` | `write_fragment` | 101 | 101 | 101 | 110 |
+| `EventSink::sends(.., &mut dyn FnMut())` | `thin_call::Step` | `step_session`, `send_keep_alive` | 121, 141 | 117, 142 | 117, 142 | 117, 145 |
+| `CallScope` = `fn(&mut dyn FnMut())` | `thin_call::Step` | `tell_miss` | - | - | 23 | 23 |
+| `end_answer`'s `&dyn Fn() -> (Option<usize>, Option<QosLevel>)` | `FinalDue` | `send_final`, `answer` | - | 33, 45 | 33, 45 | 33, 60 |
+| `Sources::meet`'s `&mut dyn FnMut(usize, &V) -> bool` | `MayGo` | `meet` | - | - | 10 | 12 |
+| `&dyn Fn(&Criterion) -> bool` (the local half of a match) | `LocalMatch` (`thin_call::Consult`) | `declarations_of_record` | 3 | 3 | 3 | 3 |
+| `CloseDrain::sleep_us`, `&mut dyn FnMut(u64)` | `faces::SleepUs` | `engine::sleep_us` | - | - | - | 8 |
+| `RunWalk::each`, the generator's | asked of it | the forwarded `FnMut(&[u8])`, `write_walked` | 13 | 13, 53 | 13, 53 | 21, 72 |
+| `shared_queryable`'s kept `Fn(&QueryRef, QueryRow, QblId)` | owned, not moved | `zp_start_admin_space` | - | - | 48 | 48 |
+
+- **Deleted.** For each moved signature, its `&mut dyn FnMut` / `&dyn Fn` parameters, fields and
+  aliases in every crate (`Run::each`'s, `type InTurn`, `EventSink::sends`'s, `CallScope`'s,
+  `end_answer`'s, `meet`'s and `vacant_slot`'s, `LocalMatch`'s every `&dyn Fn(&Criterion) -> bool`,
+  `CloseDrain::sleep_us`'s), and `ffi::CallbackBody`, a second type of `thin_call::Step`'s signature.
 
 ### 3.3 The socket a place holds, matched (RL-3)
 
@@ -301,7 +333,7 @@ row; a step whose images grow past what this table names is read again before it
 | step | bodies deleted | tables | table B | addresses | estimate per image |
 |---|---|---:|---:|---:|---|
 | RL-2 | `trait WireWrite`, its blanket implementation over closures, `impl dyn WireWrite` (`write_body`), the 7 `impl WireWrite for` blocks, every `&dyn WireWrite` parameter (49) | 7 | 224 | 7 to 14 | static -224 at most; shared library -224 and -168 to -336 of `.rela.dyn`; ship -224 and -14 to -28 |
-| RL-9 | every borrowed `&mut dyn FnMut(..)` and `&dyn Fn(..)` parameter of the library's crates (`TableCall` excepted), with each table's `call_once` copy of its closure's body | 13 | 576 | up to 39 | static -576 at most, more where a `call_once` copy is linked; shared library -576 and up to -936 of `.rela.dyn`; ship -576 and up to -78 |
+| RL-9 | every borrowed `&mut dyn FnMut(..)` and `&dyn Fn(..)` of a signature with a table in any image (3.2.2), in every crate, with each table's `call_once` copy of its closure's body | 13 | 576 | up to 39 | static -576 at most, more where a `call_once` copy is linked; shared library -576 and up to -936 of `.rela.dyn`; ship -576 and up to -78 |
 | RL-8 | the `dyn` places of the 14 traits of 3.6.1 and each trait whose one implementor is its only one | 14 | 784 | up to 62 | static -784 at most; shared library -784 and up to -1,488 of `.rela.dyn`; ship -784 and up to -124 |
 | total | | 34 | 1,584 | up to 115 | static -1,584 at most; shared library -1,584 and up to -2,760 of `.rela.dyn` |
 

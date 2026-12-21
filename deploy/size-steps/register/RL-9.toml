@@ -1,7 +1,9 @@
 title = "a borrowed closure called by its code address, with no table"
 design = "docs/size/steps/reloc-free.md"
 section = "3.2.2"
-status = "not-started"
+status = "branch"
+branch = "rl9-1222"
+change = "If054090fb2f32bdefddd3d5e7893b6aed4514300"
 families = ["payload", "rest"]
 cases = ["*"]
 owner = "one-owner"
@@ -9,5 +11,15 @@ owner = "one-owner"
 # pico-api-coop-nostd: 13 closure tables (`&mut dyn FnMut` and `&dyn Fn` with call_once
 # beside call_mut), 576 B of .data.rel.ro; 447 places in the library's crates borrow one.
 estimate = [576, 900]
-deletes = ["&mut dyn FnMut", "&dyn Fn"]
+deletes = [
+    "Run::each's &mut dyn FnMut(&[u8])",
+    "type InTurn over dyn FnMut(&[u8]) -> Result<(), CodecError>",
+    "EventSink::sends's &mut dyn FnMut()",
+    "CallScope's &mut dyn FnMut()",
+    "end_answer's &dyn Fn() -> (Option<usize>, Option<QosLevel>)",
+    "Sources::meet's and vacant_slot's &mut dyn FnMut(usize, &V) -> bool",
+    "every &dyn Fn(&Criterion) -> bool of the local half of a match",
+    "CloseDrain::sleep_us's &mut dyn FnMut(u64)",
+    "ffi::CallbackBody",
+]
 after = ["RL-1"]
