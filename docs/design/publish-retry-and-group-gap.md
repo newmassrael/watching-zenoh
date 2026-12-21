@@ -1,18 +1,18 @@
-# A publish's bounded retry on the cooperative engine, and a reliable gap on a group
+# A publish's bounded retry and a reliable gap on a group
 
-Status: design, 2026-12-02. Two policies the cooperative engine (the release form of the pico C
-library) does not carry out today: `publisher-admission-retry` (a publish refused by the engine,
-and no door of the pico ABI to state one) and `reliable-gap-reconnect` (TCP never jumps, and the
-group path does not read the policy). Both are measured in `docs/link-policy-effects.md`.
+Status: reference, 2026-12-15.
+
+How the cooperative engine, the engine of the pico C library, carries out two policies:
+`publisher-admission-retry` (stated through a door of the pico ABI) and `reliable-gap-reconnect`
+(on a group and on a unicast link). Both are measured in `docs/link-policy-effects.md`.
 
 ## 1. What is asked
 
-- A pico program on the release library states a bounded retry for a put that no link has room
+- A pico program states a bounded retry for a put that no link has room
   for, and the cooperative engine carries it out as the tokio engine does
   (`wz_session_core::admission_retry`).
-- A forward jump of a group member's reliable sequence number, under `reliable-gap-reconnect`
-  other than `off`, ends that member's session with this node, and the member is admitted again
-  at its next JOIN, as a unicast link that ends this way is opened again.
+- A forward jump of a group member's reliable sequence number has an answer under every value of
+  `reliable-gap-reconnect` (section 4).
 
 ## 2. The member: `zext_retry_t` (pico ABI, `publish-retry`)
 
@@ -142,7 +142,7 @@ of the same kind the take reads onto the publisher's stack (`Session::faces_reac
 face's `up_from_take` passing over a link placed after the take.
 
 **Where.** The arm whose faces' legs are sent apart (`wz_face_places`) of a build that takes
-faces on its ports (`listen`), the release form: that is where a link's owed bytes are written
+faces on its ports (`listen`), the form of the size-held images: that is where a link's owed bytes are written
 by a take (`write_owed_now`). The feature is `admission-retry` (the session core's
 `publish-statements` and `tx-probe`). Every other arm and build refuses a stated retry by name
 (`StatementNotHonoured::AdmissionRetry`), and so does a session whose policy is off.
@@ -183,20 +183,15 @@ cooperative engine redials a link it dialled. TCP does not jump, so the measured
 
 - `wz-session-core`: the passes of `RetryPasses` (one face took and another had no room: a
   further pass; no room anywhere: `attempts` pauses then done; nothing had no room: done); the
-  dispatcher's gap answers on each channel; a walk under `always` lets a member go on a reliable
-  jump and admits it again at its next JOIN, under `off` hands the frame on, a best-effort jump
-  is handed on, and each `until-*` acts as `always`.
+  dispatcher's gap answers on each channel; a reliable jump keeps the member and hands on its later
+  frames, on the walks that reassemble too.
 - `wz-capi-coop`: a retried put on a link with no room answers `Ok(0)` after `attempts`
   pauses with the session open; with room it is heard once and pauses none; on two faces, one
   full, it is heard once on the face with room and offered again on the full one each pass; a
   session whose policy is off refuses it; a chain the lane holds is taken and one longer than it is refused
   by name with nothing sent; a retried delete on a full link spends its passes (run with and
-  without `transport-stats`, the owned offer and the lent one); the refusal rule; the asks owed
-  when a member let go for a gap arrives again, and not for one that left another way; on a
-  group of the test's hand, a reliable jump lets a member go and its JOIN again re-sends the
-  write filter's Interest once, seen on what the stack wrote, while a member that closed and
-  filters under `write-filter-scope = off` are asked nothing (both forms, the round's by
-  `WZ_COOP_VALUE_LOCKS=off`).
+  without `transport-stats`, the owned offer and the lent one); the refusal rule; on a group of the
+  test's hand, a member whose reliable channel jumps is kept, heard on and asked nothing again.
 - `wz-session-core`: the id a filter asks the groups by (none for a filter that asks nothing or a
   matching listener's own) and its key on the wire by the declaration its row holds.
 - `wz-capi-pico`: each door's refusals in their order (the size rule over the options, a zero
