@@ -645,7 +645,8 @@ impl AdvMatchHost {
     }
 }
 
-/// The wz options one C `ze_advanced_publisher_options_t` maps to.
+/// The wz options one C `ze_advanced_publisher_options_t` maps to, or `Z_EINVAL` for a value of
+/// an enum field of its cache the enum does not name.
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: sequence numbers are what let a subscriber notice
@@ -656,7 +657,7 @@ impl AdvMatchHost {
 /// `options` must be null or a valid options struct.
 unsafe fn advanced_publisher_options(
     options: *const ze_advanced_publisher_options_t,
-) -> AdvancedPublisherOptions {
+) -> Result<AdvancedPublisherOptions, ZResult> {
     let mut out = AdvancedPublisherOptions::default();
     // Upstream's own default has cache + miss detection + detection all OFF, so
     // a NULL options pointer must not inherit wz's richer `Default`.
@@ -675,7 +676,7 @@ unsafe fn advanced_publisher_options(
     out.publisher_detection = false;
     out.sample_miss_detection = MissDetectionConfig::default();
     if options.is_null() {
-        return out;
+        return Ok(out);
     }
     // SAFETY: the caller's contract, for every read below.
     unsafe {
@@ -690,10 +691,10 @@ unsafe fn advanced_publisher_options(
             out.cache = Some(CacheConfig {
                 max_samples: (*options).cache.max_samples.max(1),
                 replies_config: RepliesConfig {
-                    priority: crate::publisher::priority_from_c((*options).cache.priority),
-                    congestion_control: crate::publisher::congestion_from_c(
+                    priority: crate::publisher::priority_of((*options).cache.priority)?,
+                    congestion_control: crate::publisher::congestion_of(
                         (*options).cache.congestion_control,
-                    ),
+                    )?,
                     is_express: (*options).cache.is_express,
                 },
             });
@@ -726,7 +727,7 @@ unsafe fn advanced_publisher_options(
         }
         out.publisher_detection = (*options).publisher_detection;
     }
-    out
+    Ok(out)
 }
 
 /// Declare an advanced publisher (zenoh-c `ze_declare_advanced_publisher`,
@@ -897,7 +898,10 @@ unsafe fn declare_advanced_publisher(
         return Z_EINVAL;
     }
     // SAFETY: the caller's contract.
-    let opts = unsafe { advanced_publisher_options(options) };
+    let opts = match unsafe { advanced_publisher_options(options) } {
+        Ok(opts) => opts,
+        Err(refusal) => return refusal,
+    };
     // A build without the gate refused a stated wait before this, so it has none to hand on.
     #[cfg(feature = "link-history-gate")]
     let opts = {
@@ -2692,7 +2696,8 @@ mod tests {
         options.cache.is_express = true;
 
         // SAFETY: `options` is a live, fully initialised struct on this frame.
-        let mapped = unsafe { advanced_publisher_options(&options) };
+        let mapped =
+            unsafe { advanced_publisher_options(&options) }.expect("values the enums name");
         let cache = mapped.cache.expect("an enabled cache maps to a config");
         assert_eq!(cache.max_samples, 4);
         assert_eq!(

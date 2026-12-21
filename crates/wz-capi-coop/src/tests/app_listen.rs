@@ -624,6 +624,9 @@ mod under_way {
         >,
     >;
 
+    /// The links of a session over a bound transport.
+    type HeldLinks = crate::tests::AppLinks<crate::tests::sim::SeededEntropy>;
+
     /// A session opened with `config` over a bound transport.
     fn open_with(
         sim: &Sim,
@@ -631,6 +634,15 @@ mod under_way {
         config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
         let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+        open_over(sim, links, config)
+    }
+
+    /// A session opened with `config` over `links`, as [`open_with`] opens one.
+    fn open_over(
+        sim: &Sim,
+        links: HeldLinks,
+        config: crate::tests::Stated,
+    ) -> Result<Held, OpenError> {
         Session::open_stated(links, sim.clock(), sim.entropy(), config)
     }
 
@@ -2399,13 +2411,22 @@ mod under_way {
         transport: &TransportHold,
         config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
+        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        begun_over(sim, links, config)
+    }
+
+    /// A session opened with `config` over `links`, as [`open_begun`] opens one.
+    fn begun_over(
+        sim: &Sim,
+        links: HeldLinks,
+        config: crate::tests::Stated,
+    ) -> Result<Held, OpenError> {
         use crate::open_source::OpenSource;
         let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
         };
-        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         config
             .open_with(|input| {
                 Session::assemble(
@@ -2685,5 +2706,345 @@ mod under_way {
         assert_eq!(engine.take_writes_not_sent(), 0);
         drop(engine);
         transport.release_drive(word);
+    }
+
+    /// Two sessions over one program, each on a transport bound to the test's thread and stepped
+    /// by it, as an application drives its sessions: the program's port is up at once, a dial is
+    /// that port's accept, and what one side sends is handed in on the other's link before the
+    /// send returns.
+    #[cfg(feature = "push")]
+    mod at_rest {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{OnceLock, Weak};
+
+        use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::sink::SampleRef;
+        use wz_session_core::WhatAmI;
+
+        use super::*;
+        use crate::tests::config_zid;
+
+        /// The locator the listener listens on and the dialler dials: the program's.
+        const AT: &str = "tcp/192.0.2.9:7447";
+
+        /// The key the listener puts on and the dialler subscribes to.
+        const KEY: &str = "demo/app/at-rest";
+
+        /// The rounds of steps the two sessions take at most to bring the dial up and the first
+        /// put heard: a guard against a run that never gets there, never a verdict.
+        const ROUNDS: usize = 64;
+
+        /// The program between the two sessions: each side's transport, the listener's port, and
+        /// the link on the other side each stream link carries its bytes to.
+        #[derive(Default)]
+        struct Carry {
+            listener: OnceLock<Weak<AppTransport>>,
+            dialler: OnceLock<Weak<AppTransport>>,
+            port: Mutex<Option<LinkHandle>>,
+            /// Each stream link by its side (`true` for the listener's) and the link it carries
+            /// to.
+            peers: Mutex<Vec<((bool, LinkHandle), LinkHandle)>>,
+        }
+
+        impl Carry {
+            /// The transport of the listener's side or the dialler's, while it lasts.
+            fn transport(&self, listener: bool) -> Option<Arc<AppTransport>> {
+                let held = if listener {
+                    &self.listener
+                } else {
+                    &self.dialler
+                };
+                held.get()?.upgrade()
+            }
+
+            /// The link on the other side that `link` of a side carries its bytes to.
+            fn peer(&self, listener: bool, link: LinkHandle) -> Option<LinkHandle> {
+                self.peers
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(end, _)| *end == (listener, link))
+                    .map(|(_, peer)| *peer)
+            }
+        }
+
+        /// The program as one side's transport sees it: the listener's when `.1`.
+        struct End(Arc<Carry>, bool);
+
+        impl AppPort for End {
+            fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+                let Self(carry, listener) = self;
+                match (*listener, kind) {
+                    (true, AppLinkKind::StreamListen) => {
+                        *carry.port.lock().unwrap() = Some(link);
+                        ProgramOpen::Up
+                    }
+                    (false, AppLinkKind::StreamDial) => {
+                        let port = *carry.port.lock().unwrap();
+                        let (Some(port), Some(other)) = (port, carry.transport(true)) else {
+                            return ProgramOpen::Refused;
+                        };
+                        let Ok(accepted) = other.accepted(port, "tcp/198.51.100.3:50000") else {
+                            return ProgramOpen::Refused;
+                        };
+                        let mut peers = carry.peers.lock().unwrap();
+                        peers.push(((false, link), accepted));
+                        peers.push(((true, accepted), link));
+                        ProgramOpen::Up
+                    }
+                    _ => ProgramOpen::Refused,
+                }
+            }
+
+            fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+                let Self(carry, listener) = self;
+                let (Some(peer), Some(other)) =
+                    (carry.peer(*listener, link), carry.transport(!*listener))
+                else {
+                    return ProgramSend::Closed;
+                };
+                match other.received(peer, bytes, None) {
+                    Ok(()) => ProgramSend::Wrote(bytes.len()),
+                    Err(_) => ProgramSend::Failed,
+                }
+            }
+
+            fn close(&self, link: LinkHandle) {
+                let Self(carry, listener) = self;
+                let peer = {
+                    let mut peers = carry.peers.lock().unwrap();
+                    let at = peers.iter().position(|(end, _)| *end == (*listener, link));
+                    at.map(|at| peers.remove(at).1)
+                };
+                if let (Some(peer), Some(other)) = (peer, carry.transport(!*listener)) {
+                    let _ = other.event(peer, ProgramEvent::Closed);
+                }
+            }
+        }
+
+        /// The transport of a side of `carry` (the listener's when `listener`), bound to the
+        /// test's thread as the open of a session the application drives binds it, and the word it
+        /// was bound by.
+        fn bound_to(carry: &Arc<Carry>, listener: bool) -> (Arc<AppTransport>, usize) {
+            let transport = Arc::new(
+                AppTransport::new(
+                    AppLinkTable::new(),
+                    Box::new(End(Arc::clone(carry), listener)),
+                )
+                .with_thread_reader(this_thread),
+            );
+            let held = if listener {
+                &carry.listener
+            } else {
+                &carry.dialler
+            };
+            assert!(
+                held.set(Arc::downgrade(&transport)).is_ok(),
+                "one session a side"
+            );
+            let word = transport.bind_drive().expect("the test's thread binds");
+            (transport, word)
+        }
+
+        /// The listener's own turns at its steps (`Session::session_turn`), the one body that asks
+        /// its ports for a connection (`Session::accept_links`).
+        fn turns(engine: &Held) -> usize {
+            engine.takes.session_turns.load(Ordering::SeqCst)
+        }
+
+        /// The links over `transport` as every product opens a program's: waited on by their
+        /// owner, the session's step (`AppLinks::waited_by_owner`).
+        fn owned(transport: &Arc<AppTransport>, config: &crate::tests::Stated) -> HeldLinks {
+            app_links(SessionTransport::new(Arc::clone(transport), &config.limits))
+                .waited_by_owner()
+        }
+
+        /// The two sides of a `carry`, each on a transport bound to the test's thread: the
+        /// listener, and the dialler subscribed to [`KEY`], with the count of the puts it heard.
+        struct Sides {
+            listener: Held,
+            dialler: Held,
+            heard: Arc<AtomicUsize>,
+            listening: (Arc<AppTransport>, usize),
+            dialling: (Arc<AppTransport>, usize),
+        }
+
+        impl Sides {
+            /// Both sides opened, the dial brought up and a first put heard.
+            fn up(sim: &Sim, carry: &Arc<Carry>) -> Self {
+                let listening = bound_to(carry, true);
+                let config = client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa1),
+                        ..config
+                    })
+                    .listen(vec![AT.to_owned()]);
+                let links = owned(&listening.0, &config);
+                let listener = open_over(sim, links, config).expect("the listener opens");
+                let dialling = bound_to(carry, false);
+                let config = client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc1),
+                        ..config
+                    })
+                    .dial(vec![AT.to_owned()]);
+                let links = owned(&dialling.0, &config);
+                let dialler = begun_over(sim, links, config).expect("the open begins the dial");
+                let heard = Arc::new(AtomicUsize::new(0));
+                let count = Arc::clone(&heard);
+                dialler
+                    .declare_entity_on_wire(
+                        KEY,
+                        WireKey::literal(),
+                        None,
+                        ListenerAsk::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                                count.fetch_add(1, Ordering::SeqCst);
+                            }),
+                        ),
+                    )
+                    .expect("the dialler declares the subscriber");
+                let sides = Self {
+                    listener,
+                    dialler,
+                    heard,
+                    listening,
+                    dialling,
+                };
+                let mut rounds = 0;
+                while sides.heard() == 0 {
+                    assert!(rounds < ROUNDS, "the dial came up and a put was heard");
+                    // Refused until the dial is up and the subscriber declared.
+                    let _ = sides.put(b"first");
+                    sides.round();
+                    rounds += 1;
+                }
+                assert_eq!(
+                    sides.listener.faces_up(),
+                    1,
+                    "CONTROL: the listener took the dial's connection"
+                );
+                sides
+            }
+
+            /// A step of each side, the listener's first, as a program steps its sessions.
+            fn round(&self) {
+                assert_eq!(SessionDrive::step_once(&*self.listener, 0), Ok(()));
+                assert_eq!(SessionDrive::step_once(&*self.dialler, 0), Ok(()));
+            }
+
+            /// The listener's put of `bytes` on [`KEY`] to the remote side.
+            fn put(&self, bytes: &[u8]) -> Result<usize, wz_capi_port::FanoutError> {
+                let remote = PublishOptions::put().with_locality(Locality::Remote);
+                self.listener
+                    .publish_on_wire_all(KEY, &WireKey::literal(), bytes, &remote)
+            }
+
+            /// The puts the dialler heard.
+            fn heard(&self) -> usize {
+                self.heard.load(Ordering::SeqCst)
+            }
+
+            /// Let both sides go, then their transports' binds.
+            fn end(self) {
+                let Self {
+                    listener,
+                    dialler,
+                    listening: (listening, listen_word),
+                    dialling: (dialling, dial_word),
+                    ..
+                } = self;
+                drop(dialler);
+                drop(listener);
+                dialling.release_drive(dial_word);
+                listening.release_drive(listen_word);
+            }
+        }
+
+        /// A listening session an application drives, its one face up, takes no turn of its own
+        /// at a step at which nothing was handed in: its port, on a transport bound to the drive
+        /// thread, is asked once the step's look finds the program's accept by the port's mark, as
+        /// every link of the transport is found, and not at every step. So a put and the two steps
+        /// after it, as a program puts and steps its sessions, cost the sender no turn of the
+        /// session and no ask of its port. CONTROL: the listener took the dial's connection, and
+        /// the dialler hears every put. Turned red by a port asked at every step
+        /// (`AppListener::asked_when_ready` false on a bound transport), whose every step turns the
+        /// session.
+        #[test]
+        fn a_driven_listener_s_steps_with_nothing_handed_in_take_no_turn() {
+            const PUTS: usize = 8;
+            let sim = Sim::new(SEED);
+            let carry = Arc::new(Carry::default());
+            let sides = Sides::up(&sim, &carry);
+            for _ in 0..4 {
+                sides.round();
+            }
+            let before = turns(&sides.listener);
+            for put in 1..=PUTS {
+                let was = sides.heard();
+                sides.put(b"8 bytes!").expect("a put the link carries");
+                sides.round();
+                sides.round();
+                assert_eq!(sides.heard(), was + 1, "CONTROL: put {put} heard");
+            }
+            assert_eq!(
+                turns(&sides.listener),
+                before,
+                "the session's turns at the listener's steps"
+            );
+            sides.end();
+        }
+
+        /// A session an application drives takes no lock of the session and walks no row at a
+        /// step at which nothing was handed in, whether it listens or dials, as zenoh-pico's read
+        /// of a link with nothing on it returns at once: the step's wait reads the session's
+        /// entries where the last wait kept them, and its faces' marks with nothing held. So the
+        /// listener's dial role, which dials nothing, names no dial's answer to put anew. CONTROL:
+        /// a put after the steps is heard. Turned red by a face with no link read as one whose dial
+        /// may be under way though it rests (`dials` in `Session::face_entries`), under which
+        /// every wait of the listener takes the session's lock.
+        #[test]
+        fn a_driven_session_s_empty_steps_take_no_lock_and_walk_no_row() {
+            const STEPS: usize = 8;
+            let sim = Sim::new(SEED);
+            let carry = Arc::new(Carry::default());
+            let sides = Sides::up(&sim, &carry);
+            for _ in 0..4 {
+                sides.round();
+            }
+            let counts = |engine: &Held| {
+                let takes = &engine.takes;
+                [
+                    takes.core.load(Ordering::SeqCst),
+                    takes.face_passes.load(Ordering::SeqCst),
+                    takes.session_turns.load(Ordering::SeqCst),
+                ]
+            };
+            for (side, engine) in [("listener", &sides.listener), ("dialler", &sides.dialler)] {
+                let before = counts(engine);
+                for _ in 0..STEPS {
+                    assert_eq!(SessionDrive::step_once(&**engine, 0), Ok(()));
+                }
+                assert_eq!(
+                    counts(engine),
+                    before,
+                    "the {side}'s takes of its lock, rows walked and turns at its empty steps"
+                );
+            }
+            let was = sides.heard();
+            sides.put(b"8 bytes!").expect("a put the link carries");
+            sides.round();
+            sides.round();
+            assert_eq!(
+                sides.heard(),
+                was + 1,
+                "CONTROL: the put after the steps heard"
+            );
+            sides.end();
+        }
     }
 }

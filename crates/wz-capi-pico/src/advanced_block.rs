@@ -1517,8 +1517,11 @@ mod tests {
     fn a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping() {
         use crate::pubsub::{PicoLevels, QosLevels};
         use wz_session_core::qos::CongestionControl;
-        // SAFETY: the options were written whole and hold no moved encoding.
-        let levels = |sporadic| unsafe { QosLevels::declared_by(&beacon_declared(sporadic)) };
+        let levels = |sporadic| {
+            // SAFETY: the options were written whole and hold no moved encoding.
+            unsafe { QosLevels::declared_by(&beacon_declared(sporadic)) }
+                .expect("the beacon's options name every level")
+        };
         let defaults = QosLevels::pico_default();
         let periodic = levels(false);
         assert_eq!(periodic, defaults);

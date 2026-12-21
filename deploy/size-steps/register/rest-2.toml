@@ -1,0 +1,14 @@
+title = "step at rest 2: a face at rest names no dial's answer"
+design = "docs/design/step-at-rest.md"
+section = "4.2"
+status = "branch"
+branch = "rest2-1221"
+change = "I21c6c6d2d8d14d599c76b83d773ad5bbd419a327"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Judged on instructions per operation: the empty step's take of the session's lock gone, about
+# 80 Ir a step (note 4.2).
+estimate = [0, 50]
+deletes = ["Session::seat_wait's hold at an empty step"]
+after = ["rest-1"]

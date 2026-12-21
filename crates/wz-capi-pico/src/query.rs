@@ -1229,7 +1229,7 @@ unsafe fn queryable_order(
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Order {
+) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
     // SAFETY: the caller's: a valid moved query closure, nulled once adopted, as pico nulls it.
     let closure = unsafe {
         let owned = &mut (*callback.cast::<z_moved_closure_query_t>())._this;
@@ -1238,28 +1238,29 @@ unsafe fn queryable_order(
         closure
     };
     // SAFETY: the caller's: null or a queryable's options.
-    let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) };
-    crate::session::Order::queryable(
+    let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) }?;
+    Ok(crate::session::Order::queryable(
         allowed_origin,
         complete,
         false,
         queryable_sink(closure, crate::session::EngineHold::downgrade(engine), then),
-    )
+    ))
 }
 
 /// What a queryable's options ask for: whether it answers completely, and whose queries it
-/// answers. NULL options ask for what `z_queryable_options_default` writes. Typed, so the reads
-/// are of the options type and not of the type-erased order's pointer.
+/// answers, `Z_EINVAL` for an origin the enum does not name. NULL options ask for what
+/// `z_queryable_options_default` writes. Typed, so the reads are of the options type and not of
+/// the type-erased order's pointer.
 ///
 /// # Safety
 /// `options` null or a queryable's options.
 unsafe fn queryable_asks(
     options: *const z_queryable_options_t,
-) -> (bool, wz_session_core::locality::Locality) {
+) -> Result<(bool, wz_session_core::locality::Locality), crate::locality::FieldRefusal> {
     if options.is_null() {
-        (false, crate::locality::default_locality!("local-queryable"))
+        Ok((false, crate::locality::default_locality!("local-queryable")))
     } else {
-        ((*options).complete, (*options).allowed_origin())
+        Ok(((*options).complete, (*options).allowed_origin()?))
     }
 }
 
@@ -1335,7 +1336,7 @@ impl PlainQueryable {
         let (row, _) = crate::door::declare_by(
             &QUERYABLE_FACTS,
             session.engine,
-            session.entity_keys,
+            session.handle.ext.entity_keys(),
             Some(session.mode),
             keyexpr,
             existing,
@@ -1477,9 +1478,10 @@ unsafe fn history_queryable_order(
     options: *const c_void,
     engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Order {
+) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
     // SAFETY: the caller's, which are `queryable_order`'s.
-    unsafe { queryable_order(callback, options, engine, then) }.history_cache()
+    unsafe { queryable_order(callback, options, engine, then) }
+        .map(crate::session::Order::history_cache)
 }
 
 /// The row of the door a history cache's queryable is declared by.
@@ -1771,7 +1773,7 @@ mod tests {
     #[test]
     fn a_queryables_options_are_read_for_what_they_ask() {
         // SAFETY: null options.
-        let (complete, origin) = unsafe { queryable_asks(core::ptr::null()) };
+        let (complete, origin) = unsafe { queryable_asks(core::ptr::null()) }.expect("the default");
         assert!(!complete);
         assert_eq!(
             origin,
@@ -1784,7 +1786,7 @@ mod tests {
             allowed_origin: crate::locality::Z_LOCALITY_SESSION_LOCAL,
         };
         // SAFETY: options of this frame.
-        let (complete, origin) = unsafe { queryable_asks(&options) };
+        let (complete, origin) = unsafe { queryable_asks(&options) }.expect("named");
         assert!(complete, "the caller's complete flag is read");
         #[cfg(feature = "locality-options-query")]
         assert_eq!(
@@ -2129,7 +2131,7 @@ mod tests {
             assert!(parts.encoding().is_some(), "the Put reply's encoding");
             assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(11));
             assert!(parts.is_express());
-            assert!(parts.levels().is_none(), "a reply's levels are the query's");
+            assert_eq!(parts.levels(), Ok(None), "a reply's levels are the query's");
             #[cfg(feature = "unstable-api")]
             assert_eq!(
                 parts.source_info().as_ref().map(|info| info.eid),
@@ -2230,7 +2232,7 @@ mod tests {
             let parts = SendParts::of(core::ptr::from_ref(&put).cast(), &REPLY_SEND);
             assert!(parts.encoding().is_none() && parts.timestamp().is_none());
             assert!(
-                parts.source_info().is_none() && !parts.is_express() && parts.levels().is_none()
+                parts.source_info().is_none() && !parts.is_express() && parts.levels() == Ok(None)
             );
             assert!(matches!(parts.sent_attachment(), Ok(None)));
         }

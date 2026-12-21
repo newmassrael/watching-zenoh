@@ -64,7 +64,7 @@ use crate::abi::{
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{image, preset, write_defaults, Defaults};
-use crate::publisher::{priority_from_c, z_priority_t};
+use crate::publisher::{priority_of, z_priority_t};
 use crate::result::{ZResult, Z_EBUSY_MUTEX, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::{session_handle, SessionHandle};
 use crate::string::{take_moved_string, view_string_over};
@@ -207,7 +207,7 @@ static MEMBER_DEFAULTS: Defaults = Defaults::of::<wz_capi_c_member_options_t>(im
 ///
 /// `Z_EINVAL` for a member id with a wildcard, as upstream bails
 /// (`zenoh-ext/src/group.rs` @ `Member ID is not allowed to contain wildcards`),
-/// for an info that is not UTF-8, and for an unknown liveliness value.
+/// for an info that is not UTF-8, for an unknown liveliness value and for a priority outside 1 to 7.
 ///
 /// # Safety
 /// `this_` must be writable; `id` null or a valid loaned keyexpr; `options`
@@ -263,6 +263,10 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
             WZ_CAPI_C_MEMBER_LIVELINESS_MANUAL => MemberLiveliness::Manual,
             _ => return Z_EINVAL,
         };
+        let priority = match priority_of(opts.priority) {
+            Ok(priority) => priority,
+            Err(refusal) => return refusal,
+        };
         let mut member = Member::new(mid)
             .lease(Duration::from_millis(opts.lease_ms))
             .liveliness(liveliness)
@@ -271,12 +275,7 @@ pub unsafe extern "C" fn wz_capi_c_member_new(
             member = member.info(info);
         }
         // SAFETY: checked non-null above.
-        unsafe {
-            *this_ = wz_capi_c_owned_member_t::adopt(MemberState {
-                member,
-                priority: priority_from_c(opts.priority),
-            })
-        };
+        unsafe { *this_ = wz_capi_c_owned_member_t::adopt(MemberState { member, priority }) };
         Z_OK
     })
 }

@@ -956,14 +956,6 @@ struct Port {
 }
 
 impl Port {
-    /// Whether the listener is asked for a link once a wait found it ready
-    /// (`LinkListener::asked_when_ready`): a link the program accepted wakes the listener's
-    /// wait, while on a transport bound to a drive thread the program hands it in between steps,
-    /// where no wait sees it come, and the listener is asked at every step.
-    fn asked_when_ready(&self) -> bool {
-        !self.held.transport.waits_are_looks()
-    }
-
     /// The link, for an open that answers only once it is up: one still under way is refused, as
     /// one not up in time is.
     fn up(self) -> Result<Held, LinkOpenError> {
@@ -2702,8 +2694,10 @@ where
         Some(WaitOn::AppLink(self.port.held.handle))
     }
 
+    // The program's accept raises the port's mark, which a step's look reads on a transport
+    // bound to the drive thread as a wait reads it on any other (`AppWaits::marked`).
     fn asked_when_ready(&self) -> bool {
-        self.port.asked_when_ready()
+        true
     }
 
     fn opening(&self) -> PortOpen {
@@ -3886,12 +3880,12 @@ mod tests {
     }
 
     /// A listener of the program's, of either kind, is asked for a link once a wait found the
-    /// program's accept, which wakes the wait; on a transport bound to a drive thread, whose
-    /// program hands its accepts in between steps where no wait sees them, it is asked at every
-    /// step. Turned red by a listener that answers either way for both
-    /// (`Port::asked_when_ready`).
+    /// program's accept, on a transport bound to a drive thread too: the accept the program
+    /// hands in between steps raises the port's mark, which the next step's look reads. Turned
+    /// red by a listener asked at every step where its transport is bound
+    /// (`AppListener::asked_when_ready` false there).
     #[test]
-    fn a_listener_is_asked_when_ready_unless_its_transport_is_bound_to_a_drive_thread() {
+    fn a_listener_is_asked_when_ready_whether_its_transport_is_bound_or_not() {
         let (_script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 64)).woken();
         let stream = links.open_listener(Locator::tcp(PEER)).expect("listening");
@@ -3905,12 +3899,12 @@ mod tests {
         assert!(datagram.asked_when_ready(), "a datagram listener, likewise");
         let word = transport.bind_drive().expect("the test's thread binds");
         assert!(
-            !stream.asked_when_ready(),
-            "a bound transport's stream listener is asked at every step"
+            stream.asked_when_ready(),
+            "a bound transport's stream listener, its accept looked for"
         );
         assert!(
-            !datagram.asked_when_ready(),
-            "and so is its datagram listener"
+            datagram.asked_when_ready(),
+            "and its datagram listener, likewise"
         );
         transport.release_drive(word);
     }

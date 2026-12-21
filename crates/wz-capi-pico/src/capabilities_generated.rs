@@ -173,7 +173,6 @@ capabilities! {
     171 "named-link-sets"
     172 "link-dtls"
     173 "link-tls-psk"
-    174 "congestion-control-check"
     175 "get-legs-by-face"
     176 "declaration-sync-lose-link"
     177 "keyexpr-declare-on-interest"
@@ -198,4 +197,5 @@ retired_capabilities! {
     98 "outbound-key-canon"
     155 "window-joins"
     159 "rest-puts"
+    174 "congestion-control-check"
 }

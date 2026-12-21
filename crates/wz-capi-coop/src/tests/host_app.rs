@@ -274,7 +274,7 @@ fn open_on_under(
 /// A listener of the program's transport waits for input past a look between the puts of a client:
 /// its port is asked for a stream once a wait finds the program's accept, which wakes the wait,
 /// so it owes the session no look at each step. CONTROL: each put was heard. Turned red by a
-/// listener of the program's asked at every step (`AppStreamListener::asked_when_ready` false),
+/// listener of the program's asked at every step (`AppListener::asked_when_ready` false),
 /// which bounds every read's wait at a look.
 #[test]
 fn an_app_listener_s_read_waits_past_a_look_between_puts() {
