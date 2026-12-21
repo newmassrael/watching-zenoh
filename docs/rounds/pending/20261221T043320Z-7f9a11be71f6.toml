@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Step 2b-2 of one-read: where one reader reads, a row's read slot is lent under the reader's seat with no lock, and a step beside a read answers at once by name.
+'''
+changes = '''
+lend_guarded lends the read slot in builds without concurrent reads; try_slot stays only where another read can hold it; take and let-go of the slot each turn, the seat's wait and read_nothing are gone; ReadUnderWay names a refused step.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2230 passed, 14 known, 0 new, at 7f9a11be71; forms 30/30 pass; lane: step beside a read 1 passed in debug and release; nostd and release MT pico C programs pass (measurement worker).
+'''
+carry = '''
+Measured against 38a6bd7111: nostd -160, pdef -512, api -672, ship -464, RAM +0.
+'''
