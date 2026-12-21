@@ -2963,7 +2963,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         let wire = LinkWire::new(route);
         let message = PlaceMessage {
             priority,
-            reliable: class == FrameClass::Reliable,
+            reliable: class.is_reliable(),
             #[cfg(not(feature = "transport-qos"))]
             express: on.express,
             #[cfg(feature = "transport-qos")]
@@ -5476,6 +5476,13 @@ impl FrameClass {
         }
     }
 
+    /// Whether the class is the reliable one: its bit taken down to the flag's, which a message
+    /// carries as it is, with no compare of the class.
+    #[inline(always)]
+    pub(crate) const fn is_reliable(self) -> bool {
+        (self as u8) >> 4 != 0
+    }
+
     /// The bit at which a word of both classes' budgets holds this one's.
     #[cfg(any(target_has_atomic = "64", test))]
     #[inline(always)]
@@ -5712,6 +5719,7 @@ mod tx_limits_tests {
         assert_eq!(FrameClass::of(Reliability::Reliable), Reliable);
         assert_eq!((BestEffort.shift(), BestEffort.index()), (0, 0));
         assert_eq!((Reliable.shift(), Reliable.index()), (16, 1));
+        assert!(Reliable.is_reliable() && !BestEffort.is_reliable());
     }
 
     /// Each class frames by its own budget and both by the ring the link was settled at last,
