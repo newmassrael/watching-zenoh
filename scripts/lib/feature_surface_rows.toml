@@ -249,6 +249,11 @@
 "axis_reachable wz-runtime-coop session-unicast" = ""
 "axis_reachable wz-runtime-coop stream-socket-buffers" = ""
 "axis_reachable wz-runtime-coop switchboard" = ""
+
+# `time-base` joins with its OFF_AXIS row: its one site, the `app_link::LinkClock` the links
+# count their waits on, is in `pub mod app_link`, behind `any(time-base, test)` beside the
+# module's own compound gate, which the second clause reads.
+"axis_reachable wz-runtime-coop time-base" = ""
 "axis_reachable wz-runtime-coop transport-multilink" = ""
 
 # `udp-listen` joins with its OFF_AXIS row: its sites (`UdpPort`, `PortPeer`, `PortPeerError`,
@@ -1276,6 +1281,7 @@
 "off_axis wz-runtime-coop session-unicast" = ""
 "off_axis wz-runtime-coop stream-socket-buffers" = ""
 "off_axis wz-runtime-coop switchboard" = ""
+"off_axis wz-runtime-coop time-base" = ""
 "off_axis wz-runtime-coop transport-multilink" = ""
 
 # `udp-listen` joins: the heap profile's `udp/` listener (`udp_link::UdpPort`,

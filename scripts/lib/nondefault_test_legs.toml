@@ -6680,9 +6680,11 @@
 # by member and left, and a group's room answered from the table, inside the loop and out.
 # `app-link` is a feature no row above names, so before this row none of these ran. On a host
 # the links' waits park the thread on the host's condition variable (`wz-host-sync`, which
-# every unix and Windows build of the runtime depends on).
+# every unix and Windows build of the runtime depends on). With `time-base`, the clock the links
+# count their waits on is the program's time base's in the library as in the tests.
 "wz-runtime-coop:app_link:::eed4bd40" = "wz-runtime-coop|hook|app_link::|"
 "wz-runtime-coop:app_link:::eed4bd40 app-link" = ""
+"wz-runtime-coop:app_link:::eed4bd40 time-base" = ""
 
 # A link's authentication methods, each alone (`auth-usrpwd`, `auth-pubkey`), at `auth::`.
 "wz-runtime-coop:auth:::7f64683a" = "wz-runtime-coop|hook|auth::|"
