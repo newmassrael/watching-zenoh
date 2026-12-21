@@ -1,0 +1,12 @@
+title = "a put's first pass called by the put, with no callback between"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated: -90 to -130 Ir a put (note 7).
+# The bytes are a guess until the completion table of note 8.
+estimate = [100, 600]
+deletes = ["SendPass", "Session::until_room's first-pass arm", "the sender named and named back on each leg"]
+after = ["LC-2"]

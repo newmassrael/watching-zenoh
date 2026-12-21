@@ -1,0 +1,12 @@
+title = "a put's faces walked by the bits of the set its take kept"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated: -120 to -160 Ir a put of the threaded form (note 7); bytes asked for the
+# completion table (note 8).
+# The bytes are a guess until the completion table of note 8.
+estimate = [0, 300]
+deletes = ["the walk of every row in Session::walk_face_legs", "reached_by asked of each row a put walks"]
