@@ -159,7 +159,7 @@ impl<'a> ResponseWriter<'a> {
     /// for the reply's parts.
     pub fn encode<K: SceSink<Error = CodecError>>(&self, sink: &mut K) -> Result<(), CodecError> {
         let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
-        let mut out = Layout::in_turn(&mut turn);
+        let mut out = Layout::in_turn(crate::tx_buf::InTurn::new(&mut turn));
         self.write_wire(&mut out)?;
         out.finish()
     }

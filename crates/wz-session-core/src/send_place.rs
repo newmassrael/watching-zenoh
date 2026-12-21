@@ -872,7 +872,7 @@ fn message_digest(body: WireWriter<'_>) -> u64 {
         digest = digest_on(digest, bytes);
         Ok(())
     };
-    match body.call(&mut Layout::in_turn(&mut on)) {
+    match body.call(&mut Layout::in_turn(crate::tx_buf::InTurn::new(&mut on))) {
         Ok(()) => digest,
         Err(_) => 0,
     }

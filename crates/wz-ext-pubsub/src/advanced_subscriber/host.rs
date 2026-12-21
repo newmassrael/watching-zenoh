@@ -715,7 +715,7 @@ impl MissEvent {
 /// The scope its host calls a subscription's miss listeners in, handed what tells them all: the
 /// C ABI's, which marks the thread as inside one of the program's callbacks for the calls, so an
 /// undeclare made from inside one does not wait for itself.
-pub type CallScope = fn(tell: &mut dyn FnMut());
+pub type CallScope = fn(tell: wz_session_core::thin_call::Step<'_>);
 
 /// A listener's call of a program's miss callback.
 ///
@@ -2197,7 +2197,7 @@ fn tell_miss<E: SubscriberHost>(shared: &Shared<E>, miss: Miss) {
         unsafe { shared.listeners.tell(event) };
     };
     match shared.scope {
-        Some(scope) => scope(&mut tell),
+        Some(scope) => scope(wz_session_core::thin_call::Step::new(&mut tell)),
         None => tell(),
     }
 }

@@ -8964,9 +8964,9 @@ mod link_stamps {
         impl EventSink for Holds<'_> {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-            fn sends(&mut self, _waits: bool, step: &mut dyn FnMut()) -> bool {
+            fn sends(&mut self, _waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
                 let before = self.0.written.load(Ordering::SeqCst);
-                step();
+                step.call();
                 self.1.push(self.0.written.load(Ordering::SeqCst) - before);
                 true
             }
@@ -9017,11 +9017,11 @@ mod link_stamps {
         impl EventSink for Held {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+            fn sends(&mut self, waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
                 self.asked += 1;
                 assert!(!waits || !self.held, "a step waits for the send");
                 if !self.held {
-                    step();
+                    step.call();
                 }
                 !self.held
             }

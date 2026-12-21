@@ -35,7 +35,7 @@ use sce_forge_runtime::codec::CodecError;
 
 mod encode;
 
-pub use crate::lent_layout::Layout;
+pub use crate::lent_layout::{InTurn, Layout};
 pub use encode::{encoded_len, kept_body, try_encoded_len, write_body_into, WireWriter};
 
 /// The frame of a lent slot as its holder fills it.
@@ -97,7 +97,7 @@ pub fn over_vec<T>(
         vector.extend_from_slice(bytes);
         Ok(())
     };
-    let mut out = Layout::in_turn(&mut grow);
+    let mut out = Layout::in_turn(crate::tx_buf::InTurn::new(&mut grow));
     let written = write(&mut out);
     if written.is_err() {
         vector.truncate(at);

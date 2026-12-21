@@ -13563,9 +13563,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> End
         // The ports go with the links, not with the engine: an entity the program keeps past the
         // close holds the engine, and a port held for it would refuse the next bind of its address.
         let engine = &mut self.engine;
+        let mut sleep = sleep_us;
         let drain = CloseDrain {
             waits: engine.rooms.waits(),
-            sleep_us: &mut sleep_us,
+            sleep_us: wz_runtime_coop::faces::SleepUs::new(&mut sleep),
         };
         engine.transport.links.tell_end(&mut self.faces, drain);
     }
@@ -14325,6 +14326,13 @@ struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
 /// The engine's types the parts are made for, named as a function's answer: the parts own none
 /// of them.
 type EngineTypesOf<L, C, Abi> = fn() -> (L, C, Abi);
+
+#[cfg(all(feature = "queryable", not(wz_owes_answers)))]
+wz_session_core::thin_fn! {
+    /// What an answer's end reads at the decision to send its Final: the place it goes to and,
+    /// where this was the last hold, its QoS (`Session::end_answer`).
+    struct FinalDue: Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>);
+}
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
@@ -21238,9 +21246,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         self.end_answer(generation, rid, release, replies);
         #[cfg(not(wz_owes_answers))]
-        self.end_answer(generation, rid, replies, &|| {
-            self.end_hold(generation, rid, release, false)
-        });
+        self.end_answer(
+            generation,
+            rid,
+            replies,
+            FinalDue::new(&|| self.end_hold(generation, rid, release, false)),
+        );
         #[cfg(test)]
         if replies {
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
@@ -21363,7 +21374,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         generation: u64,
         rid: wz_session_core::wire_id::RequestId,
         replies: bool,
-        due: &dyn Fn() -> (Option<usize>, Option<wz_session_core::sample::QosLevel>),
+        due: FinalDue<'_>,
     ) {
         let owes = core::cell::Cell::new(None);
         // Whether a reply of the query waits in the hold, read before its row goes with its Final.
@@ -21402,7 +21413,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.plane
                     .with_holds(|holds| holds.has_held(generation, rid)),
             );
-            let (at, qos) = due();
+            let (at, qos) = due.call();
             owes.set(qos);
             at
         });
@@ -21410,7 +21421,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The session a step ended has no link to send on: its hold is let go of alone.
             None => {
                 if let Some(_core) = self.unreleased() {
-                    let _ = due();
+                    let _ = due.call();
                 }
             }
             Some(_) if owes.get().is_some() => self.plane.note_stale(),
@@ -21431,7 +21442,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         to: wz_session_core::query_plane::UnsentFinal,
     ) {
         let final_due = || (Some(to.place()), Some(to.qos()));
-        self.end_answer(generation, to.rid(), false, &final_due);
+        self.end_answer(generation, to.rid(), false, FinalDue::new(&final_due));
     }
 
     /// Hand `sample` to the liveliness subscriber `row` is the record of, a call of it begun, made

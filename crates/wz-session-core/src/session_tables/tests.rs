@@ -88,7 +88,9 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
         let mut payload = Vec::new();
         reply
             .payload
-            .each(&mut |slice| payload.extend_from_slice(slice));
+            .each(crate::thin_call::OnBytes::new(&mut |slice| {
+                payload.extend_from_slice(slice)
+            }));
         held.push((reply.keyexpr.into(), payload));
     });
     held

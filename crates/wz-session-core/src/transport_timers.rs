@@ -222,7 +222,10 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     if let Some(pace_ms) = actions.link_pace_due_ms() {
         let pace_ms = if judge.is_some() && now_ms >= pace_ms {
             if let Some(sink) = &mut judge {
-                sink.sends(true, &mut || actions.pace_link());
+                sink.sends(
+                    true,
+                    crate::thin_call::Step::new(&mut || actions.pace_link()),
+                );
             }
             actions.link_pace_due_ms()
         } else {

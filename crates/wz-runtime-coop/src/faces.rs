@@ -5357,7 +5357,10 @@ impl<
     /// runs. Out of line, one body for every caller of a link supervisor.
     #[inline(never)]
     fn drain_closes<P: FacePlaces<K, N>, W: LinkWaits>(faces: &P, drain: CloseDrain<'_, W>) {
-        let CloseDrain { waits, sleep_us } = drain;
+        let CloseDrain {
+            waits,
+            mut sleep_us,
+        } = drain;
         let mut clock = CloseClock::default();
         loop {
             let now = clock.now_us();
@@ -5397,13 +5400,18 @@ impl<
             let left_us = step_us.map_or(left_us, |us| left_us.min(us));
             let bound = left_us.min(CloseClock::TICK_US);
             if on.is_empty() {
-                sleep_us(bound);
+                sleep_us.call(bound);
             } else {
                 waits.wait(&on, bound);
             }
             clock.waited(bound);
         }
     }
+}
+
+wz_session_core::thin_fn_mut! {
+    /// A sleep of the given microseconds, as a session's close drains its links with it.
+    pub struct SleepUs: FnMut(us: u64);
 }
 
 /// What the end of a session drains its links' closes with (`LinkSupervisor::end_faces`): the
@@ -5414,7 +5422,7 @@ pub struct CloseDrain<'a, W> {
     /// The waits of the session's stack.
     pub waits: &'a W,
     /// A sleep of the given microseconds.
-    pub sleep_us: &'a mut dyn FnMut(u64),
+    pub sleep_us: SleepUs<'a>,
 }
 
 #[cfg(test)]
@@ -6031,7 +6039,7 @@ mod tests {
         fn end_faces(&mut self, _: &mut ()) {
             let drain = CloseDrain {
                 waits: &crate::session_drive::NoWaits,
-                sleep_us: &mut |_| {},
+                sleep_us: SleepUs::new(&mut |_| {}),
             };
             self.end(drain);
         }
@@ -8524,7 +8532,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("the link names its waits"),
+            sleep_us: SleepUs::new(&mut |_| panic!("the link names its waits")),
         });
         assert_eq!(
             seen.ended_at_us.get(),
@@ -8572,7 +8580,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("every link names its room"),
+            sleep_us: SleepUs::new(&mut |_| panic!("every link names its room")),
         });
         assert_eq!(
             fast_seen.ended_at_us.get(),
@@ -8618,7 +8626,7 @@ mod tests {
         let slept = Rc::new(core::cell::RefCell::new(Vec::new()));
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |us| slept.borrow_mut().push(us),
+            sleep_us: SleepUs::new(&mut |us| slept.borrow_mut().push(us)),
         });
         assert_eq!(seen.ended_at_us.get(), Some(3_000));
         assert_eq!(seen.ended.get(), 1);
@@ -8664,7 +8672,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("the slower link names its room"),
+            sleep_us: SleepUs::new(&mut |_| panic!("the slower link names its room")),
         });
         assert_eq!(
             held_seen.held_turns.get(),
@@ -8702,7 +8710,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("nothing reached owes"),
+            sleep_us: SleepUs::new(&mut |_| panic!("nothing reached owes")),
         });
         assert_eq!(
             seen.held_turns.get(),
@@ -8772,7 +8780,7 @@ mod tests {
         let still = StillWaits::default();
         faces.end_faces_draining(CloseDrain {
             waits: &still,
-            sleep_us: &mut |_| panic!("the link names its input"),
+            sleep_us: SleepUs::new(&mut |_| panic!("the link names its input")),
         });
         assert_eq!(
             seen.ended_at_us.get(),
@@ -8814,7 +8822,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("the link names its room"),
+            sleep_us: SleepUs::new(&mut |_| panic!("the link names its room")),
         });
         assert_eq!(seen.told.get(), 1, "CONTROL: told apart");
         assert_eq!(
@@ -8840,7 +8848,7 @@ mod tests {
         let ticks = RoomTicks::default();
         faces.end_faces_draining(CloseDrain {
             waits: &ticks,
-            sleep_us: &mut |_| panic!("no drain sleeps"),
+            sleep_us: SleepUs::new(&mut |_| panic!("no drain sleeps")),
         });
         assert_eq!(
             seen.told.get(),
@@ -11463,7 +11471,7 @@ mod tests {
         assert_eq!(gone.get(), 1, "held until the end");
         let drain = CloseDrain {
             waits: &crate::session_drive::NoWaits,
-            sleep_us: &mut |_| {},
+            sleep_us: SleepUs::new(&mut |_| {}),
         };
         faces.links.tell_end(&mut faces.table, drain);
         assert_eq!(gone.get(), 2, "let go of at the end");

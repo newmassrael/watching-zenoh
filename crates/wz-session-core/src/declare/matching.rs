@@ -332,7 +332,11 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
         if !C::WATCHES {
             return 0;
         }
-        self.reevaluate_by(voter, &remote, &local)
+        self.reevaluate_by(
+            voter,
+            crate::thin_call::Consult::new(&remote),
+            crate::thin_call::Consult::new(&local),
+        )
     }
 
     /// [`Self::reevaluate`] over the consults as one type: every caller writes closures of its
@@ -341,8 +345,8 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
     fn reevaluate_by(
         &mut self,
         voter: MatchingVoter,
-        remote: &dyn Fn(&K) -> bool,
-        local: &dyn Fn(&K) -> bool,
+        remote: crate::thin_call::Consult<'_, K>,
+        local: crate::thin_call::Consult<'_, K>,
     ) -> usize {
         let mut fired = 0usize;
         let Some(watches) = self.watches.as_mut() else {
@@ -353,11 +357,11 @@ impl<C: MatchingSink, K> MatchingWatchList<C, K> {
         for watch in watches.iter_mut() {
             #[cfg(feature = "shared-application-half")]
             let now = {
-                watch.voters.set(voter, remote(&watch.criterion));
-                !watch.voters.is_empty() || local(&watch.criterion)
+                watch.voters.set(voter, remote.call(&watch.criterion));
+                !watch.voters.is_empty() || local.call(&watch.criterion)
             };
             #[cfg(not(feature = "shared-application-half"))]
-            let now = remote(&watch.criterion) || local(&watch.criterion);
+            let now = remote.call(&watch.criterion) || local.call(&watch.criterion);
             if now != watch.last {
                 watch.last = now;
                 watch.sink.on_matching_changed(now);

@@ -12420,7 +12420,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(wz_link_keeps)]
         let owed = owed || self.tx.conduits.kept();
         if owed {
-            sink.sends(true, &mut || self.offer_kept());
+            sink.sends(true, crate::thin_call::Step::new(&mut || self.offer_kept()));
         }
     }
 
@@ -18418,11 +18418,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // Not waited for to the end: the send that holds the link may wait for a peer whose own
             // read waits likewise.
             let mut sent = Err(SendWireError::HeldConduit);
-            sink.sends(false, &mut || {
-                #[cfg(feature = "transport-batching")]
-                self.flush_open_batch();
-                sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
-            });
+            sink.sends(
+                false,
+                crate::thin_call::Step::new(&mut || {
+                    #[cfg(feature = "transport-batching")]
+                    self.flush_open_batch();
+                    sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
+                }),
+            );
             sent
         }
         #[cfg(not(feature = "transport-keepalive"))]

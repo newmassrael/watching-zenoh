@@ -1240,7 +1240,7 @@ pub fn write_fragment(
                 out.bytes(bytes.get(from..to).unwrap_or_default());
                 Ok(())
             };
-            let mut message = Layout::in_turn(&mut part);
+            let mut message = Layout::in_turn(crate::tx_buf::InTurn::new(&mut part));
             encode.call(&mut message)?;
             message.counted()
         }

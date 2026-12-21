@@ -90,7 +90,7 @@ impl<'a> RequestWriter<'a> {
     /// `u32` length, a schema past the codec's 255 bytes, and a source info whose id is not 1 to 16 bytes.
     pub fn encode<K: SceSink<Error = CodecError>>(&self, sink: &mut K) -> Result<(), CodecError> {
         let mut turn = |bytes: &[u8]| sink.write_bytes(bytes);
-        let mut out = Layout::in_turn(&mut turn);
+        let mut out = Layout::in_turn(crate::tx_buf::InTurn::new(&mut turn));
         self.write_wire(&mut out)?;
         out.finish()
     }
