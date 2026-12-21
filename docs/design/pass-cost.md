@@ -356,22 +356,38 @@ The structure:
    place. The binding is the transport's (`AppTransport::bind_drive_to`), which the table never
    read but through its callers; the table holds the heap word's place (`Rows`), written at the
    start of every hold from the transport the hold is made through (`AppTransport::with`).
-2. **A link's read asks its mark whether it holds more** (`Held::holds_input`): the link is
-   opened with the marks of its session's rows (`LinkMarks`), and reads its row's bit; the table
-   is asked only for a row no word marks. The answer is the table's: the table raises the mark in
-   the hold that brings the link something and lowers it in the hold whose read leaves it nothing
-   (`Link::lower_if_read`). A mark raised by room alone answers once, and the read after it
-   lowers it.
+2. **Every link is marked in the transport's one word, and its read asks its mark whether it
+   holds more** (`Held::holds_input`, `AppTransport::marked`). A link's bit is named by the count
+   in its handle, and the table names each link by a count whose bit no link open beside it holds
+   (`Rows::count_from`), skipping the counts between; so a link finds its bit from the transport
+   alone, whichever rows hold it, the heap's or a run of any length, and the read of one link
+   lowers no other's. The link carries nothing for it, nor do the session's waits or its lease:
+   the run heads' words, `LinkMarks`, `ReadyAt` and `RowsLease::ready` go, and with them the
+   table's answer for a row no word marked (a run of more than 32 rows, a heap row past 32),
+   which every look and every link's read asked under the table's lock. Up to 31 links open at
+   once on one transport each have a bit of their own; one past them takes the word's last bit,
+   which is shared, raised as each is named and never lowered, so a look at such a link asks the
+   table. A session of the pico preset opens at most 13 rows (its 10 faces, its handshake, its
+   dial role and its port), so two of them on one transport never reach it. The answer is the
+   table's: the table raises the mark in the hold that brings the link something and lowers it
+   in the hold whose read leaves it nothing (`Link::lower_if_read`). A mark raised by room
+   alone answers once, and the read after it lowers it.
 
 Deletes: `AppLinkTable`'s `drive` and `drive_binders` fields and its `is_bound`,
 `bind_drive`, `release_drive` and `may_call` (the binding is the transport's), `Rows`'s
 `heap_ready` word (its place stays), `AppLinkTable::heap_ready_word`, the holds of
 `AppTransport::waits_are_looks`, `AppTransport::in_program_call`, `AppTransport::may_call`,
-`AppTransport::marks` (item 1) and of `Held::holds_input` (item 2).
+`AppTransport::marks` (item 1); the hold of `Held::holds_input`, the run head's word
+(`Run::ready`, `Run::ready_word`), `ReadyWord::marked_in` and `MarkedIn`, `Rows::heap_word`,
+`Rows::word_of`, `Rows::ready_of`, `AppLinkTable::ready_word`, `LinkMarks`, `ReadyAt`,
+`RowsLease::ready`, `AppTransport::marks`, `AppWaits::told` and the marks fields of `Held`
+and `AppWaits` (item 2).
 
 Estimate: 9 holds a put to 4 (the gate, the answer, the hand-in, the read); a hold is the
 platform's lock taken and let go and the call it makes, about 30 to 40 instructions, so about
 -150 to -200 Ir a put on this form. RAM: the table loses its binding and count (16 bytes) and its
 heap word gives way to that word's place (`Rows` stays 56 bytes, its padding taken); the
-transport gains the three words (16 bytes): 0. It does not close the gap
+transport gains the three words (16 bytes): 0. Item 2 takes 16 bytes off every session's waits
+(`AppWaits`, each clone of them included) and 8 off its lease, adds nothing to a link, and leaves
+the run head its size (the word lay in its padding): below 0. It does not close the gap
 section 1 reads: what this form still pays beyond zenoh-pico is in the turn's bodies (`PC-4`).
