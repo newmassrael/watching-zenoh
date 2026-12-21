@@ -111,7 +111,9 @@ impl Held {
     pub(crate) fn holds(&self, address: usize) -> bool {
         // SAFETY: `Self::over`'s; the arena's bounds, which no operation writes.
         let table = unsafe { self.table.as_ref() };
-        NonNull::new(address as *mut u8).is_some_and(|at| table.holds(at))
+        // The place is only compared with the area's bounds, never read through, so it is named
+        // by the area's provenance and not made of the bare number.
+        core::num::NonZeroUsize::new(address).is_some_and(|at| table.holds(self.area.with_addr(at)))
     }
 
     /// The arena, for one take or give.
