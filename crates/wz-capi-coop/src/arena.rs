@@ -1627,13 +1627,20 @@ pub struct TransportRows {
     /// The reassembly buffers.
     #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
     reassembly_at: At,
-    /// The kept publishes' places, then their table.
+    /// The kept publishes' places.
     #[cfg(all(
         wz_one_lock,
         any(feature = "listen", feature = "group"),
         not(wz_on_use)
     ))]
     handed_at: At,
+    /// The kept publishes' table.
+    #[cfg(all(
+        wz_one_lock,
+        any(feature = "listen", feature = "group"),
+        not(wz_on_use)
+    ))]
+    handed_rows_at: At,
     /// The groups' rows ([`ArenaPlan::lay_group_rows`]).
     #[cfg(all(feature = "group", not(wz_on_use)))]
     group_rows_at: At,
@@ -1750,6 +1757,12 @@ impl TransportRows {
             not(wz_on_use)
         ))]
         handed_at: At::START,
+        #[cfg(all(
+            wz_one_lock,
+            any(feature = "listen", feature = "group"),
+            not(wz_on_use)
+        ))]
+        handed_rows_at: At::START,
         #[cfg(all(feature = "group", not(wz_on_use)))]
         group_rows_at: At::START,
         #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -1881,11 +1894,7 @@ impl TransportRows {
                     self.handed_bytes,
                     self.handed_legs,
                 ),
-                laid.table(
-                    self.handed_at
-                        .past_cells(self.handed_bytes, self.handed_legs),
-                    self.handed_legs,
-                ),
+                laid.table(self.handed_rows_at, self.handed_legs),
             ),
         }
     }
@@ -2380,6 +2389,10 @@ impl PlaceRows {
 /// head the open writes and the body after it the open leaves zero, each the sum of its rows'
 /// spans, each row laid out at the bytes of the rows before it in its section, which the layer
 /// that lays it out keeps as the offset its table is made at ([`At`]).
+/// A sum of a plan's spans past the 32 bits an offset of the arena is counted in: off
+/// [`ARENA_ALIGN`], so no sum of spans is it.
+const PAST: u32 = u32::MAX;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     /// The rows laid out, in order, the first `len` of them: a row is written when it is laid
@@ -2393,10 +2406,11 @@ pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     /// How many rows were laid out.
     len: usize,
     /// The bytes the rows laid out in the arena's head take together, each row's span added as it
-    /// is laid out ([`ArenaPart::in_body`]); `None` past the address space.
-    head: Option<usize>,
+    /// is laid out ([`ArenaPart::in_body`]); [`PAST`] past the 32 bits an offset of the arena is
+    /// counted in ([`At`]), which no sum of spans on [`ARENA_ALIGN`] is.
+    head: u32,
     /// The bytes the rows laid out in the arena's body take together, after the head's.
-    body: Option<usize>,
+    body: u32,
     /// The first refusal met while the plan was laid out, kept as it came (the limit it names, or
     /// the address space), and the one its maker is told once the plan is settled
     /// ([`Self::settled`]): every row and every limit is put and read in one pass with no exit of
@@ -2421,8 +2435,8 @@ impl ArenaPlan {
             #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
             rows: ListedRows::UNLAID,
             len: 0,
-            head: Some(0),
-            body: Some(0),
+            head: 0,
+            body: 0,
             refused: None,
             transport: TransportRows::NONE,
             session: SessionRows::NONE,
@@ -2487,8 +2501,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         Self {
             rows: ListedRows::UNLAID,
             len: 0,
-            head: Some(0),
-            body: Some(0),
+            head: 0,
+            body: 0,
             refused: None,
             transport: TransportRows::NONE,
             session: SessionRows::NONE,
@@ -2647,6 +2661,12 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 not(wz_on_use)
             ))]
             handed_at: At::START,
+            #[cfg(all(
+                wz_one_lock,
+                any(feature = "listen", feature = "group"),
+                not(wz_on_use)
+            ))]
+            handed_rows_at: At::START,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_rows_at: At::START,
             #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -2826,7 +2846,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             {
                 self.transport.handed_at = self.put_table(ArenaPart::HandedLegPlaces, legs, batch);
                 let rows = self.sized(Arena::table_bytes::<Handed>(legs));
-                self.put(ArenaPart::HandedLegs, 1, rows);
+                self.transport.handed_rows_at = self.put(ArenaPart::HandedLegs, 1, rows);
             }
         }
         // The rows of the session's own declarations and of its pending gets.
@@ -3059,16 +3079,13 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// arena's start, which no open of a refused plan reads.
     const fn next_at(&mut self, body: bool) -> At {
         let sum = if body { self.body } else { self.head };
-        match sum {
-            Some(sum) => match At::laid(sum) {
-                Some(at) if body => at.in_body(),
-                Some(at) => at,
-                None => {
-                    self.refuse(ArenaRefused::TooLarge);
-                    At::START
-                }
-            },
-            None => At::START,
+        match At::laid(sum as usize) {
+            Some(at) if body => at.in_body(),
+            Some(at) => at,
+            None => {
+                self.refuse(ArenaRefused::TooLarge);
+                At::START
+            }
         }
     }
 
@@ -3078,8 +3095,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     const fn laid_since(&self, at: At) -> usize {
         let sum = if at.is_body() { self.body } else { self.head };
         match sum {
-            Some(sum) => sum.saturating_sub(at.offset()),
-            None => 0,
+            PAST => 0,
+            sum => (sum as usize).saturating_sub(at.offset()),
         }
     }
 
@@ -3089,11 +3106,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     const fn reserve(&mut self, body: bool, span: Option<usize>) {
         let sum = if body { self.body } else { self.head };
         let sum = match (sum, span) {
-            (Some(sum), Some(span)) => match sum.checked_add(span) {
-                Some(sum) if sum <= u32::MAX as usize => Some(sum),
-                _ => None,
+            (PAST, _) | (_, None) => PAST,
+            (sum, Some(span)) => match (sum as usize).checked_add(span) {
+                Some(sum) if sum < PAST as usize => sum as u32,
+                _ => PAST,
             },
-            _ => None,
         };
         if body {
             self.body = sum;
@@ -3501,11 +3518,11 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// the arena is counted in.
     pub const fn reserved_bytes(&self) -> Option<usize> {
         match (self.head, self.body) {
-            (Some(head), Some(body)) => match head.checked_add(body) {
-                Some(sum) if sum <= u32::MAX as usize => Some(sum),
+            (PAST, _) | (_, PAST) => None,
+            (head, body) => match head.checked_add(body) {
+                Some(sum) if sum < PAST => Some(sum as usize),
                 _ => None,
             },
-            _ => None,
         }
     }
 
@@ -3513,8 +3530,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// past the address space, which no open reserves by.
     pub const fn head_bytes(&self) -> usize {
         match self.head {
-            Some(head) => head,
-            None => 0,
+            PAST => 0,
+            head => head as usize,
         }
     }
 
