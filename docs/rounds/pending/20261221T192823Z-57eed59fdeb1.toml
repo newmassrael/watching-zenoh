@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+win-close lands: a take-down this end starts records its first Close as closed here, every link gets its own chain buffers at open, and a session without the Router holds a buffer for every claim at once, so a burst of fragmented messages from many peers no longer closes the session.
+'''
+changes = '''
+link-cause gains ClosedHere (C ABI ZEXT_LINK_CAUSE_CLOSED_HERE 7); session-core close_here keeps the first Close by one compare-and-swap; capi-coop lends every link its own chain buffers at open and counts no chain claim for a group the build refuses; the claim table is refused rather than laid out short; docs/design/reassembly-pool.md section 8.
+'''
+verification = '''
+wz-capi-coop --all-features --lib: 2250 passed, 14 known failures, 0 new (the read-step clock-count test failed once under load and passed 20 of 20 alone); land-forms 29 of 30 at the first merge, the one red wz-fuzz-pico-ext plain build was the old merge base and passes on main merged; size nostd +48, pdef +16, api -64, ship -64; RAM 0.
+'''
+carry = '''
+Deterministic tests lane moves the read-step clock-count test into the deterministic frame.
+'''
