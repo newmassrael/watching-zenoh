@@ -28,6 +28,7 @@ use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::face_table::{self, FaceTable};
+#[cfg(wz_link_owes)]
 use wz_session_core::link::LostCause;
 #[cfg(feature = "link-takeover")]
 use wz_session_core::link_admission::{held_link, TakesOver};
@@ -443,6 +444,7 @@ pub trait FaceWire: FaceSession {
     fn holds_input(&self) -> bool;
 
     /// Whether the link owes its stack the rest of a frame it was handed.
+    #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool;
 
     /// Whether the link has input in its stack it cannot read until another link gives a receive
@@ -473,6 +475,7 @@ pub trait FaceWire: FaceSession {
     /// Have the link write what it owes its stack, as far as the stack takes it now, and then its
     /// session offer the batches its conduits keep behind it ([`FaceSession::offer_kept`]): the
     /// link's write's answer ([`SessionDatagramLink::write_owed_now`]).
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause>;
 
     /// What a read's wait reads of the link ([`WireLook`]), in one look: a handle whose every
@@ -484,9 +487,11 @@ pub trait FaceWire: FaceSession {
             WireLook::WaitsForBuffer
         } else if self.waits_for_room() {
             WireLook::WaitsForRoom
-        } else if self.owes_write() {
-            WireLook::OwesWrite
         } else {
+            #[cfg(wz_link_owes)]
+            if self.owes_write() {
+                return WireLook::OwesWrite;
+            }
             WireLook::Quiet
         }
     }
@@ -626,6 +631,7 @@ impl<S: FaceSession> LentLink<'_, S> {
     /// Whether the link owes its stack the rest of a frame it was handed, as a holder of the
     /// place tells it as it lets go: `None` while another holder has the link's send half, which
     /// tells its own write ([`SessionDatagramLink::owes_write_if_free`]).
+    #[cfg(wz_link_owes)]
     fn owes_write_if_free(&self) -> Option<bool> {
         self.facts.fact_owes_write_if_free()
     }
@@ -647,6 +653,7 @@ impl<S: FaceSession> LentLink<'_, S> {
     /// [`FaceWire::write_owed_now`], by a holder of the place: what a step of a batch window
     /// that holds each face's place alone writes of the link's debt under that hold. The link
     /// writes what it owes first: the session's kept batches wait behind it.
+    #[cfg(wz_link_owes)]
     pub fn write_owed_now(&self) -> Result<(), LostCause> {
         let wrote = self.facts.fact_write_owed_now();
         self.session.offer_kept();
@@ -891,6 +898,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// ([`WireParts::reader`]), whose wait under way was made for input alone: it waits for the
     /// link's room from then on and writes the rest, which no other holder need ever come to do.
     #[inline]
+    #[cfg(wz_link_owes)]
     pub fn tell_written(&self, mark: WriteMark, parts: &P) {
         tell_parts(parts, &self.facts, mark);
     }
@@ -1027,6 +1035,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// once on a link with room, and the read would turn again without sleeping while the holder
     /// waits for a turn to finish its write. A kind no other thread holds, or parts whose holders
     /// wake no reader, leave `told` as it is.
+    #[cfg(wz_link_owes)]
     pub fn read_wrote<L: ?Sized + SessionDatagramLink>(
         &self,
         mark: WriteMark,
@@ -1135,6 +1144,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         if next & NEXT_EMPTY != 0 {
             // The read's facts are the read's to forget (`Self::empty_or_next`): this holder may
             // be another thread, beside the read's tells.
+            #[cfg(wz_link_owes)]
             self.facts.forget_writes();
             // Dropped where they lie, under the hold.
             drop(Self::parts_go(place));
@@ -1196,10 +1206,12 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             return None;
         }
         // Taken once the place is held, so the count it marks is of the writes before this one.
+        #[cfg(wz_link_owes)]
         let mark = self.facts.write_mark();
         Some(SiteSend {
             site: self,
             held: ManuallyDrop::new(held),
+            #[cfg(wz_link_owes)]
             mark,
         })
     }
@@ -1236,10 +1248,12 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             self.let_go(held);
             return Lend::Empty;
         }
+        #[cfg(wz_link_owes)]
         let mark = self.facts.write_mark();
         Lend::Lent(SiteSend {
             site: self,
             held: ManuallyDrop::new(held),
+            #[cfg(wz_link_owes)]
             mark,
         })
     }
@@ -1253,6 +1267,7 @@ pub struct SiteSend<'a, K: LockKind, P: WireParts> {
     /// Let go of in the send's drop, once the change left meanwhile is made.
     held: ManuallyDrop<PlaceHold<'a, K, InPlace<P>>>,
     /// The count of the link's writes as the send took the place ([`FaceSite::tell_written`]).
+    #[cfg(wz_link_owes)]
     mark: WriteMark,
 }
 
@@ -1278,8 +1293,8 @@ impl<K: LockKind, P: WireParts> Drop for SiteSend<'_, K, P> {
     // Out of line: every send held as a value lets the place go through this one body.
     #[inline(never)]
     fn drop(&mut self) {
-        let place: &mut InPlace<P> = &mut self.held;
-        if let Some(parts) = parts_in(place) {
+        #[cfg(wz_link_owes)]
+        if let Some(parts) = parts_in(&mut self.held) {
             self.site.tell_written(self.mark, parts);
         }
         // SAFETY: the hold is taken here alone, once, and is not reached after: the send is being
@@ -1297,15 +1312,20 @@ impl<K: LockKind, P: WireParts> Drop for SiteSend<'_, K, P> {
 // A close writes the link (it tells the peer), so what it left owed is told to the site's facts as
 // a send's is (`FaceSite::tell_written`).
 fn close_held<P: WireParts>(parts: &P, facts: &SiteFacts) {
+    #[cfg(wz_link_owes)]
     let mark = facts.write_mark();
     if let Some(link) = parts.link() {
         link.close();
     }
+    #[cfg(wz_link_owes)]
     tell_parts(parts, facts, mark);
+    #[cfg(not(wz_link_owes))]
+    let _ = facts;
 }
 
 /// Tell `facts` what a write through `parts` begun at `mark` left ([`FaceSite::tell_written`]).
 #[inline]
+#[cfg(wz_link_owes)]
 fn tell_parts<P: WireParts>(parts: &P, facts: &SiteFacts, mark: WriteMark) {
     if told_owes(parts).is_some_and(|owes| facts.wrote(mark, owes)) {
         wake_reader(parts);
@@ -1332,6 +1352,7 @@ fn wake_reader<P: WireParts>(parts: &P) {
 // Out of line: the parts read their link's facts off the link itself, whose answer each teller
 // (a send's let-go, a close) would otherwise inline whole.
 #[inline(never)]
+#[cfg(wz_link_owes)]
 fn told_owes<P: WireParts>(parts: &P) -> Option<bool> {
     parts
         .link()
@@ -1481,6 +1502,7 @@ const _: () = assert!(NODE_WORDS * 4 == ZID_MAX);
 
 /// The count of a link's writes a writer read as it began ([`SiteFacts::write_mark`]): what it
 /// tells the facts it drained up to when it leaves nothing owed ([`SiteFacts::wrote`]).
+#[cfg(wz_link_owes)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteMark(u32);
 
@@ -1531,8 +1553,10 @@ pub struct SiteFacts {
     /// The read's word ([`ReadFacts::word`]).
     read: AtomicU32,
     /// How many writes left bytes owed on the link.
+    #[cfg(wz_link_owes)]
     written: AtomicU32,
     /// The count of `written` the last writer that left nothing owed read as it began.
+    #[cfg(wz_link_owes)]
     drained: AtomicU32,
     /// Whether input of the link waits that the read's word does not tell of: [`SORT_UNHEARD`],
     /// [`SORT_NONE`] or [`SORT_TOLD`].
@@ -1579,7 +1603,9 @@ impl SiteFacts {
     fn new() -> Self {
         Self {
             read: AtomicU32::new(0),
+            #[cfg(wz_link_owes)]
             written: AtomicU32::new(0),
+            #[cfg(wz_link_owes)]
             drained: AtomicU32::new(0),
             #[cfg(feature = "udp-listen")]
             sorted: AtomicU32::new(SORT_UNHEARD),
@@ -1878,6 +1904,7 @@ impl SiteFacts {
 
     /// The count of the link's writes as a writer begins ([`Self::wrote`]).
     #[inline]
+    #[cfg(wz_link_owes)]
     pub fn write_mark(&self) -> WriteMark {
         WriteMark(self.written.load(Ordering::Acquire))
     }
@@ -1887,6 +1914,7 @@ impl SiteFacts {
     /// drained. A write counted after `mark` stays owed, whichever of the two writers is last.
     /// Whether the link begins to owe with it: a write left owed on a link that owed none.
     #[inline]
+    #[cfg(wz_link_owes)]
     pub fn wrote(&self, mark: WriteMark, owes: bool) -> bool {
         if owes {
             let before = self.written.fetch_add(1, Ordering::AcqRel);
@@ -1909,6 +1937,7 @@ impl SiteFacts {
     /// the send wrote every byte: its read would then wait for room it has and step a link that
     /// brought nothing.
     #[inline]
+    #[cfg(wz_link_owes)]
     pub fn read_wrote<L: ?Sized + SessionDatagramLink>(&self, mark: WriteMark, link: &L) -> bool {
         let Some(owes) = link.owes_write_if_free() else {
             return false;
@@ -1920,6 +1949,7 @@ impl SiteFacts {
     /// Whether the link owes its stack the rest of what it was handed: a write left owed that no
     /// writer drained since.
     #[inline]
+    #[cfg(wz_link_owes)]
     pub fn owes_write(&self) -> bool {
         self.drained.load(Ordering::Acquire) != self.written.load(Ordering::Acquire)
     }
@@ -1928,6 +1958,7 @@ impl SiteFacts {
     /// holder of the face's read took: the read's, and the write counts.
     fn clear(&self) {
         self.forget_link();
+        #[cfg(wz_link_owes)]
         self.forget_writes();
     }
 
@@ -1960,6 +1991,7 @@ impl SiteFacts {
 
     /// No write owed, as the parts go: by whichever holder of the place lets them go, as every
     /// holder that writes the link tells what it left ([`Self::wrote`]).
+    #[cfg(wz_link_owes)]
     fn forget_writes(&self) {
         self.drained
             .store(self.written.load(Ordering::Acquire), Ordering::Release);
@@ -2373,6 +2405,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         self.facts().holds_input
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         self.row().site().facts().owes_write()
     }
@@ -2400,6 +2433,7 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
     }
 
     // Nothing is written while another holder has the place, and nothing is answered failed.
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         match on_row_link(self.row(), |link| link.write_owed_now()) {
             Lend::Lent(wrote) => wrote,
@@ -2449,9 +2483,11 @@ fn look_of(facts: &SiteFacts) -> WireLook {
         WireLook::StoppedForRoom
     } else if told.waits_for_room {
         WireLook::WaitsForRoom
-    } else if facts.owes_write() {
-        WireLook::OwesWrite
     } else {
+        #[cfg(wz_link_owes)]
+        if facts.owes_write() {
+            return WireLook::OwesWrite;
+        }
         WireLook::Quiet
     }
 }
@@ -5120,6 +5156,7 @@ impl<
     /// a link whose stack has room by now gives back the outbound slot its frame held, and its
     /// session offer the batches it keeps behind that frame: the failure of the first link whose
     /// stack failed its write ([`FaceWire::write_owed_now`]), every link written all the same.
+    #[cfg(wz_link_owes)]
     pub fn write_owed_now<P: FacePlaces<K, N>>(&self, faces: &P) -> Result<(), LostCause> {
         let mut wrote = Ok(());
         for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
@@ -5130,6 +5167,7 @@ impl<
 
     /// What each face's link that owes its stack the rest of a frame names to wait on, the dial
     /// role's first. A link whose stack gives no wait is not among them.
+    #[cfg(wz_link_owes)]
     fn owing<'f, P: FacePlaces<K, N>>(&self, faces: &'f P) -> impl Iterator<Item = WaitOn> + 'f
     where
         K: 'f,
@@ -5145,6 +5183,7 @@ impl<
     /// What a publish that waits for an outbound slot waits on where its look is one link's: the
     /// first face's link that owes its stack the rest of a frame, the write after the wait
     /// looking at every link.
+    #[cfg(wz_link_owes)]
     pub fn first_owing<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<WaitOn> {
         self.owing(faces).next()
     }
@@ -5152,6 +5191,7 @@ impl<
     /// The first face's link that owes its stack the rest of a frame, with what its stack names to
     /// wait on for it (`None` where it names nothing), or `None` where no link owes: what a wait
     /// that ends only once every link wrote all it was handed reads, in one walk of the faces.
+    #[cfg(wz_link_owes)]
     pub fn first_owed<P: FacePlaces<K, N>>(&self, faces: &P) -> Option<Option<WaitOn>> {
         faces
             .placed()
@@ -5162,6 +5202,7 @@ impl<
 
     /// What a publish that waits for an outbound slot waits on: each face's link that owes its
     /// stack the rest of a frame, for its room. A link whose stack gives no wait is not in it.
+    #[cfg(wz_link_owes)]
     pub fn owing_waits<P: FacePlaces<K, N>>(&self, faces: &P) -> OwingWaits {
         let mut waits = OwingWaits::new_static();
         for on in self.owing(faces) {
@@ -5785,6 +5826,7 @@ mod tests {
         }
 
         /// Whether a face's link owes its stack a write, as its handle reads it.
+        #[cfg(wz_link_owes)]
         fn owes_write(&self) -> bool {
             self.table
                 .placed()
@@ -5820,11 +5862,13 @@ mod tests {
         }
 
         #[cfg(feature = "session-unicast-accept")]
+        #[cfg(wz_link_owes)]
         fn owing_waits(&self) -> OwingWaits {
             self.links.owing_waits(&self.table)
         }
 
         #[cfg(feature = "session-unicast-accept")]
+        #[cfg(wz_link_owes)]
         fn first_owing(&self) -> Option<WaitOn> {
             self.links.first_owing(&self.table)
         }
@@ -6014,6 +6058,7 @@ mod tests {
             self.link.holds_input()
         }
 
+        #[cfg(wz_link_owes)]
         fn owes_write(&self) -> bool {
             self.link.owes_write()
         }
@@ -6030,6 +6075,7 @@ mod tests {
             self.room
         }
 
+        #[cfg(wz_link_owes)]
         fn write_owed_now(&self) -> Result<(), LostCause> {
             self.lent().write_owed_now()
         }
@@ -6163,6 +6209,7 @@ mod tests {
             (**self).holds_input()
         }
 
+        #[cfg(wz_link_owes)]
         fn owes_write(&self) -> bool {
             (**self).owes_write()
         }
@@ -6188,6 +6235,7 @@ mod tests {
             (**self).step_due_ms()
         }
 
+        #[cfg(wz_link_owes)]
         fn write_owed_now(&self) -> Result<(), LostCause> {
             (**self).write_owed_now()
         }
@@ -7144,6 +7192,7 @@ mod tests {
     /// the stack's own type, as a closed set keeps it, or behind the link's table, as an open set
     /// keeps it. Turned red by a table of the facts built over anything but the link
     /// (`DynLink::ref_into_facts`): its answer would be the provided one, no write owed.
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_links_facts_are_the_links_as_its_own_type_or_behind_the_table() {
         fn facts<L: SessionDatagramLink + 'static>(
@@ -7175,6 +7224,7 @@ mod tests {
     /// A write of what a link owes writes the link before its session offers the batches its
     /// conduits keep behind it. Turned red by an offer made first (`LentLink::write_owed_now`):
     /// the batches would find the link as full as it was.
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_links_owed_write_goes_before_its_sessions_kept_batches() {
         type Order = Rc<core::cell::RefCell<alloc::vec::Vec<&'static str>>>;
@@ -7222,6 +7272,7 @@ mod tests {
                 false
             }
 
+            #[cfg(wz_link_owes)]
             fn write_owed_now(&self) -> Result<(), LostCause> {
                 self.0.borrow_mut().push("the link's write");
                 Ok(())
@@ -7243,6 +7294,13 @@ mod tests {
     /// A link its owner waits on by `on`, owing its stack a write when `owes`.
     struct Waited {
         on: WaitOn,
+        #[cfg_attr(
+            not(wz_link_owes),
+            allow(
+                dead_code,
+                reason = "a link whose writes end in their call is asked for none"
+            )
+        )]
         owes: bool,
     }
 
@@ -7253,6 +7311,7 @@ mod tests {
             false
         }
 
+        #[cfg(wz_link_owes)]
         fn owes_write(&self) -> bool {
             self.owes
         }
@@ -7901,6 +7960,13 @@ mod tests {
     /// the link as the parts answer, which it is told here.
     struct ApartWire {
         holds: bool,
+        #[cfg_attr(
+            not(wz_link_owes),
+            allow(
+                dead_code,
+                reason = "a link whose writes end in their call is asked for none"
+            )
+        )]
         owes: bool,
         finished: bool,
         aborted: Rc<Cell<u32>>,
@@ -7952,6 +8018,7 @@ mod tests {
             self.holds
         }
 
+        #[cfg(wz_link_owes)]
         fn owes_write(&self) -> bool {
             self.owes
         }
@@ -7968,6 +8035,7 @@ mod tests {
             None
         }
 
+        #[cfg(wz_link_owes)]
         fn write_owed_now(&self) -> Result<(), LostCause> {
             Ok(())
         }
@@ -7980,10 +8048,12 @@ mod tests {
 
     /// What the parts that hold the wire answer of its link.
     impl LinkReadiness for ApartWire {
+        #[cfg(wz_link_owes)]
         fn fact_owes_write_if_free(&self) -> Option<bool> {
             Some(self.owes)
         }
 
+        #[cfg(wz_link_owes)]
         fn fact_write_owed_now(&self) -> Result<(), LostCause> {
             Ok(())
         }
@@ -8214,6 +8284,7 @@ mod tests {
             false
         }
 
+        #[cfg(wz_link_owes)]
         fn owes_write(&self) -> bool {
             self.seen.ended_at_us.get().is_none()
         }
@@ -8230,6 +8301,7 @@ mod tests {
             self.room
         }
 
+        #[cfg(wz_link_owes)]
         fn write_owed_now(&self) -> Result<(), LostCause> {
             Ok(())
         }
@@ -8700,6 +8772,7 @@ mod tests {
     /// The faces owe a write while a face's link owes its stack the rest of a frame, and not once
     /// the link there owes nothing. The CONTROL is the dial role's link before, which owes nothing.
     /// Turned red by a write owed read off anything but the faces' links.
+    #[cfg(wz_link_owes)]
     #[test]
     fn the_faces_owe_a_write_while_a_faces_link_owes_one() {
         let aborted = Rc::new(Cell::new(0));
@@ -9236,9 +9309,9 @@ mod tests {
             SessionZid::from_array([6; 16]),
         );
         site.facts().tell_node(&last, false);
-        let mark = site.facts().write_mark();
+        #[cfg(wz_link_owes)]
         assert!(
-            site.facts().wrote(mark, true),
+            site.facts().wrote(site.facts().write_mark(), true),
             "CONTROL: the link owes a write"
         );
         let inside = site.lend(|_| {
@@ -9254,6 +9327,7 @@ mod tests {
             "the read forgot the link's node at once, the parts left to the holder"
         );
         assert!(!holds_parts(&site), "the holder let the parts go");
+        #[cfg(wz_link_owes)]
         assert!(!site.facts().owes_write(), "and the write owed with them");
         assert_eq!(
             site.facts().node(),
@@ -9366,6 +9440,7 @@ mod tests {
             ended: Ended::default(),
         };
         assert_eq!(wire(true, true).look(), WireLook::HoldsInput);
+        #[cfg(wz_link_owes)]
         assert_eq!(wire(false, true).look(), WireLook::OwesWrite);
         assert_eq!(wire(false, false).look(), WireLook::Quiet);
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
@@ -9382,13 +9457,16 @@ mod tests {
             "a link its read told nothing of looks quiet, whatever its wire says"
         );
         let facts = site.facts();
-        facts.wrote(facts.write_mark(), true);
-        assert_eq!(at.look(), WireLook::OwesWrite, "a write left owed");
-        assert_eq!(
-            site.lend(|_| at.look()),
-            Some(WireLook::OwesWrite),
-            "looked at inside the place's own lend too"
-        );
+        #[cfg(wz_link_owes)]
+        {
+            facts.wrote(facts.write_mark(), true);
+            assert_eq!(at.look(), WireLook::OwesWrite, "a write left owed");
+            assert_eq!(
+                site.lend(|_| at.look()),
+                Some(WireLook::OwesWrite),
+                "looked at inside the place's own lend too"
+            );
+        }
         facts.tell(ReadFacts {
             waits_for_buffer: true,
             ..ReadFacts::default()
@@ -9433,6 +9511,7 @@ mod tests {
             WireLook::WaitsForBuffer,
             "a wait for a buffer ahead of a wait for room"
         );
+        #[cfg(wz_link_owes)]
         facts.wrote(facts.write_mark(), false);
         facts.tell(ReadFacts::default());
         assert_eq!(
@@ -9513,12 +9592,15 @@ mod tests {
             row_wait(&row, 2),
             Some(entry(LinkWait::input(WaitOn::Socket(7))))
         );
-        facts.wrote(facts.write_mark(), true);
-        assert_eq!(
-            row_wait(&row, 2),
-            Some(entry(LinkWait::input_or_room(WaitOn::Socket(7)))),
-            "a write left owed: its room too"
-        );
+        #[cfg(wz_link_owes)]
+        {
+            facts.wrote(facts.write_mark(), true);
+            assert_eq!(
+                row_wait(&row, 2),
+                Some(entry(LinkWait::input_or_room(WaitOn::Socket(7)))),
+                "a write left owed: its room too"
+            );
+        }
         facts.tell(ReadFacts {
             waits_for_buffer: true,
             ..ReadFacts::default()
@@ -9826,6 +9908,7 @@ mod tests {
     /// that leaves nothing owed tells them that what was owed as it began was drained. Turned red
     /// by a send's drop that tells nothing (`FaceSite::tell_written` left out of `SiteSend`'s
     /// drop), or a link given to the place that keeps the last link's debt.
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_send_tells_its_place_what_it_left_owed_as_it_lets_go() {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
@@ -9905,6 +9988,7 @@ mod tests {
     /// place's holder, which writes the link, wakes it too. Turned red by a write owed that wakes no
     /// reader (`tell_parts`), a close that tells none (`close_held`), or a write owed told each time
     /// (`SiteFacts::wrote`).
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_write_left_owed_wakes_the_links_reader_once() {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ReadParts>::empty();
@@ -10106,6 +10190,7 @@ mod tests {
     /// A close made by the place's holder tells the place's facts what it left owed on the link, as
     /// a send does, since a close writes the link. Turned red by a close that tells nothing
     /// (`close_held`).
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_close_made_by_the_holder_tells_its_place_what_it_left_owed() {
         let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
@@ -10138,10 +10223,12 @@ mod tests {
 
     /// A link whose send half another holder has while `sending` holds it, owing nothing of its
     /// own: answered as a stream link answers a half held elsewhere (`stream_link`).
+    #[cfg(wz_link_owes)]
     struct Sending {
         sending: Rc<Cell<bool>>,
     }
 
+    #[cfg(wz_link_owes)]
     impl SessionDatagramLink for Sending {
         fn service(&self) {}
 
@@ -10149,10 +10236,12 @@ mod tests {
             false
         }
 
+        #[cfg(wz_link_owes)]
         fn owes_write(&self) -> bool {
             self.sending.get()
         }
 
+        #[cfg(wz_link_owes)]
         fn owes_write_if_free(&self) -> Option<bool> {
             (!self.sending.get()).then_some(false)
         }
@@ -10166,6 +10255,7 @@ mod tests {
     /// looks owing after every byte left, and its read waits for room it has and steps a link that
     /// brought nothing, again at each step that finds a send under way, a blocking put made with
     /// nothing of the session held being one each round trip.
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_read_told_while_a_send_holds_the_link_leaves_nothing_owed() {
         let sending = Rc::new(Cell::new(false));
@@ -10228,6 +10318,7 @@ mod tests {
     /// `ReadFacts::waits_for_buffer` unset) or leaves no tell for the holder (`NEXT_TELL`): a
     /// wait for room ends at once on a link with room, and the read turns again without end.
     #[cfg(any(unix, windows))]
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_read_that_finds_the_send_half_held_waits_for_its_holder_not_for_room() {
         let sending = Rc::new(Cell::new(false));
@@ -10279,6 +10370,7 @@ mod tests {
     /// begun after it clears it: the counts keep a write that a single flag would lose to the
     /// drain's clear. Turned red by a drain that sets the count it reads as it ends rather than
     /// as it began, or a write left owed that does not move its count.
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_write_left_owed_during_a_drain_stays_owed() {
         let facts = SiteFacts::new();
@@ -10309,6 +10401,7 @@ mod tests {
     /// A drain told to a count the link's writes never reached fails a debug build: a mark is
     /// read off its own site's count. Turned red by a `SiteFacts::wrote` that stores any mark.
     #[cfg(debug_assertions)]
+    #[cfg(wz_link_owes)]
     #[test]
     #[should_panic(expected = "a count its own site's writes reached")]
     fn a_drain_to_a_count_never_written_fails_a_debug_build() {
@@ -13301,7 +13394,8 @@ mod tests {
     }
 
     /// A read waits on each link's handle, for its input, and for its room as well while it owes
-    /// its stack a write; what is waited on beside the links (a group's input) follows them.
+    /// its stack a write, which no link of a build that writes each frame in its call does; what is
+    /// waited on beside the links (a group's input) follows them.
     /// Turned red by a link that owes and is waited on for its input alone, or one that does not
     /// owe and wakes its owner on room.
     #[test]
@@ -13311,7 +13405,14 @@ mod tests {
         let group = LinkWait::input(WaitOn::Socket(9));
         for (owes, first) in [
             (false, LinkWait::input(WaitOn::Socket(3)).of_face(0)),
-            (true, LinkWait::input_or_room(WaitOn::Socket(3)).of_face(0)),
+            (
+                true,
+                if cfg!(wz_link_owes) {
+                    LinkWait::input_or_room(WaitOn::Socket(3)).of_face(0)
+                } else {
+                    LinkWait::input(WaitOn::Socket(3)).of_face(0)
+                },
+            ),
         ] {
             let mut faces = supervisor(
                 Link::Placed(waited_wire(&local, WaitOn::Socket(3), owes)),
@@ -13403,6 +13504,7 @@ mod tests {
     /// thread's frame. CONTROL: a link that owes nothing is not in it. Turned red by waits
     /// gathered into a buffer of the heap.
     #[cfg(feature = "session-unicast-accept")]
+    #[cfg(wz_link_owes)]
     #[test]
     fn a_publish_gathers_the_links_owing_a_write_without_allocating() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
@@ -13446,6 +13548,7 @@ mod tests {
     /// to the write after it. Turned red by a gathering that names the excess as a fault or loses the
     /// first link that owes.
     #[cfg(feature = "session-unicast-accept")]
+    #[cfg(wz_link_owes)]
     #[test]
     fn more_links_owing_than_the_waits_hold_keep_the_first() {
         // One place past the waits, which a build of many faces holds more of than the default

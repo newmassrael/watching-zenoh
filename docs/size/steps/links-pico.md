@@ -1,7 +1,8 @@
 # The link as zenoh-pico's: each call of a link ends in the call
 
-Status: 2026-12-20, lane `one-owner-1218`, structural replacement `LNK`. Step 1 is built
-(`links-send-1220`); the rest is design.
+Status: 2026-12-21, lane `one-owner-1218`, structural replacement `LNK`. Step 1 has landed; steps 2a
+and 2 are built (`links-delete-1221`, section 8); step 3 is cut to what its wait leaves (section 9);
+steps 4 and 5 are design.
 
 Cell: the job `links` of `deploy/size_ledger.json`. The line tables are the explain reports of main
 `88695c4b12` for `pico-client-coop-nostd` (nostd) and `pico-api-coop-nostd` (api), zenoh-pico pin
@@ -139,8 +140,9 @@ Whole bodies, B of nostd / api. A body with no figure is inlined in the one befo
 - **Send, in other jobs** (step 2): the face's `wrote`, `read_wrote`, `owes_write`, `first_owed`,
   `write_owed_now` with the counts `written` and `drained` and `WriteMark` (`faces.rs`), and
   `Session::batch_written` with `WindowOwes` (`engine.rs`). About 420 / 700 B by source function.
-- **Close** (step 3): `close_turn` 512 / 518, `read_to_peer_end`, the loop and the clock of `close`
-  (`CloseClock`, `CloseTurn`, `CloseWait`), `LinkSupervisor::drain_closes` 0 / 205.
+- **Close** (step 3): no body. The wait of a close is kept (section 9), and with it `close_turn`
+  512 / 518, `read_to_peer_end`, the loop and the clock of `close` and
+  `LinkSupervisor::drain_closes` 0 / 205.
 - **Open** (step 4): `HostWalk` with its array, `LinkPlan`, `Begun`, `DialStart`, `dial_step`
   310 / 310, `dial::held` 72 / 72, `LinkPlace::link` 0 / 890, `LinkShape::claim` 0 / 166,
   `made_now`, `begin_by`, `connect_started_with`, `connect_error`, `RawAddr` (`of` 152, `empty` 45),
@@ -156,12 +158,12 @@ Whole bodies, B of nostd / api. A body with no figure is inlined in the one befo
 | work | now | target | zenoh-pico | why it stays larger |
 |---|---:|---:|---:|---|
 | send | 3,880 / 4,600 | 900 / 1,050 | 375 / 375 | 218 / 355 of it are lines of `batch_door`, the batching of the C ABI; 220 are the wait's bound and the cause it ends the link with, where zenoh-pico waits without end |
-| close | 694 / 580 | 200 / 200 | 317 / 317 | |
+| close | 694 / 580 | 694 / 580 | 317 / 317 | kept on purpose: the wait that lets a peer read what was sent before the close (section 9) |
 | open | 5,348 / 7,246 | 2,900 / 3,900 | 2,800 / 2,800, with the walk 4,153 / 4,185 | api: `open_ports` (726), the listener of section 1's 1,288 |
 | receive | 2,329 / 3,179 | 1,500 / 2,100 | 847 / 850 | the batch is found in the link, which zenoh-pico does in its transport job |
 | wait, glue, group | 987 / 2,827 | 880 / 2,470 | 73 / 73 | the engine's wait and the group's sockets, which are other lanes' |
-| the job | 13,238 / 18,432 | 6,380 / 9,720 | 5,522 / 5,703 | |
-| the job, both walks counted | 13,238 / 18,432 | 6,380 / 9,720 | 6,875 / 7,088 | |
+| the job | 13,238 / 18,432 | 6,874 / 10,100 | 5,522 / 5,703 | |
+| the job, both walks counted | 13,238 / 18,432 | 6,874 / 10,100 | 6,875 / 7,088 | |
 
 RAM: the record loses its bounds and its owner's word, the face two counts, the stream its close's
 due and wait. Nothing is added.
@@ -169,8 +171,9 @@ due and wait. Nothing is added.
 ## 6. What was decided
 
 1. **A begun frame is written whole in its call.** The wait is the one the contract has
-   (`wait_before_close`, within the lease) and a link whose peer takes nothing for that long ends, as
-   clause 2 of `reader-stops-for-room.md` section 7 says. zenoh-pico waits without end. A droppable
+   (`wait_before_close`, within the lease). A frame the stream took a part of by then ends its link,
+   and one it took no byte of is let go with the link kept, as clause 2 of
+   `reader-stops-for-room.md` section 7 says. zenoh-pico waits without end. A droppable
    message still asks for room first and is dropped without it. In the one-lock form the wait of a
    begun frame is made under the session's lock, where the images wait for their room today, as
    zenoh-pico's is under its executor's.
@@ -182,9 +185,8 @@ due and wait. Nothing is added.
    rest is written on from the record it lies in, uncopied, over any stream whose write answers how
    much it took, by the turn that the stream's room wakes; past the bound it is refused as a full queue
    is. The application's transport (`app_link.rs`, another lane's) gives up its own remainder for it.
-3. **The close is zenoh-pico's**: `shutdown`, `close`, and the same `SO_LINGER`. The peer's unread bytes
-   are not waited for, and a close with input unread may reset the stream. No profile asks for the
-   close of today, so no policy keeps it.
+3. **The close keeps its wait** (coordinator, 2026-12-20, on the figures of section 9). It was to be
+   zenoh-pico's `shutdown` and `close`; that loses what the program sent before it.
 4. **The local end is read when asked.** `datagram_fits` and the link's facts read it from the
    kernel, as zenoh-pico does.
 
@@ -197,15 +199,22 @@ after the socket of `lopen-2` (`links-open-e1-1218`), both built and not landed.
 | step | row | files | waits for |
 |---|---|---|---|
 | 1 a frame written whole in its call | `LNK-1` | `stream_link.rs`, `stream_link/in_call.rs`, `stream_link/rest.rs` | |
-| 2 nothing owed above the link | `LNK-2` | `stream_link.rs`, `link_body.rs`, `faces.rs`, `engine.rs`, `drive.rs` and `session_actions.rs` of the session core | step 1 |
+| 2a one writer of a link at a time | `LNK-2a` | `drive.rs`, `transport_timers.rs`, `session_init_params.rs` of the session core, `direct.rs` | step 1 |
+| 2 nothing owed above the link | `LNK-2` | `stream_link.rs`, `link_body.rs`, `faces.rs`, `engine.rs`, `drive.rs` and `session_actions.rs` of the session core | step 2a |
+| 2b the bodies of the owed write that still stand | `LNK-2b` | `stream_link.rs`, `link_body.rs`, `tx_region.rs` | step 2 |
 | 3 close | `LNK-3` | `stream_link.rs`, `faces.rs` | step 2 |
 | 4 open | `LNK-4` | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for`; the bound of a connect on Windows, which `SO_SNDTIMEO` does not bound |
 | 5 receive | `LNK-5` | `stream_link.rs`, `stream_link/datagram.rs` | the step `stay-in-take` of the lent view |
 
 What step 1 leaves, all of it step 2's: the wait stands in the link (`StreamFlow::write_whole`) and not in
-the turn; `TxHalf` keeps its flag, since the read's KeepAlive is sent under no transmit lock (zenoh-pico
-takes it, `_zp_unicast_send_keep_alive`), and that KeepAlive waits behind a send that waits; the faces
-count writes nothing owes.
+the turn; `TxHalf` keeps its flag; the faces count writes nothing owes. Step 2a makes the flag
+guard nothing in the send-lock form: what a read sends (the KeepAlive, a Close, a step of the
+handshake) it sends under the lock the session's sends take (`EventSink::sends`), as
+`_zp_unicast_send_keep_alive` does, so it waits behind a send that waits. Where several links wait behind one lock that wait is
+`min(wait_before_close, lease, lease - 2 keep-alive intervals)` (`blocking_wait_us`), 3.334 s at the
+defaults, so a stalled link leaves another its KeepAlive within the lease. Not held by it: two
+stalled links wait one after the other and their sum may pass the lease, and a peer that takes a byte
+now and then gives its link the whole wait again, as zenoh-pico's `SO_SNDTIMEO` does.
 
 `app_link.rs` implements the same traits and is another lane's: step 1 leaves the trait's calls as
 they are and changes what the IP link does in them. The stacks for Windows, Zephyr and lwIP write
@@ -218,3 +227,140 @@ the stream ended and reads nothing; a host of two addresses is dialled at the se
 refuses, with the resolver asked once. Those of the 18 tests of `tests/short_writes.rs` that expect a
 tail owed after a send say the new contract in step 1, or keep the old one in a leg with
 `reader-never-waits`.
+
+## 8. Steps 2a and 2 as built
+
+Four images, `scripts/size-verdict.sh`, static RAM 0 in each. The first row holds the correction of the
+wait too (`e2f6c23d4c`: a link whose stream took no byte of a frame is kept), which alone had grown the
+images by up to 256 B; main held it by the second row.
+
+| head against base | nostd | pdef | api | ship |
+|---|---:|---:|---:|---:|
+| `f143a4524e` against `41babbbacc` | -872 | -1,840 | -1,920 | -2,196 |
+| `021d48e2d3` against `1bbd4f667f` | -1,112 | -1,904 | -2,080 | -2,288 |
+
+Gone from the images with these steps, B of nostd / api: `TxHalf::hold` 31 / 31, `TxHalf::try_hold`
+19 / 19, `faces::told_owes` 41 / 56, `SiteFacts::wait` 0 / 79. The rest of the measure is lines taken out
+of bodies that stay, the batch door first (-917 / -1,138). `PosixTcpSocket::wait_writable` went, and
+`StreamFlow::wait_room` (192, the one wait for room) came, with the correction.
+
+Still in the images, of what section 4 lists under step 2: `LinkBody::send_blocking` 142 / 142,
+`net::poll_writable` 142 / 142, `LinkBody::tx_last` 131 / 131, `TxRegion::lend` 130 / 142,
+`TxRegion::discard` 89 / 138, `StreamFlow::end_for_failed_write` 73 / 73, `TxRegion::slotted` 70 / 70,
+`StreamFlow::tx_slot_abort` 57 / 89, `StreamFlow::write_owed` 40 / 40, `wait_for_room_lent` 263 / 255: 1,137 /
+1,222 B. They are the row `LNK-2b`, so step 2 is not whole.
+
+A client with a read task beside its program's calls (`threads`, neither `listen` nor `group`, no
+`reader-never-waits`) takes the send lock. Before, its read's KeepAlive and a put could write the
+link's stream side by side: a defect, corrected by this step.
+
+### Which link the tests run
+
+The images name no `reader-never-waits`, so none of them has `keeps-rest`. Every test build of
+`wz-capi-coop` had it, by a dev-dependency that named `ws`, so no test there ran the write the images
+have. `ws` is now a feature of its own (`ws-link-tests`). Legs of `wz-capi-coop` that run the link of the
+images: 0 -> 38. A test whose promise differs between the two links states both
+(`cfg!(wz_runtime_link_owes)`). One leg of `wz-runtime-coop` runs `stream_link::tests::` without
+`keeps-rest`.
+
+### What is left
+
+- A link that takes a byte now and then has its whole wait again at each byte, and a send to n links
+  waits for one after another, each up to 3.334 s at the defaults (`blocking_wait_us`). So n such links
+  add up to n times that, past the lease with three. zenoh-pico's peer does not wait, as it drops the
+  batch; that is not followed, since a reliable message would be lost. A later step bounds the wait of
+  links that take nothing by one limit a send; this sum stays.
+- A frame cut by a spent wait ends its link: its peer would read what follows as the rest.
+- A link that ended by a failed write is taken down by the read's next step, within a keep-alive
+  interval, as zenoh-pico's lease task finds it. No body wakes the read for it.
+- A build with `reader-never-waits` on does not have the spin of a read beside a stalled link.
+- A peer that states a shorter lease than the session's own is not in the wait's bound.
+
+### A reply its link let go is answered `Ok`: the next step
+
+In the images' link too, and on main since the link is kept (`e2f6c23d4c`; before it the link ended and
+the program was told that). Where `tx-expiry-keeps-session` is on and the stream takes no byte for the
+whole wait, the reply is dropped and `reply_query` answers `Ok`. zenoh-pico's client answers
+`_Z_ERR_TRANSPORT_TX_FAILED` (`vendor/zenoh-pico/src/net/primitives.c` @
+`if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
+Seen by a probe on two forms, a client with a read task and one of one thread: one reply of 64 B, `Ok`
+once, none heard. `Session::send_reply` (`crates/wz-capi-coop/src/engine.rs`) reads no answer of
+`send_reply_or_err`, and `dispatch_reply_parts` (`crates/wz-session-core/src/session_actions.rs`)
+answers `Ok` for each refusal that is not the codec's. A reply waits for its Final in one frame, so the
+call that makes a small one cannot know yet that it is lost. Corrected before any other step of this
+note.
+
+### Debt: one lock and a stream that keeps no rest
+
+The form: `threads` on a target with no host lock (`wz_one_lock`), `link-tcp`, no `reader-never-waits`.
+No image has it: the Zephyr image of a read task names UDP alone. No CI leg builds it: each leg of the
+one-lock form has `keeps-rest`. A program that composes it loses data.
+
+Run from `crates/`, at `d999d1e444`:
+
+    WZ_COOP_VALUE_LOCKS=off cargo test -p wz-capi-coop --no-default-features \
+      --features connectivity,push,query,queryable,std,threads --lib tests::
+
+725 pass, 13 fail. With `listen` added, 924 pass and 20 fail. Counted again once the reply's answer is
+corrected. The 13, of both:
+
+- `close_drain::a_close_writes_the_puts_it_accepted_in_either_dialect`
+- `queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
+- `queryable::a_reply_made_outside_the_read_while_its_link_has_no_room_is_kept_where_no_plan_is_written`
+- `queryable::a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted`
+- `queryable::an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_err`
+- `queryable::what_a_link_owes_past_its_wait_for_room_is_settled_by_the_expiry_policy`
+- `queryable::with_every_row_held_and_no_room_each_refused_final_leaves_in_order_once_the_link_frees`
+- `reader_room::a_callbacks_blocking_put_on_a_full_link_is_refused_for_room_and_the_session_kept`
+- `short_writes::a_frame_the_stream_takes_in_part_is_finished_before_the_next_and_heard_whole`
+- `tx_expiry::a_blocking_put_past_its_deadline_is_refused_and_every_answered_put_arrives`
+- `tx_expiry::a_blocking_put_past_its_no_progress_window_is_refused_and_every_answered_put_arrives`
+- `tx_expiry::a_declared_publishers_blocking_put_past_its_deadline_is_refused`
+- `tx_expiry::a_droppable_put_beside_the_wait_loses_no_answered_blocking_put`
+
+The seven more with `listen`:
+
+- `listen::a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face`
+- `queryable::a_link_takes_no_row_that_another_links_unsent_finals_hold`
+- `queryable::two_sessions_that_fill_each_others_stream_with_answers_both_finish`
+- `queryable::two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_room`
+- `reader_room::two_sessions_whose_readers_fill_each_others_links_are_each_refused_for_room`
+- `short_writes::a_cut_stream_to_one_peer_tears_no_frame_on_it_and_holds_no_put_from_the_other`
+- `tx_expiry::a_blocking_chain_whose_second_face_alone_goes_on_is_refused_a_window_after_it`
+
+What they show: of four replies answered `Ok` the router hears three, and of thirteen Finals twelve; a
+put past its deadline is answered `LinkLost` where `Expired` is said; the read waits 2 s for room with
+the session's one lock held. Read in the code, not proved by a change: the engine of this form keeps
+above the link what finds no room and lets go of its lock for a wait
+(`docs/design/reader-stops-for-room.md`), while the link waits inside its write
+(`StreamFlow::write_whole`, `crates/wz-runtime-coop/src/stream_link/in_call.rs`) under that lock, and
+says of a frame it let go `LinkDropCause::NoRoom` (`StreamFlow::hand_over`,
+`crates/wz-runtime-coop/src/stream_link.rs`), which `Session::reply_behind_owed`
+(`crates/wz-capi-coop/src/engine/direct.rs`) does not read as a refusal to hold the reply for. A build
+that refused the form was written and withdrawn (coordinator, 2026-12-20): main's behaviour stays.
+
+## 9. The close, and the bytes kept for it
+
+Linux loopback, a peer whose `SO_RCVBUF` is 4,096 B that reads after the close is asked, 300 frames of
+1,000 B sent before it:
+
+| close | frames read of 300 | B read | how the stream ended | the close took |
+|---|---:|---:|---|---|
+| wz: `shutdown` of its write side, then a wait for the peer's end | 300 | 306,175 | end of stream | 1.005 to 1.006 s |
+| `shutdown` both ways and `close` | 3 | 3,063 | reset | 0.00 s |
+| the same with `SO_LINGER` of 10 s | 3 | 3,063 | reset | 0.10 s |
+| zenoh-pico | 3 | 3,063 | reset | 0.10 s |
+
+With 20 frames of 8 B every close has them all read, wz's in 0 to 2 ms and zenoh-pico's in 9 to 104 ms.
+
+`SO_LINGER` does not prevent the loss, so wz sets none. wz's close takes about 1 s in the first case, its
+bound (`LINK_CLOSE_LINGER_US`), and is kept (coordinator, 2026-12-20). Not measured: Windows, lwIP,
+Zephyr, and a network with a delay.
+
+Bytes kept on purpose: 694 nostd, 580 api, of the target in section 5. `StreamFlow::close` with
+`close_turn` is 615 nostd, 600 pdef, 600 api, 639 ship; `LinkSupervisor::drain_closes` is 665 pdef, 665
+api, 823 ship, in the session's job.
+
+What step 3 may still take with the wait kept: two loops wait for closes (`StreamFlow::close` and
+`LinkSupervisor::drain_closes`), and three states say where one stands (`closing`, `shut`,
+`close_due_us`).

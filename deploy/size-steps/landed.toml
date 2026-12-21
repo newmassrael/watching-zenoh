@@ -1541,3 +1541,23 @@ change = "I72c8f2fd401ebc07889502f294bbd760744abae0"
 [[landed]]
 step = "one-read-2c-1"
 change = "If9b4bedf4b28478406656d55384b7fbc4758977c"
+
+[[landed]]
+step = "ONE-decl-body-2b"
+change = "Id9fd7715046660c412f1a529d4d816c80bc335b4"
+
+[[landed]]
+step = "ONE-group-2a"
+change = "Ia50fadb0c4f5d2a7b227f00703d44dc2d9b90fd8"
+
+[[landed]]
+step = "LNK-2"
+change = "Iee15a9cef97172e3d4f53593209929b23ba6d934"
+
+[[landed]]
+step = "LNK-2a"
+change = "If9819700878717b89a3e91fe70f4e990860c1934"
+
+[[landed]]
+step = "SND-2b"
+change = "I8b4663c50a8976bb4f9b4877c1ccf550ac039224"

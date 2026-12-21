@@ -8,5 +8,6 @@ cases = ["*"]
 # branch is taken by cherry-pick.
 owner = "one-owner-1218"
 estimate = [0, 200]
-deletes = ["MovedBytes::joined_for_send"]
+# The joined copy it was to delete, MovedBytes::joined_for_send, went with ONE-value-1.
+deletes = []
 after = ["TB-PUT-a4"]

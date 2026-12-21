@@ -1102,6 +1102,32 @@ where
         }
     }
 
+    // The sender is of the stack that joined its group.
+    fn group_link_in(
+        &self,
+        sender: Self::Group,
+        holds: bool,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        match (self, sender) {
+            (Self::Left(links), EitherGroup::Left(sender)) => {
+                links.group_link_in(sender, holds, place)
+            }
+            (Self::Right(links), EitherGroup::Right(sender)) => {
+                links.group_link_in(sender, holds, place)
+            }
+            #[cfg(feature = "link-settings")]
+            (Self::Both(both), EitherGroup::Left(sender)) => {
+                both.system.group_link_in(sender, holds, place)
+            }
+            #[cfg(feature = "link-settings")]
+            (Self::Both(both), EitherGroup::Right(sender)) => {
+                both.program.group_link_in(sender, holds, place)
+            }
+            (Self::Left(_) | Self::Right(_), _) => Err(LinkOpenError::Unsupported),
+        }
+    }
+
     // Out of line and cold, as `crate::dial::begin` is over one stack.
     #[cfg(all(feature = "link-settings", target_has_atomic = "ptr"))]
     #[cold]

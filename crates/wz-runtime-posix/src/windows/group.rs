@@ -65,6 +65,11 @@ impl MulticastSocket for WindowsUdpSocket {
     }
 
     #[cfg(feature = "host-multicast")]
+    fn make_blocking(&self) -> Result<(), WindowsNetError> {
+        WindowsUdpSocket::make_blocking(self)
+    }
+
+    #[cfg(feature = "host-multicast")]
     const GIVES_DESTINATION: bool = true;
 
     #[cfg(feature = "host-multicast")]

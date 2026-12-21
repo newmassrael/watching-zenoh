@@ -1961,6 +1961,70 @@ fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
     }
 }
 
+/// A `udp/` listener whose reads lead and follow each other takes a new peer whose `InitSyn` the
+/// read of another peer's link took off the port's one socket, however long that read takes to
+/// tell the port of it: the entries the reader's wait keeps, the port's on a socket the datagram
+/// is no longer on, are put anew, and the port is asked for the source. The port leaves its socket
+/// to its links' reads once its first peer is up, so the second peer's `InitSyn` is a link's
+/// read's each round (`udp_link::hand_new_sources_to_links`). CONTROL: a link's read took the
+/// second peer's source in every round. Turned red by a step that leaves those entries kept once
+/// its link holds a new source (`Session::walk` telling `waits_moved` nothing): the second
+/// peer's open is answered at no step.
+#[cfg(all(feature = "udp-listen", feature = "model", wz_leaders))]
+#[test]
+fn a_udp_listener_takes_a_peer_whose_init_a_link_s_read_took_off_its_socket() {
+    const ROUNDS: usize = 8;
+    const PUTS: usize = 4;
+    use wz_runtime_coop::udp_link::hand_new_sources_to_links;
+    /// The port is its own again once the round ends, however it ends.
+    struct Handed;
+    impl Drop for Handed {
+        fn drop(&mut self) {
+            hand_new_sources_to_links(0, 0);
+        }
+    }
+    for round in 0..ROUNDS {
+        let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
+            config.set_listen(vec!["udp/127.0.0.1:0".to_owned()]);
+            config.idle_wait_ms = 60_000;
+            config.lease_ms = 240_000;
+        });
+        let port: u16 = endpoint
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse().ok())
+            .expect("the endpoint names its port");
+        let heard = hearing(&listener);
+        let peer = |id| {
+            Stepped::new(open_with(
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(id),
+                        lease_ms: 240_000,
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()]),
+            ))
+        };
+        let first = peer(0xc1);
+        until_known(&first);
+        let handed = Handed;
+        hand_new_sources_to_links(port, 20);
+        let second = peer(0xc2);
+        until_known(&second);
+        assert!(
+            hand_new_sources_to_links(0, 0) > 0,
+            "CONTROL: a link's read took the second peer's source in round {round}"
+        );
+        drop(handed);
+        let peers = [first, second];
+        for n in 0..PUTS {
+            put(&peers[n % peers.len()]);
+            until("the put heard", || heard.load(Ordering::SeqCst) == n + 1);
+        }
+    }
+}
+
 /// The read task of a session with one reader (its `concurrent-reads` policy off) sits in the
 /// reader's seat for its whole run: over its messages nobody sits in it again. CONTROL: the
 /// session has one reader, and its passes waited for input meanwhile. Turned red by a read that
@@ -5082,32 +5146,7 @@ fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row(
 #[test]
 fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
-    let mut peers = [Some(client(&endpoint, 0xc1)), Some(client(&endpoint, 0xc2))];
-    let asked: [Arc<AtomicUsize>; 2] = Default::default();
-    for (peer, asked) in peers.iter().zip(&asked) {
-        let asked = Arc::clone(asked);
-        peer.as_ref()
-            .expect("the peer stands")
-            .declare_entity_on_wire(
-                "demo/back/**",
-                WireKey::literal(),
-                None,
-                wz_capi_port::ListenerAsk::queryable(
-                    Locality::Any,
-                    false,
-                    false,
-                    crate::tests::answering(
-                        &peer.as_ref().expect("the peer stands").0,
-                        move |query, out| {
-                            asked.fetch_add(1, Ordering::SeqCst);
-                            out.send(AnswerParts::keyed(query.keyexpr, b"b"))
-                                .expect("a reply on the query's key");
-                        },
-                    ),
-                ),
-            )
-            .expect("the engine has queryables in this build");
-    }
+    let (mut peers, asked) = answering_peers(&endpoint);
     until("both faces", || listener.faces_up() == 2);
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
@@ -5143,6 +5182,161 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
         1,
         "the gone face's peer was asked nothing"
     );
+}
+
+/// Two clients of `endpoint`, each answering a get on `demo/back/**` with one reply, and how many
+/// gets each was asked.
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
+fn answering_peers(endpoint: &str) -> ([Option<Stepped>; 2], [Arc<AtomicUsize>; 2]) {
+    let peers = [Some(client(endpoint, 0xc1)), Some(client(endpoint, 0xc2))];
+    let asked: [Arc<AtomicUsize>; 2] = Default::default();
+    for (peer, asked) in peers.iter().zip(&asked) {
+        let asked = Arc::clone(asked);
+        let peer = peer.as_ref().expect("the peer stands");
+        peer.declare_entity_on_wire(
+            "demo/back/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(&peer.0, move |query, out| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    out.send(AnswerParts::keyed(query.keyexpr, b"b"))
+                        .expect("a reply on the query's key");
+                }),
+            ),
+        )
+        .expect("the engine has queryables in this build");
+    }
+    (peers, asked)
+}
+
+/// A get's request goes to the face whose place comes free first while another's stays held,
+/// though both were held at its first pass and the free one comes later in the table. CONTROL:
+/// the first pass found both places held. Turned red by a pass after the first that waits for each
+/// held place in the order of the table (`Session::own_after_take` waiting while two are held),
+/// which waits on the first while the second is free.
+#[cfg(all(
+    wz_request_after_take,
+    not(wz_send_lock),
+    debug_assertions,
+    feature = "std"
+))]
+#[test]
+fn a_gets_request_goes_to_the_place_that_comes_free_first_while_another_stays_held() {
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let (_peers, asked) = answering_peers(&endpoint);
+    until("both faces", || listener.faces_up() == 2);
+    let total = || {
+        asked
+            .iter()
+            .map(|asked| asked.load(Ordering::SeqCst))
+            .sum::<usize>()
+    };
+    let (issued, _leg) = std::thread::scope(|scope| {
+        let mut asking = None;
+        let held = holding_place_beside(scope, &listener, 1, || {
+            let tried = listener.takes.place_tries.load(Ordering::SeqCst);
+            let both = holding_place_beside(scope, &listener, 2, || {
+                asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
+                until("the first pass to find both places held", || {
+                    listener.takes.place_tries.load(Ordering::SeqCst) >= tried + 2
+                });
+                assert_eq!(
+                    total(),
+                    0,
+                    "CONTROL: no peer was asked while both were held"
+                );
+            });
+            assert!(both, "a client's face holds its link at place 2");
+            until("the peer at the place let go of to be asked", || {
+                total() == 1
+            });
+        });
+        assert!(held, "a client's face holds its link at place 1");
+        asking
+            .expect("the get began")
+            .join()
+            .expect("the get returns once both places are free")
+    });
+    assert_eq!(issued, Ok(2), "both faces' legs are issued");
+    until("both peers to be asked", || total() == 2);
+}
+
+/// The CPU time of the calling thread, in microseconds.
+#[cfg(all(
+    unix,
+    wz_request_after_take,
+    not(wz_send_lock),
+    debug_assertions,
+    feature = "std"
+))]
+fn thread_cpu_us() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a timespec the call writes, and the clock is one every POSIX host has.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(read, 0, "the thread's CPU clock reads");
+    u64::try_from(now.tv_sec).unwrap_or(0) * 1_000_000
+        + u64::try_from(now.tv_nsec).unwrap_or(0) / 1_000
+}
+
+/// A get's request that finds two places held for a second waits for them at a look's pace and
+/// spends far less of a CPU than the second on its tries: a tenth at most. CONTROL: it tried the
+/// places again while both were held. Turned red by a pass that tries the held places again with
+/// no pause between its tries (`Session::own_after_take` spinning alone).
+#[cfg(all(
+    unix,
+    wz_request_after_take,
+    not(wz_send_lock),
+    debug_assertions,
+    feature = "std"
+))]
+#[test]
+fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
+    const HELD: Duration = Duration::from_secs(1);
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let (_peers, asked) = answering_peers(&endpoint);
+    until("both faces", || listener.faces_up() == 2);
+    let (spent_us, tries) = std::thread::scope(|scope| {
+        let mut asking = None;
+        let mut tries = 0;
+        let held = holding_place_beside(scope, &listener, 1, || {
+            let both = holding_place_beside(scope, &listener, 2, || {
+                let tried = listener.takes.place_tries.load(Ordering::SeqCst);
+                asking = Some(scope.spawn(|| {
+                    let began = thread_cpu_us();
+                    let _ = ask(&*listener, "demo/back/x", &remote_get(), None);
+                    thread_cpu_us() - began
+                }));
+                std::thread::sleep(HELD);
+                tries = listener.takes.place_tries.load(Ordering::SeqCst) - tried;
+            });
+            assert!(both, "a client's face holds its link at place 2");
+        });
+        assert!(held, "a client's face holds its link at place 1");
+        let spent = asking
+            .expect("the get began")
+            .join()
+            .expect("the get returns once both places are free");
+        (spent, tries)
+    });
+    assert!(
+        tries > 2,
+        "CONTROL: the places were tried again while held ({tries} tries)"
+    );
+    let held_us = u64::try_from(HELD.as_micros()).unwrap_or(u64::MAX);
+    assert!(
+        spent_us * 10 < held_us,
+        "the get spent {spent_us} us of CPU over {held_us} us held"
+    );
+    until("both peers to be asked", || {
+        asked.iter().all(|asked| asked.load(Ordering::SeqCst) == 1)
+    });
 }
 
 /// A peer's get whose one face went between the decision and the request's write asks nobody: the

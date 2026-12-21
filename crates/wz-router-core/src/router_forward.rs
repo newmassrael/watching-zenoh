@@ -17889,6 +17889,11 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     fn takes_units(&mut self, begun: bool) {
         self.host.takes_units(begun);
     }
+
+    // What the read writes on its link it writes under the engine's own sends' hold.
+    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+        self.host.sends(waits, step)
+    }
 }
 
 /// The router as an engine calls it ([`RouterInbound`](crate::router_inbound::RouterInbound)):
@@ -18345,6 +18350,41 @@ mod tests {
         });
         assert_eq!(ran, [true, false], "the hand runs on once");
         assert_eq!(host.takes, [Some(true), Some(false)]);
+    }
+
+    /// What a routed face's read writes on its link is written under the hold of the engine's
+    /// hand, as an unrouted face's is. Turned red by a read that runs the step itself.
+    #[test]
+    fn the_read_of_a_face_sends_under_the_engines_hands_hold() {
+        struct Holds(usize);
+
+        impl wz_session_core::driver_loop::EventSink for Holds {
+            fn event(&mut self, _: IterationEvent<'_, '_>) {}
+
+            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+                self.0 += 1;
+                if waits {
+                    step();
+                }
+                waits
+            }
+
+            // A test hand: each unit is a take of its own.
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let fwd = RouterForwarder::new(zid(0x01));
+        let mut host = Holds(0);
+        let mut stepped = 0;
+        crate::router_inbound::RouterInbound::read_unit(&fwd, FaceId(0), &mut host, &mut |hand| {
+            assert!(hand.sends(true, &mut || stepped += 1));
+            assert!(!hand.sends(false, &mut || stepped += 1));
+        });
+        assert_eq!((host.0, stepped), (2, 1));
     }
 
     #[test]

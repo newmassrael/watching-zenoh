@@ -153,6 +153,10 @@ host-multicast = ["alloc", "dep:wz-dgram-dest"]
 # on a link that paces its fragments is held by (`wz-runtime-coop`'s `fragment-pacing`): a sleep
 # for the time, measured on the host's monotonic clock. Off by default.
 fragment-pacing = ["wz-runtime-coop/fragment-pacing"]
+# The host datagram sockets' measured wait for room (`wait_to_send`), which a sender behind a
+# datagram a group's socket refused waits by on a link that keeps it (`wz-runtime-coop`'s
+# `multicast-send-hold`). Off by default.
+multicast-send-hold = ["fragment-pacing", "wz-runtime-coop/multicast-send-hold"]
 # Each datagram of a group link read with the address it was sent to and the interface it arrived
 # on, and kept only where it was sent to the link's group or a `#join=` group of it
 # (`wz-dgram-dest`): what lets several group links of one host share a port, the host handing

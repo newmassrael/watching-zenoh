@@ -695,6 +695,30 @@ const HEAP_RING: usize = 3;
 ))]
 const WS_FRAMING: usize = if cfg!(feature = "ws") { 368 } else { 0 };
 
+/// What a debug build adds to a link that keeps no mark of a hold of its send half: the locks each
+/// send of it held, which the lockset check reads (`crate::lockset`).
+#[cfg(all(
+    target_pointer_width = "64",
+    not(any(feature = "fragment-pacing", feature = "link-interfaces"))
+))]
+const SEND_LOCKSET: usize = {
+    #[cfg(all(
+        debug_assertions,
+        feature = "std",
+        feature = "runtime",
+        not(feature = "keeps-rest")
+    ))]
+    let bytes = core::mem::size_of::<crate::lockset::Lockset>();
+    #[cfg(not(all(
+        debug_assertions,
+        feature = "std",
+        feature = "runtime",
+        not(feature = "keeps-rest")
+    )))]
+    let bytes = 0;
+    bytes
+};
+
 /// A link is no larger than the two-flow body was, over a place of datagram sockets alone, of
 /// streams alone and of both: the one flow lays out the state of the kinds its place carries and
 /// no more. The figures are stated, not read off the types, so a type that grows is seen here.
@@ -714,7 +738,7 @@ fn a_link_is_no_larger_than_the_two_flow_body() {
     let both =
         size_of::<super::LinkBody<StackSockets<Datagrams, Stream, crate::stream_link::NoStream>>>();
     let rings = wz_session_core::tx_ring::RING_RECORDS;
-    let datagram = TWO_FLOW_BODY - RING_RECORD * HEAP_RING + RING_RECORD * rings;
+    let datagram = TWO_FLOW_BODY - RING_RECORD * HEAP_RING + RING_RECORD * rings + SEND_LOCKSET;
     let stream = datagram + WS_FRAMING;
     assert!(
         datagrams <= datagram,

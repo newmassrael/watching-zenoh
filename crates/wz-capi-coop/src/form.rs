@@ -607,14 +607,14 @@ mod tests {
     /// withhold them, and keeps them under the session's lock as the one-thread form does in the
     /// one-lock form (`wz_one_lock`). Turned red, at build, by a form whose `SessionLock` is
     /// another kind, whose holders are one task's where
-    /// threads drive the faces, or whose transmit conduit (`LockKind::OwnLock`) keeps a lock in a
-    /// form where one lock keeps every value, or none where threads drive the faces.
+    /// threads drive the faces, or whose values of a lock of their own (`LockKind::OwnLock`) keep one
+    /// in a form where one lock keeps every value, or none where threads drive the faces.
     #[test]
     fn each_form_lends_a_links_values_under_its_own_lock_kind() {
         fn same<T>(_: PhantomData<T>, _: PhantomData<T>) {}
         // Where threads drive the faces: each value under the face's locks, the place the host's
-        // lock, a transmit conduit the host's lock of its own, the faces' shares counted across
-        // threads and a link's own handles for one task.
+        // lock, a value of a lock of its own the host's, the faces' shares counted across threads
+        // and a link's own handles for one task.
         #[cfg(all(
             not(wz_one_lock),
             any(unix, windows),
@@ -644,7 +644,7 @@ mod tests {
                 PhantomData::<wz_runtime_coop::link_cells::Atomic>,
             );
         }
-        // Where one lock keeps every value: a transmit conduit is held as every other value, with
+        // Where one lock keeps every value: one of a lock of its own is held as every other, with
         // no lock, no flag and no steps of its own.
         #[cfg(not(all(
             not(wz_one_lock),

@@ -600,8 +600,8 @@ fn an_ended_sessions_filter_goes_with_its_key_given_back() {
 /// What the program undeclares on a session a step ended goes through legs that say, before any
 /// send, that nothing they tell reaches a link (`Legs::untold`), as that undeclaration sends
 /// nothing, though a face's link may stand until the close ends it. The CONTROL is an
-/// operation's hold on the open session, which lends a link. Where faces beside the dial role's
-/// are taken, turned red by `Legs::lends_no_link` reading the hold alone.
+/// operation's hold on the open session, which lends a link. Where the hold is not the dial role's
+/// place, turned red by `Legs::lends_no_link` reading the hold alone.
 #[test]
 fn an_undeclaration_after_a_step_ended_the_session_tells_no_link() {
     each_seed(|seed| {
