@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+LC-2 lands: a put reads the session row once in the walk and reads owes from the held face; put Ir per message falls by 20.
+'''
+changes = '''
+coop direct walk reads the row inline once and legs read owes via FaceTx::owes_first; every-set handled outside the loop; deleted: per-word every_to branch, Session::face_owes second BlockRows::row, per-face FaceSlots::contains twice.
+'''
+verification = '''
+wz-capi-coop --all-features --lib: 2250 passed, 14 known failures, 0 new; land-forms 2 of 2; size 0 on nostd, pdef, api, ship; RAM 0. Measured put Ir 8 B 2,137.1 to 2,117.4, 64 B 2,160.0 to 2,139.9.
+'''
+carry = '''
+Structural replacement link-choice, step LC-2 (2 of 5). Next: spike4 failure-apart form (-7 more), LC-1 limits on the link, LC-4 with ONE-put, LC-5.
+'''
