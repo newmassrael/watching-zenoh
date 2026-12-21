@@ -611,11 +611,15 @@ fn fanned_to_two_under_shared(same: bool) -> (usize, Vec<Wire>, Vec<Wire>) {
 /// the same, are sent the shared bytes under the one head made for the first of them. Turned red
 /// by a head made for each face (`SharedCarrier::spliced_to` not keeping it), or a fan-out that
 /// sends such faces a message of their own and makes no head.
+///
+/// With `pubsub-ts-stack` a router records its routing on the message once for each destination
+/// (`sends_shared`), so no fan-out is shared and none makes a head: B and C are each sent a
+/// message of their own, still named by the id. Turned red there by a head made for a fan-out.
 #[test]
 fn faces_of_one_dictionary_share_the_one_head_their_fan_out_made() {
     assert_eq!(
         fanned_to_two_under_shared(true),
-        (1, vec![(41, None, true)], vec![(41, None, true)])
+        (HEADS, vec![(41, None, true)], vec![(41, None, true)])
     );
 }
 
@@ -623,14 +627,23 @@ fn faces_of_one_dictionary_share_the_one_head_their_fan_out_made() {
 /// head was made for, one of the same entries but not the same value, is served no head and is
 /// sent a message of its own named by its own dictionary, so B and C are still both sent the put
 /// by the id and one head is made. Turned red by a head served to a face of another dictionary
-/// unchecked (`NamedHead::for_ids`), a head made for it, or the face sent the literal.
+/// unchecked (`NamedHead::for_ids`), a head made for it, or the face sent the literal. With
+/// `pubsub-ts-stack` no head is made, as the test above says.
 #[test]
 fn a_face_of_another_dictionary_is_sent_its_own_message_named_by_it() {
     assert_eq!(
         fanned_to_two_under_shared(false),
-        (1, vec![(41, None, true)], vec![(41, None, true)])
+        (HEADS, vec![(41, None, true)], vec![(41, None, true)])
     );
 }
+
+/// The heads one fan-out to faces under `shared` makes: one where the fan-out is shared, none with
+/// `pubsub-ts-stack`, whose fan-out is not.
+const HEADS: usize = if cfg!(feature = "pubsub-ts-stack") {
+    0
+} else {
+    1
+};
 
 /// The keys B, under `shared`, and C, under the literal form, both holding the dictionary and
 /// subscribed to `lab/**`, are sent of A's puts on `lab/rig/alpha` and `lab/mark` under an egress
