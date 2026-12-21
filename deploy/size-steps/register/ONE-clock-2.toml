@@ -1,0 +1,12 @@
+title = "the zenoh-c ABI's clock, word and links made by the one opener; its scout window and every open's start window on the session's clock"
+design = "docs/design/session-clock-one-opener.md"
+section = "2"
+status = "branch"
+branch = "clock-opener"
+change = "I88f1569ff2d50ed12bc7bcbc7924eb5e1e699832"
+families = ["open-close"]
+cases = ["*"]
+owner = "hosted-red-1221"
+# Step 2 of ONE-clock. Judged with the replacement, at ONE-clock.
+estimate = [0, 100]
+after = ["ONE-clock-1"]

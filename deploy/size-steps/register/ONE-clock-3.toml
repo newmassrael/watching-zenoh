@@ -1,0 +1,13 @@
+title = "the pico ABI's clock, word and links made by the one opener; its scout window on the session's clock"
+design = "docs/design/session-clock-one-opener.md"
+section = "2"
+status = "branch"
+branch = "clock-opener"
+change = "I76a81fd7151ec1b953d4d22fff93f1effa2d0861"
+families = ["open-close"]
+cases = ["*"]
+owner = "hosted-red-1221"
+# Step 3 of ONE-clock, the last. Judged with the replacement, at ONE-clock.
+estimate = [0, 100]
+deletes = ["time_base::session_clock", "scout::window::clock_of"]
+after = ["ONE-clock-2"]

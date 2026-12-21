@@ -24760,6 +24760,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.clock.now_us() / 1000
     }
 
+    /// A copy of the session's own clock, for its scouting's thread, which holds the session
+    /// (`scout::scouted::start_on_session_clock`): a clock on a time base is read only while what
+    /// holds the session's word stands, so no copy goes anywhere else.
+    #[cfg(all(feature = "scout-autoconnect", feature = "open-plan"))]
+    pub(crate) fn clock_copy(&self) -> C {
+        self.lock().0.engine.clock.clone()
+    }
+
     /// The session's [`SessionApi::node_timestamp`].
     // The session's own clock, read with no stamping policy applied, as upstream's
     // `Session::new_timestamp` reads its runtime's.
