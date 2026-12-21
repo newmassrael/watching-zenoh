@@ -11515,7 +11515,7 @@ mod unicast_transport {
 
         let here = LinkCause::new(LinkCauseKind::ClosedHere, 0);
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions, OPEN);
+        let mut machine = engine(&actions, OPEN);
         assert!(actions.is_established(), "CONTROL: the session stands");
         assert_eq!(
             actions.end_cause(),
@@ -11523,16 +11523,16 @@ mod unicast_transport {
             "CONTROL: none told"
         );
         step_session(
-            &mut engine,
+            &mut machine,
             E::SessionClose,
             &mut crate::driver_loop::Unread,
         );
         assert!(
-            engine.get_current_state() == S::Closing,
+            machine.get_current_state() == S::Closing,
             "CONTROL: the machine's Closing sent the Close"
         );
         assert_eq!(actions.end_cause(), here, "the machine's Closing");
-        step_session(&mut engine, E::PeerClose, &mut crate::driver_loop::Unread);
+        step_session(&mut machine, E::PeerClose, &mut crate::driver_loop::Unread);
         actions.note_end_cause(LinkCause::new(LinkCauseKind::ClosedByPeer, 0));
         assert_eq!(
             actions.end_cause(),
@@ -11542,15 +11542,15 @@ mod unicast_transport {
         assert_ne!(actions.handshake_loss(), HandshakeLoss::ClosedByPeer);
 
         let (actions, _link) = bundle();
-        let _engine = engine(&actions, OPEN);
+        let _machine = engine(&actions, OPEN);
         actions.send_close_with_reason(CloseReason::Generic);
         assert_eq!(actions.end_cause(), here, "the session's own ask");
 
         let (actions, _link) = bundle();
-        let mut engine = engine(&actions, OPEN);
+        let mut machine = engine(&actions, OPEN);
         actions.note_end_cause(LinkCause::new(LinkCauseKind::Timeout, 0));
         step_session(
-            &mut engine,
+            &mut machine,
             E::SessionClose,
             &mut crate::driver_loop::Unread,
         );
@@ -11561,7 +11561,7 @@ mod unicast_transport {
         );
 
         let (actions, _link) = bundle();
-        let _engine = engine(&actions, DIALLED);
+        let _machine = engine(&actions, DIALLED);
         actions.send_close_with_reason(CloseReason::Generic);
         assert_eq!(
             actions.end_cause(),
