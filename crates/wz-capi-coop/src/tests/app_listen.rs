@@ -2411,7 +2411,7 @@ mod under_way {
         transport: &TransportHold,
         config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
-        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         begun_over(sim, links, config)
     }
 
@@ -2715,7 +2715,7 @@ mod under_way {
     #[cfg(feature = "push")]
     mod at_rest {
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::{OnceLock, Weak};
+        use std::sync::PoisonError;
 
         use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
@@ -2740,8 +2740,8 @@ mod under_way {
         /// the link on the other side each stream link carries its bytes to.
         #[derive(Default)]
         struct Carry {
-            listener: OnceLock<Weak<AppTransport>>,
-            dialler: OnceLock<Weak<AppTransport>>,
+            listener: Mutex<Option<Loose<AppTransport>>>,
+            dialler: Mutex<Option<Loose<AppTransport>>>,
             port: Mutex<Option<LinkHandle>>,
             /// Each stream link by its side (`true` for the listener's) and the link it carries
             /// to.
@@ -2750,13 +2750,20 @@ mod under_way {
 
         impl Carry {
             /// The transport of the listener's side or the dialler's, while it lasts.
-            fn transport(&self, listener: bool) -> Option<Arc<AppTransport>> {
-                let held = if listener {
+            fn transport(&self, listener: bool) -> Option<TransportHold> {
+                let held = self.slot(listener).lock().unwrap();
+                // SAFETY: a side's slot names its transport while its storage stands (`End`'s
+                // drop empties it), and the slot's lock is held until the hold is made.
+                (*held).and_then(|loose| unsafe { loose.hold() })
+            }
+
+            /// Where the transport of the listener's side or the dialler's is named.
+            fn slot(&self, listener: bool) -> &Mutex<Option<Loose<AppTransport>>> {
+                if listener {
                     &self.listener
                 } else {
                     &self.dialler
-                };
-                held.get()?.upgrade()
+                }
             }
 
             /// The link on the other side that `link` of a side carries its bytes to.
@@ -2772,6 +2779,18 @@ mod under_way {
 
         /// The program as one side's transport sees it: the listener's when `.1`.
         struct End(Arc<Carry>, bool);
+
+        impl Drop for End {
+            fn drop(&mut self) {
+                // The transport is going: its side names none after this, though a test failed
+                // under a lock.
+                *self
+                    .0
+                    .slot(self.1)
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+            }
+        }
 
         impl AppPort for End {
             fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
@@ -2827,23 +2846,18 @@ mod under_way {
         /// The transport of a side of `carry` (the listener's when `listener`), bound to the
         /// test's thread as the open of a session the application drives binds it, and the word it
         /// was bound by.
-        fn bound_to(carry: &Arc<Carry>, listener: bool) -> (Arc<AppTransport>, usize) {
-            let transport = Arc::new(
-                AppTransport::new(
-                    AppLinkTable::new(),
-                    Box::new(End(Arc::clone(carry), listener)),
-                )
-                .with_thread_reader(this_thread),
+        fn bound_to(carry: &Arc<Carry>, listener: bool) -> (TransportHold, usize) {
+            let transport = AppTransport::over_port(
+                AppLinkTable::new(),
+                End(Arc::clone(carry), listener),
+                Some(this_thread),
             );
-            let held = if listener {
-                &carry.listener
-            } else {
-                &carry.dialler
-            };
-            assert!(
-                held.set(Arc::downgrade(&transport)).is_ok(),
-                "one session a side"
-            );
+            let held = carry
+                .slot(listener)
+                .lock()
+                .unwrap()
+                .replace(TransportHold::loose(&transport));
+            assert!(held.is_none(), "one session a side");
             let word = transport.bind_drive().expect("the test's thread binds");
             (transport, word)
         }
@@ -2856,9 +2870,8 @@ mod under_way {
 
         /// The links over `transport` as every product opens a program's: waited on by their
         /// owner, the session's step (`AppLinks::waited_by_owner`).
-        fn owned(transport: &Arc<AppTransport>, config: &crate::tests::Stated) -> HeldLinks {
-            app_links(SessionTransport::new(Arc::clone(transport), &config.limits))
-                .waited_by_owner()
+        fn owned(transport: &TransportHold, config: &crate::tests::Stated) -> HeldLinks {
+            app_links(SessionTransport::new(transport.clone(), &config.limits)).waited_by_owner()
         }
 
         /// The two sides of a `carry`, each on a transport bound to the test's thread: the
@@ -2867,8 +2880,8 @@ mod under_way {
             listener: Held,
             dialler: Held,
             heard: Arc<AtomicUsize>,
-            listening: (Arc<AppTransport>, usize),
-            dialling: (Arc<AppTransport>, usize),
+            listening: (TransportHold, usize),
+            dialling: (TransportHold, usize),
         }
 
         impl Sides {
