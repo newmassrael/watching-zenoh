@@ -1,4 +1,6 @@
-# A1: the entity's one declare and one undeclare, what is left
+# One declare and one undeclare for every entity kind
+
+Status: in progress, 2026-12-06.
 
 Step A1 of `api-one-body-per-job.md` section 3.1 (`l3-parity.md` E1 and E2). Byte figures are
 `nm -S` of main's images at `364679925` ("reading P"; twin = `pico-api-coop-nostd`, client =

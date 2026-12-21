@@ -1,6 +1,10 @@
 # ABI numbers assigned at landing
 
-Status: built; the decisions are section 10, the acceptance criteria section 8.
+Status: reference, 2026-12-22.
+
+How the landing queue assigns the C ABIs' revisions and capability ids. The numbers themselves are
+the registers' (`docs/abi/<family>/register.toml`); the decisions are section 10, the acceptance
+criteria section 8.
 
 ## 1. The problem
 

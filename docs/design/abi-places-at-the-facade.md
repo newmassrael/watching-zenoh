@@ -1,7 +1,10 @@
-# 6a: the ABI's places as the façade's own tables (design)
+# The ABI's places as the façade's own tables
 
-Status: 6a-0, 6a-1, 6a-1d and 6a-2 are built (`deploy/size-steps/register/abi-6a-*.toml`); 6a-3
-and the lookup's row (6b) are open.
+Status: in progress, 2026-12-22.
+
+Step 6a of `docs/c-abi-architecture.md` section 5: 6a-0, 6a-1, 6a-1d and 6a-2 are built, their
+measured deltas in `deploy/size-steps/register/abi-6a-*.toml`; 6a-3 and the lookup's row (6b) are
+open.
 
 ## 1. What 6a is
 

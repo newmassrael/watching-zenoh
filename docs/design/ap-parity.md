@@ -1,6 +1,8 @@
-# The AP presets against upstream zenoh: where each losing cell's cost lies, and the priced steps
+# Cost of the AP presets' losing cells against upstream zenoh
 
-Status: design note, 2026-11-30, on the base `6e0274026f`. Every
+Status: design, 2026-11-30.
+
+Read on the base `6e0274026f`. Every
 figure is READ from a committed table or test (named where it is used), COUNTED from the source of this
 tree and of upstream zenoh at `UPSTREAM_VERSION` (1.10.2, the tree `upstream_root()` resolves), or an
 ESTIMATE named as one. It prices, cell by cell, the target that `docs/ap-architecture.md` states as
