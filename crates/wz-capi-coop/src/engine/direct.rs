@@ -9707,6 +9707,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(given) = self.give_path(at, on, run) {
             return given;
         }
+        // An owner of the pool reads the entry itself as it takes the row in
+        // (`Owned::held_by`); a path's task alone is handed it.
+        #[cfg(not(feature = "link-tasks"))]
+        let _ = on;
         if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
             || self.closed.load(Ordering::Acquire)
         {
