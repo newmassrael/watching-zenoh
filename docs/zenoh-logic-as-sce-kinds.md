@@ -496,7 +496,7 @@ Recorded here, not changed: this document changes no code.
   Nothing in `out/` is generated from them and no Rust calls them. Wildcard
   matching is hand-written twice: `wz-session-core` `keyexpr_match.rs` and the
   dynamic programs of `wz-zenoh-keyexpr` (S2 row 1, S6 row 1).
-- **W2.** `docs/query-answer-path.md:73` names the KeyFacts scan as an SCE
+- **W2.** `docs/query-answer-path.md:76` names the KeyFacts scan as an SCE
   algorithm, `sources/algorithms/key_facts.scxml`. No such file has existed in
   this repository's history; the scan is hand-written (S2 row 2).
 - **W3.** `wz-zenoh-codec` (9,176 lines) is a hand copy of upstream
