@@ -95,9 +95,10 @@ static CONST_RE: LazyLock<Re> = LazyLock::new(|| {
 static CFG_COMBINATOR_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"(all|any)\s*\((.*)\)", pyre::S));
 static CFG_OPEN_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"#\[cfg\(", pyre::NONE));
+// A line comment between the cfg and the `mod` is still the same item's.
 static TEST_MOD_DECL_RE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;",
+        r"\s*(?:(?:#\[[^\]]*\]|//[^\n]*)\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\s*;",
         pyre::NONE,
     )
 });
@@ -816,6 +817,23 @@ mod tests {
     fn subsystem_spawn_gate_leaves_out_the_substrate_and_a_whole_file_test_module() {
         let corpus = real_shape();
         assert_eq!(production_sources(&corpus), ["crates/a/src/lib.rs"]);
+    }
+
+    #[test]
+    fn a_test_module_with_a_comment_and_an_attribute_after_its_cfg_is_test_only() {
+        let corpus = Corpus::in_memory([
+            (
+                "crates/a/src/lib.rs",
+                "#[cfg(all(test, feature = \"x\"))]\n// Why the next attribute.\n\
+                 #[cfg_attr(not(feature = \"y\"), allow(dead_code))]\nmod world;\nmod other;\n",
+            ),
+            ("crates/a/src/world.rs", "fn w() {}\n"),
+            ("crates/a/src/other.rs", "fn o() {}\n"),
+        ]);
+        assert_eq!(
+            cfg_test_files(&corpus, &["crates/a/src/lib.rs"]),
+            BTreeSet::from(["crates/a/src/world.rs".to_string()])
+        );
     }
 
     #[test]
