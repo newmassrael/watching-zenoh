@@ -1,8 +1,10 @@
-# A codec with no hand code: what SCE generates
+# A codec with no hand code in wz
 
-Status: request to the SCE session, forwarded by the coordinator. The owner's direction of
-2026-12-07: the codec's end state is no hand code in wz, so the placement of a chain's entries, the
-length of a body and the shared-memory arm are generated too. The figures are the codec job of the
+Status: in progress, 2026-12-07.
+
+What wz asks SCE to generate so that its codec carries no hand code: the placement of a chain's
+entries, the length of a body and the shared-memory arm too (the owner's direction of 2026-12-07).
+SCE took every request (section 6); wz takes each answer as section 6 says. The figures are the codec job of the
 size ledger on `pico-api-coop-nostd` at `8e0b3c7fac` (61,596 B against zenoh-pico's 36,890 B),
 read with `scripts/lib/size_ledger_gate.py --explain`; every byte figure below is that reading
 unless it says est.
@@ -147,7 +149,7 @@ are one design. SR16 follows SR6. SR17 is the precondition of C10 and C11.
 ## 5. What wz does meanwhile
 
 wz writes no new hand rule, staging or length in the files each request deletes; a fix there is a
-fix, not a feature. Each request's deletions are listed above so the consumer change is one
+fix, not a feature. Each request's deletions are listed above so the wz change is one
 commit per request on a regenerated tree, held by the acceptance named.
 
 ## 6. Where wz takes each answer
@@ -155,9 +157,9 @@ commit per request on a regenerated tree, held by the acceptance named.
 SCE took every request (2026-12-07): SR14 as ADR 0200, SR15 as ADR 0201, SR11 with SR12 and SR13
 as ADR 0199, SR16 as ADR 0202 after 0199, SR17 as ADR 0203. On each landing wz moves its SCE pin,
 regenerates `out/wz-codecs`, deletes the hand code the request names and adds the tests below, in
-one item; a step that grows the release libraries' codec job is held until its deletion lands with
-it. The existing tests listed hold the wire and the verdicts; the new ones are written in the
-consumer's commit, against the generated items they name.
+one item; a step that grows the codec job of `pico-api-coop-nostd` is held until its deletion lands
+with it. The existing tests listed hold the wire and the verdicts; the new ones are written in wz's
+commit, against the generated items they name.
 
 | ADR | wz deletes | existing tests that must pass unchanged | new wz tests |
 |---|---|---|---|

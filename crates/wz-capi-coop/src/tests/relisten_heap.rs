@@ -207,10 +207,8 @@ mod app {
         let at = SocketAddr::new(SESSION_HOST, PORT);
         let held = Arc::new(AtomicBool::new(true));
         let (config, policy) = listening_again_config(scheme, at);
-        let transport = Arc::new(AppTransport::new(
-            AppLinkTable::new(),
-            Box::new(Holding(Arc::clone(&held))),
-        ));
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), Holding(Arc::clone(&held)), None);
         let links = app_links(SessionTransport::new(transport, &config.limits));
         let engine = Session::<_, _>::open_made_in(
             links,
@@ -253,14 +251,12 @@ mod app {
             let (config, policy) = listening_again_config("tcp", at);
             let most = config.shape().links().expect("the links are counted");
             let listener = Arc::new(Mutex::new(None));
-            let transport = Arc::new(AppTransport::new(
+            let transport = AppTransport::over_port(
                 AppLinkTable::new(),
-                Box::new(Listening(Arc::clone(&listener))),
-            ));
-            let links = app_links(SessionTransport::new(
-                Arc::clone(&transport),
-                &config.limits,
-            ));
+                Listening(Arc::clone(&listener)),
+                None,
+            );
+            let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
             let engine = Session::<_, _>::open_made_in(
                 links,
                 sim.clock(),

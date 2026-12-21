@@ -781,12 +781,25 @@ class FeatureError(Exception):
 
 
 def forwarded(manifest: str) -> dict[str, list[str]]:
-    """The `[features]` table of a manifest's text: each feature and the names it lists, each row on
-    one line, as the resolved packages write theirs."""
+    """The `[features]` table of a manifest's text: each feature and the names it lists, a row's
+    list on its own line or one name a line up to the line that closes it, as `default` is."""
     out: dict[str, list[str]] = {}
     inside = False
+    open_row: tuple[str, str] | None = None
     for line in manifest.splitlines():
         stripped = line.strip()
+        if open_row is not None:
+            if not stripped or stripped.startswith("#"):
+                continue
+            name, value = open_row[0], f"{open_row[1]} {stripped}"
+            if stripped.startswith("[") or "=" in stripped:
+                raise FeatureError(f"the [features] row `{name}` is not closed before: {line}")
+            if stripped.endswith("]"):
+                out[name] = re.findall(r'"([^"]*)"', value)
+                open_row = None
+            else:
+                open_row = (name, value)
+            continue
         if stripped.startswith("["):
             inside = stripped == "[features]"
             continue
@@ -794,18 +807,34 @@ def forwarded(manifest: str) -> dict[str, list[str]]:
             continue
         name, sep, value = stripped.partition("=")
         value = value.strip()
-        if not sep or not value.startswith("[") or not value.endswith("]"):
-            raise FeatureError(f"a [features] row that is not `name = [...]` on one line: {line}")
-        out[name.strip()] = re.findall(r'"([^"]*)"', value)
+        if not sep or not value.startswith("["):
+            raise FeatureError(f"a [features] row that is not `name = [...]`: {line}")
+        if value.endswith("]"):
+            out[name.strip()] = re.findall(r'"([^"]*)"', value)
+        else:
+            open_row = (name.strip(), value)
+    if open_row is not None:
+        raise FeatureError(f"the [features] row `{open_row[0]}` is not closed")
     return out
 
 
 def forwarding_findings(table: dict[str, list[str]]) -> list[str]:
-    """The rows of a resolved package's `[features]` that do not forward their own name."""
-    if not table:
+    """The rows of a resolved package's `[features]` that do not forward their own name, and a
+    `default` that does not name each of them once: a plain build of the package names no system
+    and none of the doors its targets call, and the library refuses such a build by name."""
+    rows = {name: names for name, names in table.items() if name != "default"}
+    if not rows:
         return ["the manifest forwards no feature"]
-    return [f"`{name}` names {names}, not [\"{FORWARDED_TO}/{name}\"]" for name, names in table.items()
-            if names != [f"{FORWARDED_TO}/{name}"]]
+    findings = [f"`{name}` names {names}, not [\"{FORWARDED_TO}/{name}\"]" for name, names in rows.items()
+                if names != [f"{FORWARDED_TO}/{name}"]]
+    default = table.get("default")
+    if default is None:
+        return [*findings, "no `default` row: write one naming every row, so a plain build compiles"]
+    findings += [f"`default` does not name `{name}`" for name in rows if name not in default]
+    findings += [f"`default` names `{name}`, which is no row" for name in dict.fromkeys(default)
+                 if name not in rows]
+    findings += [f"`default` names `{name}` twice" for name in dict.fromkeys(default) if default.count(name) > 1]
+    return findings
 
 
 def features_of(package: str) -> str:
@@ -895,19 +924,35 @@ def selftest() -> int:
         print(f"fuzz_seeds: FAIL -- {finding}", file=sys.stderr)
     if findings:
         return 1
-    for text, needle in (("[features]\nx = [\n  \"y\",\n]\n", "one line"),):
+    for text, needle in (("[features]\nx = [\n  \"y\",\n", "`x` is not closed"),
+                         ("[features]\nx = [\n  \"y\",\nz = [\"w\"]\n", "`x` is not closed before"),
+                         ("[features]\nx = \"y\"\n", "not `name = [...]`")):
         try:
             forwarded(text)
         except FeatureError as error:
-            assert needle in str(error), str(error)
+            if needle not in str(error):
+                print(f"fuzz_seeds: FAIL -- {text!r} was refused as {error}, not by {needle!r}", file=sys.stderr)
+                return 1
         else:
-            print("fuzz_seeds: FAIL -- a [features] row on several lines was read", file=sys.stderr)
+            print(f"fuzz_seeds: FAIL -- the [features] reader read {text!r}", file=sys.stderr)
             return 1
-    table = forwarded("[package]\nname = \"p\"\n[features]\n# a note\na = [\"wz-capi-pico/a\"]\n"
-                      "b = [\"wz-capi-pico/c\"]\n[dependencies]\nd = \"1\"\n")
-    if table != {"a": ["wz-capi-pico/a"], "b": ["wz-capi-pico/c"]} or len(forwarding_findings(table)) != 1:
+    table = forwarded("[package]\nname = \"p\"\n[features]\n# a note\ndefault = [\n    \"a\",\n    # b too\n"
+                      "    \"b\",\n]\na = [\"wz-capi-pico/a\"]\nb = [\"wz-capi-pico/c\"]\n[dependencies]\nd = \"1\"\n")
+    if table != {"default": ["a", "b"], "a": ["wz-capi-pico/a"], "b": ["wz-capi-pico/c"]} \
+            or len(forwarding_findings(table)) != 1:
         print(f"fuzz_seeds: FAIL -- the [features] reader read {table}", file=sys.stderr)
         return 1
+    # Red if a plain build of a resolved package stops naming every row it forwards.
+    rows = {"a": ["wz-capi-pico/a"], "b": ["wz-capi-pico/b"]}
+    for default, want in ((["a", "b"], []), (["b", "a"], []), (["a"], ["`default` does not name `b`"]),
+                          (["a", "b", "c"], ["`default` names `c`, which is no row"]),
+                          (["a", "b", "a"], ["`default` names `a` twice"]),
+                          (None, ["no `default` row: write one naming every row, so a plain build compiles"])):
+        table = {**rows, **({} if default is None else {"default": default})}
+        if forwarding_findings(table) != want:
+            print(f"fuzz_seeds: FAIL -- a default of {default} was judged {forwarding_findings(table)}",
+                  file=sys.stderr)
+            return 1
     # Red if a mode reads another's words, or a run given the wrong number of words is not refused.
     # A listing's command line is read by `parse` and answered by `listed`, the two halves `main`
     # runs it with, in this process: what is judged is how the words are read.

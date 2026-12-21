@@ -490,7 +490,8 @@ fn meeting_on(
 ) -> (Arc<Meeting>, usize) {
     let pool = {
         let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-        pool.name(core::num::NonZeroUsize::new(2));
+        pool.name(core::num::NonZeroUsize::new(2))
+            .expect("the build holds that many owners");
         &*pool
     };
     let started = driven_pool(pool);

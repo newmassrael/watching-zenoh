@@ -1,14 +1,15 @@
-# One session core: the cooperative engine collapsed into L3 (lane U1)
+# One session core: the cooperative engine collapsed into L3
 
-Status: design, 2026-11-29, on the integration base `142c86b033` (int-1129b). Step U1 of the byte plan
-for `pico-api-coop-nostd` (the twin) under zenoh-pico's 280,287 B: the structure no lane had designed,
-the critical path of the plan (its sections 5.2 and 7) and an estimated -85,000 B (sessions about
+Status: in progress, 2026-12-07.
+
+Step U1 of the byte plan for `pico-api-coop-nostd` (the twin) under zenoh-pico's 280,287 B: the
+critical path of the plan (its sections 5.2 and 7) and an estimated -85,000 B (sessions about
 -74,000, driver about -8,000). It applies `docs/c-abi-architecture.md` P1 (one fact, one owner), P2
 (sans-I/O core, drivers outside), P3 (region memory, slot maps), P5 (static composition), P7 (the C ABI a
-façade) and P11 (a callback's life a property of its row), and `twin-budget.md` section 3.0's L3 row
+façade) and P11 (a callback's life a property of its row), and `api-twin-budget.md` section 3.0's L3 row
 ("one session, every face a row; entities and gets are rows, the kind is data; one receive walk, one
-sink, one transmit walk"). Nothing here was built or measured by this lane; every figure is the
-explain run of the lane base `1a462b7ffa` (`plan.md` section 0) or an estimate named as one.
+sink, one transmit walk"). Sections 1 to 3 read the explain run of `1a462b7ffa` (`plan.md` section 0)
+or give an estimate named as one; each step's record is in section 5, and 5.14 is the state of all.
 
 ## 1. Readings
 
@@ -70,7 +71,7 @@ lock, the pump's wait set and read task (`threads`), the tickers' clock. `CoopEn
 
 Every table is a slot map on the one untyped core (`slot_map`: `Core`, `RawSlots`, `ChainSlots`), a row's
 shape a value (stride, drop) so take, find, remove, pin and walk are one body for every table
-(rowstore section 10); what is typed is a column's move in and out.
+(rowstore section 3); what is typed is a column's move in and out.
 
 **Face rows** (`FaceRow`, one table, its columns in the two halves of 3.3, `caps::MAX_FACES` rows: the dial role's face at place 0, accepted
 and attached faces, group rows; B2 adds members as peers of a group row):
@@ -118,7 +119,7 @@ lock let go, the life is looked at under that lock):
   `legs`), under the session's one lock, beside the entity and get rows it reaches;
 - the **read half** (`walk`, `transport`, `chains`, the pump's due time, `rests`), under the face's
   own read slot, which the reader of that face holds with no session lock, so the receive of two
-  faces runs on two threads at once (`twin-budget.md` 3.0: "receive stays parallel across faces").
+  faces runs on two threads at once (`api-twin-budget.md` 3.0: "receive stays parallel across faces").
 
 The one step is the pair of bodies over one face row, each over its half, with the shared tables
 reached only through a hand the step is given:
@@ -227,7 +228,7 @@ as that one reader's row; K4 is the write of (b): the plan's legs written under 
 lock, a stale row's leg answering `WriterGone`; L3P P2 (the legs written per face row) is
 unblocked by it. A get's legs are, by the same ruling, a column of the get's row (a bitset of the
 faces it is owed by, written by the get rows' lane): the K2 relation chained by face
-(`get_legs::Legs`) is superseded, and this lane deletes it when that lane asks.
+(`get_legs::Legs`) is superseded, and U1 deletes it when that lane asks.
 
 ### 3.8.1 How (a) and (b) are built (lane U4)
 
@@ -455,7 +456,7 @@ Open points:
 
 The pico build reaches the cooperative engine as its own type already
 (`wz-capi-pico/src/session.rs` @ `pub(crate) type Engine = wz_capi_coop::CoopEngine<PicoLinks, SessionClockOf>;`),
-so the trait costs no dispatch in the release image; it costs the per-door entry bodies that
+so the trait costs no dispatch in the pico image; it costs the per-door entry bodies that
 translate the port's vocabulary into the engine's (`arch-l4-facade.md` 3.2, 3.5). After U1:
 
 ```
@@ -483,7 +484,7 @@ pair, not by a step of its own; the bytes this section's deletions free are the 
 the drive's (S3).
 
 `docs/design/d3-one-call-path.md` settles the receiver. The door names the compile-time contract
-`SessionApi` over L3's types, and the pico release instantiates it once with the cooperative session,
+`SessionApi` over L3's types, and the pico build instantiates it once with the cooperative session,
 whose methods forward inline to the core's inherent ones (D3-8). What crosses is L3's plain data, not
 the port's vocabulary. The door is thereby written once for both engines until P5, and the pico image
 pays neither a dispatch nor a translation.
@@ -537,19 +538,19 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 | **K1** | the session state owns its tables: `SessionParts::Registry` is the tables and the faces' heads, no registry type around them | `RegistryOf`'s wrapper (H6/D7 of `arch-l3-rows.md`), `App`'s per-kind registries as a second holder | one-receive-walk S3, entity-machine E4 (written on top of both, 5.1) | -4,000 to -8,000 | -300 to -800 |
 | **K2** | a get's legs a relation chained by face | `FaceTables::gets`, `Gets`, `Requesters` per face, `Registry::end_legs_of`, `all_gets` | K1; H7c2b/H7c2c of `arch-l3-rows.md` (the same seam: done as one) | -3,000 to -6,000 | 0 (no query) |
 | **K3** | the face row: kind, id, life, due, rests, the heads (peer, legs, chains, told) in one table of the core (split K3a, K3b in 5.5) | `DirectFace`'s flags and due times, `DirectSlot::life_due_us`/`pump_due_us`, the supervisor record's `life`, `FaceTables` as a type | K1, K2 | -3,000 to -5,000 | -200 to -500 |
-| **K4** | the sans-I/O send: the core hands each send to the face row's L0 column as a write; the holder of the row's send place resolves the row's link (`wz_runtime_coop::row_link::LinkRef`, row and generation) and passes it to the send path per send, a stale handle answering `WriterGone` | `Link::link_driver` (`wz-session-core/src/link.rs`) and its 137 calls (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs` 17, the rest in `drive.rs` and the bundle tests), each a write on the face row or a call handed the link by its caller | K3 (the row whose L0 column holds the link); U3 TL1a (`row_link`, cherry-picked into this lane when K4 is written) | to be read | to be read |
+| **K4** | the sans-I/O send: the core hands each send to the face row's L0 column as a write; the holder of the row's send place resolves the row's link (`wz_runtime_coop::row_link::LinkRef`, row and generation) and passes it to the send path per send, a stale handle answering `WriterGone` | `Link::link_driver` (`wz-session-core/src/link.rs`) and its 137 calls (`reconnect.rs` 78, `session_actions.rs` 34, `transport_tx.rs` 17, the rest in `drive.rs` and the bundle tests), each a write on the face row or a call handed the link by its caller | K3 (the row whose L0 column holds the link); U3 TL1a (`row_link`, cherry-picked into U1 when K4 is written) | to be read | to be read |
 | **R1** | the open's plan one `const fn`; the region policy admits `listen` and `group` | `lend_session`, `LentHold`, `SessionLent`, `Registry::init_at`/`new`/`lend_rows`, `adding::SpareSets`, `TableLender` uses of the open, `ArenaPlan::lay_direct_faces`, the lent policy (as built `lend_session`, `TableLender` and `lay_direct_faces` stand: 5.14) | K1b, K3 (the face records are what the region lays out, 5.2) | -10,000 to -14,000 | 0 to -500 (the client is region already) |
 | **P1** | closed with no bytes (read in 5.8): the doors already reach the engine as its own type through E5's one declaration; whether they name inherent methods or the trait's is 3.5's question | nothing; the client's undeliverable orders go by the port's capability features (5.8) | entity-machine E5 (one `declare_entity` in the port: P1 takes its form) | 0 | 0 |
 | **P2** | the advanced host bound to the core (a narrow trait of the calls it makes) or advanced on the rows | the forwarding impl kept for `advanced`, the lodge | advanced-as-kind's AS5 to AS7 (B7) | -2,000 to -3,000 | 0 |
 | **S1** | the pump, `SessionState::look` and `FaceRead::walk`: the read, the turn, the drive and the open over face rows | `read_faces`, `face_turn`, `life_turn`, `pump_turn`, `step_pump`, `drive_link`, `open_links`, `open_turn`, `DirectLinkIo`, `DirectFaces`, `DirectSlot` | K3, K4, R1; one-receive-walk S2 and S3 (the sink `RecordHand` is); entity-machine E4 (the hand-off); twin-driver B13 (the read task runs the one read body) | -18,000 to -26,000 | -1,500 to -3,000 |
-| **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups` (`GroupHold` and `AwaitedGroup`, first listed here, stay: 5.11) | B2 (MC5), B3 (MC7) of twin-sessions; the round's arm is deleted by D6.5b (`d6-one-lock.md` 4.3.4), so S2 is built over the direct form alone | -4,000 to -7,000 | 0 (no group) |
+| **S2** | a group row stepped by the same look and walk | `step_group_row`, `poll_groups`, `read_groups` (`GroupHold` and `AwaitedGroup`, first listed here, stay: 5.11) | B2 (MC5), B3 (MC7) of twin-sessions; the round's arm is deleted by D6.5b (`one-lock.md` 4.3.4), so S2 is built over the direct form alone | -4,000 to -7,000 | 0 (no group) |
 | **S3** | the close and the drive's calls of the C ABI on the pump: S3a the pump's step as the walk (`LinkSession::step` over `FaceRead::walk`), S3b folded into D3-8 (the lock's state and the words beside it, read with no lock, cannot be one value; the words go where the engine's replacement holds its session), S3c the close's rows let go of by its one walk, its tokens among them (the gets' retirement in two phases, kept in their slots, measured +1,989 B on the api image against the per-get walk an asker's cancellation shares, and is not taken) | the close's own walk of its tokens under the lock, the pump's own unit loop; type deletion: D3-8 (`CoopEngine` with its `SessionApi` and `SessionDrive` impls, `Core` and `CoreLock`) | S1, S2, P1 | -3,000 to -5,000 | -300 to -700 |
 | **S3t** | the tokio `FacePump` onto the walk (`FaceRead::walk` over its receive), its waiting outside the walk | the pump's own unit loop in `wz-runtime-tokio/src/face_pump.rs` | S3a | to be read | 0 |
 | **T1** (residual, named by U6-4c) | the observer engines (tokio, lwip) answer a peer's token Interest from the entity table's Token rows, as the cooperative engine does: the generic observer is handed the one session core's tables | `LocalTokenRegistry` as a holder of the session's tokens (`slot_observer.rs` @ `addr_of_mut!((*at).local_tokens),` and its `held_tokens`), its register and unregister in `wz-runtime-tokio` | S3 | to be read (no bytes on the twin: it links none of it) | 0 |
 
 ### 5.1 K1 read to the line
 
-K1 as section 5's row states it is two changes the code shows apart (`arch-l3-rows.md` 6.6 and 6.9,
+K1 as section 5's row states it is two changes the code shows apart (`arch-l3-rows.md` 6.6,
 `peer-rows.md` 7.6):
 
 - **The faces' sets.** Most of the registry's bytes are its composition of a face's set: the
@@ -628,12 +629,12 @@ sans-I/O on its send as well as on its receive (P2): the core never reaches a dr
   the face it serves.
 - **Where U3 lands.** U3's TL1b lands on top of K4: K4 is the step whose send path takes the link
   from the place holder, so TL1b's link types meet no `link_driver` call. K4 waits on K3 (the face
-  row and its L0 column) and on TL1a (`row_link`), which this lane cherry-picks when K4 is written.
+  row and its L0 column) and on TL1a (`row_link`), which U1 cherry-picks when K4 is written.
 
 ### 5.4 Steps as built
 
-K1b (`6f380c33b7`) and K1c (`bd34abe598`) landed before this lane's code; R1's design is
-`docs/design/u1-r1-region-open.md`. Each step below records the bodies it removed; the bytes are
+K1b (`6f380c33b7`) and K1c (`bd34abe598`) landed before U1's code; R1's design is
+`docs/design/region-open.md`. Each step below records the bodies it removed; the bytes are
 the lane base's explain reading where it names the body, else "to be read" on main's explain at the
 step's SHA (the lane builds nothing).
 
@@ -693,7 +694,7 @@ So K3 is two steps:
 
 K4 needs the row's L0 column alone (the place holder that resolves `row_link::LinkRef`), which
 the face table's row already is (`DirectFace::site`, the record's `link`), so K4 waits on K3a,
-not on K3b. This lane stops at K3a for the main session's word on the split: it is the step whose
+not on K3b. U1 stops at K3a for the main session's word on the split: it is the step whose
 lock question the design did not settle.
 
 **K3a as built.** The split was accepted, K3b merged into S1. The session half of a face is one
@@ -743,7 +744,7 @@ with its row or emptied by its give-back.
 
 ### 5.6 K4 read to the line, and why it stops here
 
-TL1a is in this lane (`2133bbbdec`, `9a5e2f5a92`: `feab3f3e1f` and `401914c6d8` of U3, taken by
+TL1a is in U1 (`2133bbbdec`, `9a5e2f5a92`: `feab3f3e1f` and `401914c6d8` of U3, taken by
 cherry-pick, the design note first because the TL1a record is written into it). K4 itself is not
 written: read against the code, it changes the session core's send seam for every runtime, and two
 of its parts need the main session's word before a line of it is kept.
@@ -1174,7 +1175,7 @@ frames (`wz_capi_port::lodge`) are 2,278 B, in three holders of values shared by
 
 | holder | frames (B) | what it shares, and why by counts | goes with |
 |---|---:|---|---|
-| the advanced subscriber's host | 1,136 (`declare_subscriber_state` 283, `periodic_job` 269, `GetCancel`'s drop 123, `end_get` 121, `let_go` 112, `drop_advanced_subscriber` 103, `ze_declare_background_advanced_subscriber` 103, `let_go_weak` 22) | `Shared<E>`: the per-source machine behind the host's own lock, reached by the subscriber's callbacks, jobs and gets | advanced-as-kind 9.8 (B7, its S5) |
+| the advanced subscriber's host | 1,136 (`declare_subscriber_state` 283, `periodic_job` 269, `GetCancel`'s drop 123, `end_get` 121, `let_go` 112, `drop_advanced_subscriber` 103, `ze_declare_background_advanced_subscriber` 103, `let_go_weak` 22) | `Shared<E>`: the per-source machine behind the host's own lock, reached by the subscriber's callbacks, jobs and gets | advanced-as-kind 9.3 (B7, its S5) |
 | the connectivity hub | 704 (`z_open` 449, `release_raw::<HubWatch>` 116, `PicoSessionExt`'s drop 76, `ListenerState`'s drop 63) | the listeners' table, reached by the session, by each listener's handle (which may outlive the session's) and by the engine's watch of its faces (whose sink is copied out of the engine's lock before it is told) | L1 below |
 | the cancellation token | 306 (`get_door` 162, `register` 63, `z_cancellation_token_new` 35, `release_token` 26, `end_get` 20) | zenoh-pico's token is counted (`_Z_OWNED_TYPE_RC`): a clone and its original are one cancel | stays: the count is the token's meaning |
 
@@ -1410,7 +1411,7 @@ Section 7's criteria for K3's face table, and what holds each:
 | the earliest due is the minimum of the rows' and moves when a row goes | `wz-capi-coop/src/tests/direct_receive.rs` @ `fn a_read_waits_for_the_due_its_faces_hold` (the minimum); the rows' due words are the cooperative engine's read half (`CoopEngine::faces_due_us`), not a column of the core's table | the minimum held; the move with a row is **r3**'s (the read half becomes the row's) |
 | a face's legs ended once at its loss | `session_tables/tests.rs` @ `fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them` (the column of 3.8.2) | held |
 
-What this lane pays after K3 and K4, each its own commit, its criteria written here before its code:
+What U1 pays after K3 and K4, each its own commit, its criteria written here before its code:
 
 **r1, the dial role's place kept by the table.** zenoh-pico's session holds its one transport as
 a field of itself (`include/zenoh-pico/net/session.h:132`, `_z_transport_t _tp;`). A lease that
@@ -1771,10 +1772,10 @@ open when it is not built, withdrawn when it was closed without being built.
 | K2 | done, in the form 3.8.2 replaced it by | the relation `c471c90890`, `8859360b0e`; the column `a9b9aa6504`, `7cfd8a01ca` | a get's legs are a column of its row (`crates/wz-capi-coop/src/engine/registry.rs` @ `pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<`); no `FaceTables`, `end_legs_of`, `all_gets`, `LegChain`, `LegRelation`, `FaceLegs` of the relation. `Requesters` stands in the generic observer (`wz-session-core/src/slot_observer.rs`), for the engines T1 names | nothing |
 | K3 (K3a, K3b, the face table) | done | `e9e28370fc`, `a72bc0eb78`, `006a5e9458` | 5.10; `FaceMarks` stands, `FaceDue` of K3b went since and `life_due_us`, `pump_due_us`, `link_due_us` are gone | nothing |
 | K4 (K4a to K4e) | done | `7df5cd5d51`, `a9b798cf36`, `56f25258b2`, `f62ab4d566`, `b8940155a2` | no `link_driver` function (the word stands in two comments about a former module of that name, in `wz-runtime-tokio/src/lib.rs` and `wz-ap-demo/src/main.rs`). `LinkSink` stays (`wz-session-core/src/link.rs` @ `type LinkSink: Clone;`): the cooperative runtime names a sink never handed (`wz-runtime-coop/src/session_runtime.rs` @ `type LinkSink = NoLinkSink;`) | nothing |
-| R1 | done | `ffd6992222`, `ac51facda9`, `b3d107eaf3`, `abac547319`, `b0dbc76e2f`, `65ac5d1322`, `3108c67864` | `u1-r1-region-open.md` 3.1: two policies, the region and on-use; no `LentHold`, `SessionLent`, `Registry::init_at`. The const fn is `ArenaRegion::of` (`crates/wz-capi-coop/src/arena.rs` @ `pub const fn of(shape: PlanShape, limits: SessionLimits)`); no `RegionPlan::of` was written. `lend_session`, `TableLender` and `lay_direct_faces` stand as what the region's fallback keeps | nothing |
+| R1 | done | `ffd6992222`, `ac51facda9`, `b3d107eaf3`, `abac547319`, `b0dbc76e2f`, `65ac5d1322`, `3108c67864` | `region-open.md` 3.1: two policies, the region and on-use; no `LentHold`, `SessionLent`, `Registry::init_at`. The const fn is `ArenaRegion::of` (`crates/wz-capi-coop/src/arena.rs` @ `pub const fn of(shape: PlanShape, limits: SessionLimits)`); no `RegionPlan::of` was written. `lend_session`, `TableLender` and `lay_direct_faces` stand as what the region's fallback keeps | nothing |
 | P1 | withdrawn | | closed with no bytes (5.8) | |
 | L1 (5.8, the hub with one holder) | done | `e4d6e2b26c` | no `wz_capi_coop::lodging`, `lend_lodging`, `LodgingPlaces`, `HubWatch`, `with_lodgings` | nothing |
-| P2 (`u456-advanced-group-kinds.md` U4-12) | partly | the lodge: `e4d6e2b26c` (L1), `c8000d1242` (U4-4) | advanced is on the rows (U4-1 to U4-11, u456 4.1). Of 5.8's three lodge holders the hub's is gone (L1), the advanced subscriber's part is counted by its place alone (U4-4), and the cancellation token's count stays, as 5.8 says. The row's wait is over: AS5 and AS6 landed and AS7 was taken back (`2fff97539a`) for the steps U4 then built | the host's bound: `wz-capi-port/src/engine.rs` @ `pub trait EngineHolder:` over `SessionApi` bounds the advanced and the group host of `wz-ext-pubsub`. `d3-one-call-path.md` keeps `SessionApi` as the doors' contract, so the forwarding impl is D3-8's, not a step of U1's |
+| P2 (`advanced-group-kinds.md` U4-12) | partly | the lodge: `e4d6e2b26c` (L1), `c8000d1242` (U4-4) | advanced is on the rows (U4-1 to U4-11, u456 4.1). Of 5.8's three lodge holders the hub's is gone (L1), the advanced subscriber's part is counted by its place alone (U4-4), and the cancellation token's count stays, as 5.8 says. The row's wait is over: AS5 and AS6 landed and AS7 was taken back (`2fff97539a`) for the steps U4 then built | the host's bound: `wz-capi-port/src/engine.rs` @ `pub trait EngineHolder:` over `SessionApi` bounds the advanced and the group host of `wz-ext-pubsub`. `d3-one-call-path.md` keeps `SessionApi` as the doors' contract, so the forwarding impl is D3-8's, not a step of U1's |
 | S1 (S1a to S1h) | done | S1a `a72bc0eb78`, S1b `7665989d86`, S1c `2a3314ef27`, S1d `1051427537`, S1h `1705d10579`, `a7074761a3`; S1e to S1g in 5.7 | 5.13; `open_links` and `ArenaPart::DirectFaces` stand as the names of what replaced the bodies | nothing; `replay` and `facts` of the engine's face record become columns with D3-8 (5.13) |
 | S2 | done | `536d908d9a` | 5.11: no `step_group_row`, `poll_groups`, `read_groups`; `GroupHold` stays, for its reason there (`crates/wz-capi-coop/src/engine/direct.rs` @ `struct GroupHold<`); `AwaitedGroup` and `read_awaited` are the step's own run since (`crates/wz-session-core/src/group_step.rs` @ `pub trait RunReader {`) | nothing |
 | S3 | partly | S3a `bebde90bb7`; S3c `978bddff5c`, `7ff4fe7f7c`; the port traits' bodies `25dc1e1020`; the lock folded into the engine (S3b) `1aeedd37ca`; 5.15's (3a) `74c8caf662`, (3b) `ea37e0f9cd`, `edda12d00a`, (3c) `14dbc86155`; (2) the engine's type named `Session` | one sink trait (`wz-session-core/src/driver_loop.rs` @ `pub trait EventSink {`, `fn reads_on(&self) -> bool {` provided); the close ends its gets by an owner's cancel walk and takes its tokens by its one row walk; no `Core` or `CoreLock`: the lock is the engine's and confines the session's state (`EngineState`, 5.15), and the engine is `wz_capi_coop::Session` (3.5) | the port traits' impls for the engine (`SessionApi`, `SessionDrive`), each method a forward to the engine's inherent one: D3-8's (D3-8b to D3-8g1), and `SessionDrive` after T7 (D3-8g2) |
@@ -2040,12 +2041,12 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
   `scripts/` and `deploy/` (the link script's mangled names among them); the design notes keep the
   name they were written with.
 
-## 6. Interlocks with other lanes (what the main session plans the merges by)
+## 6. Interlocks with other lanes
 
 | lane, step | the seam | how U1 takes it |
 |---|---|---|
-| entity-machine E1 (one tell), E3 (one store with the kind as data), E4 (one hand-off), E5 (one `declare_entity` in the port) | `replay::told`, `SessionTables`'s per-kind tables, `hand_lent_*`, the port's per-kind methods | E3's store is the entity relation of 3.2; E4's body is `RecordHand`'s; E5's `declare_entity` is P1's inherent method. Conflict: `engine.rs` and `registry.rs` are edited by both; U1's K1 lands before E4 or after it, never beside it in one integration |
-| one-receive-walk S1 to S5 | `DirectSink::hand`, the registries' `dispatch_iteration_event_with_local` | S2's `match record.kind()` is `RecordHand::record`; S3's `Registry::dispatch_record(face, record)` becomes the core's after K1. Conflict: K1 deletes the registry type S3 adds a method to; land S3 first, K1 moves it |
+| entity-machine E1 (one tell), E3 (one store with the kind as data), E4 (one hand-off), E5 (one `declare_entity` in the port) | `replay::told`, `SessionTables`'s per-kind tables, `hand_lent_*`, the port's per-kind methods | E3's store is the entity relation of 3.2; E4's body is `RecordHand`'s; E5's `declare_entity` is P1's inherent method. |
+| one-receive-walk S1 to S5 | `DirectSink::hand`, the registries' `dispatch_iteration_event_with_local` | S2's `match record.kind()` is `RecordHand::record`; S3's `Registry::dispatch_record(face, record)` becomes the core's after K1. |
 | twin-sessions B2 (MC5), B3 (MC7), B5 (MC8) | the group's walk, wait and open | a group is a face row (`FaceKind::Group`), its members the peers of 3.2; S2 is U1's half of B3 |
 | rowstore RS4, RS5 | the region form of the peers' relation, the heap form | R1 places the pools in the region by `ChainSlots::bytes`; RS4's "region form adds pool code the client links none of" stays true: the client has no listen and keeps no pool |
 | transport-l2 TR6 (one transport value per link), SCE ADR 0168 | the L2 value in the face row | the face row's `transport` column is TR6's value; S1 needs it to exist as a value, not as the pump |
@@ -2072,9 +2073,7 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 
 ## 8. What this note does not claim
 
-- No figure here was built or measured by this lane; section 1's are the lane base's explain run, the
-  steps' are estimates from those bodies.
-- That each step moves its estimate: each is read on main's explain at its SHA and taken back if the
-  sessions area does not fall.
+- Section 1's figures are the explain run of `1a462b7ffa`; the steps' figures in sections 3 and 5
+  are estimates from those bodies unless a record names its measurement.
 - That U1 alone reaches the bar: the plan needs U2 (doors as data) after it and every lane of its
   section 4.

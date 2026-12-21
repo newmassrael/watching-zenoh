@@ -1,9 +1,10 @@
-# Generic SCE documents instantiated at build: the serialization format over the application's types
+# Generic SCE documents instantiated at build
 
-Status: design, 2026-12-08, base `origin/main`. Decided by the coordinator on 2026-12-08 (the
-bound of the output by the storage policy axis, the seam, the upstream preset's default). Nothing
-here is built or measured yet; section 6 orders the work and section 7 states what each step is
-held to.
+Status: in progress, 2026-12-08.
+
+The serialization format over the application's types. Decided by the coordinator on 2026-12-08
+(the bound of the output by the storage policy axis, the seam, the upstream preset's default). Steps 2 and 3 of section 6 are built; step 4 waits
+on SCE (section 6), and section 7 states what each step is held to.
 
 It answers the two census rows of gap U14, a document generic over the application's types
 (`docs/zenoh-logic-as-sce-kinds.md`, section 4): S3 row 55, the serialization format's codec

@@ -1,12 +1,12 @@
-# Migration lane arch-engine-own: the engine's own code and the session core's send side
+# The cooperative engine's own code and its put
 
-Status: design of the lane, with its first step (E1) landed beside it. It reads
-`docs/c-abi-architecture.md` (principles P1 to P12, layers L0 to L4, sections 4 and 5),
-`docs/c-abi-size-diet.md` (round 6, "the next list", item 2) and `docs/size/win-budget/size.md`
-(sections 3.1.1, 6.1 and 8), and does not change them: four other lanes write beside it
-(arch-l3-rows: section 5 step 4; arch-l4-facade: step 5; arch-l0-driver: step 6; arch-win-ext:
-Windows). Nothing here was built or measured by this lane; every byte figure is either **read**
-from the size ledger's explain document named below or an **estimate** from the code.
+Status: in progress, 2026-11-28.
+
+Which facts the cooperative engine (`wz-capi-coop`) and the session core's send side hold twice
+in `pico-client-coop-nostd`, the one-put form that replaces them, and the steps E1 to E6 with what
+was built and where it departs from the plan. It reads `docs/c-abi-architecture.md` (principles
+P1 to P12, layers L0 to L4) and does not change it; the code's own comments are the owner of what
+each body does now, and current figures are the size register's (`docs/size/README.md`).
 
 ## 1. The reading
 
@@ -17,7 +17,6 @@ line table names. The cooperative engine's crate places 29,499 of them by line
 (`wz_capi_coop::engine` 15,577, `engine::direct` 5,906, `arena` 2,938, the rest under 1,000
 each); the "75 KB" of the diet note is the older reading by symbol, in which every body inlined
 into an engine method was the engine's.
-
 ### 1.1 The engine's bodies by the layer whose fact they hold
 
 The largest bodies that carry `wz_capi_coop::engine` lines, each with its total over every area
@@ -73,7 +72,7 @@ One put, as zenoh-pico's `_z_write` is one function over its transmit path:
   (`session_actions::PushParts`: kind, payload, metadata, the publisher's head if any) and
   writes them in the one form they call for, through one body and one encoder
   (`SessionLinkActions::send_push_at`). The engine names the key on the link and the face; it
-  knows nothing of the wire's forms. (E1, landed.)
+  knows nothing of the wire's forms. (E1.)
 - **L3 holds the publisher's way once.** `WriteFilterRow` keeps the way (its send facts and its
   head) as the one owner; the door keeps the filter's id and reads the way back where a program
   asks for it; a put with options is folded over the way at the door (`PutCarried::fold`) and
@@ -101,10 +100,7 @@ Each lands alone, with its tests, and is read on the case's total and on the bod
 | E6 | one owner of the zid and the queue facts (O6) | `engine_of` 655, `session_zid` 532 | -50 to -150 | 0 | 0 | the open's zid tests (a stated, a drawn and a derived zid) |
 
 Together about -2.5 KB to -4.8 KB on the case, against the put's 6.9 KB over zenoh-pico's 1.7 KB.
-E2 and E3 read the write filter's rows, which S-FILTER (arch-l3-rows) changes: E2 needs only the
-row's answer (`write_filter_row_open`), E3 lands after S-FILTER's row form or rebases on it;
-E4 touches `wz-capi-pico`'s publisher and `write_filter.rs`, which arch-l4-facade may also
-write, and is taken after its door step.
+E1 to E4 are built (sections 5 and 6); E5 and E6 are open.
 
 ## 5. E1 as landed
 
@@ -125,7 +121,7 @@ write, and is taken after its door step.
   `try_send_plain_put_qos`, `send_publication_qos` and `try_send_publication_qos` had no
   caller left and went.
 
-`crates/wz-capi-coop/src/engine.rs`: `LinkLeg::send_to` hands `PushParts` to one call (and to
+`wz-capi-coop`: `LinkLeg::send_to` hands `PushParts` to one call (and to
 `try_send_push_qos` where a face is probed); its test counter `planned` reads
 `PushParts::takes_head`, the session core's own answer.
 
@@ -135,6 +131,83 @@ whatever the put carried, while the same put on a link that named its key otherw
 its own; a put now carries its own QoS on every link
 (`a_head_of_another_qos_is_not_written`).
 
-What the main session reads to land it: the case's total and `send_on_links` in the explain
-document against the reading of section 1; the put at 8 B on the opprofile line, which may not
-rise; the receive's slope, which does not move.
+## 6. E2 to E4 as built
+
+The put's body as built, against the cooperative case (one thread, `threads` off, the dial face
+alone, no `query`, no `local-subscriber`).
+
+`crates/wz-capi-coop/src/engine/push/put.rs` and its neighbours:
+
+- **`PutOn` and `PutBy`.** Every put is handed to one body as its key, its wire key, its payload,
+  its write filter (`None` for a publish no publisher made) and what it is sent by: its options
+  (`PutBy::Options`), or a plain way (`PutBy::Plain`): the facts its caller gave
+  (`SessionEngine::put_plain_filtered`) or, for `None`, the way its filter's row keeps
+  (`SessionEngine::publish_filtered` with no options).
+- **`put_on_links`**, the one body (out of line): the statement refusal of a publish, the take
+  rule, the faces' legs (`on_faces`, or `on_publish_legs` where each face's leg is sent apart),
+  the put's answer, then the session's own subscribers. `publish_filtered`, `put_plain_filtered`
+  and `publish_on_wire_all` each build a `PutOn` and call it.
+- **`put_leg`**, inlined into it: the pre-take rules of a publish, the take
+  (`live_to_publish`), the decision (`decide_put`, inlined), then one of: the plan's send (the
+  planned path, unchanged: `send_on_links` from the plan's head, nothing named), or one
+  `Publication` sent by the publish's run (`PublishRun`, `fan_out_in`, `wait_for_slots`), and the
+  plan kept after the first plain put of an epoch (`keep_plan`).
+- **`decide_put`**: the filter's row looked up once, for the plan, the filter's answer and the
+  plain way. The first leg asks the filter; a plain put is also asked whether it is plain on this
+  node (a subscriber of the session that wants it, a group the general publish reaches) and
+  whether its destination admits a peer.
+- **`Asked`**: what the first leg that held the session answered (`Through`, `HeldBack`,
+  `NotPlain`), so the legs after it neither take the session to learn it nor change it.
+  `decide_alone` answers a put no leg held the session for (no link took it, its destination
+  admits no peer, it was dropped first) by one take of its own, and a publish no publisher made by
+  none.
+- `Publication` carries the facts a link is sent by (`kind`, `meta`, `send`) in place of the
+  options, so the plain put and the publish share `leg_of`, `fan_out_in`, `publish_alone` and
+  `wait_for_slots`. Gone: `put_through_filter`, `put_through_filter_in`, `put_plain_in`,
+  `plain_off_the_wire`, `put_plain_on_groups` (now `put_plain_groups_leg`), `put_planned`,
+  `send_plain`, `publish_to_link`, `publish_to_link_on`, `publish_everywhere`, `Holding`,
+  `fold_filtered` and its tests (replaced by `asked_tests`). In `engine/direct.rs`,
+  `FaceTx::is_groups_leg` and the groups' arm of `on_faces` are gone: a build that joins groups
+  walks a put's legs by `on_publish_legs` alone, as do its tests' counts of the legs.
+
+`crates/wz-session-core/src/session_tables.rs`: `PlainWay` is `{ params, head }`;
+`keep_write_filter_plain` reads only the declaration's id, for the head.
+
+### 6.1 Where the build departs from the plan
+
+1. **A plain put keeps its take rule.** The plan had a threaded build drop a droppable bare put
+   on a held face, as a publish is. The rules a publish follows before the session is taken (the
+   try of a droppable put, the blocking put's wait for its link's room, its send with the face
+   alone) need its reliability, congestion and priority before the take; a bare put's lie in its
+   filter's row, read under the take, and reading them first is the second take E2 removes. So a
+   plain put is taken as a put that may not be dropped and sent under the take, as it was; the
+   pre-take rules act on a publish, whose options say how before it. A single-threaded build
+   cannot tell the two apart. What lets the bare put follow them is its way readable without the
+   lock (the send plan published with its droppable bit, `S-PLAN` of
+   `docs/size/win-budget/ir-send-query.md`).
+2. **A plain put is sent by the publish's run.** In a `wz_round` build with `listen` or `group`
+   it now sends what was handed to the session before and after it, as a publish does; in a
+   `listen` build with the probe stage (`tx-probe`) whose links share fewer outbound slots than
+   they are, a plain put that may not be dropped (read from its way under the take) probes and
+   waits for a slot with nothing of the session held (`wait_for_slots`), where it waited under
+   the session's lock. A build without `tx-probe` sends each face as the caller's own send, as
+   a publish there does (`probes`). The planned path stays as it was: every face, each send the
+   caller's own.
+3. **E4's owner.** The plan made the filter's row the one owner of the publisher's way and had
+   the door keep only the filter's id. A put with options must know before the take whether it
+   may be dropped and on which priority it waits (point 1), so the door's declared QoS stays the
+   owner of those facts, as zenoh-pico's publisher holds them and hands them to `_z_write`
+   (`vendor/zenoh-pico/src/api/api.c` @ `ret = _z_write(session, &pub->_key, payload_bytes, &encoding, Z_SAMPLE_KIND_PUT, pub->_congestion_control,`).
+   What was held three times is the declaration that names the publisher's key: the door's wire
+   key, the row's own hold of it (`WriteFilterRow::own`) and the plain way's `key`. The last is
+   gone: every put is named by the wire key its publisher hands (`wire.declared()`, since E3), and
+   the way keeps only what it writes from it, the head. Left held twice: `PlainPutParams` in the
+   row beside the door's `QosLevels`, until the bare put's facts are readable before the take.
+4. **A publish's statement is refused before its filter is asked.** A publish that states a set
+   of links, a retry or the all-or-none form was answered `Suppressed` when its filter held it
+   back; it is now refused whatever the filter says, as a refusal of the call.
+5. **A dropped put is counted before its filter is read.** A droppable put of a threaded build
+   that finds its face or the session held is dropped (and counted by `transport-stats` as a
+   drop) before any leg asked its filter; the put is still answered `Suppressed` when its filter,
+   asked then, holds it back, as zenoh-pico's put is. A put handed off (`wz_round`) is handed only
+   when its filter lets it through.

@@ -445,7 +445,7 @@ unsafe impl ConfinedOwner for UnderCoreLock {
 pub(crate) enum UnderFaceLocks {}
 
 // SAFETY: each value a runtime of `Confined<UnderFaceLocks>` lends has one holder, the lock every
-// path to it holds (the table of `docs/design/d6-one-lock.md` 4.3.1); a debug build on `std`
+// path to it holds (the table of `docs/design/one-lock.md` 4.3.1); a debug build on `std`
 // fails the take of a value made by a second thread under no lock every take of it held
 // (`wz_runtime_coop::sync::OwnerHeld`), over every suite of this crate.
 #[cfg(all(

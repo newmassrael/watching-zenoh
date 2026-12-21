@@ -53,7 +53,7 @@ digest decide:
                   `postsubmit/flakes/<lane>/<digest>/`, printed, and the tip exits 3, never 0
 
 bx chooses the confirmation's machine; it takes no request to avoid the first one yet
-(`docs/design/postsubmit.bx-request.md`), so each receipt names its `host` and the verdict says
+(`docs/design/bx-request-postsubmit.md`), so each receipt names its `host` and the verdict says
 when the two runs shared one. A receipt's `retried` is bx's count of machines that returned no
 verdict of the unit before one did (bx RFC 0004, a lost machine): the unit ran to one verdict, so
 it is not a second run and classifies nothing; it is kept as a fact of the run.
@@ -112,7 +112,7 @@ nothing claimed may be a flake of a red unit. `scripts/postsubmit.sh` commits th
 through `scripts/land.sh`; gate 0t holds no landing that changes that file alone. In any other
 clone `rows` writes nothing and says so.
 
-The sheriff also keeps the size ledger's ratchet (docs/design/twin-reading-per-landing.md): at a
+The sheriff also keeps the size ledger's ratchet (docs/design/api-twin-reading-per-landing.md): at a
 tip where the twin's lane (`TWIN_LANE`, Layer C1tw) passed, `ceilings` reads the lane's reading
 from its kept log, which `scripts/postsubmit.sh` asks bx for (`--show-passing`), and writes each
 job ceiling of `deploy/size_ledger.json` lowered to it (`size_ledger_gate.lowered_text`). The

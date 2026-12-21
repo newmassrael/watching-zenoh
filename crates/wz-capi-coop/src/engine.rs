@@ -7248,8 +7248,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), so the callbacks of
 /// two peers run at once as they do there. Where the faces go to the pool's owners (`owners`),
 /// the pool is as wide as upstream's `ZENOH_RUNTIME` variable names that runtime's threads, else
-/// as the CPUs, and this count is the team's only where its reads lead and follow each other on
-/// the seat.
+/// this count too, whatever the host's CPUs.
 #[cfg(feature = "read-team")]
 pub(crate) const READ_TEAM: usize = 2;
 
@@ -7627,16 +7626,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// Name how many threads own faces in the process from here on, before the count the process's
 /// `ZENOH_RUNTIME` variable names, as upstream's names its receive runtime's for the process
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`); `None` leaves it to
-/// the variable's count and else to the CPUs the process may run on. The owners are the
+/// the variable's count and else to two, whatever the host's CPUs. The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
-/// session's; owners made already past a narrower count are given no face more.
-/// A build whose read has no owners names nothing.
+/// session's; owners made already past a narrower count are given no face more. A count past the
+/// owners the build holds (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`) is refused and the count named
+/// before is kept. A build whose read has no owners names nothing and refuses nothing.
 #[cfg(feature = "read-team")]
-pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
+pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) -> Result<(), ReadTeamRefused> {
     #[cfg(wz_owners)]
-    owners::PROCESS.name(owners);
+    {
+        owners::PROCESS.name(owners)
+    }
     #[cfg(not(wz_owners))]
-    let _ = owners;
+    {
+        let _ = owners;
+        Ok(())
+    }
+}
+
+/// Why a count of the threads that own faces was refused (`name_read_team`): more than the build
+/// holds owners for, which is refused rather than narrowed to them.
+#[cfg(feature = "read-team")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadTeamRefused {
+    /// The count named.
+    pub named: usize,
+    /// The most owners the build holds.
+    pub most: usize,
+}
+
+#[cfg(feature = "read-team")]
+impl core::fmt::Display for ReadTeamRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{} threads of the read team named, past the {} this build holds",
+            self.named, self.most
+        )
+    }
 }
 
 /// How long the process's owners of faces look for their faces' input awake before they sleep,
@@ -7683,8 +7710,8 @@ pub fn drive_read_team(
 /// callbacks run at once (`read-team`): where the faces go to owners, the pool's width (the
 /// count `name_read_team` named, else the most where a driver turns the owners
 /// (`drive_read_team`), else the count the `ZENOH_RUNTIME` variable names for the workers of
-/// upstream's receive runtime, read at the process's first open, else the CPUs the process may run
-/// on and never fewer than two); where the team's reads lead and follow each other on the seat, its two
+/// upstream's receive runtime, read at the process's first open, else two, whatever the host's
+/// CPUs); where the team's reads lead and follow each other on the seat, its two
 /// threads; one where the read task is one thread, a build without `read-team` among them, or
 /// every read is made under the session's one lock. Asked of every build, so a program reads the
 /// width without knowing the features it was built with.
@@ -19097,14 +19124,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             joined: None,
         };
         let mut cursor = 0;
-        // What the last get handed held, given back under the next hold the walk takes.
-        let mut lent = None;
         loop {
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut core.0.app);
-            if let Some(held) = lent.take() {
-                tables.give_held_back(held);
-            }
             let Some(mut taken) = tables.take_get(picked, &mut cursor, at_deadline, &mut ending)
             else {
                 break;
@@ -19137,14 +19159,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // What it held, then its timeout, by the end's walk of the one hand-out, from its row
             // in hand or through the call begun where one of it ran.
             self.call_pinned(None, true, pinned::Walk::Ended(&mut taken), false);
+            // What it held is given back where it lies, with no lock taken for it: the next hold
+            // that holds a reply fills its rows.
+            // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
+            // the session does, and the hand-out read them for the last time.
+            unsafe { taken.held.give_back() };
             // Unjoined, the call that ends last lets the row go.
             if after_calls {
                 self.let_go_when_joined(joined, |tables| {
                     tables.release_get(taken.handle).map(get_callback::<Abi>)
                 });
-            }
-            if !taken.held.is_empty() {
-                lent = Some(taken.held);
             }
             if !taken.more {
                 break;
@@ -19162,15 +19186,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ended_walk {
                 self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             }
-        }
-        // What the last get handed held goes back under a hold of its own; a session closed
-        // meanwhile keeps its tables standing still, and takes the rows back.
-        if let Some(held) = lent {
-            #[cfg(test)]
-            if ended_walk {
-                self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
-            }
-            tables_mut(&mut self.lock().0.app).give_held_back(held);
         }
     }
 

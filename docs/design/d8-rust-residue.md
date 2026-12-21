@@ -1,6 +1,8 @@
-# D8: the Rust-only residue, removed by construction
+# The Rust-only residue, removed by construction
 
-Status: design, 2026-12-02, base `origin/main` `dcb03b87bf`. Nothing here was built by this lane.
+Status: in progress, 2026-12-10.
+
+Design D8, written 2026-12-02 on `origin/main` `dcb03b87bf`. Nothing here was built by this lane.
 Every byte figure is read from the line-annotated disassembly (`objdump -d -l -C`) of the two images
 the whole-image breakdown of 2026-12-02 measured (build `int-1202w2`; the breakdown is not
 committed): the api twin `pico-api-coop-nostd` and the client `pico-client-coop-nostd`, both under
@@ -22,7 +24,7 @@ about 14 KB in the api twin (2.4% of the image) and 2.5 KB in the client:
 | `Cell` and `RefCell` borrow flags | 1,810 | 487 |
 | drop, net of zenoh-pico's `_clear`/`_free` functions | about 3,700 | 0 or less |
 
-The allocator shim is lane D5's (`d5-build-time-open.md`) and is not this lane's.
+The allocator shim is lane D5's (`session-laid-out-by-build.md`) and is not this lane's.
 
 ### 1.2 What the same images show, read per instruction
 
@@ -47,7 +49,7 @@ the structure below removes bytes, not a difference.
 
 The rules of this table are one committed tool, `scripts/lib/rust_residue_census.py`, so M0 and
 every step are read the same way. `--image` reads an unstripped library (its line tables kept, as
-`debug = "line-tables-only"` keeps them; a shipped, stripped library has none, and the tool
+`debug = "line-tables-only"` keeps them; a stripped library has none, and the tool
 refuses a reading with no standard-library line), `--json` keeps the reading, `--compare M0 NOW
 --case api|client` judges a step and `--final` adds the floors of A2. Its selftest holds each
 class and both verdicts on an inline disassembly (Layer C0). The figures above were read by hand
@@ -374,7 +376,7 @@ document stays `u32`. No `get_unchecked` in the generated code.
 ## 6. References
 
 - The whole-image breakdown of 2026-12-02 (not committed), sections 1, 5 and 8.4.
-- `docs/design/d5-build-time-open.md` (lane D5), sections 2.2 and 6.
+- `docs/design/session-laid-out-by-build.md` (lane D5), sections 2.2 and 6.
 - Lane D1's receive design (`receive-one-reader.md`), section 7, for the M0 readings and their
   commands.
 - A lock's guard lending `&mut` with no flag: *The Rustonomicon*, "Aliasing".

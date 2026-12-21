@@ -32,11 +32,12 @@
 //! ([`AppTransport::with_thread_reader`]), so
 //! a transport made without one is never bound and calls the program from any thread, as before.
 
-use alloc::boxed::Box;
-// The links of a session share the transport, and `Arc` needs atomic pointers.
 #[cfg(target_has_atomic = "ptr")]
-use alloc::sync::Arc;
+use alloc::boxed::Box;
 
+#[cfg(target_has_atomic = "ptr")]
+use core::cell::UnsafeCell;
+use core::ffi::{c_char, c_void, CStr};
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::task::Waker;
 
@@ -45,16 +46,19 @@ use crate::atomic::AtomicU32;
 use wz_platform::sync::Lock;
 
 pub use crate::app_link_table::DriveRefused;
+use crate::app_link_table::ReadyWord;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
     LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, Retired, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, MarkedIn, ReadyWord, RunKeep};
+use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, RunKeep};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
+// The links of a session share the transport, and the count of its holds needs atomic pointers.
 #[cfg(target_has_atomic = "ptr")]
+use crate::program_storage::StorageHold;
 use core::ptr::NonNull;
 
 /// The program's side of a transport: what the session calls. Each call is made with no lock of
@@ -72,6 +76,249 @@ pub trait AppPort: Send + Sync {
     /// may hand bytes in again. A program that does not listen for it retries on its own.
     fn drained(&self, link: LinkHandle) {
         let _ = link;
+    }
+}
+
+/// The program's `open(context, link, kind, locator)`; `locator` is NUL-terminated and valid for
+/// the call.
+pub type OpenFn = unsafe extern "C" fn(*mut c_void, u64, u8, *const c_char) -> i8;
+
+/// The program's `send(context, link, data, len, written)`; `data` is valid for the call only.
+pub type SendFn = unsafe extern "C" fn(*mut c_void, u64, *const u8, usize, *mut usize) -> i8;
+
+/// The program's `close(context, link)` and `drained(context, link)`.
+pub type LinkFn = unsafe extern "C" fn(*mut c_void, u64);
+
+/// The program's `drop(context)`, run once when the transport is gone.
+pub type DropFn = unsafe extern "C" fn(*mut c_void);
+
+/// The program's open or send is done: the link is up, or the send took `*written` bytes.
+pub const LINK_OK: i8 = 0;
+/// Not now: the open is under way, or the send took nothing and `writable` follows.
+pub const LINK_WOULD_BLOCK: i8 = 1;
+/// The link is closed.
+pub const LINK_CLOSED: i8 = 2;
+/// The open or the send failed.
+pub const LINK_FAILED: i8 = 3;
+
+/// The calls a C program supplied, the required ones present, as a door reads them.
+#[derive(Clone, Copy)]
+pub struct ProgramCalls {
+    pub context: *mut c_void,
+    pub open: OpenFn,
+    pub send: SendFn,
+    pub close: LinkFn,
+    pub drained: Option<LinkFn>,
+    pub drop: Option<DropFn>,
+}
+
+/// A call of the program's open as the transport makes it. The `-unwind` form of each call lets a
+/// Rust program's panic unwind as out of a Rust call, and a call of the plain C ABI may be made
+/// through it.
+type OpenCall = unsafe extern "C-unwind" fn(*mut c_void, u64, u8, *const c_char) -> i8;
+/// A call of the program's send as the transport makes it.
+type SendCall = unsafe extern "C-unwind" fn(*mut c_void, u64, *const u8, usize, *mut usize) -> i8;
+/// A call of the program's close or drained as the transport makes it.
+type LinkCall = unsafe extern "C-unwind" fn(*mut c_void, u64);
+/// A call of the program's drop as the transport makes it.
+type DropCall = unsafe extern "C-unwind" fn(*mut c_void);
+
+/// The program's calls as the transport holds them, by value: a C program's as it handed them
+/// ([`Self::of_program`]), or a Rust program's port made the same calls
+/// ([`AppTransport::over_port`]), so a call into the program is one call of the program's own.
+/// The program's drop runs once, when the transport is let go of.
+pub struct PortCalls {
+    context: *mut c_void,
+    open: OpenCall,
+    send: SendCall,
+    close: LinkCall,
+    drained: Option<LinkCall>,
+    drop: Option<DropCall>,
+}
+
+// SAFETY: the context and the calls are the program's: a Rust port is `Send + Sync` (`AppPort`),
+// and each ABI's header states the threading contract by which a C program promises its calls may
+// be made from the session's threads.
+unsafe impl Send for PortCalls {}
+// SAFETY: as above; the calls hold no state of their own, so a shared reference adds nothing.
+unsafe impl Sync for PortCalls {}
+
+impl PortCalls {
+    /// The calls a C program handed a door.
+    pub fn of_program(calls: ProgramCalls) -> Self {
+        // SAFETY (each transmute): a call of the C ABI made through a pointer of its `-unwind`
+        // form is ABI-compatible (`fn`, "ABI compatibility"); the signatures are otherwise the same.
+        Self {
+            context: calls.context,
+            open: unsafe { core::mem::transmute::<OpenFn, OpenCall>(calls.open) },
+            send: unsafe { core::mem::transmute::<SendFn, SendCall>(calls.send) },
+            close: unsafe { core::mem::transmute::<LinkFn, LinkCall>(calls.close) },
+            drained: calls
+                .drained
+                .map(|drained| unsafe { core::mem::transmute::<LinkFn, LinkCall>(drained) }),
+            drop: calls
+                .drop
+                .map(|drop| unsafe { core::mem::transmute::<DropFn, DropCall>(drop) }),
+        }
+    }
+
+    /// The calls of the Rust port `P` at `port`, which `drop` lets go of.
+    fn of_port<P: AppPort>(port: *mut P, drop: DropCall) -> Self {
+        unsafe extern "C-unwind" fn open<P: AppPort>(
+            context: *mut c_void,
+            link: u64,
+            kind: u8,
+            locator: *const c_char,
+        ) -> i8 {
+            // SAFETY: the context is the port, which stands until the drop; the locator is the
+            // NUL-terminated row the transport's open hands for the call.
+            let (port, locator) = unsafe { (&*context.cast::<P>(), CStr::from_ptr(locator)) };
+            let (Some(kind), Ok(locator)) = (AppLinkKind::of_code(kind), locator.to_str()) else {
+                return LINK_FAILED;
+            };
+            match port.open(link, kind, locator) {
+                ProgramOpen::Up => LINK_OK,
+                ProgramOpen::Pending => LINK_WOULD_BLOCK,
+                ProgramOpen::Refused => LINK_FAILED,
+            }
+        }
+        unsafe extern "C-unwind" fn send<P: AppPort>(
+            context: *mut c_void,
+            link: u64,
+            data: *const u8,
+            len: usize,
+            written: *mut usize,
+        ) -> i8 {
+            // SAFETY: as `open`'s; the bytes are the transport's own, valid for the call, and
+            // `written` its local.
+            let (port, bytes) = unsafe {
+                (
+                    &*context.cast::<P>(),
+                    core::slice::from_raw_parts(data, len),
+                )
+            };
+            match port.send(link, bytes) {
+                ProgramSend::Wrote(took) => {
+                    // SAFETY: as above.
+                    unsafe { written.write(took) };
+                    LINK_OK
+                }
+                ProgramSend::WouldBlock => LINK_WOULD_BLOCK,
+                ProgramSend::Closed => LINK_CLOSED,
+                ProgramSend::Failed => LINK_FAILED,
+            }
+        }
+        unsafe extern "C-unwind" fn close<P: AppPort>(context: *mut c_void, link: u64) {
+            // SAFETY: as `open`'s.
+            unsafe { &*context.cast::<P>() }.close(link);
+        }
+        unsafe extern "C-unwind" fn drained<P: AppPort>(context: *mut c_void, link: u64) {
+            // SAFETY: as `open`'s.
+            unsafe { &*context.cast::<P>() }.drained(link);
+        }
+        Self {
+            context: port.cast(),
+            open: open::<P>,
+            send: send::<P>,
+            close: close::<P>,
+            drained: Some(drained::<P>),
+            drop: Some(drop),
+        }
+    }
+}
+
+/// The bytes of [`CLocator`]: the longest locator a port is handed for a link of any kind
+/// (`AppLinkKind::LONGEST_LOCATOR`, a group's endpoint where it is the longer), and the NUL after
+/// them.
+const C_LOCATOR_ROW: usize = AppLinkKind::LONGEST_LOCATOR + 1;
+
+/// A locator as the C string the program's open reads, held in a row of the caller's stack, so
+/// naming a link to the program takes nothing of the heap.
+struct CLocator([u8; C_LOCATOR_ROW]);
+
+impl CLocator {
+    /// `locator` and the NUL after it, or `None` for one the program could not read whole: with
+    /// a NUL of its own, or too long to leave the row its NUL.
+    fn new(locator: &str) -> Option<Self> {
+        let bytes = locator.as_bytes();
+        if bytes.len() >= C_LOCATOR_ROW || bytes.contains(&0) {
+            return None;
+        }
+        let mut row = [0u8; C_LOCATOR_ROW];
+        row.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(Self(row))
+    }
+
+    /// The C string, valid while `self` is.
+    fn as_ptr(&self) -> *const c_char {
+        self.0.as_ptr().cast()
+    }
+}
+
+impl AppPort for PortCalls {
+    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+        let Some(text) = CLocator::new(locator) else {
+            return ProgramOpen::Refused;
+        };
+        // SAFETY: the program's open, with its own context and a string valid for the call.
+        let answer = unsafe { (self.open)(self.context, link, kind as u8, text.as_ptr()) };
+        open_answer(answer)
+    }
+
+    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+        let mut written = 0usize;
+        // SAFETY: the program's send, with its own context and bytes valid for the call.
+        let answer = unsafe {
+            (self.send)(
+                self.context,
+                link,
+                bytes.as_ptr(),
+                bytes.len(),
+                &mut written,
+            )
+        };
+        send_answer(answer, written)
+    }
+
+    fn close(&self, link: LinkHandle) {
+        // SAFETY: the program's close, with its own context.
+        unsafe { (self.close)(self.context, link) }
+    }
+
+    fn drained(&self, link: LinkHandle) {
+        if let Some(drained) = self.drained {
+            // SAFETY: the program's drained, with its own context.
+            unsafe { drained(self.context, link) }
+        }
+    }
+}
+
+impl Drop for PortCalls {
+    fn drop(&mut self) {
+        if let Some(drop) = self.drop {
+            // SAFETY: the program's drop, once, after the last call of the others.
+            unsafe { drop(self.context) }
+        }
+    }
+}
+
+/// What an `open` answer means. Any value but the four is a failure.
+fn open_answer(answer: i8) -> ProgramOpen {
+    match answer {
+        LINK_OK => ProgramOpen::Up,
+        LINK_WOULD_BLOCK => ProgramOpen::Pending,
+        _ => ProgramOpen::Refused,
+    }
+}
+
+/// What a `send` answer means. Any value but the four is a failure; the table refuses a count
+/// past what was offered.
+fn send_answer(answer: i8, written: usize) -> ProgramSend {
+    match answer {
+        LINK_OK => ProgramSend::Wrote(written),
+        LINK_WOULD_BLOCK => ProgramSend::WouldBlock,
+        LINK_CLOSED => ProgramSend::Closed,
+        _ => ProgramSend::Failed,
     }
 }
 
@@ -118,7 +365,7 @@ pub enum Sent {
 /// A transport the program supplies: its port and the table of its links.
 pub struct AppTransport {
     table: Lock<AppLinkTable>,
-    port: Box<dyn AppPort>,
+    port: PortCalls,
     /// The ABI's word for the calling thread, never 0, which names the drive thread; `None` for a
     /// transport that is never bound.
     thread: Option<fn() -> usize>,
@@ -140,6 +387,11 @@ pub struct AppTransport {
     /// counts its binders ([`AppLinkTable::bind_drive`]), read with none, as each step looks at
     /// it and a reader acts on what it read once a hold would have been let go of anyway.
     drive: AtomicUsize,
+    /// The word every link of the table is marked in ([`AppLinkTable::mark_in`]), read with no hold
+    /// of the table. It lies beside the table and not in it: a hold reaches the table as its one
+    /// reach of every byte of it, so a word in it read with no hold would be read through a reach
+    /// the next hold ended. It is written in a hold of the table alone.
+    ready: ReadyWord,
 }
 
 /// What a hold of the table took of what is due ([`AppTransport::take_due`]).
@@ -154,7 +406,7 @@ enum Taken {
 
 impl AppTransport {
     /// A transport over `port`, whose links are `table`'s, held under the platform's lock.
-    pub fn new(table: AppLinkTable, port: Box<dyn AppPort>) -> Self {
+    pub fn new(table: AppLinkTable, port: PortCalls) -> Self {
         Self {
             table: Lock::new(table),
             port,
@@ -163,6 +415,7 @@ impl AppTransport {
             sends_not_made: AtomicU32::new(0),
             calling: AtomicUsize::new(0),
             drive: AtomicUsize::new(0),
+            ready: ReadyWord::new(),
         }
     }
 
@@ -216,10 +469,10 @@ impl AppTransport {
     /// under way for its length ([`Self::in_program_call`]), the mark put back however `f` ends.
     pub fn call<R>(&self, f: impl FnOnce(&dyn AppPort) -> R) -> R {
         if self.thread.is_none() {
-            return f(self.port.as_ref());
+            return f(&self.port);
         }
         let _mark = CallMark::of(&self.calling, self.caller());
-        f(self.port.as_ref())
+        f(&self.port)
     }
 
     /// Whether the calling thread is inside a call into the program of a bound transport: a
@@ -297,12 +550,17 @@ impl AppTransport {
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
     pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        self.table.with(f)
+        let ready = NonNull::from(&self.ready);
+        self.table.with(|table| {
+            // Where the transport is now, which the waits' looks read from.
+            table.mark_in(ready);
+            f(table)
+        })
     }
 
     /// The program's calls, unmarked: a call made through [`Self::call`] is marked as under way.
     pub fn port(&self) -> &dyn AppPort {
-        self.port.as_ref()
+        &self.port
     }
 
     /// Do what a table method asked for, with the lock let go: the program's close of each link
@@ -548,6 +806,87 @@ fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefus
     }
 }
 
+/// The bytes of a transport's storage, which a C program gives the door that makes its transport:
+/// the transport and the count of its holds, on a 64-bit target, the largest. One size on every
+/// target: the storage of a 32-bit one is the 64-bit one's, so a program's storage is one size
+/// whichever target its library is built for.
+pub const TRANSPORT_STORAGE_BYTES: usize = 208;
+
+/// Where a transport lies ([`StorageHold::place`]): storage of the program's, which the transport
+/// and the count of its holds lie in until the last hold goes; the program's drop then says it is
+/// the program's again.
+#[cfg(target_has_atomic = "ptr")]
+#[repr(C)]
+pub struct TransportStorage {
+    words: UnsafeCell<[u64; TRANSPORT_STORAGE_BYTES / 8]>,
+}
+
+#[cfg(target_has_atomic = "ptr")]
+impl TransportStorage {
+    /// Storage all zero.
+    pub const fn new() -> Self {
+        Self {
+            words: UnsafeCell::new([0; TRANSPORT_STORAGE_BYTES / 8]),
+        }
+    }
+}
+
+// SAFETY: the storage is written only through the transport placed in it, which is `Sync`, and at
+// its place, before any hold of it exists.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Sync for TransportStorage {}
+
+#[cfg(target_has_atomic = "ptr")]
+impl Default for TransportStorage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A hold of a transport, as a door's handle, a config and each session keep one: a clone is
+/// another hold, and the transport goes, and the program's drop runs, with the last.
+#[cfg(target_has_atomic = "ptr")]
+pub type TransportHold = StorageHold<AppTransport>;
+
+#[cfg(target_has_atomic = "ptr")]
+impl AppTransport {
+    /// A transport over a Rust program's `port`, whose links are `table`'s, naming the calling
+    /// thread by `thread` where the caller has such a reader ([`Self::with_thread_reader`]). The
+    /// port and the transport's storage are one block of the heap, which the port's drop lets go
+    /// of with the last hold; the port is called through the calls a C program's are
+    /// ([`PortCalls`]).
+    pub fn over_port<P: AppPort + 'static>(
+        table: AppLinkTable,
+        port: P,
+        thread: Option<fn() -> usize>,
+    ) -> TransportHold {
+        /// The port and the storage its transport lies in; the port first, so the block's address
+        /// is the port's.
+        #[repr(C)]
+        struct Block<Q> {
+            port: Q,
+            storage: TransportStorage,
+        }
+        unsafe extern "C-unwind" fn let_go<Q>(context: *mut c_void) {
+            // SAFETY: the block `over_port` let go of, taken back once, by the drop of the transport
+            // that lay in it, moved out of it before it is dropped.
+            drop(unsafe { Box::from_raw(context.cast::<Block<Q>>()) });
+        }
+        let block = Box::into_raw(Box::new(Block {
+            port,
+            storage: TransportStorage::new(),
+        }));
+        let transport = Self::new(table, PortCalls::of_port(block.cast::<P>(), let_go::<P>));
+        let transport = match thread {
+            Some(thread) => transport.with_thread_reader(thread),
+            None => transport,
+        };
+        // SAFETY: the storage is the block's, which stays where it is until the port's drop, run
+        // by the last hold's.
+        unsafe { StorageHold::place(core::ptr::addr_of_mut!((*block).storage), transport) }
+    }
+}
+
 /// A transport as one session opens its links over it: the transport, and the most bytes each
 /// link the session opens queues in either direction, the session's `APP_LINK_QUEUE_BYTES`. One
 /// transport may carry the links of several sessions, each link held to its own session's bound.
@@ -555,7 +894,7 @@ fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefus
 #[derive(Clone)]
 pub struct SessionTransport {
     /// The transport.
-    pub transport: Arc<AppTransport>,
+    pub transport: TransportHold,
     /// The bound of each link the session opens over it.
     pub queue: Quota,
     /// The session's lend of rows to the transport's table ([`Self::lend_rows`]), which every
@@ -571,110 +910,18 @@ pub struct SessionTransport {
 /// the links it was handed. A lease forgotten keeps the rows lent.
 #[cfg(target_has_atomic = "ptr")]
 pub struct RowsLease {
-    transport: Arc<AppTransport>,
+    transport: TransportHold,
     lender: Lender,
-    /// The word the rows are marked in while their links have something to read, in the head of the
-    /// rows' run: it stays there until the run retires, which it does only after this lease's
-    /// drop withdrew it, and the table it lies in is the transport's, which this lease holds.
-    /// `None` where the session lent more rows than a word has bits.
-    ready: Option<ReadyAt>,
 }
 
-/// The word a session's lent rows are marked in while their links have something to read
-/// ([`RowsLease::ready`]), in the head of the rows' run in the storage the session lent: what
-/// the session's waits carry, so a look at its links takes no lock.
-#[cfg(target_has_atomic = "ptr")]
-#[derive(Clone, Copy)]
-pub struct ReadyAt(NonNull<ReadyWord>);
-
-// SAFETY: every reach of the word is an atomic one, and its place is the caller's to keep
-// standing (`ReadyAt::marked`).
-#[cfg(target_has_atomic = "ptr")]
-unsafe impl Send for ReadyAt {}
-// SAFETY: as above.
-#[cfg(target_has_atomic = "ptr")]
-unsafe impl Sync for ReadyAt {}
-
-#[cfg(target_has_atomic = "ptr")]
-impl ReadyAt {
-    /// Whether the session's link of `handle` may have something to read: input, a link accepted,
-    /// the answer to its open or its end. It stands until a read leaves the link with none, so one
-    /// seen and not read is seen again.
-    ///
-    /// # Safety
-    /// The storage the rows were lent of stands: the lease is held, or the storage's memory is.
-    pub unsafe fn marked(self, handle: LinkHandle) -> bool {
-        // SAFETY: the caller's.
-        unsafe { self.0.as_ref() }.marked(handle)
-    }
-}
-
-/// Where a session's links are marked while they have something to read: the word of the table's
-/// rows of the heap ([`AppTransport::marks`]) and the word of the run of rows the session lent
-/// ([`RowsLease::ready`]), so a look at its links reads their marks with no lock, whichever rows
-/// they lie in.
-#[cfg(target_has_atomic = "ptr")]
-#[derive(Clone, Copy)]
-pub struct LinkMarks {
-    heap: ReadyAt,
-    lent: Option<ReadyAt>,
-}
-
-#[cfg(target_has_atomic = "ptr")]
-impl LinkMarks {
-    /// These marks, the session's lent rows marked in `lent`, `None` while it lent none or lent
-    /// more rows than a word has bits.
-    pub fn lending(self, lent: Option<ReadyAt>) -> Self {
-        Self { lent, ..self }
-    }
-
-    /// Whether the session's link of `handle` may have something to read ([`ReadyAt::marked`]),
-    /// or `None` where no word marks its row: a row of the heap past its word's bits, or one of a
-    /// run lent with no word, which the table is asked for.
-    ///
-    /// # Safety
-    /// The transport the marks were read of stands, and the storage the session's rows were lent
-    /// of: the lease is held, or the storage's memory is.
-    pub unsafe fn marked(self, handle: LinkHandle) -> Option<bool> {
-        match ReadyWord::marked_in(handle) {
-            // SAFETY: the word lies in the transport's table, which the caller keeps standing.
-            MarkedIn::Heap => Some(unsafe { self.heap.marked(handle) }),
-            // SAFETY: the caller's.
-            MarkedIn::Run => self.lent.map(|at| unsafe { at.marked(handle) }),
-            MarkedIn::Table => None,
-        }
-    }
-}
-
-#[cfg(target_has_atomic = "ptr")]
 impl AppTransport {
-    /// The marks of the links of a session that opens them over this transport and lent it no
-    /// rows yet ([`LinkMarks::lending`]): the heap's word, which stands for as long as this
-    /// transport does.
-    pub fn marks(&self) -> LinkMarks {
-        LinkMarks {
-            heap: ReadyAt(self.with(|table| table.heap_ready_word())),
-            lent: None,
-        }
-    }
-}
-
-// SAFETY: the lease reaches the ready word alone beside its transport, and the word is atomic, so
-// any thread may look at it; the rest is the transport's, which is shared across threads.
-#[cfg(target_has_atomic = "ptr")]
-unsafe impl Send for RowsLease {}
-// SAFETY: as above: every reach of the word through `&RowsLease` is an atomic one.
-#[cfg(target_has_atomic = "ptr")]
-unsafe impl Sync for RowsLease {}
-
-#[cfg(target_has_atomic = "ptr")]
-impl RowsLease {
-    /// The word the rows are marked in, standing while this lease does, or past it while their
-    /// storage's memory does ([`ReadyAt::marked`]).
-    /// `None` where the session lent more rows than a word has bits: the table is asked for each of
-    /// its links ([`crate::app_link_table::AppLinkTable::wait_link`]).
-    pub fn ready(&self) -> Option<ReadyAt> {
-        self.ready
+    /// Whether the link of `handle` may have something to read: input, a link accepted, the
+    /// answer to its open or its end, read with no hold of the table from the word every link of
+    /// it is marked in, whichever rows the link lies in. It stands until a read leaves the link
+    /// with none, so one seen and not read is seen again; a link that shares the word's last bit
+    /// with others is always marked, and the table is asked for it.
+    pub fn marked(&self, handle: LinkHandle) -> bool {
+        self.ready.marked(handle)
     }
 }
 
@@ -694,7 +941,7 @@ impl Drop for RowsLease {
 #[cfg(target_has_atomic = "ptr")]
 impl SessionTransport {
     /// `transport` as a session whose limits are `limits` opens its links over it.
-    pub fn new(transport: Arc<AppTransport>, limits: &SessionLimits) -> Self {
+    pub fn new(transport: TransportHold, limits: &SessionLimits) -> Self {
         Self {
             transport,
             queue: limits.app_link_queue_bytes(),
@@ -729,15 +976,13 @@ impl SessionTransport {
         }
         // A keep the table does not take goes back as `hold` drops, after the lock.
         let mut hold = Some(hold);
-        let (lender, ready) = self.transport.with(|table| {
-            let lender = table.lend_rows(queues, || hold.take().and_then(RunKeep::of))?;
-            Some((lender, table.ready_word(lender)))
-        })?;
+        let lender = self
+            .transport
+            .with(|table| table.lend_rows(queues, || hold.take().and_then(RunKeep::of)))?;
         self.rows = Some(lender);
         Some(RowsLease {
-            transport: Arc::clone(&self.transport),
+            transport: self.transport.clone(),
             lender,
-            ready: ready.map(ReadyAt),
         })
     }
 
@@ -792,9 +1037,18 @@ mod tests {
         }
     }
 
-    fn transport() -> (Arc<Calls>, AppTransport) {
+    fn transport() -> (Arc<Calls>, TransportHold) {
         let calls = Arc::new(Calls::default());
-        let transport = AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&calls))));
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&calls)), None);
+        (calls, transport)
+    }
+
+    /// A transport over `Port` whose calling thread `thread` names.
+    fn read_by(thread: fn() -> usize) -> (Arc<Calls>, TransportHold) {
+        let calls = Arc::new(Calls::default());
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&calls)), Some(thread));
         (calls, transport)
     }
 
@@ -820,9 +1074,8 @@ mod tests {
     }
 
     /// A transport over `Port` that can be bound to a drive thread.
-    fn bindable() -> (Arc<Calls>, AppTransport) {
-        let (calls, transport) = transport();
-        (calls, transport.with_thread_reader(this_thread))
+    fn bindable() -> (Arc<Calls>, TransportHold) {
+        read_by(this_thread)
     }
 
     /// A stream link of `transport`, opened from the calling thread.
@@ -845,7 +1098,7 @@ mod tests {
         let (storage, queues) = TestSpan::lend(1, 0, queue);
         let (calls, transport) = transport();
         let mut session = SessionTransport {
-            transport: Arc::new(transport),
+            transport,
             queue,
             rows: None,
         };
@@ -906,7 +1159,7 @@ mod tests {
         /// The storage of a lend, which notes the rows the table reaches as it goes.
         struct Noting {
             _storage: TestSpan,
-            transport: Arc<AppTransport>,
+            transport: TransportHold,
             rows_left: Arc<Mutex<Option<usize>>>,
         }
 
@@ -930,9 +1183,8 @@ mod tests {
 
         let queue = Quota::at_most(64);
         let (_calls, transport) = transport();
-        let transport = Arc::new(transport);
         let mut session = SessionTransport {
-            transport: Arc::clone(&transport),
+            transport: transport.clone(),
             queue,
             rows: None,
         };
@@ -941,7 +1193,7 @@ mod tests {
             let rows_left = Arc::new(Mutex::new(None));
             let hold = Noting {
                 _storage: storage,
-                transport: Arc::clone(&transport),
+                transport: transport.clone(),
                 rows_left: Arc::clone(&rows_left),
             };
             // SAFETY: the hold owns the storage.
@@ -988,9 +1240,8 @@ mod tests {
         let (mut first_storage, first_queues) = TestSpan::lend(1, 0, queue);
         let (second_storage, second_queues) = TestSpan::lend(1, 0, queue);
         let (_calls, transport) = transport();
-        let transport = Arc::new(transport);
         let session = || SessionTransport {
-            transport: Arc::clone(&transport),
+            transport: transport.clone(),
             queue,
             rows: None,
         };
@@ -1069,7 +1320,7 @@ mod tests {
         let (_calls, transport) = transport();
         let queue = Quota::at_most(64);
         let mut session = SessionTransport {
-            transport: Arc::new(transport),
+            transport,
             queue,
             rows: None,
         };
@@ -1083,99 +1334,121 @@ mod tests {
             .is_some());
     }
 
-    /// A lease tells which of its session's links have something to read, however often it is
-    /// asked, until each is read; a session that lent more rows than a word has bits is told of
-    /// none by it. Turned red by a lease whose word is not its run's
-    /// (`SessionTransport::lend_rows`), or a look that lowers what it finds
-    /// (`ReadyAt::marked`).
+    /// The transport tells which links have something to read, however often it is asked, until
+    /// each is read, whichever rows they lie in: the rows a session lent, two or more than the word
+    /// has bits, and the heap's. Turned red by a link of a lent run marked in a word of its own
+    /// (`Rows::find_marked`), two links open on one bit (`Rows::count_from`), or a look that lowers
+    /// what it finds (`ReadyWord::marked`).
     #[test]
-    fn a_lease_tells_which_links_have_something_to_read_until_they_are_read() {
+    fn the_transport_tells_which_links_have_something_to_read_until_they_are_read() {
         let queue = Quota::at_most(64);
         let (_storage, queues) = TestSpan::lend(2, 0, queue);
         let (_long_storage, long) = TestSpan::lend(33, 0, queue);
         let (_calls, transport) = transport();
-        let transport = Arc::new(transport);
         let over = || SessionTransport {
-            transport: Arc::clone(&transport),
+            transport: transport.clone(),
             queue,
             rows: None,
         };
-        let mut session = over();
+        let (mut two, mut many, heap) = (over(), over(), over());
         // SAFETY: the test holds the storage past the lease.
-        let lease = session
-            .lend_rows(unsafe { queues.kept_by(()) })
-            .expect("two rows lent");
-        let dial = || {
+        let two_lease = two.lend_rows(unsafe { queues.kept_by(()) });
+        // SAFETY: as above.
+        let many_lease = many.lend_rows(unsafe { long.kept_by(()) });
+        assert!(
+            two_lease.is_some() && many_lease.is_some(),
+            "CONTROL: both lent"
+        );
+        let dial = |session: &SessionTransport| {
             let dial = session
                 .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
-                .expect("a lent row");
+                .expect("a row");
             let _ = transport.with(|table| table.read_stream(dial, &mut [0u8; 8], None));
             dial
         };
-        let (first, second) = (dial(), dial());
-        let at = lease.ready().expect("two rows, a bit each");
-        // SAFETY: the lease stands past every look below.
-        let marked = |link| unsafe { at.marked(link) };
-        assert!(!marked(first), "CONTROL: nothing came");
-        transport.received(first, b"abc", None).unwrap();
-        for _ in 0..2 {
-            assert!(marked(first) && !marked(second));
+        let links = [dial(&two), dial(&two), dial(&many), dial(&heap)];
+        assert!(
+            links.iter().all(|&link| !transport.marked(link)),
+            "CONTROL: nothing came"
+        );
+        for &link in &links {
+            transport.received(link, b"abc", None).unwrap();
+            for _ in 0..2 {
+                for &other in &links {
+                    assert_eq!(transport.marked(other), other == link);
+                }
+            }
+            let _ = transport.with(|table| table.read_stream(link, &mut [0u8; 8], None));
+            assert!(!transport.marked(link), "read empty");
         }
-        let _ = transport.with(|table| table.read_stream(first, &mut [0u8; 8], None));
-        assert!(!marked(first), "read empty");
-
-        // SAFETY: as above.
-        let long = over().lend_rows(unsafe { long.kept_by(()) });
-        assert!(long.expect("33 rows lent").ready().is_none());
-        drop(lease);
+        drop((two_lease, many_lease));
     }
 
-    /// The links of a session that lent no rows are told by the word of the heap's rows, however
-    /// often it is asked, until each is read: a link the first of whose bytes came is marked and
-    /// the other is not, and a read that leaves it nothing lowers its mark. A row of the heap past
-    /// the word's bits is told by none, and asked of the table. Turned red by a row of the heap
-    /// raised in no word (`Rows::find_marked`), a heap word whose bit is another row's, or a row
-    /// past the bits given one of them (`ReadyWord::marked_in`).
+    /// The word the links are marked in lies outside the table's bytes, which every hold reaches
+    /// as its one reach, so a look that reads it with no hold reads it through no reach a later
+    /// hold ended: a mark read after the holds that raised and lowered it reads what they wrote.
+    /// The interpreter's lane (Vmiri) reads the reads themselves. Turned red by the word kept in
+    /// the table (`Rows`), whose bytes then hold it.
     #[test]
-    fn the_heap_s_links_are_told_by_their_word_until_they_are_read() {
+    fn the_word_lies_where_no_hold_of_the_table_reaches() {
         let (_calls, transport) = transport();
-        let transport = Arc::new(transport);
         let session = SessionTransport {
-            transport: Arc::clone(&transport),
+            transport: transport.clone(),
             queue: Quota::at_most(64),
             rows: None,
         };
-        let dial = || {
-            let dial = session
-                .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
-                .expect("a row of the heap");
-            let _ = transport.with(|table| table.read_stream(dial, &mut [0u8; 8], None));
-            dial
-        };
-        let (first, second) = (dial(), dial());
-        let marks = transport.marks();
-        // SAFETY: the transport stands past every look below, and no row was lent.
-        let marked = |link| unsafe { marks.marked(link) };
-        assert_eq!(marked(first), Some(false), "CONTROL: nothing came");
-        transport.received(first, b"abc", None).unwrap();
-        for _ in 0..2 {
-            assert_eq!((marked(first), marked(second)), (Some(true), Some(false)));
-        }
-        let _ = transport.with(|table| table.read_stream(first, &mut [0u8; 8], None));
-        assert_eq!(marked(first), Some(false), "read empty");
-
-        let mut past = second;
-        // Rows 2 to 32: the last is the first past the word's bits.
-        for _ in 2..=u32::BITS {
-            past = dial();
-        }
-        transport.received(past, b"abc", None).unwrap();
-        assert_eq!(marked(past), None, "a row past the word's bits");
-        assert_eq!(
-            marked(first),
-            Some(false),
-            "CONTROL: its bit is no other row's"
+        let link = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a row of the heap");
+        let word = core::ptr::addr_of!(transport.ready) as usize;
+        let (table, bytes) = transport.with(|table| {
+            (
+                table as *mut AppLinkTable as usize,
+                core::mem::size_of::<AppLinkTable>(),
+            )
+        });
+        assert!(
+            !(table..table + bytes).contains(&word),
+            "the word lies outside the table's bytes"
         );
+        transport.received(link, b"abc", None).unwrap();
+        assert!(transport.marked(link), "raised by the hold that brought it");
+        let _ = transport.with(|table| table.read_stream(link, &mut [0u8; 8], None));
+        assert!(
+            !transport.marked(link),
+            "lowered by the read that emptied it"
+        );
+    }
+
+    /// Whether the transport is bound, and the marks of its links, are read with no hold of its
+    /// table: a thread asks them while another holds the table, and is answered. Turned red by a
+    /// binding read in a hold (`AppTransport::waits_are_looks`, `AppTransport::is_bound`) or
+    /// marks read in one (`AppTransport::marked`), whose thread waits for the hold to end.
+    #[test]
+    fn a_bound_transport_and_its_marks_are_read_while_another_holds_the_table() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (_, transport) = bindable();
+        let link = open(&transport);
+        transport.received(link, b"abc", None).unwrap();
+        let word = transport.bind_drive().expect("binds");
+        let (told, heard) = mpsc::channel();
+        std::thread::scope(|scope| {
+            transport.with(|_| {
+                let transport = &transport;
+                scope.spawn(move || {
+                    let marked = transport.marked(link);
+                    let _ = told.send((transport.is_bound(), transport.waits_are_looks(), marked));
+                });
+                assert_eq!(
+                    heard.recv_timeout(Duration::from_secs(10)),
+                    Ok((true, true, true)),
+                    "answered while the table is held"
+                );
+            });
+        });
+        transport.release_drive(word);
+        assert!(!transport.is_bound(), "CONTROL: the binder let it go");
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never
@@ -1363,8 +1636,7 @@ mod tests {
     fn a_close_queued_beside_a_settle_is_never_left_behind_a_clear_bit() {
         const DRIVE: usize = 1;
         const OTHER: usize = 2;
-        let (calls, transport) = transport();
-        let transport = Arc::new(transport.with_thread_reader(posed));
+        let (calls, transport) = read_by(posed);
         POSED.set(DRIVE);
         let (first, second) = (open(&transport), open(&transport));
         let word = transport.bind_drive().expect("the drive thread binds");
@@ -1385,7 +1657,7 @@ mod tests {
         assert_eq!(calls.closes.lock().unwrap().as_slice(), [first]);
         assert!(!owed(), "clear once made");
 
-        let beside = Arc::clone(&transport);
+        let beside = transport.clone();
         *calls.on_close.lock().unwrap() = Some(Box::new(move || {
             POSED.set(OTHER);
             beside.release(second);
@@ -1691,7 +1963,8 @@ mod tests {
     /// marked inside a call into the program, and unwinds on `Failed` with `unwind` set.
     #[derive(Default)]
     struct Probe {
-        transport: std::sync::OnceLock<std::sync::Weak<AppTransport>>,
+        /// The place of the transport the probe is the port of, which stands while it is called.
+        transport: std::sync::OnceLock<crate::program_storage::Loose<AppTransport>>,
         answers: Mutex<Vec<ProgramSend>>,
         marked: Mutex<Vec<bool>>,
         unwind: std::sync::atomic::AtomicBool,
@@ -1704,12 +1977,10 @@ mod tests {
             ProgramOpen::Up
         }
         fn send(&self, _link: LinkHandle, _bytes: &[u8]) -> ProgramSend {
-            let marked = self
-                .0
-                .transport
-                .get()
-                .and_then(std::sync::Weak::upgrade)
-                .is_some_and(|transport| transport.in_program_call());
+            let marked = self.0.transport.get().is_some_and(|place| {
+                // SAFETY: the transport this port is called by, which stands for the call.
+                unsafe { place.hold() }.is_some_and(|transport| transport.in_program_call())
+            });
             self.0.marked.lock().unwrap().push(marked);
             if self.0.unwind.load(std::sync::atomic::Ordering::Relaxed) {
                 panic!("the program's send unwinds");
@@ -1720,15 +1991,14 @@ mod tests {
     }
 
     /// A transport over a `Probe`, given the reader of the calling thread when `bindable`.
-    fn probed(bindable: bool) -> (Arc<Probe>, Arc<AppTransport>) {
+    fn probed(bindable: bool) -> (Arc<Probe>, TransportHold) {
         let probe = Arc::new(Probe::default());
-        let made = AppTransport::new(AppLinkTable::new(), Box::new(ProbePort(Arc::clone(&probe))));
-        let transport = Arc::new(if bindable {
-            made.with_thread_reader(this_thread)
-        } else {
-            made
-        });
-        let _ = probe.transport.set(Arc::downgrade(&transport));
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            ProbePort(Arc::clone(&probe)),
+            bindable.then_some(this_thread as fn() -> usize),
+        );
+        let _ = probe.transport.set(TransportHold::loose(&transport));
         (probe, transport)
     }
 
@@ -1797,5 +2067,163 @@ mod tests {
         transport.release(link);
         assert_eq!(transport.send_once(link, b"def"), Sent::Closed);
         transport.release_drive(word);
+    }
+
+    /// The locator the program's open reads is the locator's bytes and a NUL, held in place: one
+    /// of the longest bound of any kind (`AppLinkKind::LONGEST_LOCATOR`) is read back whole (the
+    /// CONTROL), and one a byte longer and one with a NUL of its own are refused.
+    /// Turned red by a row a byte short or sized by one kind's bound alone (the control refused),
+    /// a NUL left out (the read-back runs on) or the length check left out.
+    #[test]
+    fn the_locator_the_program_reads_is_held_in_place_to_the_bound() {
+        let head = "udp/239.7.7.7:7447#iface=lo;pad=";
+        let longest = AppLinkKind::LONGEST_LOCATOR;
+        let at_bound = alloc::format!("{head}{}", "1".repeat(longest - head.len()));
+        assert_eq!(at_bound.len(), longest);
+        for locator in ["tcp/127.0.0.1:7447", at_bound.as_str()] {
+            let held = CLocator::new(locator).expect("CONTROL: a locator within the bound is held");
+            // SAFETY: the row holds a NUL within it, and lives past the read.
+            let read = unsafe { CStr::from_ptr(held.as_ptr()) };
+            assert_eq!(read.to_bytes(), locator.as_bytes());
+        }
+        assert!(CLocator::new(&alloc::format!("{at_bound}1")).is_none());
+        assert!(CLocator::new("tcp/127.0.0.1:7447\0#iface=lo").is_none());
+    }
+
+    #[test]
+    fn an_open_answer_outside_the_four_is_a_refusal() {
+        assert_eq!(open_answer(LINK_OK), ProgramOpen::Up);
+        assert_eq!(open_answer(LINK_WOULD_BLOCK), ProgramOpen::Pending);
+        for answer in [LINK_CLOSED, LINK_FAILED, 4, -1, i8::MIN] {
+            assert_eq!(open_answer(answer), ProgramOpen::Refused, "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_send_answer_maps_onto_what_the_session_does() {
+        assert_eq!(send_answer(LINK_OK, 7), ProgramSend::Wrote(7));
+        assert_eq!(send_answer(LINK_WOULD_BLOCK, 7), ProgramSend::WouldBlock);
+        assert_eq!(send_answer(LINK_CLOSED, 0), ProgramSend::Closed);
+        assert_eq!(send_answer(LINK_FAILED, 0), ProgramSend::Failed);
+        assert_eq!(send_answer(9, 0), ProgramSend::Failed);
+    }
+
+    /// The storage is the room of a 64-bit host's transport and the count of its holds, so a
+    /// program gives none it does not need; a smaller one does not build (`StorageHold::place`).
+    /// Turned red by a transport that shrinks or grows without the size moving with it.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn the_storage_is_the_room_of_the_transport() {
+        assert_eq!(
+            core::mem::size_of::<usize>() + core::mem::size_of::<AppTransport>(),
+            TRANSPORT_STORAGE_BYTES,
+            "the storage's size moves with the transport's, in the headers too"
+        );
+    }
+
+    /// Each kind is named by its own number and no other number names one. Turned red by a kind
+    /// a number names wrongly, which a Rust port's open would then be asked to open.
+    #[test]
+    fn each_kind_is_named_by_its_number() {
+        for kind in [
+            AppLinkKind::StreamDial,
+            AppLinkKind::StreamListen,
+            AppLinkKind::Datagram,
+            AppLinkKind::Group,
+            AppLinkKind::DatagramListen,
+            AppLinkKind::StreamAccepted,
+            AppLinkKind::DatagramAccepted,
+        ] {
+            assert_eq!(AppLinkKind::of_code(kind as u8), Some(kind));
+        }
+        for other in [7, u8::MAX] {
+            assert_eq!(AppLinkKind::of_code(other), None, "{other}");
+        }
+    }
+
+    /// A Rust port answering what the test lines up, noting what it was asked and counting its
+    /// own drop.
+    #[derive(Default)]
+    struct Scripted {
+        opens: Mutex<Vec<(LinkHandle, AppLinkKind, String)>>,
+        sends: Mutex<Vec<ProgramSend>>,
+        drained: Mutex<Vec<LinkHandle>>,
+        drops: AtomicUsize,
+    }
+
+    struct ScriptedPort(Arc<Scripted>, ProgramOpen);
+
+    impl AppPort for ScriptedPort {
+        fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
+            self.0
+                .opens
+                .lock()
+                .unwrap()
+                .push((link, kind, locator.into()));
+            self.1
+        }
+        fn send(&self, _link: LinkHandle, _bytes: &[u8]) -> ProgramSend {
+            self.0.sends.lock().unwrap().remove(0)
+        }
+        fn close(&self, _link: LinkHandle) {}
+        fn drained(&self, link: LinkHandle) {
+            self.0.drained.lock().unwrap().push(link);
+        }
+    }
+
+    impl Drop for ScriptedPort {
+        fn drop(&mut self) {
+            self.0.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A Rust port is called through the calls a C program's are and answers as it did: its open
+    /// is handed the link, the kind and the locator it was asked, each answer of it and of its
+    /// send comes back as the port gave it, and its drained is told; the port lies with its
+    /// transport and goes, once, with the last hold, a clone holding it as the first. Turned red
+    /// by a call that loses an answer, a kind or a locator on the way through the calls, or by a
+    /// port let go of at a hold that is not the last.
+    #[test]
+    fn a_rust_port_is_called_through_the_calls_and_goes_with_the_last_hold() {
+        for answer in [ProgramOpen::Up, ProgramOpen::Pending, ProgramOpen::Refused] {
+            let script = Arc::new(Scripted::default());
+            let held = AppTransport::over_port(
+                AppLinkTable::new(),
+                ScriptedPort(Arc::clone(&script), answer),
+                None,
+            );
+            let locator = "udp/192.0.2.9:7447";
+            let asked = held.call(|port| port.open(9, AppLinkKind::DatagramListen, locator));
+            assert_eq!(asked, answer);
+            assert_eq!(
+                script.opens.lock().unwrap().as_slice(),
+                [(9, AppLinkKind::DatagramListen, String::from(locator))]
+            );
+            let sends = [
+                ProgramSend::Wrote(2),
+                ProgramSend::WouldBlock,
+                ProgramSend::Closed,
+                ProgramSend::Failed,
+            ];
+            script.sends.lock().unwrap().extend(sends);
+            for sent in sends {
+                assert_eq!(held.call(|port| port.send(9, b"ab")), sent);
+            }
+            held.call(|port| port.drained(9));
+            assert_eq!(script.drained.lock().unwrap().as_slice(), [9]);
+            let other = held.clone();
+            assert!(
+                TransportHold::ptr_eq(&held, &other),
+                "a clone holds the same transport"
+            );
+            drop(held);
+            assert_eq!(script.drops.load(Ordering::SeqCst), 0, "a hold stands");
+            drop(other);
+            assert_eq!(
+                script.drops.load(Ordering::SeqCst),
+                1,
+                "the last hold let it go"
+            );
+        }
     }
 }

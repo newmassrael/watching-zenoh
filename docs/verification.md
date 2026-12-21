@@ -1,5 +1,7 @@
 # Measured verification of the cooperative engine's crates
 
+Status: reference, 2026-12-18.
+
 How wz shows that the code of its cooperative engine is correct and safe, beyond each test's own
 assertions: what the tests reach (coverage), whether the threads they run race (ThreadSanitizer),
 whether any access is out of bounds or after free (AddressSanitizer), and whether the unsafe code
@@ -7,17 +9,17 @@ that lends places of an arena is defined behaviour (the Miri interpreter). Each 
 `scripts/run-ci.sh`, a job of the `ci` workflow and a unit of the fleet (`bx --checks ci`), and each
 says below what it proves and what it does not.
 
-## What is measured, and in which builds
+## 1. What is measured, and in which builds
 
 The crates are the engine's: `wz-session-core`, `wz-session-mcu`, `wz-runtime-coop`,
 `wz-capi-coop`, `wz-capi-pico`, and for the interpreter `wz-platform`. A crate is not tested in
-its default features alone: a figure about a build nobody ships says little about the ones that
-ship. `scripts/lib/verify_plan.py` names each unit (a crate and where its feature set comes from)
+its default features alone: a figure about a build no program links says little about the ones
+that programs link. `scripts/lib/verify_plan.py` names each unit (a crate and where its feature set comes from)
 and resolves the set when the lane runs:
 
 | source | the set | why |
 |---|---|---|
-| `library` | the pico C library's profile (`configs/profiles/host-peer-ext-admin.conf`, resolved by the pinned Kconfig interpreter, as the release package builds it): for the library's own crate its whole build, the cargo arguments with the limits and policies its build is run with (`wz_config.py --resolve-build`), and for each crate under it the features cargo enables for it in that build | the C library is what a program links |
+| `library` | the pico C library's profile (`configs/profiles/host-peer-ext-admin.conf`, resolved by the pinned Kconfig interpreter, as the Windows package builds it): for the library's own crate its whole build, the cargo arguments with the limits and policies its build is run with (`wz_config.py --resolve-build`), and for each crate under it the features cargo enables for it in that build | the C library is what a program links |
 | `kit:<image>` | the features cargo enables for the crate in a kit image's build (`deploy/zephyr-admin-node/rust` as the fixed-memory client that asks, `deploy/zephyr-capi-pico/rust` with zenoh-pico's multi-threaded arm), from the image's lock file | the kit images are what a board runs |
 | `args` | a set written in the plan | a path a lane exists to look at (the cooperative engine's read task with `multi-thread`, the host lock), or a unit the interpreter can run |
 
@@ -43,7 +45,7 @@ Moving it is a commit of its own, for the fuzz targets and these lanes together.
 `llvm-symbolizer` on PATH (the package `llvm`), which names the functions of a report's stacks, and
 refuse to run without it.
 
-## Layer Vcov: line, branch and function coverage
+## 2. Layer Vcov: line, branch and function coverage
 
 The units' tests are built with `-Cinstrument-coverage -Zcoverage-options=branch`, every process
 writes its profile, and the merge is exported over every test executable with `llvm-cov export`.
@@ -61,36 +63,36 @@ coverage floor of section 8 of `docs/release-proof-pico-windows.md`. A module wi
 none to cover and passes that measure; a module the export holds no line of fails, as a crate does.
 
 Proves: the share of each crate's lines, branches and functions the tests of all five crates
-execute, in the shipped feature sets, and that the share does not fall unnoticed; and the same of
+execute, in the feature sets the C library and the kit images build, and that the share does not fall unnoticed; and the same of
 each door module of the pico C ABI's own doors. A test of a table hands its frame on through one
 stand-in for the receive (`driver_loop::deliver_frame` in `wz-session-core`), so in the build that
 lends every record (the C library's and the MCU kit's) the share counts the lent receive those
-builds ship, and not an owned path they do not link.
+builds link, and not an owned path they do not.
 
 Does not prove: that an executed line was checked by an assertion (Layer Cmut measures that, by
 mutation, `docs/mutation-testing.md`); anything about code only another feature set compiles;
 lines reached only through the C programs, whose processes are not among the exported executables.
 A test module inside a source file counts with that file.
 
-## The release library's own code under a sanitizer
+## 3. The C library's own code under a sanitizer
 
-Three parts of Layers Vtsan and Vasan run the C library built as the release is, its profile's
+Three parts of Layers Vtsan and Vasan run the C library built in its profile's
 whole build (features, limits and policies), under the lane's sanitizer:
 
 | part | what runs | built as |
 |---|---|---|
 | leg `tests`, unit `library-memory` | the library's memory instruments, which no default sweep runs (`#[ignore]`): `allocation_faults`, an allocation failed at every point of `z_open`, the declarations, `z_put` and `z_get`, each a process of its own, and the allocations of traffic between open sessions; `no_heap_after_open`, what each operation family allocates after open. One test at a time, each target held to a test passed of its own (`verify_plan.py --held`) | the crate's test build, the profile's whole build |
-| leg `programs` | the release package's C programs (`verify_plan.py --programs`) | the library without `std`, the `capi-nostd` profile and configuration (`scripts/pico-c-program.sh`), its limits and policies in its build's environment |
-| leg `upstream` | zenoh-pico's own tests, the set `tests` (`verify_plan.py --upstream`): its API tests, its client test and its other test programs of public calls, each beside zenoh-pico's own build of its peers and zenoh-pico first as the control (`scripts/lib/pico_upstream_programs.py --sanitizer`) | the library without `std` as the release library is built, `capi-nostd` and its configuration, the sanitizer's flags joined with the configuration's own; a library that imports nothing of the sanitizer's runtime is refused |
+| leg `programs` | the Windows package's C programs (`verify_plan.py --programs`) | the library without `std`, the `capi-nostd` profile and configuration (`scripts/pico-c-program.sh`), its limits and policies in its build's environment |
+| leg `upstream` | zenoh-pico's own tests, the set `tests` (`verify_plan.py --upstream`): its API tests, its client test and its other test programs of public calls, each beside zenoh-pico's own build of its peers and zenoh-pico first as the control (`scripts/lib/pico_upstream_programs.py --sanitizer`) | the library without `std`, `capi-nostd` and its configuration, the sanitizer's flags joined with the configuration's own; a library that imports nothing of the sanitizer's runtime is refused |
 
 A part that runs nothing fails: a unit whose tests or whose named target passed none, a list of
 programs that names none, and a run of zenoh-pico's tests in which no scenario passed. The example
 sets and the script set of zenoh-pico are left out of the leg `upstream`: the examples are played by
 the lanes without a sanitizer, and the script set's leak case runs its programs under valgrind.
 
-## Layer Vtsan: ThreadSanitizer
+## 4. Layer Vtsan: ThreadSanitizer
 
-The units' tests (leg `tests`), the C examples of the library (leg `programs`, the release
+The units' tests (leg `tests`), the C examples of the library (leg `programs`, the Windows
 package's programs built by `scripts/pico-c-program.sh` with `WZ_PICO_SANITIZER=thread`) and
 zenoh-pico's tests (leg `upstream`) run with `-Zsanitizer=thread`, the standard library rebuilt
 under it, `halt_on_error=1`. Any report fails, including one a test's child process printed.
@@ -107,7 +109,7 @@ additional doors, with std's own synchronisation seen.
 Does not prove: freedom from races on interleavings no run took (the detector observes; it does not
 explore); anything about the MCU builds, whose concurrency is interrupts and a single core.
 
-## Layer Vasan: AddressSanitizer
+## 5. Layer Vasan: AddressSanitizer
 
 The same units, programs and zenoh-pico's tests with `-Zsanitizer=address` and the standard library
 rebuilt under it. Leak detection is off: the tests leak the areas they lend on purpose, the library
@@ -135,7 +137,7 @@ Does not prove: anything about paths not run; leaks; uninitialised reads (Memory
 this tree does not run); undefined behaviour in Rust code, which no sanitizer reads (the
 interpreter's lane, Layer Vmiri, reads it for its units).
 
-## Layer Vmiri: the interpreter
+## 6. Layer Vmiri: the interpreter
 
 Its units are read from the tree, not listed by hand (`scripts/lib/miri_inventory.py`): every
 module of a workspace library whose own non-test code is unsafe (an `unsafe` block, function, impl,
@@ -166,19 +168,19 @@ Does not prove: anything about tests not selected, or code that calls the host's
 socket; the aliasing model is the interpreter's default, and a pointer pattern only another model
 accepts is reported as it reads under that one.
 
-## What the lanes have found
+## 7. What the lanes have found
 
 Each finding is named by the lane that found it, with where it was repaired.
 
 | lane | finding | repair |
 |---|---|---|
 | Vtsan | Three C examples of the library (`examples/c/profiles.c`, `examples/c/transports.c`, `tests/c/pico_app_transport.c`) waited for a get to end by polling a `volatile` flag that the reply closure's drop sets on a session thread: a data race in the program, which no library can give a happens-before edge to. | The examples wait under a mutex (`ex_counter_t`, a `z_owned_mutex_t`), as zenoh-pico's own `examples/unix/c11/z_get.c` waits for its drop under a mutex and a condition variable. |
-| Vtsan | A data race on a key's reference count in the cooperative engine: `z_undeclare_subscriber` drops the subscriber's entry outside the session lock (`crates/wz-capi-coop/src/engine.rs`, the undeclare's `drop((entry, callback))`) while the read task takes a declaration that names the same key (`absorb_declare_view`, `crates/wz-session-core/src/pubsub.rs`). | An undeclared entity is handed back as its callback alone: the tables let go of the row's key where they take the row out, under the session lock, both when no call of it runs (`undeclare_entity`) and when the call that ends last lets the row go (`release_entity_over`, which finds the row by where it lies, maps it `into_callback` under the lock), `crates/wz-session-core/src/session_tables.rs`; what is dropped after the lock (the callback, and the key's anchor, whose counts are atomic) touches no count of the arena. A debug build fails at once when a key of the session's arena is made, shared or let go of on a thread that does not hold the session lock, whether or not another thread holds it meanwhile (`KeySpace::guard_by_owner_lock`, which asks the thread's marks, `SessionHeld::held_on_this_thread`), so the path fails on any run that takes it, not only on one whose timing the detector sees. The hosted step of Layer Vtsan stays soft (`deploy/soft_jobs.json`) until it reads green on two consecutive main runs after this repair, and becomes a gate then. |
+| Vtsan | A data race on a key's reference count in the cooperative engine: `z_undeclare_subscriber` drops the subscriber's entry outside the session lock (`crates/wz-capi-coop/src/engine.rs`, the undeclare's `drop((entry, callback))`) while the read task takes a declaration that names the same key (`absorb_declare_view`, `crates/wz-session-core/src/pubsub.rs`). | An undeclared entity is handed back as its callback alone: the tables let go of the row's key where they take the row out, under the session lock, both when no call of it runs (`undeclare_entity`) and when the call that ends last lets the row go (`release_entity_over`, which finds the row by where it lies, maps it `into_callback` under the lock), `crates/wz-session-core/src/session_tables.rs`; what is dropped after the lock (the callback, and the key's anchor, whose counts are atomic) touches no count of the arena. A debug build fails at once when a key of the session's arena is made, shared or let go of on a thread that does not hold the session lock, whether or not another thread holds it meanwhile (`KeySpace::guard_by_owner_lock`, which asks the thread's marks, `SessionHeld::held_on_this_thread`), so the path fails on any run that takes it, not only on one whose timing the detector sees. Whether the hosted step of Layer Vtsan is soft is `deploy/soft_jobs.json`. |
 | Vcov | The in-memory link the engine's tests run sessions over (`wz-session-mcu`'s `memory`) lent no outbound slot, so a session of the C library's build, which sends only from storage its link lends, could not send its handshake, and a test of the admission gate never opened. | The memory link lends two slots, as every link of the cooperative runtime does. |
 | Vcov | The tests of the lent control records fed the build that lends every record (the MCU kit's) owned frames, which that build asserts it never raises, and one walk test named a record kind the kit's build does not lend. | The tests feed such a build the one form it has and pin the lent result; the walk test is gated on the kinds it walks. |
-| Vcov, Vasan | `wz-session-core`'s tests of the tables (the limits each table enforces, the observer's fan and its interest answers, the slot fan, the subscribers, a group's keyexpr answers) handed the build that lends every record owned frames, which it asserts it never raises (`driver_loop::owned_records`): 35 failed in the library's set and 29 in the kit's. | One stand-in for the receive (`driver_loop::deliver_frame`) hands a test's frame to a table as the build delivers it: the outcome itself where the tables read owned records, and in the build that lends every record the frame's batch walked where it lies, each record lent as that build's receive lends it. The plain-put lane's two tests compare that lent delivery there, the build having no such lane. No test is gated off: each checks its claim in the form the build ships. |
+| Vcov, Vasan | `wz-session-core`'s tests of the tables (the limits each table enforces, the observer's fan and its interest answers, the slot fan, the subscribers, a group's keyexpr answers) handed the build that lends every record owned frames, which it asserts it never raises (`driver_loop::owned_records`): 35 failed in the library's set and 29 in the kit's. | One stand-in for the receive (`driver_loop::deliver_frame`) hands a test's frame to a table as the build delivers it: the outcome itself where the tables read owned records, and in the build that lends every record the frame's batch walked where it lies, each record lent as that build's receive lends it. The plain-put lane's two tests compare that lent delivery there, the build having no such lane. No test is gated off: each checks its claim in the form the build links. |
 
-## Running them
+## 8. Running them
 
 Each lane is opt-in in a full sweep, as Layers S and Cmut are:
 

@@ -90,6 +90,10 @@ static struct {
     int samples;
 } peer;
 
+/* Where the transport lies. Apart from `peer`, which each input clears: an input
+ * waits for its transport's drop, so the next is given the storage again. */
+static zext_transport_storage_t peer_storage;
+
 static void peer_lock(void) { z_mutex_lock(z_mutex_loan_mut(&peer.lock)); }
 static void peer_unlock(void) { z_mutex_unlock(z_mutex_loan_mut(&peer.lock)); }
 
@@ -290,7 +294,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     calls.send = on_send;
     calls.close = on_close;
     calls.drop = on_drop;
-    if (zext_transport_new(&peer.transport, &calls) != Z_OK) FAIL("zext_transport_new");
+    if (zext_transport_new(&peer.transport, &peer_storage, &calls) != Z_OK) FAIL("zext_transport_new");
 
     z_owned_config_t config;
     if (z_config_default(&config) != Z_OK) FAIL("z_config_default");

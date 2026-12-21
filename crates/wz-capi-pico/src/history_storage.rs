@@ -3,7 +3,7 @@
 
 //! The history doors: an advanced publisher's cache in bytes the program lends it, with a choice
 //! of what a full cache does with a new sample, and a clock one session's history stamps are read
-//! from (`zext.h`, `docs/design/zext-history-options.md`).
+//! from (`zext.h`, `docs/design/zext-history-in-program-memory.md`).
 //!
 //! An advanced publisher's cache keeps whole samples (key, payload, encoding, attachment, time,
 //! source, kind) and answers zenoh's cache queries with them, on its own reply QoS. By default it

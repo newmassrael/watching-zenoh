@@ -1,16 +1,20 @@
-# Edge parity: the jobs outside L3 at zenoh-pico's bytes
+# The jobs outside L3 at zenoh-pico's bytes
 
-Status: design, 2026-11-30, on `def2719abe`. Lane edge-parity of the byte plan for `pico-api-coop-nostd`
+Status: in progress, 2026-11-30.
+
+Lane edge-parity of the byte plan for `pico-api-coop-nostd`
 (the twin, 582,686 B) under zenoh-pico's 280,287 B. Scope: the six jobs outside the L3 session that no
 designed step owns or prices whole: doors, text and interfaces, connectivity, scouting, tasks, system
-and lock. Nothing here was built or measured by this lane. Every figure is one of two kinds:
+and lock. The steps of section 11 are built; `edge-doors-scouting-links-advanced.md` re-reads the doors, scouting and
+links jobs at `6e0274026f` and its figures supersede sections 1, 2 and 5 here. Every figure is one of
+two kinds:
 **measured**, read from the size ledger's explain report of the twin at `def2719abe` (owner lines by
 job, whole bodies over every area, zenoh-pico `6a881c21dad1` in the same report), or **estimated**,
 named as one with its basis beside it.
 
 Inputs: the closure analysis of 2026-11-30 (its job classifier, its one-step-per-body ownership of
 every wz body, and its section 3 body lists, reused here unchanged so no body is priced twice), the
-designs `u2-doors-as-data.md` (branch u2-doors-1130), `u1-one-session-core.md` (u1-core-1130),
+designs `doors-as-data.md` (branch u2-doors-1130), `u1-one-session-core.md` (u1-core-1130),
 `door-entry.md` (TD4, td4-lock-1130), `u3-closed-link-set.md`, and zenoh-pico's sources at the pin.
 
 ## 1. Readings
@@ -468,8 +472,8 @@ the ceilings set here. Y3 is the client's: -900 to -1,400 of its system job.
 
 ## 10. What this note does not claim
 
-- No figure was built or measured by this lane. The readings are the explain report of `def2719abe`; the
-  targets are estimates from the bodies named, each to be read on the main session's report at its SHA.
+- The readings are the explain report of `def2719abe`; the targets are estimates from the bodies
+  named, each to be read on the main session's report at its SHA.
 - That the doors job reaches 1.0x: it does only if U2's G1, D1, D2, W1 land at the high end of their
   ranges with nearly all of each range in doors lines, and K1 goes past its present range (2.2). This
   note's payload steps give 900 to 1,600 B of slack toward it, not the job.
@@ -484,8 +488,7 @@ the ceilings set here. Y3 is the client's: -900 to -1,400 of its system job.
 ## 11. Bodies removed, by step
 
 Each step names the bodies its commit deletes, or takes out of the build it is for, beside what
-replaces them. Nothing here was built or measured; the main session's explain report at each SHA is
-the reading.
+replaces them.
 
 | step | removed | replaced by |
 |---|---|---|

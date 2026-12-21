@@ -112,6 +112,10 @@ whether all are told before it reads any, as its look at the wake takes the wake
 marks, a run of more than 32 rows, a heap row past 32 or room, is asked of the table as before.
 A bit a row's last link left, or its open's answer raised, costs one read, which lowers it.
 
+These words gave way to one word of the transport's, in which every link is marked on a bit its
+handle's count names (`docs/design/pass-cost.md` section 8.1, PC-6 item 2): no row is left with
+no word, and the waits carry no marks.
+
 zenoh-pico's empty read against the step after this one, line by line:
 
 | zenoh-pico (`_zp_unicast_read`, not a single read) | wz empty step (`seat_wait`, `Found::pending`) |

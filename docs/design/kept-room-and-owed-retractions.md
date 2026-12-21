@@ -1,5 +1,7 @@
 # What each face was told, and what it is owed
 
+Status: reference, 2026-12-14.
+
 A change of the declarations is made under the session's take, and a write that waited for a
 link's room there would hold every other operation of the session behind it: where the faces
 share the session's send lock (`wz_send_lock`), where one lock holds the state and every link

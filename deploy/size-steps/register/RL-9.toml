@@ -1,0 +1,13 @@
+title = "a borrowed closure called by its code address, with no table"
+design = "docs/size/steps/reloc-free.md"
+section = "3.2.2"
+status = "not-started"
+families = ["payload", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Taken apart from RL with the coordinator's leave. Read on the shared library of
+# pico-api-coop-nostd: 13 closure tables (`&mut dyn FnMut` and `&dyn Fn` with call_once
+# beside call_mut), 576 B of .data.rel.ro; 447 places in the library's crates borrow one.
+estimate = [576, 900]
+deletes = ["&mut dyn FnMut", "&dyn Fn"]
+after = ["RL-1"]

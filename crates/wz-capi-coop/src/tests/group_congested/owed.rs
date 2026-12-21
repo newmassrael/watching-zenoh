@@ -8,14 +8,14 @@
 //! task runs: the test reads the session itself, in every form of the engine's calls.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use wz_capi_port::SessionDrive;
 use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 #[cfg(feature = "queryable")]
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::policy::MulticastSendHold;
@@ -87,33 +87,28 @@ impl AppPort for Refusing {
 
 /// A session of member 1, telling the group its entities, over a stack behind `gate`,
 /// whose group keeps what its full socket refuses; and its transport.
-fn open_refusing(
-    network: &Arc<Network>,
-    gate: &Arc<Gate>,
-) -> (EngineHold<Engine>, Arc<AppTransport>) {
-    let own = Arc::new(Mutex::new(Weak::new()));
-    let transport = Arc::new(AppTransport::new(
+fn open_refusing(network: &Arc<Network>, gate: &Arc<Gate>) -> (EngineHold<Engine>, TransportHold) {
+    let own = Arc::new(Mutex::new(None));
+    let transport = AppTransport::over_port(
         AppLinkTable::new(),
-        Box::new(Refusing {
+        Refusing {
             stack: MemberStack {
                 network: Arc::clone(network),
                 member: 1,
                 transport: Arc::clone(&own),
             },
             gate: Arc::clone(gate),
-        }),
-    ));
-    *own.lock().unwrap() = Arc::downgrade(&transport);
+        },
+        None,
+    );
+    *own.lock().unwrap() = Some(TransportHold::loose(&transport));
     let config: crate::tests::Stated = member_config(1, GROUP);
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_multicast_send_hold(MulticastSendHold::On)
         .expect("the build carries the hold");
     let engine = Engine::open_stated_under(
-        app_links(SessionTransport::new(
-            Arc::clone(&transport),
-            &config.limits,
-        )),
+        app_links(SessionTransport::new(transport.clone(), &config.limits)),
         host::Clock,
         host::Entropy,
         config,

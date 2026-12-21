@@ -29,7 +29,11 @@ impl ProgramTime for SetTime {
 fn measure_the_cost_of_a_reading() {
     const READINGS: u64 = 10_000_000;
     const ROUNDS: usize = 7;
-    let hold = TimeBaseHold::new(Box::new(SetTime(Arc::new(AtomicU64::new(7)))));
+    let hold = TimeBaseHold::new(
+        Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+        Box::new(SetTime(Arc::new(AtomicU64::new(7)))),
+    )
+    .expect("a storage of its own");
     // SAFETY: `hold` stands until the end of the test, after every reader thread was joined.
     let time = unsafe { hold.time() };
     let read = || {

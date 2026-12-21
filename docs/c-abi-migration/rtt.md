@@ -118,7 +118,7 @@ thread handed the message or the write.
 
 ## 4. The structure
 
-The textbook path, which section 3.0 of `twin-budget.md` (the owner's ruling) places at L2 and L3:
+The textbook path, which section 3.0 of `api-twin-budget.md` (the owner's ruling) places at L2 and L3:
 - A message reaches its callback in the same wake that read it, from one walk, with one take of the
   session's lock for the dispatch, and the dispatch's take is the only one a message costs the read.
 - A put, from the callback or from the program, takes one lock for its decision and the face's send

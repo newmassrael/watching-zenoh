@@ -181,6 +181,8 @@ pub(super) const MAX_MULTICAST_REPLIES: usize =
     limit(option_env!("WZ_LIMIT_MAX_MULTICAST_REPLIES"), 8);
 pub(super) const MAX_TASKS: usize = limit(option_env!("WZ_LIMIT_MAX_TASKS"), pico_or(11, 16));
 pub(super) const MAX_TIMERS: usize = limit(option_env!("WZ_LIMIT_MAX_TIMERS"), 16);
+pub(super) const MOST_RECEIVE_OWNERS: usize =
+    limit(option_env!("WZ_LIMIT_MOST_RECEIVE_OWNERS"), 16);
 pub(super) const MAX_TICKERS: usize = limit(option_env!("WZ_LIMIT_MAX_TICKERS"), 16);
 pub(super) const MAX_GATED_PUBLISHERS: usize =
     limit(option_env!("WZ_LIMIT_MAX_GATED_PUBLISHERS"), 4);

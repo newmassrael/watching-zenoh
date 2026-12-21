@@ -469,7 +469,8 @@ fn each_client_of_one_port_is_heard(endpoint: &str, owned: bool) {
     let material = tls();
     // A pool of the test's own, whose one owner holds every face of the listener.
     let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-    pool.name(core::num::NonZeroUsize::new(1));
+    pool.name(core::num::NonZeroUsize::new(1))
+        .expect("the build holds that many owners");
     let quiet = |whatami, zid| {
         client_config().with(|config| CoopConfig {
             whatami,

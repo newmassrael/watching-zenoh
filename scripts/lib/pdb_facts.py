@@ -17,10 +17,16 @@ of blocks it occupies. Of its streams:
 
   * the PDB information stream (1): the GUID and the age a DLL's CodeView debug record names, so a
     PDB of another build is told apart, and the named stream map, which finds /names;
-  * the DBI stream (3): the machine, the module list (each module's symbol stream, the bytes of
-    its symbols and of its C13 line information) and the stream of the global symbol records;
+  * the DBI stream (3): the machine, the module list (each module's name, the object or library
+    file it came from, its symbol stream, the bytes of its symbols and of its C13 line
+    information), the stream of the global symbol records, and the section contributions: each
+    run of bytes of an output section that one module's input section put there, with the
+    module's index in the module list (a module with no symbol stream included);
   * each module's stream: its procedures with the inline sites nested in each and their binary
-    annotations; the linker module's output sections and section groups; and its C13
+    annotations; its data records (S_LDATA32 and S_GDATA32, a function's static among them: a
+    name, a place and a type index, whose bytes the contribution that holds them states, as the
+    reader does not read the type stream); the linker module's output sections and section
+    groups; and its C13
     subsections: each procedure's line block, the file checksum entries that name each file, and
     each inlined function's declaration line;
   * /names, the string table the file checksum entries point into;
@@ -77,6 +83,8 @@ S_END = 0x0006
 S_THUNK32 = 0x1102
 S_BLOCK32 = 0x1103
 S_WITH32 = 0x1104
+S_LDATA32 = 0x110C
+S_GDATA32 = 0x110D
 S_PUB32 = 0x110E
 S_LPROC32 = 0x110F
 S_GPROC32 = 0x1110
@@ -98,6 +106,13 @@ SITES = frozenset((S_INLINESITE, S_INLINESITE2))
 # Records that open a scope closed by an end record, besides the procedures and the sites.
 OTHER_SCOPES = frozenset((S_THUNK32, S_BLOCK32, S_WITH32, S_SEPCODE))
 SCOPE_ENDS = frozenset((S_END, S_PROC_ID_END, S_INLINESITE_END))
+DATA = frozenset((S_LDATA32, S_GDATA32))
+
+# The section contribution substream's versions, each with the bytes of one of its entries (the
+# second adds the index of the input section in its object file).
+SECTION_CONTRIBUTIONS_V60 = 0xEFFE0000 + 19970605
+SECTION_CONTRIBUTIONS_V2 = 0xEFFE0000 + 20140516
+CONTRIBUTION_ENTRY = {SECTION_CONTRIBUTIONS_V60: 28, SECTION_CONTRIBUTIONS_V2: 32}
 
 # C13 subsection kinds (DEBUG_S_SUBSECTION_TYPE) and the flag that has a reader skip one.
 DEBUG_S_LINES = 0xF2
@@ -210,17 +225,47 @@ class Group:
 
 
 @dataclass(frozen=True)
-class Module:
-    """One module of the DBI stream: its procedures, its line blocks by where their code starts,
-    its file names by id, each inlined function's declared file id and line, and the linker's
-    section and group records when it is the linker's module."""
+class DataSymbol:
+    """A data record of a module's symbols: where the data is (segment and offset), its type
+    index, its name, and whether the record is S_GDATA32 (a global) or S_LDATA32 (a static, of the
+    module or of a function); a record nested in a procedure is kept with the module's others."""
+    segment: int
+    offset: int
+    type: int
     name: str
+    is_global: bool
+
+
+@dataclass(frozen=True)
+class Module:
+    """One module of the DBI stream: its name and the object or library file it came from, its
+    procedures, its line blocks by where their code starts, its file names by id, each inlined
+    function's declared file id and line, the linker's section and group records when it is the
+    linker's module, and its data records."""
+    name: str
+    object_file: str
     procedures: tuple[Procedure, ...]
     lines: Mapping[tuple[int, int], LineBlock]
     files: Mapping[int, str]
     inlinees: Mapping[int, tuple[int, int]]
     sections: tuple[SectionRecord, ...]
     groups: tuple[Group, ...]
+    data: tuple[DataSymbol, ...]
+
+
+@dataclass(frozen=True)
+class Contribution:
+    """A section contribution of the DBI stream: bytes [offset, offset + size) of output section
+    `segment` that one input section put there, that input section's characteristics, and the
+    module it came from: its index in the DBI module list, its name and its object or library
+    file."""
+    segment: int
+    offset: int
+    size: int
+    characteristics: int
+    module: int
+    module_name: str
+    object_file: str
 
 
 @dataclass(frozen=True)
@@ -240,6 +285,7 @@ class Pdb:
     machine: int
     modules: tuple[Module, ...]
     publics: tuple[Public, ...]
+    contributions: tuple[Contribution, ...]
 
 
 class _Cursor:
@@ -368,18 +414,21 @@ def _names(stream: bytes) -> bytes:
 @dataclass(frozen=True)
 class _ModuleRow:
     name: str
+    object_file: str
     stream: int
     symbols: int
     c11: int
     c13: int
 
 
-def _dbi(stream: bytes) -> tuple[int, int, list[_ModuleRow]]:
-    """(machine, the global symbol records' stream, each module's row) of the DBI stream."""
+def _dbi(stream: bytes) -> tuple[int, int, list[_ModuleRow], list[Contribution]]:
+    """(machine, the global symbol records' stream, each module's row, the section
+    contributions) of the DBI stream."""
     if len(stream) < DBI_HEADER:
         raise PdbError("the DBI stream is shorter than its header")
     fields = struct.unpack_from("<iIIHHHHHHiiiiiIiiHHI", stream, 0)
-    records, modules_size, machine = fields[7], fields[9], fields[18]
+    records, modules_size, contributions_size, machine = (fields[7], fields[9], fields[10],
+                                                          fields[18])
     cur = _Cursor(stream, "the DBI stream's module list", DBI_HEADER, DBI_HEADER + modules_size)
     rows: list[_ModuleRow] = []
     while cur.left() > 0:
@@ -389,12 +438,39 @@ def _dbi(stream: bytes) -> tuple[int, int, list[_ModuleRow]]:
         symbols, c11, c13 = cur.u32(), cur.u32(), cur.u32()
         cur.take(2 + 2 + 4 + 4 + 4)
         name = cur.cstring()
-        cur.cstring()
+        object_file = cur.cstring()
         cur.align(4, DBI_HEADER)
         if cur.at - start < MODULE_HEADER:
             raise PdbError("a module row of the DBI stream is shorter than its header")
-        rows.append(_ModuleRow(name, index, symbols, c11, c13))
-    return machine, records, rows
+        rows.append(_ModuleRow(name, object_file, index, symbols, c11, c13))
+    at = DBI_HEADER + modules_size
+    return machine, records, rows, _contributions(stream, at, contributions_size, rows)
+
+
+def _contributions(stream: bytes, at: int, size: int, rows: Sequence[_ModuleRow]
+                   ) -> list[Contribution]:
+    """The section contribution substream ([at, at + size) of the DBI stream), each entry with the
+    name and the file of the module whose index it holds; a substream of no bytes holds none."""
+    if size == 0:
+        return []
+    what = "the DBI stream's section contributions"
+    cur = _Cursor(stream, what, at, at + size)
+    version = cur.u32()
+    entry = CONTRIBUTION_ENTRY.get(version)
+    if entry is None:
+        raise PdbError(f"{what} are of version {version:#x}, which the format does not define")
+    out: list[Contribution] = []
+    while cur.left() > 0:
+        body = _Cursor(cur.take(entry), "a section contribution")
+        segment = body.u16()
+        body.take(2)
+        offset, length, characteristics, module = body.u32(), body.u32(), body.u32(), body.u16()
+        if module >= len(rows):
+            raise PdbError(f"a section contribution names module {module} of {len(rows)}")
+        row = rows[module]
+        out.append(Contribution(segment, offset, length, characteristics, module, row.name,
+                                row.object_file))
+    return out
 
 
 # ── a module ───────────────────────────────────────────────────────────────────────────────────
@@ -546,13 +622,14 @@ def _inlinee_lines(data: bytes) -> dict[int, tuple[int, int]]:
 
 
 def _symbols(data: bytes, end: int, inlinees: Mapping[int, tuple[int, int]], what: str
-             ) -> tuple[list[Procedure], list[SectionRecord], list[Group]]:
-    """The procedures and the linker's section and group records of a module's symbols ([4, end)
-    of its stream), each procedure with the inline sites nested in it."""
+             ) -> tuple[list[Procedure], list[SectionRecord], list[Group], list[DataSymbol]]:
+    """The procedures, the linker's section and group records and the data records of a module's
+    symbols ([4, end) of its stream), each procedure with the inline sites nested in it."""
     cur = _Cursor(data, what, 4, end)
     procedures: list[Procedure] = []
     sections: list[SectionRecord] = []
     groups: list[Group] = []
+    held: list[DataSymbol] = []
     # Each open scope: "procedure", "site" with the site's index, or "other".
     scopes: list[tuple[str, int]] = []
     head: tuple[int, int, int, str] | None = None
@@ -603,9 +680,13 @@ def _symbols(data: bytes, end: int, inlinees: Mapping[int, tuple[int, int]], wha
         elif kind == S_COFFGROUP:
             size, characteristics, offset, segment = body.u32(), body.u32(), body.u32(), body.u16()
             groups.append(Group(segment, offset, size, characteristics, body.cstring()))
+        elif kind in DATA:
+            type_index, offset, segment = body.u32(), body.u32(), body.u16()
+            held.append(DataSymbol(segment, offset, type_index, body.cstring(),
+                                   kind == S_GDATA32))
     if scopes:
         raise PdbError(f"{what} leaves {len(scopes)} scope(s) open at its end")
-    return procedures, sections, groups
+    return procedures, sections, groups, held
 
 
 def _module(stream: bytes, row: _ModuleRow, names: bytes) -> Module:
@@ -632,10 +713,10 @@ def _module(stream: bytes, row: _ModuleRow, names: bytes) -> Module:
                 inlinees.setdefault(inlinee, place)
     files = {file: _string_at(names, offset, f"a file of module {row.name}")
              for file, offset in checksums.items()}
-    procedures, sections, groups = (_symbols(stream, row.symbols, inlinees, what)
-                                    if row.symbols else ([], [], []))
-    return Module(row.name, tuple(procedures), lines, files, inlinees, tuple(sections),
-                  tuple(groups))
+    procedures, sections, groups, held = (_symbols(stream, row.symbols, inlinees, what)
+                                          if row.symbols else ([], [], [], []))
+    return Module(row.name, row.object_file, tuple(procedures), lines, files, inlinees,
+                  tuple(sections), tuple(groups), tuple(held))
 
 
 def _publics(stream: bytes) -> list[Public]:
@@ -664,7 +745,7 @@ def read_pdb(data: bytes) -> Pdb:
     if index is None or index >= len(streams):
         raise PdbError(f"the PDB names no {NAMES} stream, which every file name is in")
     names = _names(streams[index])
-    machine, records, rows = _dbi(streams[DBI_STREAM])
+    machine, records, rows, contributions = _dbi(streams[DBI_STREAM])
     modules: list[Module] = []
     for row in rows:
         if row.stream == NO_STREAM:
@@ -674,7 +755,7 @@ def read_pdb(data: bytes) -> Pdb:
         modules.append(_module(streams[row.stream], row, names))
     publics = (_publics(streams[records]) if records != NO_STREAM and records < len(streams)
                else [])
-    return Pdb(guid, age, machine, tuple(modules), tuple(publics))
+    return Pdb(guid, age, machine, tuple(modules), tuple(publics), tuple(contributions))
 
 
 # ── the test builder ───────────────────────────────────────────────────────────────────────────
@@ -729,6 +810,11 @@ def group_record(segment: int, offset: int, size: int, characteristics: int, nam
                   + name.encode() + b"\0")
 
 
+def data_record(segment: int, offset: int, name: str, type_index: int = 0,
+                kind: int = S_GDATA32) -> bytes:
+    return record(kind, struct.pack("<IIH", type_index, offset, segment) + name.encode() + b"\0")
+
+
 def public_record(segment: int, offset: int, name: str, flags: int = 2) -> bytes:
     return record(S_PUB32, struct.pack("<IIH", flags, offset, segment) + name.encode() + b"\0")
 
@@ -743,12 +829,17 @@ def built_file_id(index: int) -> int:
 class ModuleSpec:
     """A module `build_test_pdb` writes: its name, its files (ids by `built_file_id`), its symbol
     records (the record helpers), its line blocks as (segment, offset, size, rows of (offset,
-    file index, line)), and its inlinee lines as (inlinee, file index, line)."""
+    file index, line)), its inlinee lines as (inlinee, file index, line), the object or library
+    file it came from, its section contributions as (segment, offset, size, characteristics), and
+    whether its row names no stream (`streamless`, which writes none of its symbols or lines)."""
     name: str
     files: tuple[str, ...] = ()
     symbols: tuple[bytes, ...] = ()
     lines: tuple[tuple[int, int, int, tuple[tuple[int, int, int], ...]], ...] = ()
     inlinees: tuple[tuple[int, int, int], ...] = ()
+    object_file: str = ""
+    contributions: tuple[tuple[int, int, int, int], ...] = ()
+    streamless: bool = False
 
 
 def _subsection(kind: int, data: bytes) -> bytes:
@@ -809,10 +900,14 @@ def msf_file(streams: Sequence[bytes | None], block: int = 512) -> bytes:
 
 
 def build_test_pdb(guid: bytes, age: int, machine: int, modules: Sequence[ModuleSpec],
-                   publics: Sequence[bytes] = (), block: int = 512) -> bytes:
+                   publics: Sequence[bytes] = (), block: int = 512,
+                   contribution_version: int = SECTION_CONTRIBUTIONS_V60) -> bytes:
     """A PDB of `modules` and of the public records `publics` (`public_record`), with the GUID, age
     and machine given: streams 0, 2 and 4 empty, 1 the information stream, 3 the DBI stream, 5
-    /names, 6 the global symbol records, and each module's stream after them."""
+    /names, 6 the global symbol records, and each module's stream after them. The modules'
+    section contributions, in the order of their sections and offsets, are a substream of
+    `contribution_version` (an entry of 32 bytes for the second version, of 28 for any other),
+    written only when a module states one."""
     table = b"\0"
     file_names: dict[str, int] = {}
     for name in sorted({name for module in modules for name in module.files}):
@@ -825,12 +920,25 @@ def build_test_pdb(guid: bytes, age: int, machine: int, modules: Sequence[Module
                    + struct.pack("<7I", 1, 1, 1, 1, 0, 0, 5))
     streams: list[bytes] = []
     rows = b""
-    for n, module in enumerate(modules):
-        stream, symbols, c13 = _module_stream(module, file_names)
-        streams.append(stream)
-        row = (b"\0" * (4 + 28 + 2) + struct.pack("<HIII", 7 + n, symbols, 0, c13)
-               + b"\0" * (2 + 2 + 4 + 4 + 4) + module.name.encode() + b"\0\0")
+    for module in modules:
+        if module.streamless:
+            index, symbols, c13 = NO_STREAM, 0, 0
+        else:
+            stream, symbols, c13 = _module_stream(module, file_names)
+            index = 7 + len(streams)
+            streams.append(stream)
+        row = (b"\0" * (4 + 28 + 2) + struct.pack("<HIII", index, symbols, 0, c13)
+               + b"\0" * (2 + 2 + 4 + 4 + 4) + module.name.encode() + b"\0"
+               + module.object_file.encode() + b"\0")
         rows += row + b"\0" * (-len(row) % 4)
+    entries = sorted((segment, offset, n, size, characteristics)
+                     for n, module in enumerate(modules)
+                     for segment, offset, size, characteristics in module.contributions)
+    extra = b"\0" * 4 if contribution_version == SECTION_CONTRIBUTIONS_V2 else b""
+    contributions = (struct.pack("<I", contribution_version) + b"".join(
+        struct.pack("<HHIIIHHII", segment, 0, offset, size, characteristics, n, 0, 0, 0) + extra
+        for segment, offset, n, size, characteristics in entries) if entries else b"")
     dbi = struct.pack("<iIIHHHHHHiiiiiIiiHHI", -1, DBI_VERSION, age, NO_STREAM, 0, NO_STREAM, 0, 6,
-                      0, len(rows), 0, 0, 0, 0, 0, 0, 0, 0, machine, 0) + rows
+                      0, len(rows), len(contributions), 0, 0, 0, 0, 0, 0, 0, machine,
+                      0) + rows + contributions
     return msf_file([b"", information, b"", dbi, b"", names, b"".join(publics), *streams], block)

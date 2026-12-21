@@ -1,5 +1,7 @@
 # The admin space of a client
 
+Status: reference, 2026-12-05.
+
 What the pinned upstream (zenoh 1.10.2) declares and answers as a node's admin
 space when the node is a CLIENT, compared with a peer and a router, and what wz
 does in each place. Every upstream claim is an anchor (`path` @ `needle`) into

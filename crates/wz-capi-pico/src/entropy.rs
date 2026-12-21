@@ -22,15 +22,15 @@
 //! opened from that config, for as long as it runs. The program's `drop(context)` runs once, when
 //! the last of them goes.
 
-use alloc::sync::Arc;
 use core::ffi::c_void;
+use core::mem::ManuallyDrop;
 
 use wz_session_core::entropy::{EntropyHolding, EntropySource, EntropyUnavailable, SharedDraw};
+use wz_session_core::program_storage::StorageHold;
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
 use crate::ffi::{guard_val, guarded};
-use crate::prelude::Box;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 
 /// The program's fill: `len` random bytes written at `buf`, Z_OK once every one is written. Any
@@ -58,6 +58,16 @@ pub struct zext_entropy_t {
 unsafe impl crate::sized_in::SizedIn for zext_entropy_t {
     /// The table up to its required call, `fill`: `drop` may be absent.
     const BASE: usize = core::mem::offset_of!(zext_entropy_t, drop);
+}
+
+/// The bytes of an entropy source's storage, which the program gives `zext_entropy_new`.
+pub const ZEXT_ENTROPY_STORAGE_SIZE: usize = 32;
+
+/// Where an entropy source lies: the program's, given to `zext_entropy_new`, and kept where it is
+/// until the source's `drop(context)` ran. Its bytes are the library's to write until then.
+#[repr(C)]
+pub struct zext_entropy_storage_t {
+    pub(crate) _opaque: [u64; ZEXT_ENTROPY_STORAGE_SIZE / 8],
 }
 
 /// An owned entropy source: the handle in its one word, null for the gravestone.
@@ -113,7 +123,7 @@ impl Drop for ProgramEntropy {
 /// A hold of a source the program supplies: the program's handle, a config's and a session's are
 /// each one.
 #[derive(Clone)]
-pub(crate) struct EntropyHold(Arc<ProgramEntropy>);
+pub(crate) struct EntropyHold(StorageHold<ProgramEntropy>);
 
 impl EntropySource for EntropyHold {
     fn try_fill_bytes(&mut self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
@@ -202,29 +212,35 @@ pub(crate) fn session_entropy(held: Option<EntropyHold>) -> SessionEntropy {
     )
 }
 
-/// The hold behind a loan, or `None` for a null loan or a gravestone.
+/// The hold behind a loan, lent, or `None` for a null loan or a gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loan of a live owned entropy source.
-unsafe fn hold_of<'a>(this_: *const zext_loaned_entropy_t) -> Option<&'a EntropyHold> {
+unsafe fn hold_of(this_: *const zext_loaned_entropy_t) -> Option<ManuallyDrop<EntropyHold>> {
     if this_.is_null() || (*this_).handle.is_null() {
         return None;
     }
-    Some(&*((*this_).handle as *const EntropyHold))
+    Some(ManuallyDrop::new(EntropyHold(ManuallyDrop::into_inner(
+        StorageHold::lent((*this_).handle),
+    ))))
 }
 
 /// An entropy source over the program's calls in `entropy`, which are copied no further than its
-/// `struct_size` (`crate::sized_in::read_in`). `this_` holds the gravestone on every error.
+/// `struct_size` (`crate::sized_in::read_in`), lying in `storage`. `this_` holds the gravestone
+/// on every error, and `storage` is then untouched.
 ///
-/// Z_OK; Z_ERR_NULL for a NULL `this_` or `entropy`, or a NULL `fill`; Z_EINVAL for a
+/// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `entropy`, or a NULL `fill`; Z_EINVAL for a
 /// `struct_size` short of `fill`; ZEXT_ERR_UNSUPPORTED for one past this build's table with a call
 /// set this build does not have.
 ///
 /// # Safety
-/// `this_` is writable; `entropy` is null or holds `struct_size` readable bytes.
+/// `this_` is writable; `storage` is null or writable, and stays where it is and is used for
+/// nothing else until the source's `drop(context)` ran; `entropy` is null or holds
+/// `struct_size` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_entropy_new(
     this_: *mut zext_owned_entropy_t,
+    storage: *mut zext_entropy_storage_t,
     entropy: *const zext_entropy_t,
 ) -> ZResult {
     guarded(|| {
@@ -232,6 +248,9 @@ pub unsafe extern "C" fn zext_entropy_new(
             return Z_ERR_NULL;
         }
         *this_ = zext_owned_entropy_t::null_value();
+        if storage.is_null() {
+            return Z_ERR_NULL;
+        }
         let calls = match crate::sized_in::read_in(entropy) {
             Ok(calls) => calls,
             Err(code) => return code,
@@ -241,13 +260,16 @@ pub unsafe extern "C" fn zext_entropy_new(
         };
         // The program's drop runs when the last hold goes: the program's, a config's or a
         // session's.
-        let hold = Box::new(EntropyHold(Arc::new(ProgramEntropy {
-            context: calls.context,
-            fill,
-            drop: calls.drop,
-        })));
+        let hold = StorageHold::place(
+            storage,
+            ProgramEntropy {
+                context: calls.context,
+                fill,
+                drop: calls.drop,
+            },
+        );
         *this_ = zext_owned_entropy_t {
-            handle: Box::into_raw(hold) as *mut c_void,
+            handle: hold.into_raw(),
         };
         Z_OK
     })
@@ -273,7 +295,7 @@ pub unsafe extern "C" fn zext_config_set_entropy(
             return Z_ERR_NULL;
         };
         let state = &mut *((*config).handle as *mut ConfigState);
-        state.entropy = Some(hold.clone());
+        state.entropy = Some(EntropyHold::clone(&hold));
         Z_OK
     })
 }
@@ -317,7 +339,7 @@ pub unsafe extern "C" fn zext_entropy_drop(this_: *mut zext_moved_entropy_t) {
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_entropy(handle: *mut c_void) {
-    drop(Box::from_raw(handle as *mut EntropyHold));
+    drop(StorageHold::<ProgramEntropy>::from_raw(handle));
 }
 
 crate::abi::impl_type_facts!(
@@ -422,6 +444,13 @@ mod tests {
         zext_owned_entropy_t::null_value()
     }
 
+    /// A program's storage for a source, which no source lies in yet.
+    fn storage() -> zext_entropy_storage_t {
+        zext_entropy_storage_t {
+            _opaque: [0; ZEXT_ENTROPY_STORAGE_SIZE / 8],
+        }
+    }
+
     /// The program's table is read no further than its `struct_size`: this build's table whole, a
     /// table that ends after `fill` (its `drop` then absent, so not run), a longer one with its
     /// tail zero, each made a source; a size short of `fill` and 0 refused, a longer table with a
@@ -431,10 +460,12 @@ mod tests {
     fn the_programs_table_is_read_by_its_size() {
         let program = Program::default();
         let mut made = 0;
+        // Each source made is dropped before the next is, so one storage serves them in turn.
+        let mut storage = storage();
         crate::sized_in::the_size_rule_holds(&calls(&program), Z_OK, |at| {
             let mut entropy = null_entropy();
-            // SAFETY: `entropy` is writable and `at` holds its `struct_size` bytes.
-            let code = unsafe { zext_entropy_new(&mut entropy, at) };
+            // SAFETY: `entropy` and `storage` are writable and `at` holds its `struct_size` bytes.
+            let code = unsafe { zext_entropy_new(&mut entropy, &mut storage, at) };
             // SAFETY: `entropy` is a live slot.
             let live = unsafe { zext_internal_entropy_check(&entropy) };
             assert_eq!(live, code == Z_OK);
@@ -453,22 +484,28 @@ mod tests {
         );
     }
 
-    /// A NULL slot, a NULL table and a table without its fill are refused, the slot left the
-    /// gravestone and nothing of the program's run. Turned red by a door that makes a source
-    /// without a fill, or leaves what the slot held.
+    /// A NULL slot, a NULL storage, a NULL table and a table without its fill are refused, the
+    /// slot left the gravestone, the storage unwritten and nothing of the program's run. Turned red
+    /// by a door that makes a source without a fill or a storage, or leaves what the slot held.
     #[test]
-    fn a_null_slot_calls_or_fill_is_refused_with_the_gravestone_left() {
+    fn a_null_slot_storage_calls_or_fill_is_refused_with_the_gravestone_left() {
         let program = Program::default();
+        let mut storage = storage();
         unsafe {
             assert_eq!(
-                zext_entropy_new(core::ptr::null_mut(), &calls(&program)),
+                zext_entropy_new(core::ptr::null_mut(), &mut storage, &calls(&program)),
                 Z_ERR_NULL
             );
             let mut entropy = zext_owned_entropy_t {
                 handle: core::ptr::NonNull::dangling().as_ptr(),
             };
             assert_eq!(
-                zext_entropy_new(&mut entropy, core::ptr::null()),
+                zext_entropy_new(&mut entropy, core::ptr::null_mut(), &calls(&program)),
+                Z_ERR_NULL
+            );
+            assert!(!zext_internal_entropy_check(&entropy));
+            assert_eq!(
+                zext_entropy_new(&mut entropy, &mut storage, core::ptr::null()),
                 Z_ERR_NULL
             );
             assert!(!zext_internal_entropy_check(&entropy));
@@ -476,9 +513,17 @@ mod tests {
                 fill: None,
                 ..calls(&program)
             };
-            assert_eq!(zext_entropy_new(&mut entropy, &no_fill), Z_ERR_NULL);
+            assert_eq!(
+                zext_entropy_new(&mut entropy, &mut storage, &no_fill),
+                Z_ERR_NULL
+            );
             assert!(!zext_internal_entropy_check(&entropy));
         }
+        assert_eq!(
+            storage._opaque,
+            [0; ZEXT_ENTROPY_STORAGE_SIZE / 8],
+            "a refused source writes nothing of the storage"
+        );
         assert_eq!(program.drops.load(Ordering::SeqCst), 0);
         assert_eq!(program.fills.load(Ordering::SeqCst), 0);
     }
@@ -517,9 +562,13 @@ mod tests {
     #[test]
     fn the_programs_drop_runs_once_when_the_last_holder_goes() {
         let program = Program::seeded(7);
+        let mut storage_entropy = storage();
         unsafe {
             let mut entropy = null_entropy();
-            assert_eq!(zext_entropy_new(&mut entropy, &calls(&program)), Z_OK);
+            assert_eq!(
+                zext_entropy_new(&mut entropy, &mut storage_entropy, &calls(&program)),
+                Z_OK
+            );
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
@@ -565,12 +614,15 @@ mod tests {
             refuses: true,
             ..Program::default()
         };
+        let mut storage_entropy = storage();
         unsafe {
             let mut entropy = null_entropy();
-            assert_eq!(zext_entropy_new(&mut entropy, &calls(&program)), Z_OK);
-            let mut held = hold_of(zext_entropy_loan(&entropy))
-                .expect("a live source")
-                .clone();
+            assert_eq!(
+                zext_entropy_new(&mut entropy, &mut storage_entropy, &calls(&program)),
+                Z_OK
+            );
+            let mut held =
+                EntropyHold::clone(&hold_of(zext_entropy_loan(&entropy)).expect("a live source"));
             assert_eq!(held.try_fill_bytes(&mut []), Ok(()));
             assert_eq!(program.fills.load(Ordering::SeqCst), 0, "nothing asked");
             assert_eq!(held.try_fill_bytes(&mut [0u8; 8]), Err(EntropyUnavailable));
@@ -594,20 +646,23 @@ mod tests {
             return;
         };
         let (first, second) = (Program::seeded(9), Program::seeded(9));
+        let (mut storage_one, mut storage_two) = (storage(), storage());
         unsafe {
             let (mut one, mut two) = (null_entropy(), null_entropy());
-            assert_eq!(zext_entropy_new(&mut one, &calls(&first)), Z_OK);
-            assert_eq!(zext_entropy_new(&mut two, &calls(&second)), Z_OK);
-            let by_shared = SessionEntropy::Program(
-                hold_of(zext_entropy_loan(&one))
-                    .expect("a live source")
-                    .clone(),
+            assert_eq!(
+                zext_entropy_new(&mut one, &mut storage_one, &calls(&first)),
+                Z_OK
             );
-            let mut by_own = SessionEntropy::Program(
-                hold_of(zext_entropy_loan(&two))
-                    .expect("a live source")
-                    .clone(),
+            assert_eq!(
+                zext_entropy_new(&mut two, &mut storage_two, &calls(&second)),
+                Z_OK
             );
+            let by_shared = SessionEntropy::Program(EntropyHold::clone(
+                &hold_of(zext_entropy_loan(&one)).expect("a live source"),
+            ));
+            let mut by_own = SessionEntropy::Program(EntropyHold::clone(
+                &hold_of(zext_entropy_loan(&two)).expect("a live source"),
+            ));
             let (mut drawn, mut owned) = ([0u8; 6], [0u8; 6]);
             assert_eq!(shared.draw(&by_shared, &mut drawn), Ok(()));
             assert_eq!(by_own.try_fill_bytes(&mut owned), Ok(()));
@@ -633,6 +688,7 @@ mod tests {
     ))]
     mod in_the_world {
         use super::*;
+        use crate::prelude::Box;
         use crate::sim_world::{Node, World};
         use crate::zid::Z_ID_SIZE;
         use std::sync::Arc;
@@ -659,12 +715,17 @@ mod tests {
         fn give_next(world: &World, program: &Arc<Program>) {
             let program = Arc::clone(program);
             world.configure_next_open(move |config| {
+                // The source lies past the session, in a storage the test never takes back.
+                let storage = Box::leak(Box::new(storage()));
                 // SAFETY: a null handle of this frame, which the source is made in; the calls,
                 // which the library copies, over a program the test holds past the session; and
                 // the config the open is about to consume, loaned.
                 unsafe {
                     let mut entropy = null_entropy();
-                    assert_eq!(zext_entropy_new(&mut entropy, &calls(&program)), Z_OK);
+                    assert_eq!(
+                        zext_entropy_new(&mut entropy, storage, &calls(&program)),
+                        Z_OK
+                    );
                     assert_eq!(
                         zext_config_set_entropy(config, zext_entropy_loan(&entropy)),
                         Z_OK

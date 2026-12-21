@@ -1,12 +1,14 @@
-# Agent reference (on-demand)
+# Agent reference
+
+Status: reference, 2026-12-22.
 
 This file is NOT auto-loaded. `CLAUDE.md` carries the rules every session needs
-and points here for the detail that only matters when the matching action is
-being taken (pushing, adding a license header, citing upstream, bumping a pin).
-Content here moved out of `CLAUDE.md` to cut the per-session token cost; the
-rules themselves stayed in `CLAUDE.md`.
+and points here, by section name, for the detail that only matters when the
+matching action is being taken (pushing, adding a license header, citing
+upstream, bumping a pin). The rules themselves are `CLAUDE.md`'s; the hooks and
+scripts named here own their behaviour.
 
-## Local CI gates (read before a push or when a hook refuses)
+## 1. Local CI gates (read before a push or when a hook refuses)
 
 The whole gate is moving from hosted CI to the build fleet, judged before a
 commit lands; the structure and its stages are in `docs/verdicts-in-the-fleet.md`.
@@ -52,8 +54,8 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   moving too, since raising the ceiling alone only silences the gate.
   Check 4 is blind to the schema case in the shape that has fired (the
   local binary that just migrated the store can still read it, so it
-  passes while hosted Layer A reds); all four firings -- R311y15, y401,
-  y406, y416 -- surfaced on hosted CI, never locally. Bump
+  passes while hosted Layer A reds); every firing so far surfaced on
+  hosted CI, never locally. Bump
   `MNEMOSYNE_REV` and `MNEMOSYNE_MAX_SCHEMA` together, in their own
   commit. (4) `mnemosyne-cli validate-workspace` -- blocks any commit
   that introduces a new T1 orphan or a resolved-but-still-ledgered
@@ -454,7 +456,7 @@ of the ceiling's compare build; `--symbols N` prints more movers. Fetch first:
 `origin/main` is the ref the run was sent with. It exits 1 only on a build
 failure; a growth is printed, not judged.
 
-## Stale MCP server and the tool pin
+## 2. Stale MCP server and the tool pin
 
 **If the Mnemosyne concept resources are unreachable, the MCP server is STALE,
 not absent.** `mnemosyne-mcp` is pinned to the same `MNEMOSYNE_REV` as the
@@ -462,21 +464,19 @@ CLI but nothing in the CI installer installs it, so a pin bump moves
 the CLI and leaves the server behind; it then dies at startup parsing
 a `mnemosyne.toml` field it does not know, and the client reports only
 `Connection closed` -- which reads exactly like "no server configured".
-R311y429 bumped the rev for `scan_exclusions` and this went undiagnosed
-for two rounds. Run `bash scripts/install-mnemosyne-mcp.sh` (reads the
+Run `bash scripts/install-mnemosyne-mcp.sh` (reads the
 rev from the pin, verifies with a real `initialize` handshake) and
 restart the session. Do NOT proceed treating the concepts as
 unavailable, and do NOT edit `mnemosyne.toml` to make the old server
 start.
 
-R311y462 made this failure mode LOUD instead of latent, and added one
-rule. `mnemosyne.toml` now carries `[tool] pin`, which must equal
+`mnemosyne.toml` carries `[tool] pin`, which must equal
 `MNEMOSYNE_REV` in `scripts/install-mnemosyne-cli.sh` -- one fact in two
 places on purpose: the installer constant is the SSOT (both workflows
 install it; `install-mnemosyne-mcp.sh` parses it out of HEAD), while the
 toml key is where every binary reads it, **including the MCP server,
 which the installer's schema gate never interrogates**. A build whose
-rev does not prefix-match the pin now refuses with an actionable error
+rev does not prefix-match the pin refuses with an actionable error
 instead of silently reinterpreting the tree. Consequence when moving
 it: install the new rev's **cli AND mcp**, confirm both from cargo's own
 ledger (`~/.cargo/.crates.toml`, not `--version`), then move both
@@ -484,34 +484,28 @@ constants in ONE commit. Backwards, the old binary dies in TOML parse
 before it can explain itself, and `MNEMOSYNE_PIN_SKIP=1` does not
 rescue that -- it is read only after the config has parsed.
 
-## Changelog append: history of the `--impact` leak
+## 3. Changelog append and `--impact`
 
 `--impact` takes STORE SECTION IDS, not the section-number you would say out
 loud -- `feature-inventory--.../5-atomic-feature-catalog/5-4-session`, not
 `§5.4-session`. Copy them out of `mnemosyne-cli query --list-sections`.
 The wrapper `scripts/append-round.sh` exists solely to resolve those ids BEFORE
-the append: this class has leaked six times (Round 193, y327, y503 x2, y579,
-y782), and the window is one call wide -- `validate_workspace` catches a bad
+the append: the window is one call wide -- `validate_workspace` catches a bad
 ref, but only after the entry has FROZEN, at which point the fix is no longer a
 retype but an `[[orphan_ledger]]` row plus a whole re-citing round. Calling
 `mnemosyne-cli append-changelog-entry` directly still works and is what the
 wrapper `exec`s; it just gives up the only cheap moment there is.
 
-Historical note: an earlier MCP build exposed an `append_changelog_entry_v2`
-tool that shelled to an `append-changelog-entry-v2` subcommand the CLI never
-shipped, failing `unknown command`. That tool name is RETIRED as of R423
-(`c2dbdf14`): the CLI + MCP binaries are version-aligned again and the MCP
-server now exposes `append_changelog_entry` (v1). The CLI
-`append-changelog-entry` stays the canonical append path; the surviving MCP v1
-tool is untested here. New entries use `entry_id_prefix = "Round "` (the
+The CLI `append-changelog-entry` is the canonical append path; the MCP
+server's `append_changelog_entry` is untested here, and the `_v2` tool name
+is retired. New entries use `entry_id_prefix = "Round "` (the
 date-based legacy entries remain as prose under the section heading; do not
 retrofit them to `Round N` form -- frozen-ledger spirit applies even though
 they predate the atomic store).
 
-## Atomic store background
+## 4. Atomic store background
 
-R408 markdown-doc retirement (2026-06-04): Mnemosyne upstream (R395-R400)
-retired the ParsedDoc validator, the `GENERATED.md` render, and the
+Mnemosyne retired the ParsedDoc validator, the `GENERATED.md` render and the
 `generate-docs` cascade. The former `mnemosyne.toml::workspace.docs` member
 files (ARCHITECTURE.md, README.md, docs/*.md) are now ordinary human-readable
 design notes that Mnemosyne no longer parses or section-orphan-validates. Edit
@@ -519,11 +513,9 @@ them directly; they are not the validated surface and may drift from the store.
 To read the SSOT, use `mnemosyne-cli query` / `query_section`, not a rendered
 doc.
 
-Phase A / B / C / D / E atomic-decompose migration completed at Round 27. All
-12 registered docs live in the atomic store with typed Section bodies. The
-transitional raw `Edit` / `Write` carve-out is closed (historical context only).
-Schema v8 at the R408 migration; the section / entry counts move every round,
-so read them from `validate_workspace`, never from prose.
+The registered docs live in the atomic store with typed Section bodies, and no
+raw `Edit` / `Write` carve-out remains. The schema version and the section and
+entry counts move, so read them from `validate_workspace`, never from prose.
 
 No NarrativeSection / `prose_blocks` escape-hatch -- that route is
 `mnemosyne://concepts/anti-patterns` #9 violation (schema extensions are out of
@@ -531,7 +523,7 @@ scope; the 4 entity types are closed-form per Round 60 ratify). If a piece of
 prose appears "un-decomposable", that is a signal to restructure the prose, not
 to add an escape-hatch field.
 
-## License + SPDX header policy (detail)
+## 5. License + SPDX header policy (detail)
 
 This project is **source-available**:
 `LicenseRef-watching-zenoh-NonCommercial-1.0` (free for personal
@@ -554,14 +546,9 @@ when any tracked file still carries the old expression).
 
 That script takes a REQUIRED mode and has no default: `--check`
 reads, `--apply` writes, `--selftest` drives both against a fixture.
-An unknown argument is refused by name. Until R2104b it decided with
-`"--check" in sys.argv`, so every other input -- `--help`, a typo, no
-argument at all -- fell through to the REWRITE path; `--help` printed
-`rewrote 0 file(s)` and exited 0. Read and write are opposites here,
-so the program will not guess which was meant.
-
-(R311y794 removed `runtime/**/*.{rs,c,h}` from the header list: there is no
-`runtime/` directory in this tree and there has not been one.)
+An unknown argument is refused by name. Read and write are opposites here,
+so the program will not guess which was meant: a default once sent `--help`
+and typos down the rewrite path.
 
 **Generated files** (`out/**`, committed in-repo since R311y22) carry
 whatever header `sce-codegen` emits: SCE's own header where SCE emits
@@ -597,7 +584,7 @@ delegation; the reasoning is in `THIRD_PARTY.md`.
 config TOML) inherit the repo-level `LICENSE` and do not require
 in-file SPDX headers.
 
-## External references (detail)
+## 6. External references (detail)
 
 These are **reference sources, not dependencies** -- wz is written from scratch,
 so nothing below is a cargo dep of this workspace. Upstream zenoh, zenoh-c and

@@ -1,17 +1,11 @@
-# Scouting FSM — prose sketch
+# The scouting state machine
 
-**Status.** Pre-implementation prose, derived from `docs/wire-spec-subset.md`
-§3 (Scout/Hello row), `ARCHITECTURE.md` §2.1 (MVP scope), `docs/session-fsm.md`
-§4 (scouting summary that this document expands), `docs/rfc-sce-protocol-
-synthesis.md` §5.M (trust class machinery), and direct read of zenoh-pico
-1.9.0 HEAD `3b3ab65` (`src/{session/scout.c, net/{session.c, primitives.c},
-api/api.c, transport/multicast/{transport.c, lease.c, rx.c},
-protocol/definitions/transport.c, session/interest.c,
-transport/unicast/accept.c}` + `include/zenoh-pico/{api/{constants.h,
-primitives.h}, config.h.in, protocol/definitions/transport.h,
-session/interest.h}`). Mirrors the structure of `docs/reassembly-fsm.md`.
-This document is the canonical prose stress-test of the scouting layer
-before SCE Phase A authoring of `sources/session/scouting.scxml`.
+Status: in progress, 2026-05-08.
+
+This note is the prose model of the Scout/Hello discovery layer that `sources/session/scouting.scxml`
+implements, with each mode's body grounded in a direct read of zenoh-pico 1.9.0 at `3b3ab65`; it
+also closes OQ-W3 (section 3) and OQ-W9 (section 6.4). The session machine it feeds is
+`docs/session-fsm.md`; where the machine and this note differ, the machine is right.
 
 **Scope.** Scout/Hello discovery layer that drives the `Init →
 LinkOpening → Opening` outbound trigger of `docs/session-fsm.md` §2.2.
@@ -41,25 +35,11 @@ where multicast scouting interacts with multicast session bring-up.
   for the *active* scouting body and for the absence of a
   *passive*/*static* zenoh-pico equivalent.
 
-**Outputs.** (1) A legible state model for the three modes, with each
-mode's body grounded in zenoh-pico file:line evidence (or explicitly
-flagged as a watching-zenoh addition with rationale). (2) A concrete
-answer to OQ-W3 (Interest semantics with no router present) — §3. (3)
-A concrete answer to OQ-W9 (client+multicast session) — §6. (4) Two
-new design gaps (G-SCT-1 passive mode justification, G-SCT-2
-unsolicited Hello broadcaster) and one new open question (OQ-W23 —
-passive mode deploy schema).
-
-**Non-outputs.** SCXML source (blocked on Phase A), multicast session
-peer-table state (covered by `session-fsm.md` §3), authoring of the
-network-layer Interest FSM (declare_fsm.scxml is a sibling concern
-sketched at arm's length here in §3.4).
-
 ---
 
-## §1 Framing overview
+## 1. Framing overview
 
-### §1.1 Position and triggers
+### 1.1 Position and triggers
 
 The scouting layer is **pre-session**. It has one job: turn an
 abstract intention to join a Zenoh mesh ("I am a peer / client and I
@@ -122,7 +102,7 @@ never participates in declaration routing. Those are the session FSM's
 and the network-layer FSMs' concerns — the boundaries are clean by
 construction.
 
-### §1.2 Scout/Hello wire shape
+### 1.2 Scout/Hello wire shape
 
 Two messages, both classified Included in `wire-spec-subset.md` §3.
 
@@ -172,7 +152,7 @@ Hello reception (`scout.c:60`). `deploy/mcu_target.yaml:324` sets
 `scout_rx_pool.slot_size: 256`, comfortably above the encoded Scout
 upper bound (header + version + what + 16-byte zid ≈ 19 bytes).
 
-### §1.3 Scouting link vs session link — distinct instances
+### 1.3 Scouting link vs session link — distinct instances
 
 The **scouting link** is a separate `link` kind instance from any
 **session link**, even when both use UDP multicast on the same
@@ -203,7 +183,7 @@ reassembly pool binding on `untrusted` links (a Scout/Hello message is
 small and never fragments — the wire shape's len-prefixed locator
 array is bounded by `hello_max_peers`).
 
-### §1.4 Three modes and the zenoh-pico mapping
+### 1.4 Three modes and the zenoh-pico mapping
 
 watching-zenoh's deploy.yaml `scouting.mode` enum has three values:
 `active` / `passive` / `static`. zenoh-pico has **one** scouting
@@ -215,7 +195,7 @@ parity requirement. Mapping:
 | watching-zenoh mode | zenoh-pico mapping | Status |
 |---|---|---|
 | `active` | `_z_scout_inner(...exit_on_first=true|false, timeout)` 1-shot. `~/zenoh-pico/src/session/scout.c:142-165`, `~/zenoh-pico/src/net/session.c:69` (called with `exit_on_first=true` from `_z_open` no-locator fallback), or `~/zenoh-pico/src/api/api.c:822` (called with `exit_on_first=false` from public `z_scout()`). | **zenoh-pico parity (Included)** |
-| `passive` | No direct equivalent — zenoh-pico has no daemon that listens for unsolicited Hello and feeds them to a peer-table. The closest analog is multicast peer Join (`~/zenoh-pico/src/transport/multicast/lease.c:184-199`, `Z_JOIN_INTERVAL=2500ms`), but Join is a session-layer concern, not scouting. | **deferred to Phase D+** (OQ-W23 closed 2026-05-01 후속 #5 — defer). Not in MVP `mode` enum. Rolling-deploy / late-arriving-peer scenarios are operator-ergonomics improvements, not zenoh-pico parity (ARCHITECTURE §2.0); they belong with the broader Phase D AP-platform work, not with the priority MCU parity track. See §2.4.2. |
+| `passive` | No direct equivalent — zenoh-pico has no daemon that listens for unsolicited Hello and feeds them to a peer-table. The closest analog is multicast peer Join (`~/zenoh-pico/src/transport/multicast/lease.c:184-199`, `Z_JOIN_INTERVAL=2500ms`), but Join is a session-layer concern, not scouting. | **deferred to Phase D+** (OQ-W23 closed 2026-05-01 — defer). Not in MVP `mode` enum. Rolling-deploy / late-arriving-peer scenarios are operator-ergonomics improvements, not zenoh-pico parity (ARCHITECTURE §2.0); they belong with the broader Phase D AP-platform work, not with the priority MCU parity track. See §2.4.2. |
 | `static` | Scouting bypass — `connect=`/`listen=` config supplies locators directly, `_z_locators_by_config` returns non-empty, `_z_locators_by_scout` is never called (`~/zenoh-pico/src/net/session.c:174-189`, `87-118`). | **zenoh-pico parity (Included)**, but as a *non-event* — the scouting FSM is never instantiated when mode=static. |
 
 **Why `passive` is deferred to Phase D rather than included in MVP.**
@@ -224,7 +204,7 @@ pattern establishes the discipline: when watching-zenoh extends
 beyond zenoh-pico, the extension is **named, justified, and
 segregated**. For `passive` mode the segregation goes one step
 further — it is excluded from the MVP `mode` enum entirely. Three
-reasons (ratified 2026-05-01 후속 #5):
+reasons (ratified 2026-05-01):
 
 1. **MVP = zenoh-pico parity** (ARCHITECTURE §2.0). zenoh-pico has
    no passive daemon (`scout.c:142-165` is single-shot active);
@@ -262,9 +242,9 @@ from `active` (passive = active-on-a-cadence) or from the scouting-
 
 ---
 
-## §2 Scouting FSM
+## 2. Scouting FSM
 
-### §2.1 Hierarchy
+### 2.1 Hierarchy
 
 ScoutingDispatcher composes one ModeSelector region with at most one
 Active body region (instantiated only if mode ∈ {`active`, `passive`})
@@ -327,7 +307,7 @@ the deploy is unicast-session-only) and different capacities
 in deploy; MCU has 8 vs 8, AP has 64 vs 64 — equal sized today, but
 they remain conceptually distinct so future asymmetric tunings work).
 
-### §2.2 States — the union of all three modes
+### 2.2 States — the union of all three modes
 
 States actually used per mode are a subset of this list. The full set
 is enumerated here so the SCXML hierarchy has a single reference.
@@ -353,7 +333,7 @@ until timeout). The FSM models both: `exit_on_first` is a guard on
 the `hello.received → Idle` transition vs the `hello.received →
 AwaitingHello (loop)` transition.
 
-### §2.3 Transitions
+### 2.3 Transitions
 
 Active mode (mode ∈ {`active`, `passive`}, single Scout cycle):
 
@@ -426,13 +406,13 @@ useful for de-duplication in the HelloPeerTable but not load-bearing
 for handshake correctness. Synthesizing `zid=NULL` cleanly signals
 "de-dup is consumer's problem; treat each locator as fresh".
 
-### §2.4 Mode-specific bodies
+### 2.4 Mode-specific bodies
 
 Each mode's body is grounded in upstream evidence (active) or
 explicitly justified as a watching-zenoh addition (passive) or as a
 non-event (static).
 
-#### §2.4.1 Active
+### 2.4.1 Active
 
 The Active body is **literally** zenoh-pico's `__z_scout_loop` body
 (`~/zenoh-pico/src/session/scout.c:29-140`) lifted into states. The
@@ -469,10 +449,9 @@ public-API semantic (collect all Hellos until timeout). Not in MVP —
 this is captured under §8.2 as a watching-zenoh ergonomics question
 distinct from OQ-W23 (passive mode).
 
-#### §2.4.2 Passive — deferred to Phase D+
+### 2.4.2 Passive — deferred to Phase D+
 
-**Status.** **Deferred to Phase D+ (OQ-W23 closed 2026-05-01 후속
-#5).** Not in MVP. The mode enum in MVP is `{active, static}`;
+**Status.** **Deferred to Phase D+ (OQ-W23 closed 2026-05-01).** Not in MVP. The mode enum in MVP is `{active, static}`;
 `passive` is *not* an accepted value and a deploy carrying
 `scouting.mode: passive` fails with `deploy/scouting-mode-unknown`
 (reusing the existing unknown-enum-value diagnostic family).
@@ -511,7 +490,7 @@ consume `sce_random_fill` (RNG primitive — see OQ-W15 (a) /
 in OQ-W23 entry of the open-questions log for re-opening at Phase D
 entry; at that time, this section's body is restored from that entry.
 
-#### §2.4.3 Static
+### 2.4.3 Static
 
 **Status.** zenoh-pico parity (Included), expressed as scouting-
 absent. Body is one synthetic emission of `scout.hello.received` per
@@ -550,7 +529,7 @@ authored, listens for incoming connections (peer mode, when
 `Init → LinkOpening` runs identically under all three scouting
 modes; only the *trigger* differs.
 
-### §2.5 Timeouts and budgets
+### 2.5 Timeouts and budgets
 
 Single home for every scouting timer. Values come from
 `deploy/{mcu_target,ap_standalone,ap_mcu_pair}.yaml`.
@@ -562,11 +541,11 @@ Single home for every scouting timer. Values come from
 
 `scout_retry_interval_ms` / `scout_retry_jitter_pct` /
 `hello_entry_lease_ms` are **deferred to Phase D+** with passive
-mode (OQ-W23 closed 2026-05-01 후속 #5 — defer). They are not in
+mode (OQ-W23 closed 2026-05-01 — defer). They are not in
 the MVP deploy schema; reintroducing them is part of the Phase D+
 passive-mode landing.
 
-### §2.6 Bounded-collection invariants
+### 2.6 Bounded-collection invariants
 
 `HelloPeerTable` capacity = `deploy.scouting.hello_max_peers`. The
 collection is keyed by `zid` (16 bytes); the value is `(whatami,
@@ -611,7 +590,7 @@ breaks).
 
 ---
 
-## §3 Interest와의 관계 — OQ-W3 closure
+## 3. Relation to Interest — OQ-W3 closure
 
 `wire-spec-subset.md` OQ-W3 asks: *"Peer A sends Interest{Future,
 subscribers}; peer B has local DeclareSubscriber. Does B reply with
@@ -625,7 +604,7 @@ session-open → declaration push, or multicast scouting → multicast
 session-open → Interest pull). Closing OQ-W3 here keeps the evidence
 co-located.
 
-### §3.1 Upstream evidence (file:line)
+### 3.1 Upstream evidence (file:line)
 
 zenoh-pico distinguishes Interest handling by transport class. Three
 mechanisms surfaced:
@@ -765,7 +744,7 @@ This is the *only* topology in which OQ-W3's "router-only" framing
 applies. It is a deliberate Zenoh design choice: clients delegate
 declaration aggregation to routers.
 
-### §3.2 OQ-W3 answer
+### 3.2 OQ-W3 answer
 
 **Closed (2026-05-01).** *Not router-only* in 1.x. Three transport-
 class-specific mechanisms achieve the same end-state (peer learns
@@ -793,7 +772,7 @@ matching against its own local declared-subscription bounded
 collection (`bounded-collection<DeclareSubscriber, deploy.limits.
 local_subscriptions>`).
 
-### §3.3 Implication for the scouting FSM
+### 3.3 Implication for the scouting FSM
 
 The scouting FSM does **not** participate in Interest at all. The
 Interest path is downstream of session-establishment. But the
@@ -812,7 +791,7 @@ through to which Interest mechanism the runtime ends up exercising.
 This is captured here so that future authors of `declare_fsm.scxml`
 have a single doc to consult for the Interest-trigger boundary.
 
-### §3.4 What declare_fsm.scxml must implement (for cross-ref)
+### 3.4 What declare_fsm.scxml must implement (for cross-ref)
 
 Out of scope for this document; listed for completeness:
 
@@ -833,9 +812,9 @@ not re-derive it.
 
 ---
 
-## §4 deploy.yaml scouting subsection cross-reference
+## 4. deploy.yaml scouting subsection cross-reference
 
-### §4.1 Fields actually present (3 deploy files)
+### 4.1 Fields actually present (3 deploy files)
 
 | Field | mcu_target | ap_standalone | ap_mcu_pair | Source / OQ |
 |---|---|---|---|---|
@@ -859,9 +838,9 @@ symmetry across three deploy files is the canonical pattern for
 sibling deploys (the asymmetric AP+MCU pair shares everything except
 class-specific values).
 
-### §4.2 Passive-mode deploy fields — deferred to Phase D+
+### 4.2 Passive-mode deploy fields — deferred to Phase D+
 
-OQ-W23 closed 2026-05-01 후속 #5 with **defer to Phase D+** (rationale
+OQ-W23 closed 2026-05-01 with **defer to Phase D+** (rationale
 §1.4 + §2.4.2). The three deploy.yaml fields originally proposed for
 passive mode (`scout_retry_interval_ms` / `scout_retry_jitter_pct` /
 `hello_entry_lease_ms`) are **not** in the MVP schema. They land
@@ -872,7 +851,7 @@ The proposed defaults (`30000 ms` / `25 %` / `5 × interval`) are
 preserved in the OQ-W23 entry of `docs/rfc-open-questions-log.md`
 for re-opening at Phase D+ entry.
 
-### §4.3 Multicast locator overridability — already handled
+### 4.3 Multicast locator overridability — already handled
 
 Note: there is **no** `scouting.multicast_locator` field at the
 `scouting:` block level. The override is via the `links.udp_scout.
@@ -882,7 +861,7 @@ mechanism (`config.h.in:130-133`) — the locator is a property of the
 scouting transport, not of the scouting algorithm. No new field
 needed; the `bind` value already serves the override.
 
-### §4.4 `scouting.what` (Scout's `what` bitmask) — not yet authored
+### 4.4 `scouting.what` (Scout's `what` bitmask) — not yet authored
 
 The `what` bitmask Scout carries (`Z_WHATAMI_{ROUTER,PEER,CLIENT}`)
 defaults to `3` per `Z_CONFIG_SCOUTING_WHAT_DEFAULT="3"`
@@ -899,13 +878,13 @@ deferred). Tracked here as observation only, no OQ:
 
 ---
 
-## §5 Build-time analysis
+## 5. Build-time analysis
 
 Three quantitative checks the build runs against the scouting
 deploy fields. Pattern matches `reassembly-fsm.md` §7 (four checks
 on fragmentation invariants).
 
-### §5.1 Burst absorption (RX pool sizing)
+### 5.1 Burst absorption (RX pool sizing)
 
 Per RFC §5.E "Burst absorption analysis (RX pools)" (RFC §5.K
 `rx_dispatch` field gates the formula).
@@ -929,7 +908,7 @@ easily exceed the steady-state `burst_pps=50`. The build emits this
 as informational `scouting/rx-pool-overprovisioned-vs-burst-pps`
 when the ratio exceeds 4×; not a hard error.
 
-### §5.2 hello_max_peers vs peer-table invariant
+### 5.2 hello_max_peers vs peer-table invariant
 
 `hello_max_peers ≤ peer_table.capacity + multicast_peer_table.capacity`
 (see §2.6 invariant 1).
@@ -941,7 +920,7 @@ New diagnostic `scouting/hello-max-peers-exceeds-peer-tables` (hard
 error) — proposed in this document, to be added to RFC §5.M's
 diagnostic list under §9.2 below.
 
-### §5.3 scout_rx_pool.slot_size ≥ Hello upper bound
+### 5.3 scout_rx_pool.slot_size ≥ Hello upper bound
 
 `slot_size ≥ HelloUpperBoundBytes(hello_max_peers, max_locator_str_len)`.
 
@@ -972,9 +951,9 @@ ergonomic default; authors who anticipate multi-homed peers raise
 
 ---
 
-## §6 Trust-class composition (cross-ref RFC §5.M and session-fsm §2.6)
+## 6. Trust-class composition (cross-ref RFC §5.M and session-fsm §2.6)
 
-### §6.1 Per-link trust class table (extension of session-fsm.md §2.6)
+### 6.1 Per-link trust class table (extension of session-fsm.md §2.6)
 
 | `trust_class` | Scouting role | Session role | Reassembly role |
 |---|---|---|---|
@@ -1002,7 +981,7 @@ The mechanical defenses across the three layers compose:
    bind, and the codec layer would reject a Scout-typed message
    that arrived with a Fragment header anyway.
 
-### §6.2 Why `untrusted_source: true` is irrelevant to scouting
+### 6.2 Why `untrusted_source: true` is irrelevant to scouting
 
 `session-fsm.md` §2.6 introduces `domain_attrs.untrusted_source: true`
 to flag listener links exposed to a network the deploy does not
@@ -1018,7 +997,7 @@ should reject `untrusted_source: true` on `trust_class: untrusted`
 links with `deploy/untrusted-source-on-untrusted-link` (proposed
 diagnostic — minor RFC §5.K patch, see §9.3).
 
-### §6.3 Scouting attack surface (concrete)
+### 6.3 Scouting attack surface (concrete)
 
 The scouting link's attack surface is well-bounded:
 
@@ -1039,7 +1018,7 @@ layer (the trust_class field cannot be raised to `session_arming` on
 a scouting link without authoring `accept_rate_per_sec` etc., which
 makes no semantic sense for Scout/Hello).
 
-### §6.4 OQ-W9 closure (client+multicast session)
+### 6.4 OQ-W9 closure (client+multicast session)
 
 `docs/session-fsm.md` §3.4 raised OQ-W9: *"Does zenoh-pico in client
 mode ever join a multicast session?"* The answer is mechanically
@@ -1087,7 +1066,7 @@ This is a small RFC §5.K addition; see §9.4.
 
 ---
 
-## §7 Self-review of §6 trust composition
+## 7. Self-review of §6 trust composition
 
 A focused check that §6 composition is internally consistent before
 the design-gap section enumerates remaining holes.
@@ -1125,12 +1104,12 @@ the design-gap section enumerates remaining holes.
 
 ---
 
-## §8 Design gaps + new open questions
+## 8. Design gaps + new open questions
 
-### §8.1 Authoring-contract gaps
+### 8.1 Authoring-contract gaps
 
 - **G-SCT-1 — Passive mode justification + deploy schema.**
-  **Resolved (2026-05-01 후속 #5).** OQ-W23 (a) closed with
+  **Resolved (2026-05-01).** OQ-W23 (a) closed with
   *defer to Phase D+*. Rationale: MVP = zenoh-pico parity
   (ARCHITECTURE §2.0); zenoh-pico has no passive scouting; adding
   it in MVP weakens parity with no offsetting Phase A–C benefit.
@@ -1181,10 +1160,10 @@ the design-gap section enumerates remaining holes.
   - **Blocks:** Informational only — no blocker. Recommended as
     a §5.K patch (see §9.3 below).
 
-### §8.2 New open questions
+### 8.2 New open questions
 
 - **OQ-W23 — Passive scouting mode justification + schema.**
-  **Answered, deferred to Phase D+ (2026-05-01 후속 #5).** Decision
+  **Answered, deferred to Phase D+ (2026-05-01).** Decision
   rationale: MVP = zenoh-pico parity (ARCHITECTURE §2.0); passive
   has no zenoh-pico equivalent; application-layer `z_scout()` retry
   is the parity-aligned workaround; reversibility asymmetry favors
@@ -1215,9 +1194,9 @@ the design-gap section enumerates remaining holes.
 
 ---
 
-## §9 Feedback to RFC
+## 9. Feedback to RFC
 
-### §9.1 OQ-W3 close — declare_fsm.scxml authoring contract
+### 9.1 OQ-W3 close — declare_fsm.scxml authoring contract
 
 §3 above produces the authoring contract for `declare_fsm.scxml`:
 
@@ -1233,26 +1212,13 @@ This goes into `sources/network/declare_fsm.scxml` whenever that
 sibling doc is authored (likely the next prose stress-test target,
 after the deploy schema for passive mode is settled).
 
-### §9.2 OQ-W9 close — scouting-fsm.md §6.4 evidence
+### 9.2 OQ-W9 close — scouting-fsm.md §6.4 evidence
 
-`docs/session-fsm.md` §3.4 to be amended (one paragraph) to point
-at this document's §6.4 for the OQ-W9 resolution. Concrete diff:
+Applied: `docs/session-fsm.md` §3.4 and §8.2 point at section 6.4 for the OQ-W9 resolution.
 
-> § 3.4 last sentence: *"**Open question OQ-W9** (§8.2)."*
->
-> Replaces with: *"**OQ-W9 closed** in `docs/scouting-fsm.md` §6.4 —
-> zenoh-pico clients refuse multicast sessions
-> (`_Z_ERR_CONFIG_UNSUPPORTED_CLIENT_MULTICAST` at
-> `~/zenoh-pico/src/transport/multicast/transport.c:153-162`); they
-> DO participate in multicast scouting. Deploy-time enforcement via
-> `deploy/client-multicast-session-unsupported` diagnostic."*
+### 9.3 RFC §5.K — three new deploy.yaml fields (passive mode, conditional on OQ-W23 (a))
 
-`docs/session-fsm.md` §8.2 OQ-W9 row also marked answered with
-cross-ref.
-
-### §9.3 RFC §5.K — three new deploy.yaml fields (passive mode, conditional on OQ-W23 (a))
-
-**Withdrawn (2026-05-01 후속 #5).** OQ-W23 (a) closed with
+**Withdrawn (2026-05-01).** OQ-W23 (a) closed with
 *defer to Phase D+*. The 3-field schema extension and 4 build
 diagnostics originally proposed here are **not** recommended for
 MVP. The MVP `scouting:` block stays:
@@ -1273,7 +1239,7 @@ policy, the schema does not pre-reserve passive's namespace; an
 attempted `mode: passive` deploy fails with `deploy/scouting-mode-
 unknown` (existing unknown-enum diagnostic family).
 
-### §9.4 RFC §5.K — `whatami × multicast-session` invariant
+### 9.4 RFC §5.K — `whatami × multicast-session` invariant
 
 Build-time enforcement of OQ-W9 closure. New diagnostic in RFC §5.K's
 list:
@@ -1289,14 +1255,14 @@ only triggered if a multicast session link is added to a client
 deploy. Today the deploy skeletons do not have multicast session
 links at all; this is forward-protection.
 
-### §9.5 RFC §5.K — `untrusted_source` × `untrusted` schema reject
+### 9.5 RFC §5.K — `untrusted_source` × `untrusted` schema reject
 
 §6.2 above: `domain_attrs.untrusted_source: true` only makes sense
 on `session_arming` links. Reject on `untrusted` links with new
 diagnostic `deploy/untrusted-source-on-untrusted-link` (hard error).
 Minor schema-validation patch.
 
-### §9.6 RFC §5.M — diagnostic catalog additions
+### 9.6 RFC §5.M — diagnostic catalog additions
 
 §5 + §8.1 add three diagnostics to RFC §5.M's list (currently 18
 after the reassembly-fsm.md additions):
@@ -1319,7 +1285,7 @@ Plus runtime diagnostics enumerated in §2.3 transition diagrams:
 - `scout/peer-aged-out` (passive mode — Phase D+ only, withdrawn from MVP)
 - `scout/client-looking-for-clients` (informational, §7 residual)
 
-### §9.7 ARCHITECTURE §2.4 — invariant 5 footnote on mode-gating
+### 9.7 ARCHITECTURE §2.4 — invariant 5 footnote on mode-gating
 
 ARCHITECTURE §2.4 invariant #5 says "Platform gating only when
 necessary." Mode-gating (codegen elides ScoutingDispatcher regions
@@ -1334,7 +1300,7 @@ deploy attributes. Recommended as a footnote on invariant #5:
 
 ---
 
-## §10 Next-step scaffolding
+## 10. Next-step scaffolding
 
 What this document unblocks now (in dependency order):
 
@@ -1347,8 +1313,7 @@ What this document unblocks now (in dependency order):
    three behaviors `declare_fsm.scxml` must implement; the
    transport-class guard at the top of the receive handler is
    surfaced as the mechanical knob.
-3. **`session-fsm.md` §3.4 amendment.** §9.2 has the concrete diff;
-   the amendment is one paragraph + the OQ-W9 row update.
+3. **`session-fsm.md` §3.4 amendment.** Applied (§9.2).
 4. **RFC §5.K diagnostic list extension.** §9.4 / §9.5 / §9.6
    list `deploy/client-multicast-session-unsupported` (OQ-W9
    enforcement), `deploy/untrusted-source-on-untrusted-link`
@@ -1361,7 +1326,7 @@ What this document unblocks now (in dependency order):
 What this document does NOT unblock (still waits):
 
 - **Passive mode SCXML authoring.** Deferred to Phase D+ per
-  OQ-W23 closure (2026-05-01 후속 #5). Re-opens at Phase D+ entry
+  OQ-W23 closure (2026-05-01). Re-opens at Phase D+ entry
   with the deploy.yaml schema additions and operational validation
   deploy.
 - **`declare_fsm.scxml` SCXML body.** Waits on Phase A (SCE C11
@@ -1377,7 +1342,7 @@ watching-zenoh addition with rationale.
 
 ---
 
-## §11 Self-review against ARCHITECTURE §2.4 invariants
+## 11. Self-review against ARCHITECTURE §2.4 invariants
 
 | Invariant | Check |
 |---|---|
@@ -1388,74 +1353,3 @@ watching-zenoh addition with rationale.
 | 5. Platform gating only when necessary | ✓ The FSM body is identical on AP and MCU; only deploy values (`burst_pps`, `slot_count`, `hello_max_peers`, `rx_dispatch`) differ. The `rx_dispatch: isr_to_pool` vs `worker_tick` selection is a per-class scheduler concern handled by RFC §5.K, not by the scouting FSM body. The §9.7 footnote captures mode-gating as a sibling discipline. |
 | 6. `out/` is SSoT-downstream | ✓ This document is `docs/`, not `out/`. It feeds SCXML authoring; SCXML feeds codegen; codegen produces `out/`. No manual-edit path to `out/`. |
 
----
-
-## §12 Change log
-
-- **2026-05-01** — initial draft. Mirrors `docs/reassembly-fsm.md` /
-  `docs/session-fsm.md` structure. Grounded on zenoh-pico 1.9.0 HEAD
-  `3b3ab65` (`src/{session/scout.c, net/{session.c, primitives.c},
-  api/api.c, transport/{multicast/{transport.c, lease.c, rx.c},
-  unicast/accept.c}, session/interest.c, protocol/definitions/
-  transport.c}`, `include/zenoh-pico/{api/{constants.h, primitives.h},
-  config.h.in, protocol/definitions/transport.h}`).
-
-  **Key findings**:
-  - **Three-mode framing is a watching-zenoh operational
-    abstraction over zenoh-pico's single (active, one-shot)
-    mechanism.** §1.4 maps each mode to its zenoh-pico equivalent
-    (or absence thereof). `passive` is honest as a watching-zenoh
-    addition; `static` is parity expressed as scouting-bypass.
-  - **OQ-W3 closed** with three transport-class-specific Interest
-    mechanisms (§3.2): unicast acceptor push at handshake
-    (`accept.c:148-149`), multicast Interest reply
-    (`interest.c:546-566`), client-router push (router-side).
-    Interest is **not router-only in 1.x**.
-  - **OQ-W9 closed** (§6.4): zenoh-pico clients refuse multicast
-    sessions (`transport.c:153-162`); they participate in multicast
-    scouting (`scout.c:142-165` is whatami-agnostic). Deploy-time
-    diagnostic `deploy/client-multicast-session-unsupported`
-    proposed.
-  - **G-SCT-1 / OQ-W23** filed: passive mode justification + deploy
-    schema (three new fields conditional on (a) closure).
-  - **G-SCT-2** noted: unsolicited Hello broadcaster (speculative,
-    no OQ filed).
-  - **G-SCT-3** noted: `scout_rx_pool.slot_size` realistic vs
-    worst-case Hello sizing; informational diagnostic
-    `scouting/hello-slot-size-recommendation` proposed.
-
-  **RFC patches recommended** (§9.3-§9.6): three new conditional
-  deploy fields, four new build diagnostics
-  (`deploy/scouting-retry-*-missing-on-passive-mode`,
-  `deploy/client-multicast-session-unsupported`,
-  `deploy/untrusted-source-on-untrusted-link`,
-  `deploy/scouting-passive-fields-on-non-passive-mode`), six new
-  runtime/build informational diagnostics
-  (`scouting/hello-max-peers-exceeds-peer-tables`,
-  `scouting/rx-pool-overprovisioned-vs-burst-pps`,
-  `scouting/hello-slot-size-recommendation`,
-  `scout/{tx-failed, decode-failed, peer-aged-out, client-looking-for-clients}`),
-  and one ARCHITECTURE §2.4 footnote on mode-gating as deploy-
-  attribute-level platform gating.
-
-  **Cross-doc amendments**: `docs/session-fsm.md` §3.4 (OQ-W9 close
-  cross-ref), `docs/session-fsm.md` §8.2 OQ-W9 row (status
-  downgrade `open → answered`).
-
-  **Outcome**: Phase A SCXML authoring of `sources/session/
-  scouting.scxml` is unblocked for `mode ∈ {active, static}`.
-  `mode: passive` authoring waits on OQ-W23 (a)+(b) closure.
-
-- **2026-05-01 후속 #5 (OQ-W23 close — defer)** — passive scouting
-  mode deferred to Phase D+. §1.4 mode table `passive` row →
-  "deferred to Phase D+"; §2.4.2 → short deferral paragraph
-  with rationale (MVP=parity, YAGNI, reversibility asymmetry);
-  §2.5 timer table → 3 passive timers removed (replaced by
-  cross-reference); §4.2 → "deferred" replaces "missing"; §8.1
-  G-SCT-1 → resolved; §8.2 OQ-W23 → answered/deferred; §9.3
-  RFC §5.K 3-field + 4-diagnostic patch **withdrawn**;
-  §10 next-step → passive removed from "blocked" list (now
-  "deferred"); cross-doc updates not required (sibling FSMs
-  do not reference passive). MVP `mode` enum locked at
-  `{active, static}`. Decision rationale fully captured in
-  §1.4 + §8.1 G-SCT-1 entry.

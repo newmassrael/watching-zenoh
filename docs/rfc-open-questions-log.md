@@ -793,8 +793,9 @@ reading/running upstream), or `either`.
   pin numbers and Phase A entry on listener-bearing MCUs is
   blocked.
 - **Action:** raise (a) in next SCE sync. **Ratification artifact
-  prepared (2026-05-01 후속 #6):** `docs/oq-w15-ratification-
-  summary.md` — 1-page sync agenda artifact. Distilled from
+  prepared (2026-05-01 후속 #6):** a 1-page sync agenda artifact
+  (removed once the Round 11 resolution below answered (a); git
+  history keeps it). Distilled from
   `docs/intrinsics-runtime-symbols.md` §2.5 / [HMAC](intrinsics-runtime-symbols.md#26-hmac--oq-w15-a-initial-proposal-target-plugin) / §3 +
   [`docs/session-fsm.md`: Accept-side hardening detail](session-fsm.md#27-accept-side-hardening-detail) (c). Six-section structure:
   (1) Decision needed, (2) Why now, (3) Initial proposal with

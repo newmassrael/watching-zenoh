@@ -1,7 +1,7 @@
 # The stream carriage's read, read by line, and its steps (LK3)
 
 Status: design, 2026-12-10. Step **edge-LK3** of the register (`deploy/size_register.toml`),
-taken by this lane from `docs/design/edge-parity-2.md` 3.4, where no step owned it. Its first
+taken by this lane from `docs/design/edge-doors-scouting-links-advanced.md` 3.4, where no step owned it. Its first
 step, LK3a, was built (`045f1222ae`), measured larger and withdrawn (section 3); LK3b is the
 next. Driver area, families `links` and `read-turn`.
 
@@ -21,7 +21,7 @@ at `ff844ae29d` (the image of `99a352ecbd`). The stream link's receive,
 | the borrow of the buffer, the region, the session's hand-over | 2209-2221, `link_region.rs` 487-490, `driver_loop.rs` 1852 | about 150 |
 
 zenoh-pico's read of a stream is `_z_link_recv_zbuf` and its transport's split, about 500 B
-(`edge-parity-2.md` 3.2). The difference is not copies: the client holds one `StreamFlow` and one
+(`edge-doors-scouting-links-advanced.md` 3.2). The difference is not copies: the client holds one `StreamFlow` and one
 framing (`StreamFraming::LengthPrefix`; `ws` and `serial` are compiled out), and the pool's
 bookkeeping is out of the build (`session-unicast-accept` is off). It is what the receive does
 that zenoh-pico's does not:
@@ -63,7 +63,7 @@ as it stands, and estimated then.
 
 What stays, said plainly: the lend of a batch where it lies and the read through are behaviours
 zenoh-pico does not have (it copies no batch less, and it holds 64 KiB a link where wz holds the
-session's batch). `edge-parity-2.md`'s target of 700 to 900 B for the read and its wait assumed
+session's batch). `edge-doors-scouting-links-advanced.md`'s target of 700 to 900 B for the read and its wait assumed
 neither; with both it is not reachable by structure alone. LK3b's estimate is set when it is read.
 
 ## 3. LK3a measured, and withdrawn

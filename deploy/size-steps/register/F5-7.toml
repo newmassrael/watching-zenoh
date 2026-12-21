@@ -1,5 +1,5 @@
 title = "one decision of an operation: a put's and a get's sends decided by one body"
-design = "docs/design/f5-get-one-row.md"
+design = "docs/design/get-as-one-session-row.md"
 section = "4"
 status = "not-started"
 families = ["query"]

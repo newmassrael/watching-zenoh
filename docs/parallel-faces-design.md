@@ -1,7 +1,9 @@
-# Parallel faces: one thread per link for the C ABI node
+# One thread per face for the C ABI node
 
-Status: built (stages 1 and 2, with the model revised in stage 2b), measured. Owner decision: cost
-ignored, the long-term correct shape.
+Status: reference, 2026-12-22.
+
+Why the C ABI node drives each face on a thread of its own, the contract per ABI, and what it
+costs; the mechanism is `crates/wz-capi-core/src/drive.rs`.
 
 ## 1. Why
 
@@ -96,7 +98,7 @@ gave 1.8 us on one side and nothing on the other, and was removed.
 
 ## 6. Verification
 
-`crates/wz-capi-c/tests/parallel_faces_roundtrip.rs`, through the exported `z_*` symbols: callbacks
+`crates/wz-capi-c/tests/it/files/parallel_faces_roundtrip.rs`, through the exported `z_*` symbols: callbacks
 of different peers overlap (the first callback of each of two peers waits for the other's to start);
 each of four peers keeps its put order under load; closing the session while peers put leaves no
 callback running and starts none. 20 runs on the build host, 20 passed. The read-gate unit tests

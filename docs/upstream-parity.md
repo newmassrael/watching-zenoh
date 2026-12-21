@@ -1,5 +1,10 @@
 # Upstream parity: the wz presets of zenoh, zenoh-c and zenoh-pico, measured against them
 
+Status: in progress, 2026-12-21.
+
+How each wz preset is held to the original it corresponds to: the model, the decisions, the steps, where
+a preset departs from its original by decision, and the limits of an original measured on wz.
+
 ## 1. The question
 
 The owner's instruction of 2026-10-26: wz has a preset that corresponds exactly to each of
@@ -401,7 +406,7 @@ derived from the declaration and never chosen by hand:
 - **D9. The host libraries of the pico ABI are held under zenoh-pico in ratchet form (owner,
   2026-11-21: wz is to be smaller and faster than zenoh-pico, held by gates as a ratchet and a
   debt loop).** D8 holds the MCU kit's build cells at WIN only, and they read WIN. The host
-  libraries (the pico C ABI cdylib that ships as the Linux `.so` and the Windows DLL) read far
+  libraries (the pico C ABI cdylib, built as the Linux `.so` and the Windows DLL) read far
   from it: Layer C1cs reads the cooperative pico client at about 2.5 times zenoh-pico built as the
   same build, and the tokio cases higher. A WIN-only rule would hold every one of them red until
   the debt is paid, and a red that stays red holds nothing. Until then each case is held where it
@@ -450,8 +455,8 @@ derived from the declaration and never chosen by hand:
   7. **Unfilled rows do not land.** A row whose `ratio_at_most` is null fails `--check` with the
      row this run reads. `--measure` prints the rows of every pico case it builds, to paste, and
      so does `--check` after its findings.
-  8. **The DLL a Windows release ships has its rows too.** `pico-release-windows-x64` and
-     `pico-release-windows-x86` hold the release DLL of the Windows package (`--stdlib nostd`,
+  8. **The Windows package's DLL has its rows too.** `pico-release-windows-x64` and
+     `pico-release-windows-x86` hold the DLL of the Windows package (`--stdlib nostd`,
      the single library, profile `host-peer-ext-admin`) under zenoh-pico built as the same build on the
      Windows runner, in the Platform workflow's package job, the job that builds the package: the
      table and the rule of a row are the ones above (`scripts/lib/pico_host_ceiling.py`, which
@@ -471,34 +476,34 @@ derived from the declaration and never chosen by hand:
      (`pe_sizes`: every section loaded read-only, so the unwind data, the import, export and debug
      directories, and not the base relocations, which a loaded image drops; on Linux the dynamic
      relocations are in `size`'s text, which is why the Linux cases pack them); the linker is
-     the Rust toolchain's `lld-link` on both sides, since the release DLL is linked without Visual
+     the Rust toolchain's `lld-link` on both sides, since the package's DLL is linked without Visual
      Studio (`crates/.cargo/capi-nostd.toml`): the reading states the reference's linker, which the
      judge refuses unless it is LLD, and each DLL's optional header must record one linker version,
      where Linux holds both to GNU ld; and no unwind data is discarded, since on x64 it is the ABI's
      own and the system's exception dispatch reads it, so the judge asks that both DLLs hold it or
-     neither does, where Linux discards it on both sides. The release DLL is measured as shipped,
+     neither does, where Linux discards it on both sides. The package's DLL is measured as built,
      with the debug directory its `/DEBUG` link writes, about a hundred bytes the reference has no
      counterpart of and which count against wz. Until a reading fills them, both rows are unfilled
      and the job's ceiling step fails with the row to paste; the rows then move only down. They
-     hold the release DLL so that it does not grow, and no more (rule 10): it carries wz's own
-     doors, which zenoh-pico has no switch of, so its ratio is no verdict of like against like, no
-     debt, and no condition of a release.
-  9. **The like-for-like verdict of the release DLL, and its doors apart.** The release DLL is
+     hold that DLL so that it does not grow, and no more (rule 10): it carries wz's own
+     doors, which zenoh-pico has no switch of, so its ratio is no verdict of like against like and
+     no debt.
+  9. **The like-for-like verdict of the package's DLL, and its doors apart.** That DLL is
      `host-peer-ext-admin`: zenoh-pico's features with the peer role, the advanced plane, the unstable
      API and connectivity, whose switches the reference turns on with them, and wz's own doors
      (`zext_*`), which zenoh-pico has no switch of. A door's bytes therefore count on wz's side
-     alone, and rule 8's row is the release DLL whole, held so that it does not grow, and no
+     alone, and rule 8's row is that DLL whole, held so that it does not grow, and no
      verdict of like against like. The verdict is `pico-api-windows-x64` and
-     `pico-api-windows-x86`: the release DLL's twin (`configs/profiles/host-peer-admin.conf`), the
-     zenoh-pico preset with the four switches of zenoh-pico's the release turns on and none of
+     `pico-api-windows-x86`: that DLL's twin (`configs/profiles/host-peer-admin.conf`), the
+     zenoh-pico preset with the four switches of zenoh-pico's that profile turns on and none of
      wz's own doors or behaviours (owner's delegated ruling of 2026-11-28, D-API-1 form (a),
-     `docs/c-abi-migration/api-size.md` section 4.1), built as the release DLL is (without `std`, the
+     `docs/c-abi-migration/api-size.md` section 4.1), built as that DLL is (without `std`, the
      `capi-nostd` profile and configuration, the same link), against the same reading's
      zenoh-pico. Each door is held apart by a row of that library and the door alone,
      `pico-api-windows-<width>-with-<door>`, as Layer C1cs pairs a capability with the build
      without it; the judge prints the door's bytes over the library without it, and zenoh-pico's
      are none; each door is held to a size budget of its own (rule 10), not to WIN. Each of wz's
-     own behaviours of every session that the release keeps and the zenoh-pico defconfig turns
+     own behaviours of every session that the profile keeps and the zenoh-pico defconfig turns
      off (`RELEASE_BEHAVIOURS`) is held apart the same way, by
      `pico-api-windows-<width>-with-<behaviour>`, a ratchet (rule 10).
      `pico_windows_package.py --size-features` builds and grades them in the job that
@@ -506,8 +511,8 @@ derived from the declaration and never chosen by hand:
      zenoh-pico is not that reference (a door that turns a switch of zenoh-pico's on would need a
      reference of its own), and fails when `host-peer-ext-admin`'s features are not `host-peer-admin`'s and
      exactly the doors and behaviours that have rows (`RELEASE_DOORS`, `RELEASE_BEHAVIOURS`), so
-     a feature added to the release has its rows from the commit that adds it. The library with `std` is no release form (the release
-     workflow ships the one library without it, and `--release` refuses a set with `std`), so no
+     a feature added to the profile has its rows from the commit that adds it. The library with `std` is no package form (the
+     package holds the one library without it, and `--release` refuses a set with `std`), so no
      row reads it: its sizes are printed by the package job and gate nothing. The rows start
      unfilled, as rule 7 says, and are filled from the hosted run that first reads them.
   10. **What a row is held to (owner, 2026-11-28).** The win target is zenoh-pico's own preset
@@ -515,7 +520,7 @@ derived from the declaration and never chosen by hand:
      Windows: `pico-api-windows-x64` and `pico-api-windows-x86` (rule 9), `pico-api-coop-nostd`,
      and the client and peer cases of Layer C1cs; the performance cells are judged on the same
      basis (D10, whose arm W is that preset). This is the owner's delegated ruling of 2026-11-27
-     carried to the rows: the release profiles keep wz's own behaviours on, the same work is
+     carried to the rows: the package's profiles keep wz's own behaviours on, the same work is
      compared on the zenoh-pico preset, and what each of wz's own features costs is read apart, in
      the size ledger's per-feature cost table (`scripts/lib/size_ledger_gate.py --per-feature`). A
      library that does work zenoh-pico does not is therefore no case of the win target. Each row is
@@ -528,11 +533,11 @@ derived from the declaration and never chosen by hand:
        like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
        open-debt item of the case.
      - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-peer-all`, and
-       `pico-api-windows-<width>-with-<behaviour>`): the release DLL whole (rule 8), the Linux
+       `pico-api-windows-<width>-with-<behaviour>`): the package's DLL whole (rule 8), the Linux
        library with every extension on (`host-peer-all`), which is no zenoh-pico
        bundle, so that holding it to WIN would contradict the target's own definition, and each of
        wz's own behaviours over the like-for-like library (rule 9), which does work zenoh-pico does
-       not; such a row's reading states no `door_bytes`, and the judge prints what it adds. No win target, no debt and no condition of a release: the row
+       not; such a row's reading states no `door_bytes`, and the judge prints what it adds. No win target and no debt: the row
        only refuses growth. A reading over `ratio_at_most` by more than the tolerance fails; a
        reading under it by more passes and prints the tighter row to commit; a reading that is a
        WIN passes and is not locked.
@@ -553,7 +558,7 @@ derived from the declaration and never chosen by hand:
        config-document 22,000 and 20,000, device-requires 4,000 and 4,000, shared-key-ids 11,000
        and 10,000, time-base 5,000 and 5,000, remote-declaration-watch 7,000 and 7,000,
        e2e-supervision 8,000 and 8,000. Approved by the owner on 2026-12-01 for switch-doors, the
-       doors that limit an entity to a set of links, which the release keeps whatever they cost: the
+       doors that limit an entity to a set of links, which the profile keeps whatever they cost: the
        bytes read on the owner's Windows host with the measurement's spread beside them, 9,086 and
        11,357 (8,864 and 11,080 read on 2026-12-01, two builds of x64 reading the same bytes, plus
        the gate's own 2.5% tolerance between hosts). The other eight doors (conformance-digest, e2e-receiver,
@@ -582,13 +587,13 @@ derived from the declaration and never chosen by hand:
      prints no row: no row move clears a lock (rules 3 and 10). A ratchet is not refused for its
      compiler, since its tolerance is the spread between hosts (rule 4).
   12. **The control's extensions told apart (the coordinator under the owner's delegation, ruled
-     2026-12-17).** `host-peer-all` is the superset every library a repository ships subsets, so an
+     2026-12-17).** `host-peer-all` is the superset every library a repository builds subsets, so an
      extension of the pico ABI joins it when it lands, `link-dtls` and `link-tls-psk` the first that
      zenoh-pico has no switch of at all. Layer C1cs's `pico-peer-all` is the ratchet against
      zenoh-pico built as the same build (rule 10), and an extension zenoh-pico lacks counts on wz's
      side alone: with it inside, the row measures the extension's growth as the control's and
      refuses the extension, or, moved to let it in, stops refusing the control's own growth by as
-     many bytes. So the two are read apart, as rule 9 reads the release's doors apart:
+     many bytes. So the two are read apart, as rule 9 reads the profile's doors apart:
      - The control is built without the extensions told apart (`PEER_ALL_APART` of
        `scripts/lib/capability_cost_gate.py`, its `features_off`), so its row compares the same
        work on both sides and keeps refusing the control's growth, and it forbids each extension's
@@ -656,7 +661,7 @@ derived from the declaration and never chosen by hand:
   pico C ABI runs on the cooperative engine with no heap after a session opens: every byte a
   session needs is reserved at open from the configured limits, and nothing is allocated after.
   The engine and its pools are the decision record `docs/c-abi-engine-and-memory.md`; this is how
-  the migration to it is held. Layer C1nh builds the release profile's library
+  the migration to it is held. Layer C1nh builds the package profile's library
   (`configs/profiles/host-peer-ext-admin.conf`, resolved as the packager resolves it) and runs `crates/wz-capi-pico/tests/no_heap_after_open.rs`: two sessions open
   over the program's own transport, and each operation family (a publisher declared and
   undeclared, a small put and one near the batch limit, the subscriber's receiving of each, a get
@@ -802,16 +807,16 @@ capture and console; `kit_compare.py --format rows` reads it like a kit run.
 **The arms.** One source per program, compiled or built once per arm on the same host in the same
 run. Arm P, the original, is built here from the pinned source with its own default switches; arm W
 is the wz preset of that original (`wz_config.py --original-features <original>`, which resolves
-`configs/<original>_defconfig` alone). Every build that ships in the original's place is held to it:
-the zenoh-c preset opens a router, as zenoh-c's default build does, and the build a client or a peer
-ships asks for none, so the zenoh-c family has a third arm, C, the preset with
+`configs/<original>_defconfig` alone). Every build that stands in the original's place is held to it:
+the zenoh-c preset opens a router, as zenoh-c's default build does, and the build of a client or a
+peer asks for none, so the zenoh-c family has a third arm, C, the preset with
 `configs/profiles/host-c-peer.conf` (no router node) merged onto it. With three arms each round starts
 one arm later, so each holds each place as often. The zenoh-c family also runs the fan-in cells of the
 engine pair (`--fan-in` 1:0, 4:0 and 4:1), so those cells are read against upstream zenoh-c too.
 
 | family | arm P (original) | arm W (wz) | programs | size cells read |
 |---|---|---|---|---|
-| `pico` | vendor/zenoh-pico at its pin, upstream's default cmake build (`zenoh-pico-build-default`, no switch passed), shared library | `wz-capi-pico` for `zenoh-pico_defconfig` in the form the release ships (`perf_matrix.py bench-stdlib`; without `std`: `os-posix` in the place of `engine-coop`, profile `capi-nostd`) unless `PICO_CMP_STDLIB` names the other, built as the size gate builds that form (`perf_matrix.py preset-arm`) | `examples/unix/c11/*.c` of the pin, against the default arm's headers | the shared library |
+| `pico` | vendor/zenoh-pico at its pin, upstream's default cmake build (`zenoh-pico-build-default`, no switch passed), shared library | `wz-capi-pico` for `zenoh-pico_defconfig` in the package's form (`perf_matrix.py bench-stdlib`; without `std`: `os-posix` in the place of `engine-coop`, profile `capi-nostd`) unless `PICO_CMP_STDLIB` names the other, built as the size gate builds that form (`perf_matrix.py preset-arm`) | `examples/unix/c11/*.c` of the pin, against the default arm's headers | the shared library |
 | `c` | zenoh-c at the pin of `scripts/zenoh-c-oracle.pin`, built from its source (`install-zenoh-c-arm.sh nounstable`: Release, no unstable API, no shared memory, upstream's pinned toolchain) | `wz-capi-c` for `zenoh-c_defconfig`; arm C for it with `host-c-peer.conf` | `examples/*.c` of that source, against the original's headers | the shared library |
 | `rust` | upstream's `examples` package of the pinned tree over upstream's `zenoh` from the registry | the same package with the family in `[patch.crates-io]` and `wz-capi-core` given the preset's features | `examples/examples/*.rs` of the pin | `z_put` |
 
@@ -1175,9 +1180,9 @@ and what holds it, not that it is green; the run that holds it is the lane named
 | a blocking ask for a session's shared-memory provider leaves the provider its transport uses unmade | zenoh-c 1.10.2's `z_obtain_shm_provider` with `blocking` set waits on the receiver of the provider's build (zenoh-c's `src/session.rs` @ `waiter.recv_async()`), a channel of one message (`io/zenoh-transport/src/common/shm/interop.rs` @ `let (sender, receiver) = flume::bounded(1);`). The ask takes that message, and the transport's lazy provider, which reads the same channel without blocking, finds it empty for good (`io/zenoh-transport/src/common/shm/interop.rs` @ `Err(_) => ProviderInitState::Initializing(join_handle.clone()),`): it stays initializing and every message above the threshold goes plain for the life of the session | the build's outcome is one state under a mutex and a condition variable, so a blocking ask and the transport read the same state and both see it ready | `crates/wz-capi-c/src/shm.rs` @ `fn a_blocking_ask_leaves_the_provider_ready_for_the_transport` (C1cc); the promotion differential's sender asks without blocking, the form under which libzenohc's own transport promotes, and ends when the state is not ready (`crates/wz-integration-tests/tests/it/files/zenoh_c_shm_session_keys_twice_and_diff.rs` @ `static z_shm_provider_state await_provider`) |
 
 
-## 9. Release-blocking debts read again on a tree
+## 9. Two blocking debts read again on a tree
 
-Two debts the store holds as release-blocking were read again on 2026-12-08 on the tree whose
+Two debts the store holds as blocking were read again on 2026-12-08 on the tree whose
 fixes their reasons name. A run here says what was run, on which tree, and what it showed; it
 does not pay a debt, whose paid condition is its store reason's, and it changes no store entry.
 
@@ -1214,7 +1219,7 @@ each endpoint it dials and adds the others once its first link is up
 kept of several, did not appear.
 
 Left, as the store reason states it: scenario S4 of `docs/link-policy-effects.md` measured on the
-release library, whose table still holds the run of 2026-12-01.
+package's library, whose table still holds the run of 2026-12-01.
 
 ### 9.2 `debt-pico-stability-put-refused-out-of-memory`
 

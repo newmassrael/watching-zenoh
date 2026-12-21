@@ -256,7 +256,7 @@ fn check_link_deadlines<R: SessionRuntime, T: TimeSource>(
     }
     // A retraction owed since its link had no room is not sent here. This step is the read's,
     // which in a runtime of face locks holds the reader's seat and the face's read slot and not
-    // the lock the declaration cache is kept under (`docs/design/d6-one-lock.md` 4.3.1), so a
+    // the lock the declaration cache is kept under (`docs/design/one-lock.md` 4.3.1), so a
     // take of the cache here races every declaration made beside the read. The keep-alive's turn
     // sends it (`crate::drive::check_keepalive_deadline`), and so does the next declaration or
     // retraction.

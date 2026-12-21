@@ -1,12 +1,12 @@
-# Two-tier verification: presubmit gates a landing, postsubmit judges main
+# Two-tier verification
 
-Status: design, 2026-12-05, branch `preflight-1204`. Owner ruling of 2026-12-05: "ignore cost,
-the most long-term correct textbook structure". The presubmit tier is this branch's; the
-postsubmit tier is another worker's (`scripts/postsubmit.sh`): section 3 fixes its interface,
-and section 10 says how it is built against it. The bx changes it needs are asked in `two-tier-verification.bx-request.md`.
-Section 11 (owner, 2026-12-05) withdraws the presubmit tier as a landing step: no lane runs before
-`scripts/land.sh`, hosted CI judges the lanes on every push to main, and `verify-once.sh` runs
-again only a red lane that run named. Where sections 1 to 9 say otherwise, section 11 holds.
+Status: reference, 2026-12-22.
+
+Presubmit gates a landing, postsubmit judges main. Section 3 fixes the postsubmit tier's interface and section 10 says how `scripts/postsubmit.sh` is
+built against it; the bx changes it needs are asked in `bx-request-readable-estimates.md`.
+Section 11 withdraws the presubmit tier as a landing step: no lane runs before `scripts/land.sh`,
+hosted CI judges the lanes on every push to main, and `verify-once.sh` runs again only a red lane
+that run named. Where sections 1 to 8 say otherwise, section 11 holds.
 
 ## 1. The defect, measured
 
@@ -116,10 +116,6 @@ The tier is DECLARED in the lane's entry in `scripts/lib/lanes.toml`
   (`OVER-BUDGET`). Rule 4 is bx's to say when it plans the set. Moving a lane is an edit of its
   entry, reviewed like any other.
 
-The first declaration (2026-12-05) applied the rules to the measurements of that day: 152 lanes
-presubmit, 44 postsubmit (the 3 class S lanes, the 4 opaque lanes C0, Ero, Q and Z8, 31 lanes over
-the budget and 6 never measured).
-
 The tier is not part of a lane's key (`lane_decl.canonical` leaves it out): it says when a lane
 runs, not what it judges, so moving a lane between tiers reuses its receipts.
 
@@ -202,20 +198,6 @@ landing gate of minutes instead of hours. It is bounded by the postsubmit run's 
 per landing) and by rule 2: a lane whose inputs cannot be read is postsubmit, and the debt of
 declaring its inputs is what moves it back.
 
-## 9. The steps
-
-1. This note.
-2. `tier` in `lanes.toml` (schema `wz-lanes/2`, the python reader and its Rust port), every lane
-   declared from the rule, and the cross-checks of section 4.
-3. `gate_ledger.py plan --tier`: the presubmit selection of section 5, a moved lane of the other
-   tier printed as `postsubmit` and not run.
-4. `verify-once.sh --tier presubmit` as its default, no landing step (section 11): the compile shapes, then the lanes;
-   `--plan` with the expected time of section 6, read by `unit_times.py`, and its `tiers`
-   report of section 4.
-5. `two-tier-verification.bx-request.md`: a command that prints bx's estimates, timings rows
-   that say how a run ended, and verdicts kept in the fleet under the caller's digest. Scheduling
-   by measured duration is built in bx (RFC 0046 section 9) and asked nothing.
-
 ## 10. The postsubmit tier as built
 
 `scripts/postsubmit.sh` and `scripts/lib/postsubmit.py` hold the interface of section 3; their
@@ -225,7 +207,7 @@ does not yet hold it:
 - **Trigger.** The main session runs `bash scripts/postsubmit.sh` after each `scripts/land.sh`
   that landed, in a worktree of its own with a detached HEAD. bx's `[land]` has no step after a
   landing, and the integrator's clone does not share the submitter's receipt store; both are
-  asked in `postsubmit.bx-request.md` (1). A run is idempotent per tip: a tip with a record is
+  asked in `bx-request-postsubmit.md` (1). A run is idempotent per tip: a tip with a record is
   not judged again unless `--again` asks.
 - **Some units.** `scripts/postsubmit.sh --only <unit>[,<unit>...]` judges the units named at the
   newest tip of main, through the same steps and into the same store, and writes no record of the
@@ -240,7 +222,7 @@ does not yet hold it:
   same run, as bx's queue confirms a failure (`--unit --confirm`, bx RFC 0083, 4.6). Two fails
   are red, a fail and a pass are flaky: both runs are kept with their logs and machines, and the
   digest is never read as a pass again, here or in a presubmit plan (`gate_ledger.standing`).
-  bx chooses the second run's machine; asking for another one is `postsubmit.bx-request.md` (2),
+  bx chooses the second run's machine; asking for another one is `bx-request-postsubmit.md` (2),
   and until then a red whose two fails ran on one machine is said as `red (same host)`.
 - **Record.** Each receipt is keyed by digest with mode `postsubmit` (or `confirm`, `bisect`) and
   names the log of its bx call, kept in the store by its SHA-256. The tip's record lists each
@@ -273,7 +255,7 @@ lanes: it is the list below, and every other check runs on hosted CI on each pus
 | pre-commit | Cargo.toml and Cargo.lock pairing, rustfmt of the staged `.rs`, schema pin, validate-workspace through `validate_once.py` | the whole hook with commit-msg: 6.0 s with the store validated, 1.6 s replayed (2026-12-05, this item's commits) |
 | pre-commit | the identity and the home paths a commit would publish, `bash -n` of each staged shell script | inside the line above; milliseconds each |
 | commit-msg | `COMMIT_FORMAT.md` | inside the line above |
-| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 1c (each `.rs` a landing adds or changes is formatted, read from the commit for main; added 2026-12-07), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
+| pre-push and the landing judge | 0q, 0p, 0, 0b, 0b2, 0c (publication, one writer), 1 (schema and tool pin), 1b (no pending ABI record on main), 1c (each `.rs` a landing adds or changes is formatted, read from the commit for main), 2 (SSOT, `validate_once.py`) | the queue's judge and push, the hook run twice: 82 s median, 204 s at the 90th percentile over 146 landings to 2026-12-05 |
 | the author, before `land.sh` | `cargo check` of the crates it touched and the tests it wrote or changed, by name | a rule of the agents, not a hook |
 
 Gates 1 and 2 are beyond the owner's first list: they judge the tree the integrator merged (the
@@ -332,14 +314,8 @@ the lane runs, not what it judges.
   belongs to.
 - No job runs a lane on a run other than the lane's declared cadence.
 
-The first nightly lanes are C1bzr, C1bnl, C1cn and Vmiri, 47 percent of a push run's job-minutes,
-and Cmut, which was already nightly. On 2026-12-07 C0mut, C1ob, Vasan, Vtsan, Vcov, Z8, C1pl and
-C1bn followed, so that a push fits in about six of the account's slots
-(`docs/verdicts-in-the-fleet.md`, "One push in six slots", which lists each lane with what a
-push still judges of it). `ci.yml` writes, for each of them, what a push still judges
-of its defect class. The same day every job of `ci.yml` but six moved to its scheduled run
-(PUSH TIER in `ci.yml`), presubmit lanes with them, and `soft_job_gate.py` fails a push that
-could hold more than six runners at once or run past 60 minutes (PUSH_JOBS, PUSH_TIME). Then
-C0det, the two runs of every Python selftest, left C0's push job for the night
-(`nightly.yml`, `python-determinism`): about eight of that job's 30 minutes, which C0 outgrew. A
-nightly red is printed on the push runs that follow it (`ci.yml`'s `nightly-verdict` job).
+Which lanes are nightly, and what a push still judges of each, is `docs/verdicts-in-the-fleet.md`,
+"One push in six slots", and the lanes' entries; every job of `ci.yml` but six runs in its scheduled
+run (PUSH TIER in `ci.yml`), and `soft_job_gate.py` fails a push that could hold more than six
+runners at once or run past 60 minutes (PUSH_JOBS, PUSH_TIME). A nightly red is printed on the push
+runs that follow it (`ci.yml`'s `nightly-verdict` job).
