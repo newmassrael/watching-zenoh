@@ -217,7 +217,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("handshake-regions", &["core", "pico"]),
     ("close-tells-peers", &["core", "pico"]),
     ("initial-final-every-peer-link", &["core", "pico"]),
-    ("congestion-control-check", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
@@ -1364,12 +1363,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
-        "congestion-control-check",
-        "WZ_POLICY_CONGESTION_CONTROL_CHECK",
-        &["off", "on"],
-        "off",
-    ),
-    (
         "initial-push-interest-id",
         "WZ_POLICY_INITIAL_PUSH_INTEREST_ID",
         &["none", "zero"],
@@ -1519,10 +1512,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     (
         "WZ_POLICY_INITIAL_FINAL_EVERY_PEER_LINK",
         "initial-final-every-peer-link",
-    ),
-    (
-        "WZ_POLICY_CONGESTION_CONTROL_CHECK",
-        "congestion-control-check",
     ),
     ("WZ_POLICY_INITIAL_PUSH_REMOTE", "zenoh-session-rules"),
     ("WZ_POLICY_KEEP_ALIVE_PACE", "keep-alive-after-send"),
