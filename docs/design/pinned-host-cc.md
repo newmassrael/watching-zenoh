@@ -114,4 +114,5 @@ the hosted job (or the build image, docs/build-image.md) holds the same entry.
 
 A size verdict builds its base and its head as products of the commit it runs from (bx.toml
 `[actions.size-*]`), so both are placed and built under that commit's declaration and pin, whatever
-the base's own declaration says. The release DLL is linked by its own toolchain and asks for none.
+the base's own declaration says. The Windows build of the pico C library is linked by its own
+toolchain and asks for none.
