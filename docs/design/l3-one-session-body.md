@@ -1,7 +1,9 @@
 # One session body: one read, one face table, one open
 
-Lane `l3-readturn-1215`. The skeleton of the body reconstruction the five-family reading asks
-for. It folds bodies; it is not a list of diets. Behaviour is held by the tests named in section 6,
+Status: in progress, 2026-12-17.
+
+The skeleton of the body reconstruction the five-family reading asks
+for; the look's fold (section 7) and the kept set's removal are built, `session_turn` stands. It folds bodies; it is not a list of diets. Behaviour is held by the tests named in section 6,
 not by the bodies that hold it today.
 
 ## 1. The reading it answers
