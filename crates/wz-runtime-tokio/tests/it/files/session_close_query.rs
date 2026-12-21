@@ -184,7 +184,11 @@ fn a_close_query_closes_a_running_session_and_says_so() {
     let node = node(true, &actions);
 
     // Nothing has asked: the session runs.
-    assert!(!check_requested_close(&actions, &mut engine));
+    assert!(!check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
 
     let (answered, bodies) = ask(&node, &close_key(PEER));
     assert_eq!(
@@ -199,7 +203,11 @@ fn a_close_query_closes_a_running_session_and_says_so() {
     );
 
     // The drive loop owns the engine and is what raises.
-    assert!(check_requested_close(&actions, &mut engine));
+    assert!(check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Closing,
@@ -211,7 +219,11 @@ fn a_close_query_closes_a_running_session_and_says_so() {
     assert_eq!(answered, Answered::Close(CloseVerdict::AlreadyClosed));
     assert_eq!(bodies, vec![r#"{"verdict":"already_closed"}"#]);
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "a verdict of already_closed orders nothing"
     );
 }
@@ -255,7 +267,11 @@ fn a_close_query_that_is_refused_or_aimed_at_nobody_leaves_the_session_running()
     assert!(bodies.is_empty());
 
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "none of the three ordered anything"
     );
     assert_eq!(
@@ -291,7 +307,11 @@ fn a_status_query_reads_the_session_and_what_a_close_did_to_it() {
         vec![r#"{"verdict":"status","links":{"open":1,"closing":0},"intent":false,"machines":[]}"#]
     );
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "a status orders nothing"
     );
 

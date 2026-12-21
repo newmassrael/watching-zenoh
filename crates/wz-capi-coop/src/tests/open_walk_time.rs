@@ -32,9 +32,9 @@ fn the_walk_of_an_open_measured() {
             max_faces: admitted_faces(&SessionLimits::BUILD).expect("the build admits faces"),
             accept_pending: admitted_handshakes(&SessionLimits::BUILD)
                 .expect("the build admits handshakes"),
-            limits: SessionLimits::BUILD,
             ..config
         })
+        .under(SessionLimits::BUILD)
         .listen(vec![String::from("tcp/127.0.0.1:7447")]);
     for (name, config) in [("client", dialer_client(1)), ("listener", listener)] {
         let begun = Instant::now();

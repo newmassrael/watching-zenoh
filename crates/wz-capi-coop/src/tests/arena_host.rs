@@ -130,9 +130,9 @@ fn print_the_arena_of_the_speed_client_under_arm_w_limits() {
         .with(|config| CoopConfig {
             max_faces: 0,
             batch_size: u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX),
-            limits,
             ..config
         })
+        .under(limits)
         .dial(vec!["udp/10.0.2.2:7447".to_owned()]);
     let plan = host_plan(&config).expect("arm W's limits lay an arena out");
     std::println!(
@@ -184,9 +184,9 @@ fn listener_config(limits: SessionLimits) -> Option<crate::tests::Stated> {
             .with(|config| CoopConfig {
                 max_faces,
                 accept_pending,
-                limits,
                 ..config
             })
+            .under(limits)
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
     )
 }

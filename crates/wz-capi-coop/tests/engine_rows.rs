@@ -88,7 +88,6 @@ fn config() -> CoopConfig {
         groups: 0,
         clock_moves: None,
         node_clock: None,
-        limits,
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_final: wz_capi_coop::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
@@ -147,7 +146,7 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
             .drawing(),
         host::Clock,
         host::Entropy,
-        OpenInput::of(config, &[NOTHING_ANSWERS], &[]),
+        OpenInput::of(config, &SessionLimits::defaults(), &[NOTHING_ANSWERS], &[]),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {

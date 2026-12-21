@@ -565,6 +565,8 @@ mod tests {
         sets: super::super::Sets,
         keys: KeySpace,
         dial: std::boxed::Box<MaybeUninit<super::super::RowHold>>,
+        /// What the sets' tables are held to.
+        limits: SessionLimits,
         /// The region the half lies in, given back after it.
         _block: Block,
     }
@@ -584,9 +586,10 @@ mod tests {
                         &limits,
                         &table_rows(&limits).expect("under the build's"),
                     ),
-                    sets: super::super::Sets::region(keys, limits),
+                    sets: super::super::Sets::region(keys),
                     keys,
                     dial: std::boxed::Box::new_uninit(),
+                    limits,
                     _block: block,
                 }
             }
@@ -594,7 +597,7 @@ mod tests {
 
         /// The row of the dial role's place, its set made there by the region's source.
         fn make_dial_set(&mut self) -> *mut FaceRow {
-            self.sets.make_set(0, &mut self.dial);
+            self.sets.make_set(0, &mut self.dial, &self.limits);
             // A `RowHold` is its row.
             self.dial.as_mut_ptr().cast::<FaceRow>()
         }

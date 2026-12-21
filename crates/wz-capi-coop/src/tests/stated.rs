@@ -7,6 +7,7 @@
 use wz_capi_port::group::GroupJoin;
 use wz_runtime_coop::session_runtime::LinksEntropy;
 use wz_runtime_coop::ClockSource;
+use wz_session_core::limits::SessionLimits;
 
 use crate::{CoopConfig, EngineHold, Session};
 
@@ -16,6 +17,8 @@ use crate::{CoopConfig, EngineHold, Session};
 /// counts the texts at each change, so a count is never another list's.
 pub(crate) struct Stated {
     config: CoopConfig,
+    /// The session limits the session is opened under.
+    pub(crate) limits: SessionLimits,
     dial: Vec<String>,
     listen: Vec<String>,
     /// The groups the session joins, which the config counts once the open is handed them.
@@ -26,10 +29,12 @@ pub(crate) struct Stated {
 }
 
 impl Stated {
-    /// `config`, dialling and listening on nothing.
+    /// `config`, dialling and listening on nothing, under the build's limits with a group a test
+    /// cuts staying lost for the test (`rejoined_after`).
     pub(crate) fn of(config: CoopConfig) -> Self {
         Self {
             config,
+            limits: crate::tests::rejoined_after(u32::MAX as usize),
             dial: Vec::new(),
             listen: Vec::new(),
             groups: Vec::new(),
@@ -46,6 +51,11 @@ impl Stated {
             ..self
         }
         .recounted()
+    }
+
+    /// This, under `limits`.
+    pub(crate) fn under(self, limits: SessionLimits) -> Self {
+        Self { limits, ..self }
     }
 
     /// This, joining `groups` in place of what it joined.
@@ -73,7 +83,7 @@ impl Stated {
     /// The plan of the arena of the session this opens, under `limits`.
     pub(crate) fn plan(
         &self,
-        limits: &wz_session_core::limits::SessionLimits,
+        limits: &SessionLimits,
     ) -> Result<crate::arena::ArenaPlan, crate::arena::ArenaRefused> {
         crate::arena::ArenaPlan::of(&self.config, &self.group_views(), limits)
     }
@@ -181,7 +191,8 @@ impl crate::open_source::OpenSource for Stated {
             .iter()
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
-        let input = crate::open_source::OpenInput::of(self.config, &dial, &listen).joining(&groups);
+        let input = crate::open_source::OpenInput::of(self.config, &self.limits, &dial, &listen)
+            .joining(&groups);
         #[cfg(feature = "link-settings")]
         let input = crate::open_source::OpenInput {
             link_settings: self.statements,
@@ -247,6 +258,16 @@ pub(crate) fn listened<
     bound
 }
 
+/// An input hands the open the limits where the ABI holds them, and the open holds the session to
+/// those. Turned red by an input that takes a copy of them, or an open that writes another's.
+#[cfg(feature = "std")]
+#[test]
+fn the_open_is_handed_the_limits_where_the_abi_holds_them() {
+    let stated = crate::tests::client_config();
+    let input = crate::open_source::OpenInput::of(stated.config, &stated.limits, &[], &[]);
+    assert!(core::ptr::eq(input.limits, &stated.limits));
+}
+
 /// An input counts the groups it is handed to join in its config, over any count the config came
 /// with, and one handed none counts none. Turned red by an input that keeps the config's own
 /// count, by which the open would lay out rows for groups it was not handed.
@@ -254,7 +275,7 @@ pub(crate) fn listened<
 fn an_input_counts_the_groups_it_joins() {
     let mut stated = crate::tests::client_config();
     stated.config.groups = 7;
-    let none = crate::open_source::OpenInput::of(stated.config, &[], &[]);
+    let none = crate::open_source::OpenInput::of(stated.config, &stated.limits, &[], &[]);
     assert_eq!((none.config.groups, none.endpoints.groups.len()), (0, 0));
 
     let text = "udp/239.7.7.7:7447#iface=lan7";

@@ -1724,7 +1724,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 wz_runtime_core::error::SpawnRefusal::NoTaskCell,
             ));
         }
-        let limits = *super::resolve_limits(&self.engine.config);
+        let limits = self.engine.limits;
         let params = self.group_params(row, plan)?;
         let refused = |why| {
             TransportRefusal::Group(EndpointRefusal::new(
@@ -1920,7 +1920,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
             self.engine.config.tx_queue,
             self.engine.config.link_rx,
             self.engine.policy,
-            *super::resolve_limits(&self.engine.config),
+            self.engine.limits,
         );
         // The width, batch, lease and beacon interval the group's Join states and the members the
         // session holds on it, where its endpoint states them apart from the group's profile
@@ -2812,7 +2812,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if end_tick {
             let _ = self.actions.link.tx.transmitted.end_tick(|| {
                 // One the socket has no room for is not owed: the next tick finds the group as quiet.
-                let _ = self.actions.send_keep_alive();
+                let _ = self
+                    .actions
+                    .send_keep_alive(&mut wz_session_core::driver_loop::Unread);
             });
         }
     }

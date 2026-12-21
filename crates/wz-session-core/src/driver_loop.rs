@@ -1702,6 +1702,22 @@ pub trait EventSink {
     /// Defaults to nothing, for a host that shares none of it or holds its lock through.
     fn hold(&mut self) {}
 
+    /// Run `step`, a step the read of a link makes that may write on the link (the session's
+    /// KeepAlive, its Close, a turn of its machine), under what the host's sends on the link are
+    /// made under: a link has one writer at a time, as zenoh-pico's read and lease tasks send under
+    /// the transmit lock its puts take
+    /// (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_zp_unicast_send_keep_alive`).
+    /// Whether the step was run: with `waits` it always is, behind a send that holds the link;
+    /// without, not while one does, and the read goes on. A step that can be made later is asked
+    /// for without: a read that waits for a send which waits for its peer to read, whose own read
+    /// waits the same way, reads nothing until one of the sends gives up. A sink around another
+    /// asks that one. Defaults to running it, for a host whose read makes every send.
+    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+        let _ = waits;
+        step();
+        true
+    }
+
     /// Whether the host has room for what it keeps beside one more row of a group's member table,
     /// asked as the table grows a row past the most it grew to, before the row is made: a host
     /// that answers `false` has the JOIN refused as one the table has no row for. Defaults to

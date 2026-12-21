@@ -596,14 +596,17 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.waits_for_buffer()
     }
 
+    #[cfg(feature = "keeps-rest")]
     fn owes_write(&self) -> bool {
         self.0.owes_write()
     }
 
+    #[cfg(feature = "keeps-rest")]
     fn owes_write_if_free(&self) -> Option<bool> {
         self.0.owes_write_if_free()
     }
 
+    #[cfg(feature = "keeps-rest")]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }

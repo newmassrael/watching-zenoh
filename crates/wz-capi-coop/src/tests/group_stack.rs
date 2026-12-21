@@ -264,7 +264,7 @@ pub(super) fn open_member_under(
 fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
     network: &Arc<Network>,
     member: u8,
-    config: &CoopConfig,
+    config: &crate::tests::Stated,
 ) -> AppLinks<E> {
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(

@@ -3279,6 +3279,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // A link whose stack failed the write writes nothing more, and the next pass's send on it
             // answers the failure.
+            #[cfg(wz_runtime_link_owes)]
             let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
             drop(core);
             again = Some(no_room);
@@ -3346,6 +3347,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Some(core) = self.live() {
                     // A link whose stack failed the write writes nothing more, and the next pass's send on it
                     // answers the failure.
+                    #[cfg(wz_runtime_link_owes)]
                     let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
                 }
             },
@@ -3737,6 +3739,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if let Some(core) = self.live() {
                     // A link whose stack failed the write writes nothing more, and the next pass's send on it
                     // answers the failure.
+                    #[cfg(wz_runtime_link_owes)]
                     let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
                 }
             },
@@ -4240,6 +4243,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             // A link whose stack failed the write writes nothing more, and the next pass's send on it
             // answers the failure.
+            #[cfg(wz_runtime_link_owes)]
             let _ = core.0.engine.transport.links.write_owed_now(&core.0.faces);
             held = Some(core);
             again = Some(no_room);

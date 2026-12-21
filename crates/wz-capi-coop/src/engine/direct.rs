@@ -84,12 +84,13 @@ use wz_runtime_coop::faces::SitePlacing;
     wz_face_writes,
     feature = "group",
     wz_owes_answers,
-    not(feature = "listen")
+    not(any(feature = "listen", wz_send_lock))
 ))]
 use wz_runtime_coop::faces::SiteSend;
+#[cfg(wz_runtime_link_owes)]
+use wz_runtime_coop::faces::WriteMark;
 use wz_runtime_coop::faces::{
     FaceSite, LentLink, LinkEnd, PeerSite, PlacedLink, ReadFacts, SendParts, SiteWire, WireParts,
-    WriteMark,
 };
 use wz_runtime_coop::link_cells::FaceParts;
 use wz_runtime_coop::pump_rows::PumpRows;
@@ -2341,6 +2342,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// A link has one writer at a time: what the read sends on it (the KeepAlive, a Close, a step
+    /// of the handshake) it sends under the session's send lock, as every other send of the session
+    /// is. The session's lock comes after it and is let go of first. What the step does not wait
+    /// for to the end waits in the lock's line as long as zenoh-pico's read waits on its socket
+    /// before it turns to its other tasks: the send that holds the lock may wait for room only this
+    /// session's read makes.
+    #[cfg(all(wz_send_lock, wz_in_place))]
+    fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+        self.let_go();
+        let send = if waits {
+            Some(self.engine.send_held())
+        } else {
+            self.engine.send_held_within(
+                (wz_session_core::caps::PICO_SOCKET_TIMEOUT_MS as u64).saturating_mul(1_000_000),
+            )
+        };
+        if send.is_some() {
+            step();
+        }
+        send.is_some()
+    }
+
     /// A group's step lets the session's lock go for each record it hands out and for each wait in
     /// the group's receive, and takes it again here alone, where its walk next reaches the members'
     /// table, their chains or the group's due: a datagram of one record takes it once. A link's
@@ -2709,7 +2732,7 @@ type DirectSite<L, C, Abi> = FaceSite<DirectLock, DirectParts<L, C, Abi>>;
     wz_transmit_hold,
     wz_face_writes,
     feature = "group",
-    not(feature = "listen")
+    not(any(feature = "listen", wz_send_lock))
 ))]
 type DirectSend<'a, L, C, Abi> = SiteSend<'a, DirectLock, DirectParts<L, C, Abi>>;
 
@@ -4302,7 +4325,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
 
     /// The wire of the dial role's face, which every record's link names in a build that takes
     /// no other: always reached through the hold, so no send under it falls back to a try.
-    #[cfg(all(not(any(feature = "listen", feature = "group")), not(wz_one_lock)))]
+    #[cfg(wz_dial_alone)]
     #[inline(always)]
     pub(super) fn held_wire<L: CoopLinks + 'static, Abi: EngineCallbacks>(
         &self,
@@ -4325,7 +4348,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// Whether the hold says, before any send, that no send through it reaches a link: where it
     /// holds the dial role's place alone, while that place holds no wire, which a try of it would
     /// not find either.
-    #[cfg(all(not(any(feature = "listen", feature = "group")), not(wz_one_lock)))]
+    #[cfg(wz_dial_alone)]
     #[inline(always)]
     pub(super) fn lends_no_link(&self) -> bool {
         self.wire.is_none()
@@ -4386,7 +4409,10 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     }
 
     /// The dial role's wire, while its place holds one: every leg holds that face alone.
-    #[cfg(all(wz_alone_sends, not(any(feature = "listen", feature = "group"))))]
+    #[cfg(all(
+        wz_alone_sends,
+        not(any(feature = "listen", feature = "group", wz_send_lock))
+    ))]
     pub(super) fn alone_wire(&self) -> Option<&'a LinkSession<C, D>> {
         self.wire
     }
@@ -4413,7 +4439,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
     /// The dial role's face, at the first place, which every leg holds alone.
     #[cfg(all(
         feature = "push",
-        not(any(wz_one_link, feature = "listen", feature = "group"))
+        not(any(wz_one_link, feature = "listen", feature = "group", wz_send_lock))
     ))]
     pub(super) fn leg_place(&self) -> Option<usize> {
         Some(0)
@@ -4429,7 +4455,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
 /// What an operation holds where the dial role's face is the only face
 /// (`Session::live_on_link`): the session's state, and the face's send place, taken before
 /// it, both let go of in one body as the hold drops, the session's lock first.
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(any(feature = "listen", feature = "group", wz_send_lock)))]
 struct DialHeld<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
 {
     core: ManuallyDrop<LiveCore<'a, L, C, Abi>>,
@@ -4440,7 +4466,7 @@ struct DialHeld<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Ab
     wire: Option<NonNull<LinkSessionOf<C, L>>>,
 }
 
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(any(feature = "listen", feature = "group", wz_send_lock)))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     DialHeld<'_, L, C, Abi>
 {
@@ -4466,7 +4492,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(not(any(feature = "listen", feature = "group")))]
+#[cfg(not(any(feature = "listen", feature = "group", wz_send_lock)))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Drop
     for DialHeld<'_, L, C, Abi>
 {
@@ -5201,8 +5227,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     fn lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Option<U> {
         let site = &self.site;
         site.lend(|parts| {
+            #[cfg(wz_runtime_link_owes)]
             let mark = site.facts().write_mark();
             let lent = parts.tx.wire().map(|wire| f(&wire.actions));
+            #[cfg(wz_runtime_link_owes)]
             site.tell_written(mark, parts);
             lent
         })
@@ -5234,8 +5262,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     fn try_lend_actions<U>(&self, f: impl FnOnce(&LinkHandle<C, SinkOf<L>>) -> U) -> Lend<U> {
         let site = &self.site;
         let lent = site.try_lend(|parts| {
+            #[cfg(wz_runtime_link_owes)]
             let mark = site.facts().write_mark();
             let lent = parts.tx.wire().map(|wire| f(&wire.actions));
+            #[cfg(wz_runtime_link_owes)]
             site.tell_written(mark, parts);
             lent
         });
@@ -5320,7 +5350,7 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     fn tell_facts(
         &self,
         read: &RowRead<L, C, Abi>,
-        mark: WriteMark,
+        #[cfg(wz_runtime_link_owes)] mark: WriteMark,
         took: bool,
         owes: bool,
         stopped: bool,
@@ -5413,7 +5443,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     fn tell_facts(
         &self,
         read: &RowRead<L, C, Abi>,
-        mark: WriteMark,
+        #[cfg(wz_runtime_link_owes)] mark: WriteMark,
         took: bool,
         owes: bool,
         stopped: bool,
@@ -5471,6 +5501,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         {
             told.waits_for_buffer = true;
         }
+        #[cfg(wz_runtime_link_owes)]
         self.site.read_wrote(mark, link, &mut told);
         if owes {
             told.waits_for_room = true;
@@ -9408,7 +9439,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let entry = facts.wait().is_some();
             #[cfg(not(any(feature = "listen", feature = "group")))]
             let entry = facts.read().established;
-            back.brings |= entry || facts.read().holds_input || facts.owes_write();
+            #[cfg(wz_runtime_link_owes)]
+            let entry = entry || facts.owes_write();
+            back.brings |= entry || facts.read().holds_input;
             back.due_us = back.due_us.min(self.row_due_us(face));
         }
         // Each face's slot is let go of before its row is given back.
@@ -9906,11 +9939,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 continue;
             }
             let facts = face.site.facts();
-            if !(came
-                || facts.read().holds_input
-                || facts.owes_write()
-                || now_us >= self.row_due_us(face))
-            {
+            #[cfg(wz_runtime_link_owes)]
+            let owes = facts.owes_write();
+            #[cfg(not(wz_runtime_link_owes))]
+            let owes = false;
+            if !(came || facts.read().holds_input || owes || now_us >= self.row_due_us(face)) {
                 continue;
             }
             #[cfg(test)]
@@ -9954,7 +9987,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Let go of by a stop the turn made on this thread: the set holds it no more.
             if self.owners.owns(owned.at, member, run) {
                 if claims.iter().any(|claim| self.keeps_owned(claim, owned.on)) {
+                    #[cfg(wz_runtime_link_owes)]
                     let owes = face.site.facts().owes_write();
+                    #[cfg(wz_runtime_link_owes)]
                     if owes != owned.room && set.hold(owned.on, base.wrapping_add(owned.at), owes) {
                         owned.room = owes;
                     }
@@ -12389,12 +12424,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn step_owed(&self, face: &DirectFace<L, C, Abi>, pass: &QuietPass<'_>, due: bool) -> bool {
         let facts = face.site.facts();
         let read = facts.read();
+        #[cfg(wz_runtime_link_owes)]
+        let due = due || facts.owes_write();
         pass.every
             || pass.ready.contains(face.words.row)
             || facts.wait().is_none()
             || read.holds_input
             || read.waits_for_buffer
-            || facts.owes_write()
             || due
     }
 
@@ -13049,7 +13085,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub fn owes_write(&self) -> bool {
         let owes = |face: &DirectFace<L, C, Abi>| {
             let facts = face.site.facts();
-            facts.owes_write() || facts.read().waits_for_room
+            #[cfg(wz_runtime_link_owes)]
+            if facts.owes_write() {
+                return true;
+            }
+            facts.read().waits_for_room
         };
         #[cfg(any(feature = "listen", feature = "group"))]
         {
@@ -13182,8 +13222,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         let now_ms = pass.now_ms;
         // Read before the step, which writes what the link owes its stack beside the sends.
+        #[cfg(wz_runtime_link_owes)]
         let mark = face.site.facts().write_mark();
-        #[cfg(feature = "router")]
+        #[cfg(all(feature = "router", wz_runtime_link_owes))]
         let owed_write = face.site.facts().owes_write();
         let Some(pump) = pump_of(slot) else {
             return false;
@@ -13417,10 +13458,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (owes, stopped) = (owes || answer_owed, stopped || answer_stops);
         // A step that ended the pump or moved the link's session tells the life an event, which the
         // turn looks at after the step (`Self::row_turn`).
-        let moved = face.tell_facts(read, mark, taken != 0, owes, stopped);
+        #[cfg(all(wz_leaders, feature = "udp-listen"))]
+        let waited_for_buffer = face.site.facts().read().waits_for_buffer;
+        let moved = face.tell_facts(
+            read,
+            #[cfg(wz_runtime_link_owes)]
+            mark,
+            taken != 0,
+            owes,
+            stopped,
+        );
+        // A step that took a new source off a socket its link shares with a port leaves the port
+        // naming no wait (`LinkListener::input_wait`), while the entries the reader's wait keeps
+        // still name its socket, whose datagram is gone: the next wait puts them anew, so the port
+        // is asked at each step until it takes the source.
+        #[cfg(all(wz_leaders, feature = "udp-listen"))]
+        if !waited_for_buffer && face.site.facts().read().waits_for_buffer {
+            self.waits_moved.store(true, Ordering::Release);
+        }
         // A link of this engine makes room as its read writes what it owed its stack, which the
         // link tells no watcher of: a link the router holds is told the router as its room.
-        #[cfg(feature = "router")]
+        #[cfg(all(feature = "router", wz_runtime_link_owes))]
         if router.is_some() && owed_write && !face.site.facts().owes_write() {
             self.owe_router_room();
         }
@@ -14520,9 +14578,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "shared-key-ids")]
             reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
-            limits: resolve_limits(&state.engine.config),
+            limits: &state.engine.limits,
             #[cfg(feature = "keyexpr-declare-on-interest")]
-            key_interests: key_interests_kept(&state.engine.policy, &state.engine.config),
+            key_interests: key_interests_kept(&state.engine.policy, &state.engine.limits),
             #[cfg(feature = "interceptors")]
             traffic_policy: state.engine.config.link_traffic_policy(),
             #[cfg(feature = "transport-stats")]
@@ -15668,9 +15726,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         &self,
         step: Option<BatchStep>,
         steps: &BatchSteps,
-        #[cfg(wz_blocking_waits)] mut owes: Option<&mut WindowOwes>,
+        #[cfg(wz_window_waits)] mut owes: Option<&mut WindowOwes>,
     ) {
         for (_, face) in self.direct.walked_at() {
+            #[cfg(any(feature = "listen", feature = "group"))]
             if face.words.read.marks.kind() != RowKind::Face {
                 continue;
             }
@@ -15678,6 +15737,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
             let site = &face.site;
             let stepped = site.lend(|parts| {
+                #[cfg(wz_runtime_link_owes)]
                 let mark = site.facts().write_mark();
                 let stepped = parts
                     .tx
@@ -15688,7 +15748,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             batch_link(&wire.actions, step, steps);
                         }
                     });
-                #[cfg(wz_blocking_waits)]
+                #[cfg(wz_window_waits)]
                 if let (Some(()), Some(owes)) = (stepped, owes.as_deref_mut()) {
                     if parts
                         .link()
@@ -15697,10 +15757,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         owes.failed = true;
                     }
                 }
+                #[cfg(wz_runtime_link_owes)]
                 site.tell_written(mark, parts);
                 stepped
             });
-            #[cfg(wz_blocking_waits)]
+            #[cfg(wz_window_waits)]
             if let (Some(Some(())), Some(owes)) = (stepped, owes.as_deref_mut()) {
                 let facts = site.facts();
                 if !owes.owing && facts.owes_write() {
@@ -15708,7 +15769,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     owes.on = facts.wait();
                 }
             }
-            #[cfg(not(wz_blocking_waits))]
+            #[cfg(not(wz_window_waits))]
             let _ = stepped;
         }
     }
@@ -16339,7 +16400,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// held, then the session's lock, both let go of as the hold drops (`Self::hold_dial`), and
     /// `f` run in the caller's own body, so an operation costs what it would with the session's
     /// lock alone, and the hold's one call. `None` once the session is closed.
-    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[cfg(not(any(feature = "listen", feature = "group", wz_send_lock)))]
     #[inline(always)]
     pub(super) fn live_on_link<U>(
         &self,
@@ -16374,7 +16435,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A place that holds no link is not held. `None` once the session is closed, the place let
     /// go of first.
     // Out of line: every operation but a publish holds the face through this one body.
-    #[cfg(all(not(any(feature = "listen", feature = "group")), not(wz_one_lock)))]
+    #[cfg(wz_dial_alone)]
     #[inline(never)]
     fn hold_dial(&self) -> Option<DialHeld<'_, L, C, Abi>> {
         let mut send = self.direct.dial().site.hold_send();
@@ -17555,8 +17616,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "std",
         feature = "threads",
         debug_assertions,
-        not(any(feature = "listen", feature = "group")),
-        not(wz_one_lock)
+        wz_dial_alone
     ))]
     pub(crate) fn holding_the_dial_send_place<U>(&self, held: impl FnOnce() -> U) -> Option<U> {
         let face = self.direct.dial();
@@ -17584,8 +17644,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "threads",
         feature = "push",
         debug_assertions,
-        not(any(feature = "listen", feature = "group")),
-        not(wz_one_lock)
+        wz_dial_alone
     ))]
     pub(crate) fn holding_the_dial_send_place_as_its_read<U>(
         &self,
@@ -18271,12 +18330,7 @@ mod parts_size_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "std",
-    not(wz_one_lock),
-    not(any(feature = "listen", feature = "group"))
-))]
+#[cfg(all(test, feature = "std", wz_dial_alone))]
 mod hold_tests {
     /// A hold of the dial role's place alone that holds no wire says before any send that no send
     /// through it reaches a link, so a transfer's turn stops at its first place and a change walks

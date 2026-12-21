@@ -667,7 +667,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-times")]
         let waited_out = owing.is_none();
         let core = self.live()?;
+        #[cfg(not(wz_runtime_link_owes))]
+        let _ = owing;
+        #[cfg(wz_runtime_link_owes)]
         let links = &core.0.engine.transport.links;
+        #[cfg(wz_runtime_link_owes)]
         match owing {
             #[cfg(wz_behind_waiters)]
             Some(owing) => *owing = links.first_owing(&core.0.faces),

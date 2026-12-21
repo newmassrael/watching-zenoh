@@ -621,13 +621,8 @@ fn a_subscriber_the_hub_had_no_room_for_hears_what_its_router_routes() {
     }
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (hub, hub_at) = handed_hub(
-            &sim,
-            sim.open_ip_on(
-                hub_host(),
-                hub_config().with(|config| CoopConfig { limits, ..config }),
-            ),
-        );
+        let (hub, hub_at) =
+            handed_hub(&sim, sim.open_ip_on(hub_host(), hub_config().under(limits)));
         let b = client(&sim, 3, 0xb2, &hub_at);
         let c = client(&sim, 4, 0xc3, &hub_at);
         sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);

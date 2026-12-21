@@ -5,9 +5,9 @@ status = "not-started"
 families = ["declare"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-ult-1218"
-# Steps 3 and 4; steps 1, 2 and 2b are ONE-decl-body-1, ONE-decl-body-2 and ONE-decl-body-2b.
-# Step 3 pays declare_publisher_part's 461 too, which step 1 spread and step 2 did not take back.
+# Step 4; steps 1, 2, 2b and 3 are ONE-decl-body-1, ONE-decl-body-2, ONE-decl-body-2b and -3.
+# Step 3 paid 249 of declare_publisher_part's 461 on api; the rest is its advanced parts' set rule.
 # Section 6's targets: 13,823 to 7,300 on nostd, the undeclaration 3,649 to 2,500.
 estimate = [2800, 7600]
-deletes = ["SessionTables::declare", "SessionTables::declare_own", "session_tables::keyexpr_row_by_id", "Session::undeclare_entity_as", "SessionTables::let_go_of_keyexpr"]
-after = ["ONE-decl-layer-3", "ONE-decl-body-1", "ONE-decl-body-2", "ONE-decl-body-2b"]
+deletes = ["SessionTables::declare", "SessionTables::declare_own", "session_tables::keyexpr_row_by_id", "Session::undeclare_entity_as"]
+after = ["ONE-decl-layer-3", "ONE-decl-body-1", "ONE-decl-body-2", "ONE-decl-body-2b", "ONE-decl-body-3"]

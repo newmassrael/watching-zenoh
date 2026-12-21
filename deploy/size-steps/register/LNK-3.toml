@@ -1,11 +1,12 @@
-title = "a close that shuts the stream down and lets go of it"
+title = "one loop and one state of a close whose wait is kept"
 design = "docs/size/steps/links-pico.md"
-section = "7"
+section = "9"
 status = "not-started"
 families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
-# Estimated from the line tables of main 88695c4b12.
-estimate = [380, 500]
-deletes = ["StreamFlow::close_turn", "StreamFlow::read_to_peer_end", "LinkSupervisor::drain_closes"]
+# The wait of a close is kept (coordinator, 2026-12-20): without it a peer loses what was sent before
+# the close. What is left is the second loop and two of the three states.
+estimate = [0, 300]
+deletes = []
 after = ["LNK-2"]

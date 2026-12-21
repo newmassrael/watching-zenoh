@@ -275,7 +275,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
             l.select_max_pending_liveliness_gets(Quota::at_most(1))
         });
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config().with(|config| CoopConfig { limits, ..config }));
+        let engine = sim.open(sim.config().under(limits));
         settle(&sim, &router, &engine, Command::MuteInterests);
         let before = router.seen(|s| s.interests);
         let (issued, _first) = ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Reply, None);

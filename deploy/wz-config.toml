@@ -3912,7 +3912,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them, and the links whose wait is spent are closed; the library links none of the held answers', the kept Requests' or the owed declarations' bodies."
+help = "The session's read waits for no link's room: an answer it makes to a query whose link has none is held, the Requests read after it are kept, what a link is owed of the declarations is written once it has room, and a message that waits for one link holds no other sender (wz-own). Off, as zenoh-pico sends, every send ends in the call that makes it: a message that may not be dropped waits there for its link's room, up to the session's wait before close, the read task's answers among them. A link that took none of the message in that time lets go of it, which the session settles as tx-expiry-keeps-session says, and until it takes a byte again each message behind is offered to it once and waits for nothing; a link that took a part of it and no more is closed, as its peer would read what follows as the rest. The library then links none of the held answers', the kept Requests' or the owed declarations' bodies."
 
 [[capability]]
 id = "prepared-group-puts"
@@ -9503,9 +9503,11 @@ What happens when a blocking message finds no room within its deadline. Off,
 as zenoh, the session is closed as unresponsive and the send reports success.
 On, as zenoh-pico, the message is dropped, the send reports that the transport
 was not available, and the session stays open: a slow link costs the message and not the
-session. A link that stays blocked is closed after TX_EXPIRY_CLOSE_AFTER such
-messages in a row, when that limit is not 0. A multicast group never closes
-either way.
+session. Where each send ends in its call (a build without reader-never-waits)
+a link that took a part of the message and no more in that time is closed
+either way, as its peer would read what follows as the rest. A link that stays
+blocked is closed after TX_EXPIRY_CLOSE_AFTER such messages in a row, when that
+limit is not 0. A multicast group never closes either way.
 '''
 
 [policy.original_default]

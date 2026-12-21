@@ -488,6 +488,7 @@ impl CoopSession {
         let groups = plan.groups.clone();
         let PlannedOpen {
             config,
+            limits,
             policy,
             session,
             admin_space,
@@ -544,7 +545,7 @@ impl CoopSession {
         let engine = Session::assemble_timed(
             clocked,
             host::entropy(),
-            wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views)
+            wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
                 .joining(&group_views),
             policy,
             key_ids,

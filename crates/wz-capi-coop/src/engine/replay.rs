@@ -1659,7 +1659,11 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<
             // A build without a peer's gossip makes no list.
             #[cfg(not(feature = "gossip"))]
             ControlMsg::LinkState(_) => return false,
-            ControlMsg::KeepAlive => return actions.send_keep_alive().is_ok(),
+            ControlMsg::KeepAlive => {
+                return actions
+                    .send_keep_alive(&mut wz_session_core::driver_loop::Unread)
+                    .is_ok()
+            }
         };
         send_change(change, PushId::NONE, actions)
     }
@@ -2783,7 +2787,7 @@ pub(super) struct Legs<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi
     /// Whether the faces and the groups are told anything ([`Self::untold`]). Where the dial
     /// role's face is the only one and an operation holds its place, a hold of no wire says it
     /// alone.
-    #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+    #[cfg(not(wz_dial_alone))]
     tells: bool,
     /// The faces still owed changes of the declarations as the operation decides, which no message
     /// of its own overtakes (`Self::stand_behind`), and those its own message was held back from.
@@ -2818,7 +2822,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             #[cfg(wz_plans)]
             draft: None,
             own,
-            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            #[cfg(not(wz_dial_alone))]
             tells: true,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             behind: super::ToldFaces::NONE,
@@ -2860,7 +2864,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             #[cfg(wz_plans)]
             draft: None,
             own: None,
-            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            #[cfg(not(wz_dial_alone))]
             tells: false,
             #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
             behind: super::ToldFaces::NONE,
@@ -2884,7 +2888,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             abi: core::marker::PhantomData,
             draft: Some(draft),
             own: None,
-            #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+            #[cfg(not(wz_dial_alone))]
             tells: true,
         }
     }
@@ -2971,7 +2975,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     /// any send ([`super::lends_no_link`]): never for a plan, whose legs are written after the
     /// lock, each under its face's own place; always for legs that tell nothing.
     pub(super) fn lends_no_link(&self) -> bool {
-        #[cfg(any(feature = "listen", feature = "group", wz_one_lock))]
+        #[cfg(not(wz_dial_alone))]
         if !self.tells {
             return true;
         }
@@ -3408,7 +3412,9 @@ mod tests {
             );
             let Some(Undone::Gone(undeclared)) = tables.undeclare(
                 DeclaredRow::of(subscriber.handle),
+                None,
                 wz_session_core::session_tables::Going::Told,
+                false,
             ) else {
                 panic!("the subscriber stood");
             };
@@ -3966,13 +3972,17 @@ mod tests {
             assert!(tables
                 .undeclare(
                     DeclaredRow::of(rows[0].handle),
-                    wz_session_core::session_tables::Going::Told
+                    None,
+                    wz_session_core::session_tables::Going::Told,
+                    false
                 )
                 .is_some());
             assert!(tables
                 .undeclare(
                     DeclaredRow::of(rows[3].handle),
-                    wz_session_core::session_tables::Going::Told
+                    None,
+                    wz_session_core::session_tables::Going::Told,
+                    false
                 )
                 .is_some());
             let _later = ["demo/e", "demo/f"].map(|key| subscribe(&mut *tables, key));
@@ -4657,7 +4667,12 @@ mod tests {
                     .is_none(),
                 "a handle named as another table's row reads that table, which holds none"
             );
-            let undeclared = tables.undeclare(row, wz_session_core::session_tables::Going::Told);
+            let undeclared = tables.undeclare(
+                row,
+                None,
+                wz_session_core::session_tables::Going::Told,
+                false,
+            );
             assert!(undeclared.is_some(), "the subscriber stood");
             drop(undeclared);
             assert!(

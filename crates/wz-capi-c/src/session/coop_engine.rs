@@ -1410,11 +1410,6 @@ fn open_planned(
         #[cfg(feature = "config-drive")]
             drive: _,
     } = keeps;
-    // The limits the links over the program's transport hold their queues to.
-    #[cfg(feature = "app-transport")]
-    let app_limits = plan.session_limits;
-    #[cfg(feature = "rx-callback-offload")]
-    let limits = plan.session_limits;
     #[cfg(all(
         feature = "zenoh-c-shared-memory",
         not(feature = "zenoh-c-no-unstable-api")
@@ -1495,6 +1490,7 @@ fn open_planned(
     let groups = plan.groups.clone();
     let PlannedOpen {
         config,
+        limits,
         policy,
         session: defaults,
         admin_space,
@@ -1608,7 +1604,7 @@ fn open_planned(
     let engine = Session::assemble_timed(
         clocked,
         host::entropy(),
-        wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views)
+        wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
             .joining(&group_views),
         policy,
         key_ids,

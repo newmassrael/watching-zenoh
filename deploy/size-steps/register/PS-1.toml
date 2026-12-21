@@ -1,0 +1,13 @@
+title = "the process statics the owner pool's step leaves made at open or started as zero bits"
+design = "docs/size/steps/host-data.md"
+section = "6"
+status = "not-started"
+families = ["open-close", "links"]
+cases = []
+owner = "unassigned"
+# The shared library's .data at 081f9042d0 (note 4): process_limits::snapshot::PROCESS 88 B
+# (crates/wz-session-core/src/process_limits/snapshot.rs:79), the TLS port's ARENA 32 B and MADE
+# 2 x 32 B (crates/wz-capi-coop/src/tls/mbedtls.rs:256, :321, :335). The owner pool itself is RL-6's
+# (RL.toml deletes OwnerPool::PROCESS); this step takes the form RL-6 gives it. Meets the drive lane.
+estimate = [120, 184]
+after = ["RL"]

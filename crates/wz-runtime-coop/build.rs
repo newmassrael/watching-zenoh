@@ -73,6 +73,16 @@ fn main() {
     {
         println!("cargo:rustc-cfg=wz_link_steps");
     }
+    // Whether a link may be left owing its stack the rest of what it was handed: a stream's record
+    // of it (`keeps-rest`), and a program's transport (`app-link`), whose writes take what they
+    // take. Without either every frame is written whole in the call that sends it, so nothing
+    // counts, tells or waits for a write owed. A dependent reads it as the key `link_owes`.
+    println!("cargo:rustc-check-cfg=cfg(wz_link_owes)");
+    let link_owes = set("CARGO_FEATURE_KEEPS_REST") || set("CARGO_FEATURE_APP_LINK");
+    if link_owes {
+        println!("cargo:rustc-cfg=wz_link_owes");
+    }
+    println!("cargo:link_owes={}", u8::from(link_owes));
     println!("cargo:rustc-check-cfg=cfg(wz_wrap_actions)");
     println!("cargo:rerun-if-env-changed={WRAP_ACTIONS}");
     if std::env::var(WRAP_ACTIONS).is_ok_and(|declared| declared == "1") {

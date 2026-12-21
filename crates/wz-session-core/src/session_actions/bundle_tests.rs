@@ -5691,7 +5691,7 @@ mod chain_cut_without_a_stop_fragment {
             E::InitAckReceived,
             E::OpenAckReceived,
         ] {
-            crate::drive::step_session(&mut engine, event);
+            crate::drive::step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         assert_eq!(engine.get_current_state(), S::Established, "CONTROL: open");
         let kernel = peer.kernel_peer();
@@ -8777,6 +8777,127 @@ mod link_stamps {
         );
     }
 
+    /// What a timer sends it sends under the hold of the driver's sends, and a tick the line spoke
+    /// in takes none: it would wait behind another send for nothing to write. The CONTROL is the
+    /// KeepAlive written. Turned red by a KeepAlive written with no hold (`judge_keepalive` calling
+    /// the send itself), or by a hold taken whatever the tick came to.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_tick_sends_its_keepalive_under_the_drivers_hold_and_a_spoken_tick_takes_none() {
+        use crate::driver_loop::{EventSink, IterationEvent};
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        use core::sync::atomic::Ordering;
+
+        /// Reads what the link had written round each step it holds its sends for.
+        struct Holds<'a>(&'a super::CountingLink, alloc::vec::Vec<usize>);
+
+        impl EventSink for Holds<'_> {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn sends(&mut self, _waits: bool, step: &mut dyn FnMut()) -> bool {
+                let before = self.0.written.load(Ordering::SeqCst);
+                step();
+                self.1.push(self.0.written.load(Ordering::SeqCst) - before);
+                true
+            }
+
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let (actions, link, interval) = keeping_alive();
+        let mut engine = machine(&actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let before = link.written.load(Ordering::SeqCst);
+        let mut sink = Holds(&link, alloc::vec::Vec::new());
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert_eq!(sink.1, [1], "the KeepAlive, inside the one hold");
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before + 1,
+            "CONTROL: one KeepAlive, none outside the hold"
+        );
+        actions.link.tx.transmitted.mark();
+        timers.fire_due(&mut engine, &*actions, 2 * interval, &mut sink);
+        assert_eq!(sink.1, [1], "a tick the line spoke in holds nothing");
+    }
+
+    /// A KeepAlive due while another send holds the link is not waited for to the end: the turn
+    /// ends with none sent and one owed, the link is due again at once and not at the next tick,
+    /// since the take that refused it waited its turn already, and the first turn after the link is
+    /// let go of sends it. CONTROL: the turn that found the link held asked for it. Turned red by
+    /// a KeepAlive asked to wait to the end, by one refused and not owed, or by an owed one left
+    /// to the next tick.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_keepalive_that_finds_its_link_held_is_owed_and_asked_for_again_at_once() {
+        use crate::driver_loop::{EventSink, IterationEvent};
+        use crate::session_timeouts::SessionTimeouts;
+        use crate::transport_timers::TransportTimers;
+        use core::sync::atomic::Ordering;
+        /// A host whose link another send holds while `held`, and the steps asked of it.
+        struct Held {
+            held: bool,
+            asked: usize,
+        }
+
+        impl EventSink for Held {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn sends(&mut self, waits: bool, step: &mut dyn FnMut()) -> bool {
+                self.asked += 1;
+                assert!(!waits || !self.held, "a step waits for the send");
+                if !self.held {
+                    step();
+                }
+                !self.held
+            }
+
+            fn runs_on(&mut self) -> bool {
+                false
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let (actions, link, interval) = keeping_alive();
+        let mut engine = machine(&actions);
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut sink = Held {
+            held: true,
+            asked: 0,
+        };
+        let before = link.written.load(Ordering::SeqCst);
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert!(sink.asked > 0, "CONTROL: the link was asked for");
+        assert!(actions.owes_keep_alive(), "the KeepAlive is owed");
+        let asked = sink.asked;
+        assert_eq!(
+            timers.due_ms(&mut engine, &*actions, interval),
+            Some(interval),
+            "due again at once"
+        );
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert!(sink.asked > asked, "the next turn asks for the link again");
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before,
+            "nothing is written beside the send"
+        );
+        sink.held = false;
+        timers.fire_due(&mut engine, &*actions, interval, &mut sink);
+        assert_eq!(
+            link.written.load(Ordering::SeqCst),
+            before + 1,
+            "one KeepAlive once the link is let go of"
+        );
+        assert!(!actions.owes_keep_alive(), "and none owed");
+    }
+
     /// The bundle the timers are handed, and the machine over it.
     type Actions = super::SessionLinkActions<super::PlainRuntime, super::StillClock>;
     type Machine = crate::drive::SessionEngine<super::PlainRuntime, super::StillClock>;
@@ -8947,15 +9068,23 @@ mod link_stamps {
 
         let (actions, _link) = bundle();
         let mut engine = machine(&actions);
-        step_session(&mut engine, E::OutboundStart);
-        step_session(&mut engine, E::LinkOpened);
+        step_session(
+            &mut engine,
+            E::OutboundStart,
+            &mut crate::driver_loop::Unread,
+        );
+        step_session(&mut engine, E::LinkOpened, &mut crate::driver_loop::Unread);
         assert_eq!(engine.get_current_state(), S::SentInitSyn, "CONTROL");
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let opening = timers.due_ms(&mut engine, &*actions, 0);
         let held = actions.link.held_due_ms();
         assert!(held.is_some(), "CONTROL: the Opening's bound is held");
 
-        step_session(&mut engine, E::OpenAckReceived);
+        step_session(
+            &mut engine,
+            E::OpenAckReceived,
+            &mut crate::driver_loop::Unread,
+        );
         assert_eq!(engine.get_current_state(), S::SentInitSyn, "CONTROL");
         assert_eq!(
             actions.link.held_due_ms(),
@@ -8963,7 +9092,11 @@ mod link_stamps {
             "an event the state has no use for re-arms nothing"
         );
 
-        step_session(&mut engine, E::FramingError);
+        step_session(
+            &mut engine,
+            E::FramingError,
+            &mut crate::driver_loop::Unread,
+        );
         assert_eq!(engine.get_current_state(), S::Closing, "CONTROL");
         assert_eq!(
             actions.link.held_due_ms(),
@@ -9754,7 +9887,7 @@ mod link_stamps {
         link.refuses
             .store(true, core::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            actions.send_keep_alive(),
+            actions.send_keep_alive(&mut crate::driver_loop::Unread),
             Err(crate::send_wire_error::SendWireError::NoRoom)
         );
         assert!(
@@ -9763,7 +9896,10 @@ mod link_stamps {
         );
         link.refuses
             .store(false, core::sync::atomic::Ordering::SeqCst);
-        assert_eq!(actions.send_keep_alive(), Ok(()));
+        assert_eq!(
+            actions.send_keep_alive(&mut crate::driver_loop::Unread),
+            Ok(())
+        );
     }
 
     /// A silent tick whose KeepAlive its link had no room for leaves it owed, not sent: each turn
@@ -10048,11 +10184,21 @@ mod link_stamps {
         let read = crate::drive::keepalive_deadlines(&*actions).expect("the worker runs");
         let before = link.written.load(core::sync::atomic::Ordering::SeqCst);
         assert_eq!(
-            crate::drive::judge_keepalive(&*actions, interval, read),
+            crate::drive::judge_keepalive(
+                &*actions,
+                interval,
+                read,
+                &mut crate::driver_loop::Unread
+            ),
             K::Emitted
         );
         assert_eq!(
-            crate::drive::judge_keepalive(&*actions, interval, read),
+            crate::drive::judge_keepalive(
+                &*actions,
+                interval,
+                read,
+                &mut crate::driver_loop::Unread
+            ),
             K::WithinInterval,
             "the second judge finds the tick ended"
         );
@@ -10072,7 +10218,7 @@ mod link_stamps {
         use crate::lease::KeepAliveCheckOutcome as K;
         let (actions, _link) = bundle();
         actions.enter_established();
-        let _ = actions.send_keep_alive();
+        let _ = actions.send_keep_alive(&mut crate::driver_loop::Unread);
         assert!(
             actions.link.tx.transmitted.spoke(),
             "CONTROL: a frame on a link that writes inline marks the line"
@@ -10231,7 +10377,12 @@ mod link_stamps {
         );
         let before = link.written.load(Ordering::SeqCst);
         assert_eq!(
-            crate::drive::judge_keepalive(&*actions, interval, read),
+            crate::drive::judge_keepalive(
+                &*actions,
+                interval,
+                read,
+                &mut crate::driver_loop::Unread
+            ),
             K::Emitted
         );
         assert_eq!(
@@ -10675,7 +10826,7 @@ mod unicast_transport {
         let mut engine = new_session_engine::<PlainRuntime, StillClock>(actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
         for &event in steps {
-            step_session(&mut engine, event);
+            step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         engine
     }
@@ -10864,7 +11015,7 @@ mod unicast_transport {
             E::InitAckReceived,
             E::OpenAckReceived,
         ] {
-            step_session(&mut engine, event);
+            step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         assert!(
             actions.link.lease_armed(),
@@ -14437,7 +14588,7 @@ mod lease_expiry {
             E::InitAckReceived,
             E::OpenAckReceived,
         ] {
-            step_session(&mut engine, event);
+            step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         assert!(
             engine.get_current_state() == S::Established,
@@ -14565,7 +14716,7 @@ mod lease_expiry {
             0,
             "the link is held while the Close leaves"
         );
-        step_session(&mut engine, E::LinkLost);
+        step_session(&mut engine, E::LinkLost, &mut crate::driver_loop::Unread);
         assert!(
             engine.is_in_final_state(),
             "the link's end ends the closing session"
@@ -15600,7 +15751,7 @@ mod stray_init {
             crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
         for event in steps {
-            step_session(&mut engine, event);
+            step_session(&mut engine, event, &mut crate::driver_loop::Unread);
         }
         Some((actions, engine))
     }
@@ -15812,7 +15963,7 @@ mod no_unicast_use {
             crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
         for event in steps {
-            step_session(&mut engine, *event);
+            step_session(&mut engine, *event, &mut crate::driver_loop::Unread);
         }
         (actions, engine)
     }
@@ -16081,8 +16232,12 @@ mod key_table_negotiation {
         let mut engine =
             crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
         engine.initialize().unwrap_or_else(|never| match never {});
-        step_session(&mut engine, E::OutboundStart);
-        step_session(&mut engine, E::LinkOpened);
+        step_session(
+            &mut engine,
+            E::OutboundStart,
+            &mut crate::driver_loop::Unread,
+        );
+        step_session(&mut engine, E::LinkOpened, &mut crate::driver_loop::Unread);
         assert_eq!(engine.get_current_state(), S::SentInitSyn);
         (actions, engine, link)
     }
