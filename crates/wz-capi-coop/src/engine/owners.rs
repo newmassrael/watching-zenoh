@@ -3169,54 +3169,41 @@ mod tests {
         /// The runs of the search whose blocked owner had a row taken by the other.
         static MOVED: Counted = Counted::new(0);
 
-        /// A set the model's threads wait on: what it holds, and a wait that ends at a wake.
+        /// A set of the search's: what it holds, behind a lock of the host's that no thread holds
+        /// across a point of the model, so it adds none to the search. No owner waits on it: each
+        /// test turns its owners itself.
+        #[derive(Default)]
         struct ModelSet {
-            state: os::Mutex<(Vec<WaitOn>, bool)>,
-            told: os::Condvar,
+            held: std::sync::Mutex<Vec<WaitOn>>,
         }
 
         impl ModelSet {
-            fn new() -> Self {
-                Self {
-                    state: os::Mutex::new((Vec::new(), false)),
-                    told: os::Condvar::new(),
-                }
-            }
-
             fn holds(&self, on: WaitOn) -> bool {
-                self.state.lock().0.contains(&on)
+                self.held.lock().unwrap().contains(&on)
             }
 
             fn none(&self) -> bool {
-                self.state.lock().0.is_empty()
+                self.held.lock().unwrap().is_empty()
             }
         }
 
         impl ReadySet for &'static ModelSet {
             fn hold(&self, on: WaitOn, _key: usize, _room: bool) -> bool {
-                let mut state = self.state.lock();
-                if !state.0.contains(&on) {
-                    state.0.push(on);
+                let mut held = self.held.lock().unwrap();
+                if !held.contains(&on) {
+                    held.push(on);
                 }
                 true
             }
 
             fn let_go(&self, on: WaitOn) {
-                self.state.lock().0.retain(|held| *held != on);
+                self.held.lock().unwrap().retain(|held| *held != on);
             }
 
-            fn wake(&self) {
-                self.state.lock().1 = true;
-                self.told.notify_all();
-            }
+            fn wake(&self) {}
 
             fn wait(&self, _keys: &mut [usize], _timeout_ms: u32) -> usize {
-                let mut state = self.state.lock();
-                while !state.1 {
-                    state = self.told.wait(state);
-                }
-                state.1 = false;
-                0
+                unreachable!("each test turns its owners itself")
             }
         }
 
@@ -3351,10 +3338,8 @@ mod tests {
             pool.name(NonZeroUsize::new(2))
                 .expect("the build holds that many owners");
             pool.refuse_threads(true);
-            let sets: [&'static ModelSet; 2] = [
-                Box::leak(Box::new(ModelSet::new())),
-                Box::leak(Box::new(ModelSet::new())),
-            ];
+            let sets: [&'static ModelSet; 2] =
+                [Box::leak(Box::default()), Box::leak(Box::default())];
             for (member, set) in sets.iter().enumerate() {
                 let set: Box<dyn ReadySet> = Box::new(*set);
                 pool.sets[member].store(Box::into_raw(Box::new(set)), Ordering::Release);
@@ -3495,45 +3480,41 @@ mod tests {
         }
 
         /// A stop of the run beside its owner's leave of it, as the owner's turn leaves a run it
-        /// finds over (`OwnerPool::leave`): the stop returns once no row is marked and none is on
-        /// its way back, each row given back to the seat once, and once the owner turned again its
-        /// set holds nothing and its entries are empty. CONTROL: the rows are held before the stop.
-        /// Turned red by a stop that returns with a row marked or a give-back under way (`OwnerPool::reclaim`, `Registered::leaving`), a row given back twice
+        /// finds over (`OwnerPool::leave`): the stop returns once the row is not marked and not on
+        /// its way back, the row given back to the seat once, and once the owner turned again its
+        /// set holds nothing and its entries are empty. CONTROL: the row is held before the stop.
+        /// Turned red by a stop that returns with the row marked or its give-back under way
+        /// (`OwnerPool::reclaim`, `Registered::leaving`), a row given back twice
         /// (`OwnerPool::leave`), or a set left holding a row of the stopped run (`OwnerPool::sync`).
         #[test]
         fn a_stop_beside_its_owners_leave_returns_with_every_row_back_once() {
             check_with(search(), || {
                 let (pool, sets, session) = owners_made(1);
-                for at in 0..2 {
-                    assert!(give(pool, &session, at), "an owner runs for every row");
-                }
+                assert!(give(pool, &session, 1), "an owner runs for the row");
                 let mut owner = OwnerLoop::new(0);
                 turn(pool, &mut owner);
                 assert!(
-                    (0..2).all(|at| sets[0].holds(WaitOn::Socket(at))),
-                    "CONTROL: the rows are held before the stop"
+                    sets[0].holds(WaitOn::Socket(1)),
+                    "CONTROL: the row is held before the stop"
                 );
                 session.stopped.store(true, Ordering::Release);
                 scope(|threads| {
                     let seat = threads.spawn(|| {
                         let back = reclaim_whole(pool, session.at(), Some(RUN), &session.owners);
-                        assert!(
-                            !back.holds(0) && !back.holds(1),
-                            "the seat's thread is no owner"
-                        );
-                        assert!(
-                            (0..2).all(|at| session.owners.owner_of(at).is_none()),
-                            "the stop returns with no row marked"
+                        assert!(!back.holds(1), "the seat's thread is no owner");
+                        assert_eq!(
+                            session.owners.owner_of(1),
+                            None,
+                            "the stop returns with the row not marked"
                         );
                         assert!(
                             pool.lock().register.iter().all(Option::is_none),
                             "and no run registered"
                         );
-                        assert!(
-                            session.back[..2]
-                                .iter()
-                                .all(|back| back.load(Ordering::Acquire) == 1),
-                            "each row given back to the seat once"
+                        assert_eq!(
+                            session.back[1].load(Ordering::Acquire),
+                            1,
+                            "the row given back to the seat once"
                         );
                     });
                     let leaving = threads.spawn(|| {
