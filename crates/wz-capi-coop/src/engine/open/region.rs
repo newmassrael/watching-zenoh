@@ -262,7 +262,7 @@ pub(in crate::engine) fn lend_session<
     // rows laid out beside it (`ArenaPlan::lay_admission`), the entropy source's cell
     // (`ArenaPlan::lay_entropy`) and the faces' rooms'.
     let places = OpenPlaces {
-        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(wz_session_core::bounded::At::START),
+        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(crate::arena::ROOMS_AT),
         #[cfg(feature = "link-admission")]
         admission_at: laid.vacant::<Admission<C>>(plan.places().admission_at()),
         #[cfg(feature = "link-admission")]

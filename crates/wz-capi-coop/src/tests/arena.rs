@@ -156,7 +156,7 @@ fn the_reservation_is_the_plan_and_lending_every_row_fills_it() {
         .map(|row| row.part())
         .collect();
     let kept_by_none: &[&str] = if keeps_none {
-        &["handed leg record", "handed leg places", "handed legs"]
+        &["handed leg places", "handed legs"]
     } else {
         &[]
     };
@@ -168,7 +168,7 @@ fn the_reservation_is_the_plan_and_lending_every_row_fills_it() {
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
     assert_eq!(session.bytes(), reserved);
     for row in plan.rows() {
-        let bytes = row.bytes().expect("within the address space");
+        let bytes = row.span().expect("within the address space");
         let _span: BoundedVec<u8, { usize::MAX }, Lent> = session
             .arena_mut()
             .lend(bytes)
@@ -763,9 +763,10 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     assert_eq!(slots.count, caps::UDP_PORT_SLOTS);
     assert_eq!(slots.entry_bytes, batch, "a slot is a batch long");
     assert_eq!(
-        row(&listening, "link port datagram record").count,
-        1,
-        "one record for the table of slots"
+        slots.span(),
+        wz_session_core::bounded::Arena::cells_body_bytes(batch, caps::UDP_PORT_SLOTS)
+            .and_then(wz_session_core::bounded::Arena::span),
+        "the slots' row holds their links ahead of them"
     );
     let session =
         SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
@@ -874,7 +875,6 @@ fn a_session_that_listens_on_tcp_alone_is_lent_no_port_slot() {
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
     for part in [
-        "link port datagram record",
         "link port datagram slots",
         "udp port peers",
         "udp port queue",
@@ -1098,8 +1098,7 @@ fn a_list_of_endpoints_counts_its_udp_ones() {
 /// The parts of an arena that only a session that listens lays out: the slots its udp ports read
 /// their datagrams into, and the ports' books of their peers and of the datagrams waiting.
 #[cfg(any(feature = "udp-listen", all(feature = "listen", not(wz_link_pipeline))))]
-const PORT_PARTS: [&str; 4] = [
-    "link port datagram record",
+const PORT_PARTS: [&str; 3] = [
     "link port datagram slots",
     "udp port peers",
     "udp port queue",
@@ -1128,8 +1127,10 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
         "a burst of the largest group's batch"
     );
     assert_eq!(
-        row(&plan, "link group receive record").count,
-        usize::from(asked != 0)
+        buffers.span(),
+        wz_session_core::bounded::Arena::cells_body_bytes(bytes, asked)
+            .and_then(wz_session_core::bounded::Arena::span),
+        "the buffers' row holds their links ahead of them"
     );
     let ring = crate::arena::LINK_TX_SLOTS * crate::arena::GROUP_DATAGRAM;
     // A link whose records are its pipeline's takes them of the heap.
@@ -1206,16 +1207,14 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
-            ("link group receive record", 1, 32),
             ("link group receive buffers", 1, 2_048),
-            ("link group transmit record", 1, 32),
             ("link group transmit slots", 1, 1_450),
             ("group rows", 1, 11_224),
         ],
         "the rows that hold the group"
     );
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
-    assert_eq!(bytes, 14_786, "the bytes of the group's rows");
+    assert_eq!(bytes, 14_722, "the bytes of the group's rows");
 }
 
 /// The bytes each holder of a group's state takes over the simulated world's links, in the form of
@@ -1308,10 +1307,9 @@ fn a_group_session_lays_one_group_and_the_ring_it_sends_through() {
         #[cfg(not(wz_link_pipeline))]
         assert_eq!(row(&opened, "link group transmit slots").count, 1);
     }
-    const LINK_PARTS: [&str; 4] = [
+    const LINK_PARTS: [&str; 3] = [
         "link receive buffers",
         "link receive heads",
-        "link transmit record",
         "link transmit slots",
     ];
     assert!(
@@ -1846,8 +1844,10 @@ fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
     };
     assert_eq!(places.count, expected);
     assert_eq!(
-        row(&plan, "handed leg record").count,
-        usize::from(expected != 0)
+        places.span(),
+        wz_session_core::bounded::Arena::cells_body_bytes(batch, expected)
+            .and_then(wz_session_core::bounded::Arena::span),
+        "the places' row holds their links ahead of them"
     );
 }
 
@@ -1869,7 +1869,7 @@ fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
     let plan = config
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
-    for part in ["handed leg places", "handed leg record", "handed legs"] {
+    for part in ["handed leg places", "handed legs"] {
         assert!(
             plan.rows().all(|row| row.part() != part),
             "an on-use plan lays out no row of {part}"
@@ -1923,7 +1923,7 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
         link_receive_buffers(&plan) > 0,
         "CONTROL: the links hold buffers"
     );
-    for part in ["handed leg places", "handed leg record", "handed legs"] {
+    for part in ["handed leg places", "handed legs"] {
         assert!(
             plan.rows().all(|row| row.part() != part),
             "no row of {part}"
@@ -1982,7 +1982,6 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
         "the count the session states"
     );
     assert_eq!(row(&plan, "reassembly buffers").count, stated);
-    assert_eq!(row(&plan, "reassembly record").count, 1);
     assert_eq!(
         crate::arena::link_buffers(1, config.batch_size, true, &one).map(|buffers| buffers.chains),
         Ok(stated),
@@ -2137,11 +2136,7 @@ fn the_arenas_reassembly_bytes_are_the_pool_its_links_claim_times_a_buffer() {
             claimed.checked_mul(caps::PICO_FRAG_MAX_BYTES),
             "{max_faces} faces"
         );
-        (
-            claimed,
-            buffers.span(),
-            row(&plan, "reassembly record").span(),
-        )
+        (claimed, buffers.span())
     };
     let alone = spans(0);
     let most = if crate::arena::TAKES_FACES {
@@ -2168,8 +2163,7 @@ fn an_arena_of_growing_chains_lays_out_no_reassembly_buffer() {
         .plan(&SessionLimits::defaults())
         .expect("lays an arena out");
     assert!(
-        plan.rows()
-            .all(|row| row.part() != "reassembly buffers" && row.part() != "reassembly record"),
+        plan.rows().all(|row| row.part() != "reassembly buffers"),
         "no reassembly table in the arena"
     );
     assert_eq!(
@@ -3106,29 +3100,12 @@ fn the_pico_presets_arena_for_a_client_and_a_peer_is_the_notes_sum() {
     );
     let of_peer: Vec<_> = peer.rows().filter(|row| !kept(row)).collect();
     assert_eq!(of_peer.len(), client.rows().count());
-    // A table's record is the span ahead of its entries, a link for each of them
-    // (`ArenaRow::record`): sized by the peer's own count of entries, not item for item.
-    let records: Vec<_> = peer.rows().filter_map(|row| row.record()).collect();
     for (theirs, ours) in of_peer.into_iter().zip(client.rows()) {
         assert_eq!(
             (theirs.part(), theirs.basis()),
             (ours.part(), ours.basis()),
             "the same rows in the same order"
         );
-        if let Some(record) = records.iter().find(|record| record.part() == theirs.part()) {
-            assert_eq!(
-                (theirs.count, theirs.entry_bytes),
-                (record.count, record.entry_bytes),
-                "{}: the record of the peer's own table",
-                theirs.part()
-            );
-            assert!(
-                theirs.entry_bytes >= ours.entry_bytes,
-                "{}: a record of more entries is no smaller",
-                theirs.part()
-            );
-            continue;
-        }
         if POOL_PARTS.contains(&theirs.part()) {
             assert!(
                 theirs.entry_bytes >= ours.entry_bytes,
@@ -3269,7 +3246,7 @@ fn the_arena_of_a_session_by_row_measured() {
 /// A plan with every row of the build, the links' cells, their gates', their actions', the faces'
 /// rooms, the lookup's sockets where the build looks its node up and as many tables of the ABI's
 /// own as an ABI states at most among them, holds exactly
-/// `ARENA_ROWS` rows, a table's record and its entries one: the groups' counts are the rows the
+/// `ARENA_ROWS` rows, the records of the tables two: the groups' counts are the rows the
 /// plan puts, in whichever build. A group
 /// that puts a row it does not count, or counts one it does not put, turns this red. A build that
 /// joins groups names one, since a config that names none plans no group receive table, and a build
@@ -3365,18 +3342,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_program_queues(true);
     plan.settled()
         .expect("the build's limits lay the admission's and the faces' places out");
-    // A table's record is read off its entries' row, which the count counts alone.
     let laid = plan.rows().count();
-    let records = plan.rows().filter_map(|row| row.record()).count();
-    assert_eq!(laid - records, crate::arena::ARENA_ROWS);
+    assert_eq!(laid, crate::arena::ARENA_ROWS);
     // The ABI's tables are named by what counts them, which its rows may share.
-    let own = |row: &crate::arena::ArenaRow| {
-        !matches!(
-            row.name,
-            crate::arena::ArenaPart::AbiPlaceRecord(_) | crate::arena::ArenaPart::AbiPlaces(_)
-        )
-    };
-    let abi_rows = 2 * wz_capi_port::MOST_PLACE_ROWS * usize::from(!cfg!(wz_on_use));
+    let own =
+        |row: &crate::arena::ArenaRow| !matches!(row.name, crate::arena::ArenaPart::AbiPlaces(_));
+    let abi_rows = wz_capi_port::MOST_PLACE_ROWS * usize::from(!cfg!(wz_on_use));
     assert_eq!(plan.rows().filter(|row| !own(row)).count(), abi_rows);
     let mut parts: Vec<&str> = plan
         .rows()
@@ -4006,8 +3977,9 @@ fn an_open_plan_lays_out_the_runtimes_span_of_its_layouts_bytes() {
     assert_eq!(SimEngine::RUNTIME_BYTES, bytes, "what the open reads");
 }
 
-/// The tables the engine's types alone size lie first in the arena of every session, the faces'
-/// rooms, then the runtime's span, then the ABI's places, each where the engine's constants say,
+/// The tables the engine's types alone size lie first in the arena of every session, after the
+/// records of the transport's tables: the faces' rooms, then the runtime's span, then the ABI's
+/// places, each where the engine's constants say,
 /// whatever the config dials or the limits are: the open makes each at its constant and reads no
 /// offset of the plan. Turned red by a row laid out before or between them (`lay_out_open`), or by
 /// a constant of another size than its row's.
@@ -4029,11 +4001,12 @@ fn the_tables_the_engines_types_size_lie_first_where_its_constants_say() {
                 (row.name, here)
             })
             .collect();
-        assert_eq!(laid[0], (ArenaPart::LinkRooms, At::START));
-        assert_eq!(laid[1], (ArenaPart::RuntimeState, SimEngine::RUNTIME_AT));
+        assert_eq!(laid[0], (ArenaPart::TableRecords, At::START));
+        assert_eq!(laid[1], (ArenaPart::LinkRooms, crate::arena::ROOMS_AT));
+        assert_eq!(laid[2], (ArenaPart::RuntimeState, SimEngine::RUNTIME_AT));
         // This ABI keeps no place, so the rows its places' records would lie before start where
         // they would, and its places would be the body's first.
-        assert_eq!(laid[2].1, SimEngine::ABI_PLACES_AT.record);
+        assert_eq!(laid[3].1, SimEngine::ABI_PLACES_AT.record);
         assert_eq!(SimEngine::ABI_PLACES_AT.cells, At::BODY);
     }
 }

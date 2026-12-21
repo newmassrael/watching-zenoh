@@ -91,7 +91,7 @@ impl PlaceRow {
     /// The row's table, made in `laid` at `*at`, where the session's plan laid it out:
     /// [`Self::count`] cells of [`Self::bytes`], each flagged as `F` flags it, and the table of none
     /// for a row of no place, which takes no byte of the arena. `*at` is stepped past it, its
-    /// record's span and its cells', to the next row's table, as the plan lays the rows out one
+    /// record's span and its links' and cells', to the next row's table, as the plan lays the rows out one
     /// after another. Out of line: an ABI's rows are made by one body each, not a body unrolled
     /// for every row.
     #[inline(never)]
@@ -333,7 +333,7 @@ mod tests {
     }
 
     /// A row's table is made at the cursor its places' tables are laid from and steps it past the
-    /// two spans a plan lays out for it, its record's and its cells'; a row of no place takes none
+    /// two spans a plan lays out for it, its record's and its links' and cells'; a row of no place takes none
     /// and leaves the cursor. Turned red by a table made anywhere but the cursor, a cursor stepped
     /// past a row of no place, or one stepped by another span than the plan's.
     #[test]

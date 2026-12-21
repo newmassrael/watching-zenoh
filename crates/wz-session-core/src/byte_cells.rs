@@ -528,14 +528,15 @@ impl<const SIZE: usize, const N: usize> ByteCells<SIZE, N> {
     fn class(&self) -> CellClass<Cell<bool>> {
         let record = self.record.get();
         // SAFETY: the record is the table's own, written only by this task (the profile's rule),
-        // and a shape of a `u32` each (`Self::new`); the links follow it and the cells lie where
-        // its third word says, as a lent table's, so the class reads them where they lie. The
-        // class is handed the whole table, whose bytes are all in cells, as it reads past the
-        // record into the links and the cells.
+        // and a shape of a `u32` each (`Self::new`); the links and the cells lie where its last
+        // two words say, as a lent table's, so the class reads them where they lie. The class is
+        // handed the whole table, whose bytes are all in cells, as it reads past the record into
+        // the links and the cells.
         unsafe {
             (*record)[2] = SIZE as u32;
             (*record)[3] = N as u32;
             (*record)[4] = core::mem::offset_of!(Self, cells) as u32;
+            (*record)[5] = core::mem::offset_of!(Self, links) as u32;
             SharedChunks::at(NonNull::from(self).cast::<u8>())
         }
     }
@@ -630,18 +631,31 @@ pub(crate) unsafe fn lay_record(at: NonNull<u8>, size: usize, count: usize) -> b
 }
 
 /// Write at `record` the shape of a table of `count` cells of `size` bytes over zeroed memory
-/// whose cells lie from `cells`, its list and its links already zero, every cell free: what
-/// [`lay_record`] writes in a span laid whole, with none of its tests, for a table whose plan laid
-/// its record and its cells out apart under them ([`crate::bounded::Laid`]).
+/// whose links lie from `links` and whose cells follow them ([`LentByteCells::links_bytes`]), its
+/// list and its links already zero, every cell free: what [`lay_record`] writes in a span laid
+/// whole, with none of its tests, for a table whose plan laid its record apart from its links and
+/// its cells ([`crate::bounded::Laid`]).
 ///
 /// # Safety
-/// The [`LentByteCells::head_bytes`] from `record` and the `count * size` from `cells` are
-/// valid for writes, this table's alone and zero, in one allocation, `cells` past the links and
-/// within a `u32` of `record`, both aligned to sixteen; `count` is at most [`MOST_CELLS`], as a
-/// plan lays a table out.
-pub(crate) unsafe fn write_shape(record: NonNull<u8>, cells: NonNull<u8>, size: u32, count: u32) {
-    // SAFETY: the caller's, which are `shape_zeroed`'s.
-    unsafe { CellClass::<Cell<bool>>::shape_zeroed(record, cells, size, count) };
+/// The [`LentByteCells::RECORD_BYTES`] from `record` and the [`LentByteCells::links_bytes`]
+/// and `count * size` after them from `links` are valid for writes, this table's alone and zero,
+/// in one allocation, `links` within a `u32` past `record`, both aligned to sixteen; `count`
+/// is at most [`MOST_CELLS`], as a plan lays a table out.
+pub(crate) unsafe fn write_shape(record: NonNull<u8>, links: NonNull<u8>, size: u32, count: u32) {
+    let cells = links
+        .as_ptr()
+        .wrapping_add(LentByteCells::links_bytes(count as usize));
+    // SAFETY: the caller's, which are `shape_zeroed`'s; the cells follow the links in the span the
+    // caller lends, so their place is not null.
+    unsafe {
+        CellClass::<Cell<bool>>::shape_zeroed(
+            record,
+            links,
+            NonNull::new_unchecked(cells),
+            size,
+            count,
+        )
+    };
 }
 
 impl LentByteCells {
@@ -660,6 +674,20 @@ impl LentByteCells {
             return usize::MAX;
         }
         match CellClass::<Cell<bool>>::head_bytes(count) {
+            Some(bytes) => bytes,
+            None => usize::MAX,
+        }
+    }
+
+    /// The bytes of the links of a table of `count` cells, to the next multiple of sixteen: where
+    /// its cells start past its first link where a plan lays the record apart from them
+    /// ([`crate::bounded::Laid`]). The same in every form. `0` for a table of no cell;
+    /// `usize::MAX` past what a table holds.
+    pub const fn links_bytes(count: usize) -> usize {
+        if count > MOST_CELLS {
+            return usize::MAX;
+        }
+        match CellClass::<Cell<bool>>::links_bytes(count) {
             Some(bytes) => bytes,
             None => usize::MAX,
         }
@@ -1780,6 +1808,11 @@ mod tests {
             [1, 4, 5, 256].map(LentByteCells::head_bytes),
             [32, 32, 48, 32 + 512],
             "a record of 24 bytes and a two-byte link a cell, to sixteen"
+        );
+        assert_eq!(
+            [0, 1, 8, 9, 256].map(LentByteCells::links_bytes),
+            [0, 16, 16, 32, 512],
+            "the links alone, a record's apart from them, to sixteen"
         );
     }
 

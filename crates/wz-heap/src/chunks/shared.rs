@@ -9,14 +9,15 @@
 //!
 //! # Where the words lie
 //!
-//! The class's record comes first, twenty-four bytes in every form ([`CLASS_RECORD`]): the free
-//! list (its head and the count of chunks held, in the head or beside it), the size and the count
-//! of the chunks, and the bytes from the record to the first chunk. The link of each chunk follows
-//! the record. The chunks lie where the record says: after the links, from the first multiple of
-//! [`CHUNK_ALIGN`], in a span laid whole ([`SharedChunks::lay`]), or in a span of their own
-//! further on in the same memory ([`SharedChunks::shape_zeroed`]), so an owner that writes every
-//! record when it lays its classes out keeps the records together and the chunks, which it does
-//! not write, apart from them. The links lie beside the chunks and not
+//! The class's record is twenty-four bytes in every form ([`CLASS_RECORD`]): the free list (its
+//! head and the count of chunks held, in the head or beside it), the size and the count of the
+//! chunks, and the bytes from the record to the first link and to the first chunk. The links and
+//! the chunks lie where the record says: the links after the record and the chunks after them,
+//! from the first multiple of [`CHUNK_ALIGN`], in a span laid whole ([`SharedChunks::lay`]), or
+//! the links and then the chunks in a span of their own further on in the same memory
+//! ([`SharedChunks::shape_zeroed`]), so an owner that writes every record when it lays its classes
+//! out keeps the records together and the links and the chunks, which it does not write, apart
+//! from them. The links lie beside the chunks and not
 //! in them: a take that read the head may read the link of a chunk another thread took a moment
 //! before and is writing, and a link in the chunk would be read while its holder writes it with
 //! no atomic, which the memory model leaves undefined however the swap then ends. Beside the
@@ -74,8 +75,8 @@ use crate::atomic::{AtomicU16, AtomicU32, AtomicU8};
 /// The alignment a class's first chunk lies on: every primitive's.
 pub const CHUNK_ALIGN: usize = 16;
 
-/// The bytes of a class's record in every form of its head: its list's eight, its shape's and its
-/// chunks' place's, so the links lie where they do whatever the form.
+/// The bytes of a class's record in every form of its head: its list's eight, its shape's and the
+/// places of its links and its chunks, one layout whatever the form.
 pub const CLASS_RECORD: usize = 24;
 
 mod sealed {
@@ -547,18 +548,22 @@ struct Record<H: HeadWord> {
     count: u32,
     /// The bytes from the record's first to the first chunk's.
     chunks: u32,
+    /// The bytes from the record's first to the first link's.
+    links: u32,
 }
 
-/// Where the size, the count and the chunks' place lie in a record, after the list's eight
-/// bytes: one layout in every form.
+/// Where the size, the count, the chunks' place and the links' lie in a record, after the list's
+/// eight bytes: one layout in every form.
 const SIZE_AT: usize = 8;
 const COUNT_AT: usize = 12;
 const CHUNKS_AT: usize = 16;
+const LINKS_AT: usize = 20;
 
 const _: () = assert!(
     core::mem::offset_of!(Record<Cell<u32>>, size) == SIZE_AT
         && core::mem::offset_of!(Record<Cell<u32>>, count) == COUNT_AT
         && core::mem::offset_of!(Record<Cell<u32>>, chunks) == CHUNKS_AT
+        && core::mem::offset_of!(Record<Cell<u32>>, links) == LINKS_AT
 );
 
 /// A class of chunks of one size laid over a span with their record and their links, each a `K`:
@@ -632,6 +637,19 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
         end.checked_next_multiple_of(CHUNK_ALIGN)
     }
 
+    /// The bytes of the links of a class of `count`, to the next multiple of [`CHUNK_ALIGN`]: where
+    /// its first chunk lies past its first link where the two lie apart from the record
+    /// ([`Self::shape_zeroed`]). `None` as [`Self::head_bytes`].
+    pub const fn links_bytes(count: usize) -> Option<usize> {
+        if count > Self::MOST {
+            return None;
+        }
+        match count.checked_mul(core::mem::size_of::<K>()) {
+            Some(links) => links.checked_next_multiple_of(CHUNK_ALIGN),
+            None => None,
+        }
+    }
+
     /// The bytes of a span of `count` chunks of `size` bytes each, with their record and their
     /// links: `None` for a size past a `u32`, or as [`Self::head_bytes`].
     pub const fn span(size: usize, count: usize) -> Option<usize> {
@@ -674,10 +692,12 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
         }
         let head = Self::head_bytes(count)?;
         // SAFETY: as above; the span's links and list are zero, written above or so given, and
-        // its chunks follow its links (`Self::span`) in the span the caller lends.
+        // its links follow its record and its chunks its links (`Self::span`) in the span the
+        // caller lends.
         Some(unsafe {
             Self::shape_zeroed(
                 base,
+                NonNull::new_unchecked(base.as_ptr().add(Self::RECORD)),
                 NonNull::new_unchecked(base.as_ptr().add(head)),
                 size as u32,
                 count as u32,
@@ -685,30 +705,36 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
         })
     }
 
-    /// The class of `count` chunks of `size` bytes whose record and links lie at `record` and
-    /// whose chunks lie from `chunks`, over zeroed memory, every chunk free: its shape and its
-    /// chunks' place written and nothing else, as [`Self::lay`] over a zeroed span writes them,
-    /// with none of its tests, for memory whose owner laid the class out under them once.
+    /// The class of `count` chunks of `size` bytes whose record lies at `record`, its links from
+    /// `links` and its chunks from `chunks`, over zeroed memory, every chunk free: its shape and
+    /// the places of its links and its chunks written and nothing else, as [`Self::lay`] over a
+    /// zeroed span writes them, with none of its tests, for memory whose owner laid the class out
+    /// under them once.
     ///
     /// # Safety
-    /// The [`Self::head_bytes`] from `record` and the `size * count` from `chunks` are as
-    /// [`Self::lay`]'s span over memory said zeroed, apart from each other, in one allocation;
-    /// `chunks` lies at or past the end of the links, within `u32::MAX` bytes of `record`; the
-    /// shape is one [`Self::span`] answers; `record` and `chunks` are on [`CHUNK_ALIGN`].
+    /// The [`Self::RECORD`] bytes from `record`, the `count` links from `links` and the
+    /// `size * count` bytes from `chunks` are zero, apart from each other and from every other
+    /// class's, in one allocation that outlives the class and its chunks, and within `u32::MAX`
+    /// bytes past `record`; the shape is one [`Self::span`] answers; `record` is on the
+    /// record's alignment, `links` on its links' and `chunks` on [`CHUNK_ALIGN`].
     pub unsafe fn shape_zeroed(
         record: NonNull<u8>,
+        links: NonNull<u8>,
         chunks: NonNull<u8>,
         size: u32,
         count: u32,
     ) -> Self {
         let words = record.cast::<Record<H>>().as_ptr();
-        let distance = (chunks.as_ptr() as usize).wrapping_sub(record.as_ptr() as usize);
-        // SAFETY: the caller's: the record's bytes are its class's alone, and the chunks lie
-        // within a `u32` of it.
+        let from = record.as_ptr() as usize;
+        // SAFETY: the caller's: the record's bytes are its class's alone, and its links and its
+        // chunks lie within a `u32` past it.
         unsafe {
             core::ptr::addr_of_mut!((*words).size).write(size);
             core::ptr::addr_of_mut!((*words).count).write(count);
-            core::ptr::addr_of_mut!((*words).chunks).write(distance as u32);
+            core::ptr::addr_of_mut!((*words).chunks)
+                .write((chunks.as_ptr() as usize).wrapping_sub(from) as u32);
+            core::ptr::addr_of_mut!((*words).links)
+                .write((links.as_ptr() as usize).wrapping_sub(from) as u32);
         }
         Self {
             record,
@@ -764,11 +790,18 @@ impl<H: HeadWord, K: LinkWord> SharedChunks<H, K> {
         Some((unsafe { &*core::ptr::addr_of!((*record).list) }, count))
     }
 
-    /// The first link, after the record.
+    /// The first link, where the record says.
     fn links(&self) -> NonNull<u8> {
-        // SAFETY: the links follow the record within the span (`Self::lay`); for a class of no
-        // chunk the place is never read.
-        unsafe { NonNull::new_unchecked(self.record.as_ptr().wrapping_add(Self::RECORD)) }
+        // SAFETY: the links lie where the record says, in its allocation
+        // (`Self::shape_zeroed`); the place is read only for a class of a chunk or more
+        // (`Self::list`), whose record holds it.
+        unsafe {
+            NonNull::new_unchecked(
+                self.record
+                    .as_ptr()
+                    .wrapping_add(self.word(LINKS_AT) as usize),
+            )
+        }
     }
 
     /// The bytes of each chunk.
@@ -1158,15 +1191,22 @@ mod tests {
     }
 
     fn chunks_apart<H: HeadWord>() {
-        let head = SharedChunks::<H>::head_bytes(3).expect("a shape");
+        let record = CHUNK_ALIGN * 2;
+        let links = SharedChunks::<H>::links_bytes(3).expect("a shape");
         let gap = 4 * CHUNK_ALIGN;
-        let mut span = Span::of(head + gap + 3 * 12, 0);
+        let mut span = Span::of(record + gap + links + 3 * 12, 0);
         let base = span.base();
-        // SAFETY: a byte of the span, which holds the gap and the chunks after the record.
-        let chunks = unsafe { NonNull::new_unchecked(base.as_ptr().add(head + gap)) };
-        // SAFETY: the record and its links, then the chunks past the gap, of one zeroed span that
+        let head = record + gap;
+        // SAFETY: bytes of the span, which holds the record, the gap, the links and the chunks.
+        let (links_at, chunks) = unsafe {
+            (
+                NonNull::new_unchecked(base.as_ptr().add(head)),
+                NonNull::new_unchecked(base.as_ptr().add(head + links)),
+            )
+        };
+        // SAFETY: the record, then past the gap the links and the chunks, of one zeroed span that
         // outlives the class in the test, each on the chunks' alignment.
-        let class = unsafe { SharedChunks::<H>::shape_zeroed(base, chunks, 12, 3) };
+        let class = unsafe { SharedChunks::<H>::shape_zeroed(base, links_at, chunks, 12, 3) };
         assert_eq!(
             class.place(ChunkId::FIRST),
             Some(chunks),
@@ -1184,19 +1224,26 @@ mod tests {
         assert_eq!(class.id_of(last), ChunkId::linked(2));
         assert!(class.give_place(last) && class.give(ChunkId::FIRST));
         assert_eq!(class.held(), 1);
-        let between = &span.blocks()[head / CHUNK_ALIGN..(head + gap) / CHUNK_ALIGN];
+        let between = &span.blocks()[record / CHUNK_ALIGN..head / CHUNK_ALIGN];
         assert!(
             between.iter().all(|block| block.0 == [0; 16]),
-            "nothing written between the links and the chunks"
+            "nothing written between the record and the links"
+        );
+        assert!(
+            span.blocks()[head / CHUNK_ALIGN..(head + links) / CHUNK_ALIGN]
+                .iter()
+                .any(|block| block.0 != [0; 16]),
+            "the links held and given back are where the record says"
         );
     }
 
-    /// A class whose chunks lie apart from its record, further on in the same memory, takes and
-    /// gives them where the record says, in every form of its head, and writes nothing between
-    /// its links and its chunks. Turned red by a chunk found after the links (`SharedChunks::chunk`
-    /// adding the record's own bytes and not the place it holds).
+    /// A class whose links and chunks lie apart from its record, further on in the same memory,
+    /// takes and gives them where the record says, in every form of its head, and writes nothing
+    /// between its record and its links. Turned red by a link read after the record
+    /// (`SharedChunks::links` adding the record's own bytes and not the place it holds), or a
+    /// chunk found after the links (`SharedChunks::chunk`).
     #[test]
-    fn a_class_finds_its_chunks_where_its_record_says() {
+    fn a_class_finds_its_links_and_chunks_where_its_record_says() {
         chunks_apart::<Cell<u32>>();
         chunks_apart::<NativeHead>();
         chunks_apart::<AtomicU32>();

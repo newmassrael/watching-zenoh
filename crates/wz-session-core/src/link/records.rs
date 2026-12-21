@@ -1061,9 +1061,10 @@ pub struct LinkRows {
     pub cell_bytes: usize,
     /// Where the plan laid the receive pool out.
     pub rx_at: At,
-    /// Where it laid the rings out.
+    /// Where the rings' record lies, and where the plan laid their links and the rings out.
     pub tx_at: CellsAt,
-    /// Where it laid the cells out, read only where it holds them.
+    /// Where the cells' record lies, and where the plan laid their links and the cells out, read
+    /// only where it holds them.
     pub cells_at: CellsAt,
 }
 

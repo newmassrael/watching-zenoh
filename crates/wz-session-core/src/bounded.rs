@@ -4834,16 +4834,27 @@ impl At {
     pub const fn past_rows(self, rows: usize, stride: usize) -> Self {
         self.past(rows.saturating_mul(stride))
     }
+
+    /// The table after the links and the cells of a table of `count` cells of `size` bytes from
+    /// here ([`Arena::cells_body_bytes`]), as a plan lays out the body of such a table; none
+    /// for no cell.
+    pub const fn past_cells(self, size: usize, count: usize) -> Self {
+        self.past(match Arena::cells_body_bytes(size, count) {
+            Some(bytes) => bytes,
+            None => usize::MAX,
+        })
+    }
 }
 
-/// Where a table of cells lies in an [`Arena`] its plan laid out: its record and its cells' links
-/// in the head, which the open writes, and its cells in the body, which it does not
-/// ([`LentByteCells::head_bytes`] and `size * count` bytes).
+/// Where a table of cells lies in an [`Arena`] its plan laid out: its record in the head, which
+/// the open writes, and its cells' links and its cells after them in the body, which it does not
+/// ([`LentByteCells::RECORD_BYTES`], and [`LentByteCells::links_bytes`] and `size * count`
+/// bytes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CellsAt {
-    /// Where its record and its links lie.
+    /// Where its record lies.
     pub record: At,
-    /// Where its cells lie.
+    /// Where its links lie, its cells after them.
     pub cells: At,
 }
 
@@ -4863,14 +4874,14 @@ impl CellsAt {
 
     /// The table after a table of `count` cells of `size` bytes from here, as a plan lays out a
     /// row of several such tables one after another: past its record's span in the head and its
-    /// cells' in the body; none for no cell.
+    /// links' and its cells' in the body; none for no cell.
     pub const fn past(self, size: usize, count: usize) -> Self {
         if count == 0 {
             return self;
         }
         Self {
-            record: self.record.past(LentByteCells::head_bytes(count)),
-            cells: self.cells.past(size.saturating_mul(count)),
+            record: self.record.past(LentByteCells::RECORD_BYTES),
+            cells: self.cells.past_cells(size, count),
         }
     }
 }
@@ -4997,13 +5008,16 @@ impl Laid {
             Arena::byte_cells_bytes(size, count).is_some(),
             "a plan laid out a table of cells no record holds"
         );
-        let record = self.at(at.record, LentByteCells::head_bytes(count));
-        let cells = self.at(at.cells, size.saturating_mul(count));
-        // SAFETY: the plan laid the record's and the links' span out in the head and the cells'
+        let record = self.at(at.record, LentByteCells::RECORD_BYTES);
+        let links = self.at(
+            at.cells,
+            Arena::cells_body_bytes(size, count).unwrap_or(usize::MAX),
+        );
+        // SAFETY: the plan laid the record's span out in the head and the links' and the cells'
         // in the body for this table alone, each aligned to `ARENA_ALIGN`, of a shape a record
         // holds (`ArenaPlan`'s tables of cells), the body past the head within the arena's 32
         // bits; the arena's memory is zero (`Self::over`).
-        unsafe { byte_cells::write_shape(record, cells, size as u32, count as u32) };
+        unsafe { byte_cells::write_shape(record, links, size as u32, count as u32) };
         record
     }
 
@@ -5313,6 +5327,23 @@ impl Arena {
                 Some(all) => Self::span(all),
                 None => None,
             },
+            None => None,
+        }
+    }
+
+    /// The bytes of the links and the cells of a table of `count` buffers of `size` bytes where a
+    /// plan lays its record apart from them ([`CellsAt`]): its cells' links
+    /// ([`LentByteCells::links_bytes`]) and its cells after them, `0` for a table of no cell.
+    /// `None` past the address space, or for a size or a count a record does not hold.
+    pub const fn cells_body_bytes(size: usize, count: usize) -> Option<usize> {
+        if count == 0 {
+            return Some(0);
+        }
+        if size > u32::MAX as usize || count > byte_cells::MOST_CELLS {
+            return None;
+        }
+        match size.checked_mul(count) {
+            Some(cells) => cells.checked_add(LentByteCells::links_bytes(count)),
             None => None,
         }
     }
@@ -5958,7 +5989,7 @@ mod tests {
     /// A laid arena makes each table at the offset its plan gave it in its section, as a plan
     /// lays a row of several tables one after another (`At::past_rows`, `CellsAt::past`,
     /// `At::past`): a table of rows and a span in the head, a table of buffers its record in the
-    /// head and its cells in the body, made of its shape over the arena's zeros, every cell free
+    /// head and its links and its cells in the body, made of its shape over the arena's zeros, every cell free
     /// and zero, and a counted table in the body every cell of which is free; made in another
     /// order than laid, each lies where its offset names, and the table of buffers writes the
     /// head alone. Turned red by a table made anywhere but its offset, a body not past the head,
@@ -5988,13 +6019,18 @@ mod tests {
         assert_eq!(cells_at.record.offset(), rows);
         assert_eq!(
             Some(span_at.offset()),
-            Arena::span(LentByteCells::head_bytes(2)).map(|record| rows + record),
+            Arena::span(LentByteCells::RECORD_BYTES).map(|record| rows + record),
             "the record's span, rounded, in the head"
         );
         assert_eq!(
             Some(counted_at.offset()),
-            Arena::span(16),
-            "the cells' span, rounded, in the body"
+            Arena::cells_body_bytes(8, 2).and_then(Arena::span),
+            "the links' and the cells' span, rounded, in the body"
+        );
+        assert_eq!(
+            Arena::cells_body_bytes(8, 2),
+            Some(LentByteCells::links_bytes(2) + 16),
+            "the links ahead of the cells"
         );
         assert_eq!(table.free_slots(), 3);
         // SAFETY: the arena's bytes, read before any cell is claimed.
@@ -6022,9 +6058,10 @@ mod tests {
         assert!(
             claims.iter().all(|cell| {
                 let at = cell.as_slice().as_ptr() as usize;
-                at >= base + head && at < base + head + counted_at.offset()
+                at >= base + head + LentByteCells::links_bytes(2)
+                    && at < base + head + counted_at.offset()
             }),
-            "the cells in the body, ahead of the counted table"
+            "the cells in the body past their links, ahead of the counted table"
         );
         let shares: std::vec::Vec<_> = core::iter::from_fn(|| pool.claim()).collect();
         assert_eq!(
@@ -6057,8 +6094,11 @@ mod tests {
         let next = CellsAt::START.past(64, 2);
         assert_eq!(
             (Some(next.record.offset()), next.cells.offset()),
-            (Arena::span(LentByteCells::head_bytes(2)), 128),
-            "the record's span in the head, the cells' in the body"
+            (
+                Arena::span(LentByteCells::RECORD_BYTES),
+                LentByteCells::links_bytes(2) + 128
+            ),
+            "the record's span in the head, the links' and the cells' in the body"
         );
         assert!(
             !next.record.is_body() && next.cells.is_body(),
