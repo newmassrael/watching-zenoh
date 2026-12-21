@@ -3,7 +3,8 @@
 
 //! What a session that keeps nothing of what its peers were told tells them of its declarations as
 //! it makes them (`wz_told_at_once`), over a link that has no room: the change waits where it is
-//! made, and a link that makes none within the wait ends, so nothing is kept to be told later.
+//! made, and one its link makes no room for within the wait is not sent on it while the link
+//! stands, so nothing is kept to be told later.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -170,16 +171,18 @@ fn a_subscriber_of_the_sessions_own_traffic_is_told_to_no_peer() {
     });
 }
 
-/// A declaration whose link makes no room within the wait is refused, a client's whole, and its
-/// link ends, so a peer that was not told of a change is never left holding the link. CONTROL: the
-/// declaration took its whole wait. Turned red by a link kept past a change it was not told
-/// (`at_once::send`), or by one waited for again where the wait made before the operation's take
-/// was spent on it (`Legs::after_waits`).
+/// A declaration whose link makes no room within the wait is refused, a client's whole, and taken
+/// back, and its link stands and carries what is made once it has room, as zenoh-pico's declaration
+/// whose send fails leaves its link (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `z_result_t _z_send_declare(`). CONTROL: the declaration took its whole wait. Turned red by a
+/// link ended for the change (`at_once::send`), which ends every other send on it, or by one
+/// waited for again where the wait made before the operation's take was spent on it
+/// (`Legs::after_waits`).
 #[test]
-fn a_declaration_whose_link_makes_no_room_is_refused_and_ends_the_link() {
+fn a_declaration_whose_link_makes_no_room_is_refused_and_its_link_stands() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (_peer, client) = opened(&sim);
+        let (peer, client) = opened(&sim);
         fill(&sim, &client);
         let since = sim.clock().now_us();
         let declared = subscribe(&client, "demo/stall/s");
@@ -197,9 +200,20 @@ fn a_declaration_whose_link_makes_no_room_is_refused_and_ends_the_link() {
             Err(Refusal::ExceedsCapacity),
             "the client's one link refused it (seed {seed:#x})"
         );
-        sim.reads_until(&client, "the link to end", || {
-            client.peer_identities().is_empty()
-        });
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&client);
+        assert!(
+            !client.peer_identities().is_empty(),
+            "the link stands (seed {seed:#x})"
+        );
+        let before = told(&peer);
+        subscribe(&client, "demo/after/s").expect("a declaration made once the link has room");
+        sim.rest(&client);
+        assert_eq!(
+            told(&peer) - before,
+            1,
+            "the link carries the next declaration (seed {seed:#x})"
+        );
     });
 }
 
@@ -395,13 +409,15 @@ fn a_change_is_told_to_every_face_though_one_waits_for_room() {
     });
 }
 
-/// A declaration one face's link makes no room for within the wait ends that link alone: it stands,
-/// and the other face's peer is told it. CONTROL: the wait was spent. Turned red by a declaration
-/// taken back for one peer's refusal, or by a link kept though its peer was told nothing
-/// (`at_once::send`).
+/// A peer's declaration one face's link makes no room for within the wait stands, the other face's
+/// peer is told it, and the full face's link stands, as zenoh-pico's send to its peers answers no
+/// peer's failure and ends no link (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`). CONTROL: the wait was
+/// spent. Turned red by a declaration taken back for one peer's refusal, or by a link ended for
+/// the change (`at_once::send`), which ends every other send on it.
 #[cfg(all(wz_in_place, feature = "listen"))]
 #[test]
-fn a_face_that_makes_no_room_is_ended_and_the_others_are_told() {
+fn a_face_that_makes_no_room_stands_and_the_others_are_told() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peers, session) = opened_twice(&sim);
@@ -414,12 +430,18 @@ fn a_face_that_makes_no_room_is_ended_and_the_others_are_told() {
             (WAIT_US..2 * WAIT_US).contains(&waited_us),
             "CONTROL: the wait is made once, for {waited_us} us (seed {seed:#x})"
         );
-        sim.reads_until(&session, "the full link to end", || session.faces_up() == 1);
         sim.rest(&session);
         assert_eq!(
             told(&peers[1]) - before,
             1,
             "the other peer is told it once (seed {seed:#x})"
+        );
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&session);
+        assert_eq!(
+            session.faces_up(),
+            2,
+            "the full face's link stands (seed {seed:#x})"
         );
     });
 }

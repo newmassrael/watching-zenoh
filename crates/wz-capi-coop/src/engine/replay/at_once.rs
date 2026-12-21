@@ -6,10 +6,13 @@
 //! that stand as a link comes up.
 //!
 //! A change is sent where it is made and waits there for its link's room, as zenoh-pico's send
-//! waits in its socket's write, and a link that makes no room within the wait of a message that may
-//! not be dropped ends. So the peer of a link that stands was told every row the tables hold that
-//! it did not refuse, but for those the replay of that link has not reached ([`Replay::reaches`]),
-//! and a link that comes up is told them all.
+//! waits in its socket's write. One its link makes no room for within the wait of a message that
+//! may not be dropped is not sent on that link, and the link stands, as zenoh-pico's declaration
+//! whose send fails leaves its link to its lease (`vendor/zenoh-pico/src/net/primitives.c` @
+//! `z_result_t _z_send_declare(`): a client's declaration is refused whole and taken back, as
+//! zenoh-pico's is (`_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`),
+//! and a peer's stands for its other faces, as zenoh-pico's send to its peers answers no peer's
+//! failure. A link that comes up is told every row that stands.
 //!
 //! Every send of a session whose reader waits (`wz_in_place`) is made so, the reader's among them.
 //! One whose reader waits for no room (`reader-never-waits`) is told at once where it has one face
@@ -110,8 +113,9 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 /// in the send as a message that may not be dropped does. An operation waited for it before its
 /// take (`Session::wait_links_room`), so this one waits for a frame past the operation's first,
 /// and for a replay's, and sends nothing to a link that wait was spent on. A link that took no
-/// change ends whatever the session's expiry policy, for its peer was not told what stands: the
-/// next link is told it.
+/// change stands, as zenoh-pico's declaration whose send fails leaves its link
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(`): ending it would
+/// end a link that carries every other send of the session for one change.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(wz_in_place)]
 #[inline(never)]
@@ -131,12 +135,10 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     };
     #[cfg(all(feature = "push", wz_send_lock))]
     if legs.spent.has(at) {
-        // Told apart from the close the abort leads to, which ends the link as this side's own.
         wz_session_core::diag_warn!(
             target: wz_session_core::diag::LINK_TARGET,
-            "a change of the declarations met face {at}'s link with its wait spent: the link ends"
+            "a change of the declarations met face {at}'s link with its wait spent: not sent"
         );
-        core.engine.transport.links.abort_link(&core.faces, at);
         return Sent::Refused;
     }
     let asked = OwedSend {
@@ -149,9 +151,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     if asked.no_room.get() {
         wz_session_core::diag_warn!(
             target: wz_session_core::diag::LINK_TARGET,
-            "a change of the declarations found no room on face {at}'s link: the link ends"
+            "a change of the declarations found no room on face {at}'s link: not sent"
         );
-        core.engine.transport.links.abort_link(&core.faces, at);
         return Sent::Refused;
     }
     // A link lent to no send here has ended, and the next one is told what stands.
@@ -204,8 +205,9 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         let due_us =
             *due_us.get_or_insert_with(|| now_us.saturating_add(wire.actions.blocking_wait_us()));
         let left_us = due_us.saturating_sub(now_us);
+        // A link that made no room within the wait stands, as in the form whose sends end in
+        // their call (the other `send`).
         if left_us == 0 {
-            core.engine.transport.links.abort_link(&core.faces, at);
             return Sent::Refused;
         }
         // The send made after the wait writes what the link owes before it asks for room.
