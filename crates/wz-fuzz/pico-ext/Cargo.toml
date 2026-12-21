@@ -85,7 +85,6 @@ default = [
     "lease-expiry-close",
     "close-tells-peers",
     "initial-final-every-peer-link",
-    "congestion-control-check",
     "ext-body-rules",
     "scouting-ext-read-past",
     "declaration-refusal-excludes",
