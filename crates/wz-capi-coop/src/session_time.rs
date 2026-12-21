@@ -69,17 +69,6 @@ pub struct TimedLinks<'t, H, M> {
     pub links: M,
 }
 
-/// Why a session on its time was not assembled, which refuses its open.
-#[derive(Debug)]
-pub enum NotAssembled<E> {
-    /// The heap refused the room the open sets aside in the time base for the program's word.
-    Room,
-    /// The links were refused, for the reason their maker gives.
-    Links(E),
-    /// The engine refused the open.
-    Open(OpenError),
-}
-
 /// The clock of a session handed `time_base`, or `host` where it was handed none: the one place a
 /// clock on a program's time base is made.
 ///
@@ -114,6 +103,8 @@ where
 {
     /// Run the maker over the session's clock within this call, as a scout's window runs: no word
     /// is set aside, as the borrow of the time base holds it for the call.
+    // Inlined into its one caller per ABI, a body of its own would only hand its arguments on.
+    #[inline(always)]
     pub fn within_call(self) -> Result<(), M::Refused> {
         let TimedLinks {
             time_base,
@@ -137,15 +128,21 @@ where
     /// refuses it refuses the open before a link is made, then the clock, then the links, made as
     /// the assembly's argument itself, and the config given the word. The one way a session of
     /// any C ABI is assembled.
-    #[inline]
+    ///
+    /// `Err` is the maker's refusal of the links. `Ok` is the engine's answer, as
+    /// [`Self::assemble`] gives it, with a heap that refuses the word's room answered as
+    /// [`OpenError::HeapRefused`]: an ABI reads the engine's answer where it read it before.
+    // Inlined into its one caller per ABI: a body of its own would only hand its arguments on, a
+    // copy of the open's input among them.
+    #[inline(always)]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
         time: TimedLinks<'_, H, M>,
         entropy: <L as LinksEntropy>::Source,
-        mut input: OpenInput<'_>,
+        input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
-    ) -> Result<EngineHold<Self>, NotAssembled<M::Refused>>
+    ) -> Result<Result<EngineHold<Self>, OpenError>, M::Refused>
     where
         M: MakeLinks<SessionClock<H>, Links = L>,
     {
@@ -154,31 +151,30 @@ where
             host,
             links,
         } = time;
+        // The word goes into the config the ABI built; a build without `time-base` has none to give.
         #[cfg(feature = "time-base")]
-        let moves = crate::time_base::clock_moves(time_base).map_err(|_| NotAssembled::Room)?;
-        #[cfg(not(feature = "time-base"))]
-        let moves = time_base.map(|none| match *none {});
-        input.config.clock_moves = moves;
+        let mut input = input;
+        #[cfg(feature = "time-base")]
+        match crate::time_base::clock_moves(time_base) {
+            Ok(moves) => input.config.clock_moves = moves,
+            Err(_) => return Ok(Err(OpenError::HeapRefused)),
+        }
         // SAFETY: the clock goes to the links the maker makes, which keep it there alone
         // (`MakeLinks`), and with them to the engine assembled here, whose config holds the word of
         // the same time base, which keeps the contract (`TimeBaseClock::of`). A refusal drops them
         // within this call, while the caller's borrow of the time base holds it.
         let clock = unsafe { clock_of(time_base, host) };
-        Self::assemble(
+        Ok(Self::assemble(
             // Made as the argument itself, never a value of this frame that is read and then
             // handed on: a value read once is copied where it is handed on by value.
-            match links.make(&clock) {
-                Ok(links) => links,
-                Err(refused) => return Err(NotAssembled::Links(refused)),
-            },
+            links.make(&clock)?,
             clock,
             entropy,
             input,
             policy,
             key_ids,
             storage,
-        )
-        .map_err(NotAssembled::Open)
+        ))
     }
 }
 

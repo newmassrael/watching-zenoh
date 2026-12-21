@@ -71,7 +71,6 @@ use crate::result::{
 use crate::result::{
     Z_ERR_TRANSPORT_NOT_ENOUGH_BYTES, Z_ERR_TRANSPORT_RX_FAILED, Z_NO_DATA_PROCESSED,
 };
-use wz_capi_coop::session_time::NotAssembled;
 #[cfg(not(feature = "multi-thread"))]
 use wz_capi_coop::{ReadTook, TransportHeld};
 use wz_capi_port::BatchStep;
@@ -5749,7 +5748,7 @@ unsafe fn place_session(
     let time_base = cfg.time_base.as_ref();
     #[cfg(not(feature = "time-base"))]
     let time_base = None;
-    let assembled = Engine::assemble_timed(
+    let assembled = match Engine::assemble_timed(
         wz_capi_coop::session_time::TimedLinks {
             time_base,
             host: crate::coop_host::clock(),
@@ -5896,7 +5895,11 @@ unsafe fn place_session(
         policy,
         key_ids,
         storage,
-    );
+    ) {
+        Ok(assembled) => assembled,
+        // Material that cannot make a link's channel, refused as its keys' malformed value is.
+        Err(code) => return Err(code),
+    };
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
     let assembled = assembled.inspect(|engine| {
@@ -5909,9 +5912,7 @@ unsafe fn place_session(
     #[cfg(feature = "peer-slots")]
     let assembled = assembled.and_then(|engine| match engine.name_peers(cfg.peer_slots) {
         Ok(_) => Ok(engine),
-        Err(refused) => Err(NotAssembled::Open(wz_capi_coop::OpenError::PeerSlots(
-            refused,
-        ))),
+        Err(refused) => Err(wz_capi_coop::OpenError::PeerSlots(refused)),
     });
     // A session the application drives only begins its dial: its steps complete the handshake.
     #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
@@ -5947,11 +5948,7 @@ unsafe fn place_session(
     let drive = match assembled {
         Ok(engine) => wz_capi_coop::Session::into_drive(engine),
         // Read where the answer holds it: a refusal is never moved out of it to be read.
-        Err(NotAssembled::Open(ref refused)) => return Err(purpose.refused(refused)),
-        // Material that cannot make a link's channel, refused as its keys' malformed value is.
-        Err(NotAssembled::Links(code)) => return Err(code),
-        // The heap refused the room the open sets aside for the program's word.
-        Err(NotAssembled::Room) => return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY),
+        Err(ref refused) => return Err(purpose.refused(refused)),
     };
     // The session keeps a place for its handle among this ABI's places; a session that lends
     // none is answered as memory with no room for it, the session closed as the drive drops.

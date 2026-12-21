@@ -12,7 +12,6 @@
 
 use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
-use wz_capi_coop::session_time::NotAssembled;
 use wz_capi_coop::{ComposedLinks, CoopDrive, LeaseBesideRead, LeaseTask, OpenError, Session};
 use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 use wz_open_plan::session_defaults::SessionDefaults;
@@ -1610,13 +1609,9 @@ fn open_planned(
             memory: &HostPages,
             plan: wz_capi_coop::arena::PlanFrom::config(),
         },
-    )
-    .map_err(|refused| match refused {
-        NotAssembled::Room => NotOpened::Engine(OpenError::HeapRefused),
-        NotAssembled::Links(refused) => refused,
-        NotAssembled::Open(refused) => NotOpened::Engine(refused),
-    })
-    .and_then(|engine| Session::open_assembled_until(engine, until).map_err(NotOpened::Engine))?;
+    )?
+    .and_then(|engine| Session::open_assembled_until(engine, until))
+    .map_err(NotOpened::Engine)?;
     let drive = Session::into_drive(engine);
     // The session declares its subscribers and publishers under the document's aggregates, before
     // the program can declare anything.

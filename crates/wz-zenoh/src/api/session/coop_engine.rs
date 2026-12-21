@@ -32,7 +32,7 @@ use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::scout::autoconnect::Connecting;
 use wz_capi_coop::scout::scouted::ScoutedPlan;
-use wz_capi_coop::session_time::{NotAssembled, TimedLinks};
+use wz_capi_coop::session_time::TimedLinks;
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
 use wz_capi_coop::{CoopDrive, LeaseBesideRead, OpenError, OpenKeyIds, Session};
@@ -530,7 +530,7 @@ impl CoopSession {
             .iter()
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
-        let engine = match Session::assemble_timed(
+        let engine = Session::assemble_timed(
             TimedLinks {
                 time_base,
                 host: host::clock(),
@@ -555,14 +555,8 @@ impl CoopSession {
                 memory: &wz_capi_coop::arena::HostPages,
                 plan: wz_capi_coop::arena::PlanFrom::config(),
             },
-        ) {
-            Ok(engine) => Session::open_assembled_until(engine, until),
-            Err(NotAssembled::Open(error)) => Err(error),
-            Err(NotAssembled::Room) => {
-                return Err(zerror!("the heap refused the room of the session's time base").into())
-            }
-            Err(NotAssembled::Links(error)) => return Err(error),
-        };
+        )?
+        .and_then(|engine| Session::open_assembled_until(engine, until));
         let engine = engine.map_err(|error| open_error(error, scope))?;
         let drive = Session::into_drive(engine);
         // The session declares its subscribers and publishers under the configuration's
