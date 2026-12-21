@@ -7575,6 +7575,17 @@ fn a_retracted_declaration_goes_whatever_holds_it() {
     assert_eq!(tables.retract_keyexpr(declared.handle), None);
     // The token's retraction finds no declaration left to let go of.
     assert_eq!(tables.undeclare_token(token.handle).unwrap().key, None);
+    assert_eq!(
+        tables.keyexprs().len(),
+        1,
+        "two holds keep the retracted row"
+    );
+    assert_eq!(tables.undeclare_keyexpr(declared.handle), None);
+    assert_eq!(tables.undeclare_keyexpr(declared.handle), None);
+    assert!(
+        tables.keyexprs().is_empty(),
+        "the token's hold went back with it, so the last of the two freed the slot"
+    );
 }
 
 #[test]
