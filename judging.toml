@@ -1,0 +1,7 @@
+value = "24e3dfbf546c5b2d929703cfdfa25806b4807b8f"
+at = 1797883030
+
+[[prefixes]]
+items = [3347, 3348]
+verdict = "derive-failed"
+said = "the derive actions wz-config-write abi-file file-round: abi-file failed (exit 1)"
