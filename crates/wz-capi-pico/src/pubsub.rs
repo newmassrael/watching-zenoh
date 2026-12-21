@@ -5326,18 +5326,18 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 
 /// A publisher's facts: pico declares its whole key, then takes its id and makes its write filter
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
-/// `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &publisher->_key, keyexpr), _z_undeclare_publisher(publisher));`),
+/// `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &publisher->_key, keyexpr),`),
 /// whose Interest ends by its id alone.
 pub(crate) static PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Publisher,
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: crate::refusal::Door::WriteFilter,
-    ask: crate::door::AskOf::Filter(publisher_asks),
+    ask: crate::door::AskOf::Filter {
+        ask: publisher_asks,
+        encoding: field_at!(z_publisher_options_t, encoding: *mut c_void),
+    },
 };
-
-// The declaration takes the options' moved encoding where it leads them (`crate::door::moved_encoding`).
-const _: () = assert!(core::mem::offset_of!(z_publisher_options_t, encoding) == 0);
 
 /// What a publisher's options ask of its session: the levels it sends every write with, remote
 /// alone for one addressed to `node` (`Z_EINVAL` where its destination admits no peer), its
@@ -5383,6 +5383,8 @@ unsafe fn publisher_asks<'k>(
 /// `encoding`, addressed to `node` alone (`None` for every node): its write filter, which counts
 /// subscribers. A put of one declared with an encoding never goes the plain way, as a plain Put
 /// carries none.
+// Out of line where an advanced publisher asks it beside the publisher's door.
+#[cfg_attr(feature = "advanced", inline(never))]
 fn publisher_ask<'k>(
     mode: wz_session_core::WhatAmI,
     bits: PublisherBits,

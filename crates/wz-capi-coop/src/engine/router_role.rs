@@ -994,7 +994,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             engine.router_keys,
         )
         .with_drop_future_timestamp(node.drop_future_timestamp)
-        .with_limits(&engine.config.limits)
+        .with_limits(&engine.limits)
         .with_south_partition(node.south.clone());
         // A node's namespace is its session's face's, which its router decorates; its links
         // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the

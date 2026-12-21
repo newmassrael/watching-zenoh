@@ -8185,6 +8185,81 @@
       "carry_forward_bullets": [
         "Measured against 081f9042d0 before the merge: nostd -1,008, pdef -1,664, api -1,552, ship -1,928 bytes; RAM +0 in all four."
       ]
+    },
+    "Round 6721": {
+      "decision_summary": "Step 3 of ONE-decl-body: an undeclaration finds its row once and its key once, and the bodies of the old undeclaration path are gone.",
+      "changes_bullets": [
+        "tell_gone, engine and tables release_keyexpr, RawSlots::remove, undo_named, wire_form, Core::pin and join_entity are deleted; slot_map Entry gains generation; the register rows and the pending step file record the step."
+      ],
+      "verification_bullets": [
+        "forms 8/8 pass on 1f7eaf125d; cargo test -p wz-capi-coop --all-features --lib 2217 passed, 15 failed, all 15 known, 0 new; the tip adds only the pending step file; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 alone against 081f9042d0: nostd -20, pdef +88, api -68, ship +80, RAM +0; an intermediate step of a structural replacement, judged when complete."
+      ]
+    },
+    "Round 6722": {
+      "decision_summary": "A link lost with a batch open counts that batch's window as lost, and the release drains without waiting on a conduit a sender holds.",
+      "changes_bullets": [
+        "release_link flushes the open batch through drain_conduits with wait false, as the close path does; a held conduit is skipped and its sender settles it; link_faults tests cover the lost window."
+      ],
+      "verification_bullets": [
+        "link_faults 7/7 under the model forms and all-features; cargo test -p wz-capi-coop --all-features --lib 2229 passed, 15 failed, all 15 known, 0 new; forms 3/3 pass; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix judged on correctness; no lock is taken on the release path that a sender can hold."
+      ]
+    },
+    "Round 6723": {
+      "decision_summary": "Hosted-red repayments: verify gates read what the code states, CI legs point at the tests that exist, and the retired script is left to its port.",
+      "changes_bullets": [
+        "Gate and leg fixes from the hosted-red lane; the retired gate_reason_claims.py is restored byte for byte to main's version."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2220 passed, 15 known, 0 new on 5320fb0b21; retired_script_gate --check rc 0 on the tip; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fixes judged on correctness; no image changes."
+      ]
+    },
+    "Round 6724": {
+      "decision_summary": "Opening a session takes its working state off the stack, so the open path's peak stack falls by about a third.",
+      "changes_bullets": [
+        "The open path's large locals move into the session's own storage; main merged in."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2220 passed, 15 known, 0 new; forms 30/30 pass; gates 0; peak open stack MT 18,024 to 11,704 B, ST 17,944 to 11,640 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Approved open-stack lane; judged on its measured stack drop."
+      ]
+    },
+    "Round 6725": {
+      "decision_summary": "Throwaway git objects are written in git's own quarantine scope, so hooks and merges leave no loose objects in the shared clone.",
+      "changes_bullets": [
+        "git_tree.py holds the scratch scope and its rule; validate_once, derived_merge and wz-verify write in a scope; land preflight checks the rule at the tip."
+      ],
+      "verification_bullets": [
+        "git_tree --selftest 62 and --check rc 0; land_preflight --selftest rc 0; tool_memory_gate PASS; one pre-commit and one derived merge leave 0 unreachable objects (1 each on main); gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix in tooling; no image changes."
+      ]
     }
   },
   "inventory_entries": {

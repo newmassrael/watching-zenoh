@@ -511,10 +511,10 @@ mod counted_when_lost {
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
                 zid: config_zid(1),
-                limits: crate::tests::rejoined_after(usize::from(REJOIN_MS)),
                 stats,
                 ..config
             })
+            .under(crate::tests::rejoined_after(usize::from(REJOIN_MS)))
             .joining(vec![GroupJoin {
                 endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                 profile: profile(),

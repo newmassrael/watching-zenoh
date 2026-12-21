@@ -175,15 +175,20 @@ store_entry() {
     else
         rm -f -- "$scratch"
     fi
-    for input in "${inputs[@]}"; do
-        if [[ -e "$tree/$input" ]]; then
-            GIT_INDEX_FILE="$scratch" git -C "$tree" add -A -- "$input" || { rm -f -- "$scratch"; return 2; }
-        else
-            GIT_INDEX_FILE="$scratch" git -C "$tree" rm -r -q --cached --ignore-unmatch -- "$input" \
-                || { rm -f -- "$scratch"; return 2; }
-        fi
-    done
-    listing="$(GIT_INDEX_FILE="$scratch" git -C "$tree" ls-files -s -- "${inputs[@]}")" \
+    # The blobs `add -A` writes name files no commit holds: they land in a scope of the listing
+    # (git_tree.py --scratch), never in the repository's objects.
+    # shellcheck disable=SC2016  # the script is the inner shell's
+    listing="$(GIT_INDEX_FILE="$scratch" python3 -I "$root/scripts/lib/git_tree.py" --scratch "$tree" -- bash -c '
+        tree="$1"
+        shift
+        for input; do
+            if [[ -e "$tree/$input" ]]; then
+                git -C "$tree" add -A -- "$input" || exit 2
+            else
+                git -C "$tree" rm -r -q --cached --ignore-unmatch -- "$input" || exit 2
+            fi
+        done
+        git -C "$tree" ls-files -s -- "$@"' _ "$tree" "${inputs[@]}")" \
         || { rm -f -- "$scratch"; return 2; }
     rm -f -- "$scratch" "$scratch.lock"
     key="$(
@@ -284,7 +289,11 @@ store_selftest() {
     select_package wz-home-path
     p="$(store_entry)"
     printf '// edit\n' >>"$tree/tools/wz-verify/src/main.rs"
+    whole="$(git -C "$tree" count-objects)"
     q="$(store_entry)"
+    # Red when the key's `add -A` writes the edited input's blob into the repository's objects.
+    expect "the key of an edited input writes nothing into the repository" \
+        test "$(git -C "$tree" count-objects)" = "$whole"
     # Red when a push waits for a build that another gate's change asks for.
     expect "a gate's change does not move the key of the push hook's binary" test "$p" = "$q"
     printf '// edit\n' >>"$tree/tools/wz-verify/wz-home-path/lib.rs"

@@ -206,7 +206,6 @@ fn config() -> CoopConfig {
         groups: 0,
         clock_moves: None,
         node_clock: None,
-        limits: SessionLimits::defaults(),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_final: wz_capi_coop::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
@@ -244,7 +243,7 @@ fuzz_target!(|data: &[u8]| {
         Links(queue.clone()),
         Clock,
         Counting(0),
-        OpenInput::of(config(), &[FAR_END], &[]),
+        OpenInput::of(config(), &SessionLimits::defaults(), &[FAR_END], &[]),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {

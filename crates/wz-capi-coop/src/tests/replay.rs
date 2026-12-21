@@ -301,7 +301,7 @@ fn a_session_replays_at_the_pace_limits_of_the_snapshot_it_is_handed() {
         super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
         super::host::Clock,
         super::host::Entropy,
-        config(&router).with(|config| CoopConfig { limits, ..config }),
+        config(&router).under(limits),
         paced,
     )
     .expect("the session opens");

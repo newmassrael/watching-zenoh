@@ -20,6 +20,7 @@
 
 use alloc::vec::Vec;
 use core::mem::ManuallyDrop;
+use core::ptr::addr_of_mut;
 
 use wz_session_core::bounded::Static;
 use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage};
@@ -3704,70 +3705,80 @@ impl<
         S: SeqsGrow,
     > LinkSupervisor<L, K, N, S>
 {
-    /// The supervisor of a session's faces over `links`. The faces are the session's table's,
-    /// handed to each method that reads them; the ports' rows are none lent, or, where the tables
-    /// take their memory on use, a row for each of the build's endpoints, until the open gives its
-    /// own ([`Self::init_at`], `listen`); the rows a read puts its waits in are the reader's
-    /// ([`WaitRows`]). Faces taken after the dial role's are numbered from 1.
-    pub fn new(links: L) -> Self {
-        Self::over(
-            links,
-            #[cfg(feature = "listen")]
-            ListenRows::default(),
-        )
-    }
-
-    /// The supervisor of [`Self::new`], its ports kept in `ports`.
-    fn over(links: L, #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>) -> Self {
-        Self {
-            links,
-            #[cfg(feature = "listen")]
-            ports: Ports::over(ports.0),
-            #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
-            port_waker: None,
-            next_face: 1,
-            moves: 0,
-            generation: RisingCount::default(),
-            #[cfg(feature = "listen")]
-            stood_by: None,
-            #[cfg(feature = "listen")]
-            unreached: false,
-            #[cfg(feature = "listen")]
-            tie: None,
-            #[cfg(feature = "listen")]
-            crossing: Bound::default(),
-            #[cfg(feature = "link-takeover")]
-            takes_over: None,
-            #[cfg(all(feature = "listen", feature = "link-admission"))]
-            admits_links: true,
-            records: core::marker::PhantomData,
-            storage: core::marker::PhantomData,
-            #[cfg(feature = "resource-snapshot")]
-            receive_ledger: BuildReceiveLedger::new(),
-            #[cfg(feature = "lifetime-counts")]
-            retired_totals: LinkTotals::default(),
-        }
-    }
-
-    /// [`Self::new`] written at `place`, where it stays, its ports kept in `ports`: the rows the
-    /// open lent, or counted to the ports it lists (`listen`).
+    /// The supervisor of a session's faces over `links`, written at `place`, where it stays, each
+    /// part once, so no supervisor is a value of the open's frame. The faces are the session's
+    /// table's, handed to each method that reads them; the ports' rows are `ports`, those the open
+    /// lent, or counted to the ports it lists (`listen`); the rows a read puts its waits in are the
+    /// reader's ([`WaitRows`]). Faces taken after the dial role's are numbered from 1.
+    ///
+    /// Inlined into the open, its one caller: a call would take `links` by value, a copy of what
+    /// the open already holds.
     ///
     /// # Safety
     /// `place` is aligned and valid for writes of a supervisor, and reached by nothing else during
     /// the call.
+    #[inline(always)]
     pub unsafe fn init_at(
         place: *mut Self,
         links: L,
         #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>,
     ) {
-        // SAFETY: the caller's contract: the place is aligned and valid for writes of a whole
-        // supervisor, written once.
+        // Every part named, no rest: a part the supervisor gains fails the build here until it is
+        // written below.
+        let _ = |Self {
+                     links: _,
+                     #[cfg(feature = "listen")]
+                         ports: _,
+                     #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+                         port_waker: _,
+                     next_face: _,
+                     moves: _,
+                     generation: _,
+                     #[cfg(feature = "listen")]
+                         stood_by: _,
+                     #[cfg(feature = "listen")]
+                         unreached: _,
+                     #[cfg(feature = "listen")]
+                         tie: _,
+                     #[cfg(feature = "listen")]
+                         crossing: _,
+                     #[cfg(feature = "link-takeover")]
+                         takes_over: _,
+                     #[cfg(all(feature = "listen", feature = "link-admission"))]
+                         admits_links: _,
+                     records: _,
+                     storage: _,
+                     #[cfg(feature = "resource-snapshot")]
+                         receive_ledger: _,
+                     #[cfg(feature = "lifetime-counts")]
+                         retired_totals: _,
+                 }: &Self| {};
+        // SAFETY: the caller's contract: each write is of one part of the place, aligned and valid
+        // for it, written once; the two markers hold no byte.
         unsafe {
-            place.write(Self::over(
-                links,
-                #[cfg(feature = "listen")]
-                ports,
-            ))
+            addr_of_mut!((*place).links).write(links);
+            #[cfg(feature = "listen")]
+            addr_of_mut!((*place).ports).write(Ports::over(ports.0));
+            #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+            addr_of_mut!((*place).port_waker).write(None);
+            addr_of_mut!((*place).next_face).write(1);
+            addr_of_mut!((*place).moves).write(0);
+            addr_of_mut!((*place).generation).write(RisingCount::default());
+            #[cfg(feature = "listen")]
+            {
+                addr_of_mut!((*place).stood_by).write(None);
+                addr_of_mut!((*place).unreached).write(false);
+                addr_of_mut!((*place).tie).write(None);
+                addr_of_mut!((*place).crossing).write(Bound::default());
+            }
+            #[cfg(feature = "link-takeover")]
+            addr_of_mut!((*place).takes_over).write(None);
+            #[cfg(all(feature = "listen", feature = "link-admission"))]
+            addr_of_mut!((*place).admits_links).write(true);
+            #[cfg(feature = "resource-snapshot")]
+            addr_of_mut!((*place).receive_ledger).write(BuildReceiveLedger::new());
+            #[cfg(feature = "lifetime-counts")]
+            addr_of_mut!((*place).retired_totals).write(LinkTotals::default());
         }
     }
 
@@ -5620,6 +5631,31 @@ mod tests {
         }
     }
 
+    /// A supervisor over `links`, its ports kept in `ports`, made where the open makes one
+    /// ([`LinkSupervisor::init_at`]) and handed to the test.
+    fn made_at_its_place<
+        L: SessionLinks<N>,
+        K: PeerLink<N, Pump = L::Pump, Dial = Dial<L::Dial>>,
+        N: CountKind,
+        S: SeqsGrow,
+    >(
+        links: L,
+        #[cfg(feature = "listen")] ports: ListenRows<L::Listener, S>,
+    ) -> LinkSupervisor<L, K, N, S> {
+        let mut place = MaybeUninit::uninit();
+        // SAFETY: the place is this frame's, aligned for a supervisor, reached by nothing else,
+        // and read once written whole.
+        unsafe {
+            LinkSupervisor::init_at(
+                place.as_mut_ptr(),
+                links,
+                #[cfg(feature = "listen")]
+                ports,
+            );
+            place.assume_init()
+        }
+    }
+
     struct Supervised<L: SessionLinks, F: Seed = TestFace, const NP: usize = 8> {
         links: LinkSupervisor<L, F>,
         /// The reader's rows of waits, which each wait is put in.
@@ -5642,7 +5678,11 @@ mod tests {
         /// The faces, each link's wire read off its row.
         fn new(links: L, dial: F, places: usize, waits: usize) -> Option<Self> {
             Some(Self {
-                links: LinkSupervisor::new(links),
+                links: made_at_its_place(
+                    links,
+                    #[cfg(feature = "listen")]
+                    ListenRows::default(),
+                ),
                 room: WaitRows::reserved(waits)?,
                 table: table(dial, places),
                 texts: EndpointTexts::counted(0, 0),
@@ -14143,7 +14183,7 @@ mod tests {
             let laid = unsafe { Laid::over(&arena) };
             let ports = ListenRows::<Empty, Lent>::placed(&laid, At::START, 2);
             let mut links: LinkSupervisor<Ports, TestFace, OneTask, Lent> =
-                LinkSupervisor::over(Ports(Rc::new(Cell::new(0)), true), ports);
+                made_at_its_place(Ports(Rc::new(Cell::new(0)), true), ports);
             assert_eq!(
                 links.listen(at(), "", 0, None),
                 Ok(()),
