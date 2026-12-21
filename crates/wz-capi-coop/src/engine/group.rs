@@ -2812,7 +2812,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
         if end_tick {
             let _ = self.actions.link.tx.transmitted.end_tick(|| {
                 // One the socket has no room for is not owed: the next tick finds the group as quiet.
-                let _ = self.actions.send_keep_alive();
+                let _ = self
+                    .actions
+                    .send_keep_alive(&mut wz_session_core::driver_loop::Unread);
             });
         }
     }

@@ -979,12 +979,22 @@
 # arena's places) and in `tests::on_use::`, a session that counts a declaration's key against
 # its budget and receives what its subscriber is pushed. The suite is written for both forms
 # (`wz_on_use` / `not(wz_on_use)` on what differs), so the whole crate is what covers the form
-# by construction. Once with the crate's defaults, whose build answers no query, so the face's
-# Finals are counted none; once with the planes of a query and of the liveliness, whose counted
-# tables the registry and the session's own gets make. Not measured on a build host yet.
+# by construction. Once as a client with a read task and no policy of the defaults, whose every
+# send ends in its call under the one send lock (`wz_in_place`, `wz_send_lock` with no `listen`
+# or `group`): the library a program links that names `multi-thread` and no `peer`, whose suite
+# no other leg runs. It ran with the defaults before, the form the next leg and `runtime-plan`'s
+# run. Once with the planes of a query and of the liveliness, whose counted tables the registry
+# and the session's own gets make.
 "wz-capi-coop:*:e2cf5b5a" = "wz-capi-coop|hook||"
+"wz-capi-coop:*:e2cf5b5a -default" = ""
+"wz-capi-coop:*:e2cf5b5a connectivity" = ""
+"wz-capi-coop:*:e2cf5b5a push" = ""
+"wz-capi-coop:*:e2cf5b5a query" = ""
+"wz-capi-coop:*:e2cf5b5a queryable" = ""
 "wz-capi-coop:*:e2cf5b5a request-put-del" = ""
+"wz-capi-coop:*:e2cf5b5a std" = ""
 "wz-capi-coop:*:e2cf5b5a tables-on-use" = ""
+"wz-capi-coop:*:e2cf5b5a threads" = ""
 "wz-capi-coop:*:e6c8b0f6" = "wz-capi-coop|hook||"
 "wz-capi-coop:*:e6c8b0f6 liveliness" = ""
 "wz-capi-coop:*:e6c8b0f6 liveliness-get" = ""
@@ -1704,6 +1714,15 @@
 "wz-capi-coop:tests::app_listen:::d0f00013 queryable" = ""
 "wz-capi-coop:tests::app_listen:::d0f00013 std" = ""
 "wz-capi-coop:tests::app_listen:::d0f00013 threads" = ""
+
+# And the same retry in the engine's default form, where each face keeps its own send place
+# (`face-send-places`): a group's join refused after the open, or under way past the open's
+# timeout, joined again at the open's pace. The leg above builds the module under the send lock.
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e" = "wz-capi-coop|hook|tests::app_listen::under_way::a_group_join_|"
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e app-transport" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e group" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e group-join-retry" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e listen" = ""
 
 # A port and a group refused after the open, each tried again at the waits its own endpoint states
 # (`link-times`): the port under `listen-in-background`, the group with `group-join-retry`. No
@@ -7075,8 +7094,11 @@
 # A stream link built without the handshake sieve (`handshake-sieve`, a default of the crate, left
 # out, as the zenoh-pico preset builds the cooperative engine): a handshake message longer than
 # the buffer ends the link as any unit past it does, as zenoh-pico refuses a length its buffer
-# cannot take. The same test in the default build keeps the link from reading through.
-"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534" = "wz-runtime-coop|hook|stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer|"
+# cannot take. The same test in the default build keeps the link from reading through. The leg
+# runs every test of a stream link, as it is the one build of the crate's tests whose link keeps
+# no rest of a frame (`keeps-rest` left out), the link every library of `wz-capi-pico` that
+# names no `reader-never-waits` is built with (`stream_link::in_call`).
+"wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534" = "wz-runtime-coop|hook|stream_link::tests::|"
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 -default" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 alloc" = ""
 "wz-runtime-coop:stream_link::tests::a_link_kept_from_reading_through_ends_on_a_handshake_longer_than_the_buffer:3c8c9534 session-unicast" = ""
@@ -7168,9 +7190,12 @@
 "wz-runtime-posix:*:5d6a678e scout-group-socket" = ""
 
 # The host's ttys as serial lines (`serial`): a pseudo-terminal set as zenoh-pico sets a tty,
-# bytes both ways without a blocking read, the queues discarded, and each refusal's kind.
+# bytes both ways without a blocking read, the queues discarded, and each refusal's kind. With
+# `ws`, whose stream links keep the rest of a frame their stream took in part: the host's wait for
+# a stream's room wakes the owner of one (`stream::tests::`).
 "wz-runtime-posix:*:a964664f" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:a964664f serial" = ""
+"wz-runtime-posix:*:a964664f ws" = ""
 
 # The host's named FIFOs (`unixpipe`): one listener holding a request FIFO and a dial finding
 # it, a dedicated read end reading its peer and the end of the stream, the suffix drawn.

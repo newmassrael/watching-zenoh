@@ -310,7 +310,11 @@ fn session_close_ingress_closes_a_running_session() {
 
     // Nothing has asked yet, and the comparator says so rather than raising.
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "an unasked session must not be closed by the drain"
     );
     assert_eq!(
@@ -334,7 +338,11 @@ fn session_close_ingress_closes_a_running_session() {
     );
 
     // The drive loop owns the engine and is what raises.
-    assert!(check_requested_close(&actions, &mut engine));
+    assert!(check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Closing,
@@ -344,7 +352,11 @@ fn session_close_ingress_closes_a_running_session() {
     // Take-once: the same standing request must not close a second session's
     // worth of work on the next iteration.
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "the request was consumed by the first drain"
     );
 }
@@ -383,7 +395,11 @@ fn a_lifecycle_command_from_an_unverified_peer_is_refused() {
         assert_eq!(fired, 0, "{keyexpr}: a refused command is not an injection");
     }
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "no close was staged"
     );
     assert_eq!(
@@ -416,7 +432,11 @@ fn session_close_ingress_leaves_an_unmapped_message_alone() {
     // ANTI-VACUITY: if the matcher matched everything, the test above would
     // pass for the wrong reason and this one would fail.
     assert_eq!(fired, 0, "an unmapped keyexpr matches no row");
-    assert!(!check_requested_close(&actions, &mut engine));
+    assert!(!check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Established,
@@ -470,7 +490,11 @@ fn session_close_ingress_closes_from_a_switchboard_document() {
     };
 
     assert_eq!(fired, 1, "the declared key fired the declared verb");
-    assert!(check_requested_close(&actions, &mut engine));
+    assert!(check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Closing,
@@ -518,7 +542,11 @@ fn a_documented_row_is_still_refused_by_the_authority() {
     };
 
     assert_eq!(fired, 0, "declared is not the same as permitted");
-    assert!(!check_requested_close(&actions, &mut engine));
+    assert!(!check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Established
@@ -550,7 +578,11 @@ fn session_close_ingress_refuses_a_key_that_is_not_the_grammar() {
     };
 
     assert_eq!(fired, 0, "a key outside the grammar carries out nothing");
-    assert!(!check_requested_close(&actions, &mut engine));
+    assert!(!check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Established
@@ -565,7 +597,11 @@ fn session_close_ingress_refuses_a_key_that_is_not_the_grammar() {
         switch(&observer, &outcome, &mut injector)
     };
     assert_eq!(fired, 1);
-    assert!(check_requested_close(&actions, &mut engine));
+    assert!(check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(engine.get_current_state(), SessionFsmUnicastState::Closing);
 }
 
@@ -592,7 +628,11 @@ fn session_close_ingress_hands_the_authority_the_parsed_target() {
     };
 
     assert_eq!(fired, 1, "the target chunk is what the authority was given");
-    assert!(check_requested_close(&actions, &mut engine));
+    assert!(check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(engine.get_current_state(), SessionFsmUnicastState::Closing);
 }
 
@@ -630,7 +670,11 @@ fn session_open_ingress_asks_the_opener_for_the_named_peer() {
     // ⛔ AND THIS SESSION IS UNTOUCHED. `open` must not stage a close, and must
     // not move the machine the injector happens to be holding.
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "an open must not stage a close on the session it passed through"
     );
     assert_eq!(
@@ -665,7 +709,11 @@ fn session_open_ingress_refuses_when_no_opener_is_bound() {
     };
 
     assert_eq!(fired, 0, "a host with no opener carries out nothing");
-    assert!(!check_requested_close(&actions, &mut engine));
+    assert!(!check_requested_close(
+        &actions,
+        &mut engine,
+        &mut wz_session_core::driver_loop::Unread
+    ));
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Established
@@ -759,7 +807,11 @@ fn session_close_ingress_refuses_a_close_the_authority_denies() {
     // places it has to show, and both are asserted.
     assert_eq!(fired, 0, "a refused command is not an injection");
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "a refused close must not even STAGE a request"
     );
     assert_eq!(
@@ -796,7 +848,11 @@ fn session_close_ingress_cannot_be_reached_through_the_signal_path() {
     // claim here and asserting it alone would pass with the gate removed.
     assert_eq!(fired, 1, "the row matched; this arm is not about matching");
     assert!(
-        !check_requested_close(&actions, &mut engine),
+        !check_requested_close(
+            &actions,
+            &mut engine,
+            &mut wz_session_core::driver_loop::Unread
+        ),
         "a close that could not be authorised must not be carried out"
     );
     assert_eq!(
@@ -839,7 +895,11 @@ fn session_close_ingress_judges_the_arriving_keyexpr_not_the_row() {
             "one wildcard row, two keys: {keyexpr} should fire={expect_closed}"
         );
         assert_eq!(
-            check_requested_close(&actions, &mut engine),
+            check_requested_close(
+                &actions,
+                &mut engine,
+                &mut wz_session_core::driver_loop::Unread
+            ),
             expect_closed,
             "the staged request must follow the key, not the row"
         );

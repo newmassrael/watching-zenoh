@@ -140,6 +140,9 @@ reads; its items 1 and 2, one number a link and an answer written under the send
 | nostd, api, pdef | | | **0, -128, -176 B** | none grows, met |
 | RAM | | | **0** | 0, met |
 
+QS-1 alone counts 12,001.0 asking (-160) and 10,512.3 answering (0), so the answering side's difference is
+all QS-2's.
+
 Sending and the declarations received do not move. The answering side missed its line and the step was taken
 **as an exception**, not by a lower line: the gain is measured, the step takes locks away, no image grows and
 no body is added. The lines stand for the next step.

@@ -279,6 +279,684 @@ mod listener {
     }
 }
 
+/// The one writer of each link: the program's threads, the read's KeepAlives and its handshakes send
+/// on a link under the session's send lock, over loopback. A debug build checks beside what the peer
+/// hears that each of them reached the link's transmit state under that one lock
+/// (`wz_runtime_coop`'s lockset), whatever order the threads ran in.
+#[cfg(all(feature = "push", feature = "listen"))]
+mod one_writer {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::sink::SampleRef;
+    use wz_session_core::WhatAmI;
+
+    use super::super::{client_config, config_zid, open_with, Engine};
+    use super::{arrives, eventually, within};
+    use crate::CoopConfig;
+    use crate::EngineHold;
+
+    /// The lease both ends open with, in milliseconds: the interval of a KeepAlive is a third.
+    const LEASE_MS: u64 = 2_000;
+    /// The bytes of a put: more than one batch, so each leaves as a chain of fragments, whose
+    /// numbers follow each other, and no more than the peer puts back together.
+    const PAYLOAD: usize = wz_session_core::caps::PICO_FRAG_MAX_BYTES - 1_000;
+
+    /// The payload of put `n` of thread `by`: named in its first bytes and differing from every
+    /// other put's throughout, so one mixed with another matches none.
+    fn payload(by: u8, n: u8) -> Vec<u8> {
+        let seed = usize::from(by) * 31 + usize::from(n) * 7;
+        let mut bytes: Vec<u8> = (0..PAYLOAD)
+            .map(|at| u8::try_from((at + seed) % 251).unwrap_or(0))
+            .collect();
+        bytes[0] = by;
+        bytes[1] = n;
+        bytes
+    }
+
+    /// A blocking put of `payload` to the session's peers alone.
+    fn put(engine: &Engine, payload: &[u8]) {
+        let _ = engine.publish_on_wire_all(
+            "demo/one/a",
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+    }
+
+    /// The payloads a subscriber heard, in the order it heard them.
+    type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
+
+    /// Every payload `engine`'s subscriber heard, in the order it heard them.
+    fn hearing(engine: &Engine) -> Heard {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/one/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        heard
+    }
+
+    /// A listener of [`LEASE_MS`] with its read task, and the endpoint it took.
+    fn listener() -> (EngineHold<Engine>, String) {
+        let listener = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xe1),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        );
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
+        SessionDrive::start_read_task(&*listener).expect("the listener's read task");
+        (listener, endpoint)
+    }
+
+    /// The client `zid` that dialled `endpoint`, hearing what is put, with its read task.
+    fn client(zid: u8, endpoint: &str) -> (EngineHold<Engine>, Heard) {
+        let client = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(zid),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .dial(vec![endpoint.to_owned()]),
+        );
+        let heard = hearing(&client);
+        SessionDrive::start_read_task(&*client).expect("the client's read task");
+        (client, heard)
+    }
+
+    /// The puts of several threads and the read's KeepAlives on one link reach the peer whole, each
+    /// thread's in its order. The CONTROL is a silence longer than the lease between two rounds of
+    /// the puts, through which the read's KeepAlives alone keep the link. Turned red by a read that
+    /// sends its KeepAlive under no lock the puts hold (`DirectSink::sends`): the lockset check
+    /// fails the first KeepAlive after a put.
+    #[test]
+    fn the_puts_of_several_threads_and_the_reads_keep_alives_reach_the_peer_whole() {
+        const THREADS: u8 = 3;
+        const PUTS: u8 = 20;
+        within("puts of several threads beside keep-alives", || {
+            let (listener, endpoint) = listener();
+            let (client, heard) = client(0xe2, &endpoint);
+            eventually("the listener to hear the client's subscriber", || {
+                put(&listener, &payload(0, 0));
+                !heard.lock().unwrap().is_empty()
+            });
+            // Those first puts are thread zero's, and may still arrive among the others.
+            let counted = |heard: &[Vec<u8>]| heard.iter().filter(|bytes| bytes[0] != 0).count();
+            for round in 0..2 {
+                std::thread::scope(|scope| {
+                    for by in 1..=THREADS {
+                        let listener = &listener;
+                        scope.spawn(move || {
+                            for n in 0..PUTS {
+                                put(listener, &payload(by, round * PUTS + n));
+                            }
+                        });
+                    }
+                });
+                if round == 0 {
+                    std::thread::sleep(Duration::from_millis(LEASE_MS + LEASE_MS / 10));
+                    assert!(
+                        !SessionDrive::is_closed(&*client),
+                        "CONTROL: the read's KeepAlives kept the link through a silence longer \
+                         than the lease"
+                    );
+                }
+            }
+            let want = 2 * usize::from(THREADS) * usize::from(PUTS);
+            arrives("the puts of every thread", want, || {
+                counted(&heard.lock().unwrap())
+            });
+            let heard = heard.lock().unwrap();
+            for by in 1..=THREADS {
+                let of: Vec<&Vec<u8>> = heard.iter().filter(|bytes| bytes[0] == by).collect();
+                let made: Vec<Vec<u8>> = (0..2 * PUTS).map(|n| payload(by, n)).collect();
+                assert!(
+                    of.iter().copied().eq(made.iter()),
+                    "thread {by}'s puts whole and in order, heard {:?}",
+                    of.iter().map(|bytes| bytes[1]).collect::<Vec<_>>()
+                );
+            }
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+
+    /// A client whose peer closes answers with a Close of its own (`loss-close`), which its read
+    /// writes on the link its program's puts write on: under the send lock those hold. CONTROL: the
+    /// program's put reached the peer, and the client's session ended by the peer's Close. Turned
+    /// red by an answer written outside `EventSink::sends`: the lockset check fails it.
+    #[test]
+    fn the_answer_to_a_peers_close_is_sent_as_the_programs_puts_are() {
+        within("a client's answer to its peer's Close", || {
+            let (listener, endpoint) = listener();
+            let heard = hearing(&listener);
+            let (client, _) = client(0xe3, &endpoint);
+            eventually("CONTROL: the peer to hear the client's put", || {
+                put(&client, &payload(1, 0));
+                !heard.lock().unwrap().is_empty()
+            });
+            SessionDrive::close(&*listener);
+            eventually("CONTROL: the client to read its peer's Close", || {
+                SessionDrive::is_closed(&*client)
+            });
+            SessionDrive::close(&*client);
+        });
+    }
+
+    /// A link's numbers start where its handshake says, whatever the program puts meanwhile: each
+    /// of several clients that dial a listener whose program puts without pause hears the puts from
+    /// its first on with none left out, as a frame numbered before the handshake's word, or the word
+    /// written over a put's number, is one the client's order drops. CONTROL: each client heard
+    /// many. Turned red by a handshake that numbers the link under no lock the puts hold
+    /// (`SessionLinkActions::reseed_tx_sn` outside `EventSink::sends`): the lockset check fails the
+    /// first put on the link.
+    #[test]
+    fn a_handshake_numbers_its_link_apart_from_the_puts_beside_it() {
+        const CLIENTS: u8 = 4;
+        const HEARD: usize = 50;
+        within("clients taken while the program puts", || {
+            let (listener, endpoint) = listener();
+            let stop = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let mut n = 0_u32;
+                    while !stop.load(Ordering::SeqCst) {
+                        put(&listener, &n.to_le_bytes());
+                        n = n.wrapping_add(1);
+                        std::thread::yield_now();
+                    }
+                });
+                for at in 0..CLIENTS {
+                    let (client, heard) = client(0xe4 + at, &endpoint);
+                    eventually("CONTROL: the client to hear many puts", || {
+                        heard.lock().unwrap().len() >= HEARD
+                    });
+                    let numbers: Vec<u32> = heard
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|bytes| u32::from_le_bytes(bytes[..].try_into().unwrap()))
+                        .collect();
+                    assert!(
+                        numbers
+                            .windows(2)
+                            .all(|two| two[1] == two[0].wrapping_add(1)),
+                        "client {at} heard {numbers:?}"
+                    );
+                    SessionDrive::close(&*client);
+                }
+                stop.store(true, Ordering::SeqCst);
+            });
+            SessionDrive::close(&*listener);
+        });
+    }
+}
+
+/// The KeepAlive of a listener whose send lock its program's sends hold, over loopback.
+#[cfg(all(feature = "push", feature = "listen", wz_in_place))]
+mod keep_alive {
+    use std::time::Duration;
+
+    use wz_capi_port::SessionDrive;
+    use wz_session_core::WhatAmI;
+
+    use super::super::{client_config, config_zid, open_with, Engine};
+    use super::{eventually, within};
+    use crate::CoopConfig;
+    use crate::EngineHold;
+
+    /// The lease both ends open with, in milliseconds: the interval of a KeepAlive is a third.
+    const LEASE_MS: u64 = 2_000;
+    /// What one stalled send holds the lock for: within the lease by more than the two intervals
+    /// a line may be silent before its KeepAlive is due.
+    const STALL_MS: u64 = 500;
+    const _: () = assert!(STALL_MS + 2 * (LEASE_MS / 3) < LEASE_MS);
+
+    /// A listener and the client that dialled it, each with its read task, of [`LEASE_MS`].
+    fn pair() -> (EngineHold<Engine>, EngineHold<Engine>) {
+        let listener = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xd1),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        );
+        let endpoint = crate::tests::listened(&listener)
+            .pop()
+            .expect("one port is bound");
+        SessionDrive::start_read_task(&*listener).expect("the listener's read task");
+        let client = open_with(
+            client_config()
+                .with(|config| CoopConfig {
+                    zid: config_zid(0xd2),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .dial(vec![endpoint]),
+        );
+        SessionDrive::start_read_task(&*client).expect("the client's read task");
+        (listener, client)
+    }
+
+    /// Sends that hold the send lock one after another with no gap between them, as a program that
+    /// puts faster than one slow peer reads, leave the session's idle peer its KeepAlives: the read
+    /// is in the lock's line and has it after the send it came behind. CONTROL: the sends held the
+    /// lock for longer than the lease in all. Turned red by a read that only tries the lock, which
+    /// finds it held each time.
+    #[test]
+    fn sends_with_no_gap_between_them_leave_the_idle_peer_its_keep_alives() {
+        within("a keep-alive among sends with no gap", || {
+            let (listener, client) = pair();
+            let from = std::time::Instant::now();
+            for _ in 0..2 * LEASE_MS / STALL_MS {
+                listener.holding_the_send_lock(|| {
+                    std::thread::sleep(Duration::from_millis(STALL_MS));
+                });
+            }
+            assert!(
+                from.elapsed() > Duration::from_millis(LEASE_MS),
+                "CONTROL: the sends outlast the lease"
+            );
+            assert!(
+                !SessionDrive::is_closed(&*client),
+                "the peer heard the listener within its lease"
+            );
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+
+    /// Sends that stall one after another, each for less than what the lease leaves past two of
+    /// its KeepAlive intervals, hold the send lock for longer than the lease in all, and the peer
+    /// keeps the link: the read's KeepAlive takes the lock between them. The CONTROL is a send
+    /// that holds it past the lease, whose peer finds the link silent and ends it: the KeepAlive
+    /// waits for the lock. Turned red by a KeepAlive sent beside the hold (`DirectSink::sends`
+    /// not taking the lock), whose CONTROL stands, or by one that never takes its turn.
+    #[test]
+    fn a_keep_alive_behind_a_stalled_send_stays_within_the_peers_lease() {
+        within("a keep-alive behind stalled sends", || {
+            let (listener, client) = pair();
+            for _ in 0..2 * LEASE_MS / STALL_MS {
+                listener.holding_the_send_lock(|| {
+                    std::thread::sleep(Duration::from_millis(STALL_MS));
+                });
+                // As long as a program is between two puts: the read's take finds the lock free.
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(
+                !SessionDrive::is_closed(&*client),
+                "the peer heard the listener within its lease"
+            );
+            listener.holding_the_send_lock(|| {
+                eventually(
+                    "CONTROL: the peer to end a link silent past its lease",
+                    || SessionDrive::is_closed(&*client),
+                );
+            });
+            SessionDrive::close(&*client);
+            SessionDrive::close(&*listener);
+        });
+    }
+}
+
+/// A read beside a put that holds the send lock, in the form whose every send waits in place:
+/// the read task stood for by a thread of the test, over the simulated world's links, so the
+/// clock that bounds a put's wait is the world's and the lock the read waits for is the host's.
+#[cfg(all(
+    feature = "queryable",
+    feature = "push",
+    feature = "listen",
+    wz_in_place,
+    not(wz_runtime_link_owes)
+))]
+mod read_beside_a_put {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use wz_capi_port::SessionDrive;
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::qos::CongestionControl;
+
+    use super::super::sim::{each_seed, STAND_IN_AT};
+    use super::super::{config_zid, CatchAll, ROUTER_ZID};
+    use crate::CoopConfig;
+
+    /// A KeepAlive that falls due while the program's put waits for a peer's room is not sent beside
+    /// that put, which holds the send lock, and the read it is due in goes on; it leaves once the put
+    /// lets go, and the session's other peer hears from the session within its lease. CONTROL: the put
+    /// waited its whole bound. Turned red by a read that waits for the put (`DirectSink::sends`
+    /// waiting where it is asked to try), by a KeepAlive written beside it (`sends` taking no lock),
+    /// or by one refused the lock and not owed.
+    #[cfg(all(wz_send_lock, feature = "listen", not(wz_runtime_link_owes)))]
+    #[test]
+    fn a_keep_alive_pushed_back_by_a_put_that_waits_reaches_the_other_peer_within_the_lease() {
+        use super::super::sim::{Sim, SESSION_HOST};
+        use std::time::{Duration, Instant};
+        use wz_capi_port::WireKey;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
+        /// The peer beside the one at [`STAND_IN_AT`], which reads all along.
+        const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+            7447,
+        );
+        /// How far the clock moves at a step.
+        const STEP_MS: u32 = 100;
+        /// How long a read that waits for no send is given to return in, of the host's time.
+        const STALL: Duration = Duration::from_secs(2);
+        let lease_us = super::super::client_config().lease_ms * 1_000;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            sim.record_writes_from(SESSION_HOST);
+            let _full = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+            // It subscribes to nothing, so the put is not for it and the KeepAlive is all it hears.
+            let _beside = sim.tcp_stand_in(BESIDE_AT, 0xc8, CatchAll::None);
+            let session = sim.open_ip(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc2),
+                        whatami: wz_session_core::WhatAmI::Peer,
+                        dial_set: crate::DialSet::Every,
+                        ..config
+                    })
+                    .dial([STAND_IN_AT, BESIDE_AT].map(|at| format!("tcp/{at}"))),
+            );
+            sim.steps_until(&session, 0, "both links to be up", || {
+                session.faces_up() == 2
+            });
+            sim.rest(&session);
+            let written_beside = || sim.recorded_writes()[1].len();
+            // A KeepAlive ends the tick before the silence measured: the next is due an interval on.
+            let written = written_beside();
+            sim.steps_with_time(&session, STEP_MS, "a KeepAlive to the other peer", || {
+                written_beside() > written
+            });
+            let (written, spoke_us) = (written_beside(), sim.clock().now_us());
+            sim.advance_ms(lease_us / 3_000);
+            sim.withhold_room(STAND_IN_AT);
+            let went_on = Rc::new(Cell::new(false));
+            let in_wait = Rc::new(Cell::new(None));
+            let (returned, read, seen) =
+                (Rc::clone(&went_on), session.clone(), Rc::clone(&in_wait));
+            sim.beside_withheld_room(move || {
+                let thread = std::thread::spawn(move || {
+                    SessionDrive::step_once(&*read, 0).expect("the session stands");
+                });
+                let deadline = Instant::now() + STALL;
+                while Instant::now() < deadline && !thread.is_finished() {
+                    std::thread::yield_now();
+                }
+                returned.set(thread.is_finished());
+                seen.set(Some(super::super::sim::recorded_beside()[1].len()));
+            });
+            let from = sim.clock().now_us();
+            let _ = session.publish_on_wire_all(
+                "demo/stall",
+                &WireKey::literal(),
+                b"blocking",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            assert!(
+                went_on.get(),
+                "the read returns while the put waits (seed {seed:#x})"
+            );
+            assert_eq!(
+                in_wait.get(),
+                Some(written),
+                "nothing is written beside the put while it waits (seed {seed:#x})"
+            );
+            assert_eq!(
+                sim.clock().now_us() - from,
+                WAIT_BEFORE_CLOSE_US,
+                "CONTROL: the put waited its whole bound"
+            );
+            SessionDrive::step_once(&*session, 0).expect("the session stands");
+            assert!(
+                written_beside() > written,
+                "the other peer is spoken to once the put lets go (seed {seed:#x})"
+            );
+            let silent_us = sim.clock().now_us() - spoke_us;
+            assert!(
+                silent_us < lease_us,
+                "the other peer heard nothing for {silent_us} us (seed {seed:#x})"
+            );
+        });
+    }
+
+    /// Two sessions whose puts fill each other's stream, each put holding its session's send lock for
+    /// the room only the other's read makes, while each session's other peer is owed a KeepAlive: both
+    /// reads go on, so each put has its room and neither waits its bound. CONTROL: each put waited for
+    /// room, the clock stood, and each KeepAlive reaches its peer once the puts are made. Turned red by a
+    /// read that waits for the send lock to send its KeepAlive: each read stands behind its own
+    /// session's put, which stands for the other's read.
+    #[cfg(all(
+        wz_send_lock,
+        feature = "push",
+        feature = "listen",
+        feature = "query",
+        not(wz_runtime_link_owes)
+    ))]
+    #[test]
+    fn two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive() {
+        use super::super::sim::IpEngine;
+        use super::super::sim::{beside_the_next_withheld_room, unbound_streams, Sim};
+        use std::cell::Cell;
+        use std::net::{IpAddr, Ipv4Addr};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+        use wz_capi_port::{FilterPlane, SubscriberSink, WireKey};
+        use wz_session_core::declare_form::InterestAsk;
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::sink::SampleRef;
+        use wz_session_core::WhatAmI;
+        /// The most a stream end holds unread, less than a put and more than half of one.
+        const WINDOW: usize = 2_048;
+        const PAYLOAD: usize = 3_000;
+        /// How long a read that waits for no send is given to return in, of the host's time.
+        const STALL: Duration = Duration::from_secs(2);
+        /// The steps a read makes to empty what its stream holds.
+        const STEPS: usize = 16;
+        let host = |last: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+        let put = |session: &IpEngine| {
+            session.publish_on_wire_all(
+                "demo/mutual",
+                &WireKey::literal(),
+                &[0x5a; PAYLOAD],
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            )
+        };
+        let interval_ms = super::super::client_config().lease_ms / 3;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            sim.bound_streams(WINDOW);
+            sim.record_writes_from(host(2));
+            let heard: [Arc<Mutex<Vec<usize>>>; 2] = Default::default();
+            let open =
+                |last: u8, id: u8, whatami, dial: Vec<String>, heard: &Arc<Mutex<Vec<usize>>>| {
+                    let engine = sim.open_ip_on(
+                        host(last),
+                        super::super::client_config()
+                            .with(|config| CoopConfig {
+                                whatami,
+                                zid: config_zid(id),
+                                dial_set: crate::DialSet::Every,
+                                ..config
+                            })
+                            .dial(dial)
+                            .listen(vec![format!("tcp/{}:0", host(last))]),
+                    );
+                    let heard = heard.clone();
+                    engine
+                        .declare_entity_on_wire(
+                            "demo/mutual",
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                                    heard.lock().unwrap().push(sample.payload.len());
+                                }),
+                            ),
+                        )
+                        .expect("the session declares its subscriber");
+                    // A peer names its subscribers to one that asks, so a put is sent to the other session
+                    // alone.
+                    let filter = engine
+                        .declare_write_filter(
+                            FilterPlane::Subscribers,
+                            "demo/mutual",
+                            &WireKey::literal(),
+                            Some(InterestAsk {
+                                mapping_id: 0,
+                                suffix: Some("demo/mutual"),
+                                aggregate: false,
+                            }),
+                            Locality::Remote,
+                            None,
+                        )
+                        .expect("the session asks for the subscribers")
+                        .id;
+                    (engine, filter)
+                };
+            let (a, a_filter) = open(2, 0xa1, WhatAmI::Peer, Vec::new(), &heard[0]);
+            let a_at = crate::tests::listened(&a).pop().expect("one port is bound");
+            let a_turned = sim.beside(&a);
+            let _d = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let (b, b_filter) = open(
+                3,
+                0xb2,
+                WhatAmI::Client,
+                vec![a_at.clone(), format!("tcp/{STAND_IN_AT}")],
+                &heard[1],
+            );
+            let b_turned = sim.beside(&b);
+            sim.turns_until("the two to hold their face", || a.faces_up() == 1);
+            let _c = sim.tcp_stand_in_dialling(
+                host(9),
+                a_at.trim_start_matches("tcp/").parse().expect("an address"),
+                0xd4,
+                WhatAmI::Client,
+            );
+            sim.turns_until("each to hold both of its faces", || {
+                a.faces_up() == 2 && b.faces_up() == 2
+            });
+            // Past a tick no session spoke in, so the next tick of every link ends silent.
+            let silent_at = sim.clock().now_us() + 3 * interval_ms * 1_000;
+            sim.turns_with_time(100, "each link to be silent for a tick", || {
+                sim.clock().now_us() >= silent_at
+            });
+            // Stepped from here on by the threads that stand for their read tasks alone.
+            drop((a_turned, b_turned));
+            sim.advance_ms(interval_ms);
+            assert_eq!(
+                [(&a, a_filter), (&b, b_filter)].map(|(session, filter)| (
+                    session.faces_up(),
+                    session.write_filter_active(filter)
+                )),
+                [(2, false); 2],
+                "CONTROL: each holds both faces and knows the other's subscriber (seed {seed:#x})"
+            );
+            let written_beside = {
+                let sim = &sim;
+                move || sim.recorded_writes()[1].len()
+            };
+            let written = written_beside();
+
+            let stalled = Rc::new(Cell::new(None));
+            let others = Rc::new(Cell::new(None));
+            let (begun, sent) = (Rc::clone(&stalled), Rc::clone(&others));
+            let (read_a, read_b) = (a.clone(), b.clone());
+            sim.beside_withheld_room(move || {
+                let putting = read_b.clone();
+                beside_the_next_withheld_room(move || {
+                    let reads = [read_a, read_b].map(|session| {
+                        std::thread::spawn(move || {
+                            for _ in 0..STEPS {
+                                SessionDrive::step_once(&*session, 0).expect("the session stands");
+                            }
+                        })
+                    });
+                    let deadline = Instant::now() + STALL;
+                    while Instant::now() < deadline && reads.iter().any(|read| !read.is_finished())
+                    {
+                        std::thread::yield_now();
+                    }
+                    let stood = reads.iter().filter(|read| !read.is_finished()).count();
+                    // The stand-ins are sent the puts too and read nothing while a put waits: their
+                    // streams take the rest once the two reads are judged.
+                    if stood == 0 {
+                        unbound_streams();
+                    }
+                    begun.set(Some(stood));
+                });
+                sent.set(put(&putting).ok());
+            });
+            let from = sim.clock().now_us();
+            let made = put(&a);
+            let waited_us = sim.clock().now_us() - from;
+            assert_eq!(
+            (stalled.get(), waited_us),
+            (Some(0), 0),
+            "the reads that stood behind their session's put, and what the puts waited of their \
+             bound (seed {seed:#x})"
+        );
+            assert!(
+                others.get().is_some() && made.is_ok(),
+                "each put is sent (seed {seed:#x})"
+            );
+            for _ in 0..STEPS {
+                SessionDrive::step_once(&*a, 0).expect("a stands");
+                SessionDrive::step_once(&*b, 0).expect("b stands");
+            }
+            for (at, heard) in heard.iter().enumerate() {
+                assert_eq!(
+                    *heard.lock().unwrap(),
+                    [PAYLOAD],
+                    "session {at} hears the other's put whole (seed {seed:#x})"
+                );
+            }
+            assert!(
+                written_beside() > written,
+                "a's other peer is spoken to (seed {seed:#x})"
+            );
+        });
+    }
+}
+
 /// Group members' reads and their programs' puts in the send-lock form, over an in-memory group.
 #[cfg(all(feature = "push", feature = "group", feature = "app-transport"))]
 mod group {

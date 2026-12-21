@@ -74,7 +74,11 @@ fn r59_engine_drives_full_outbound_initiator_happy_path() {
     assert_eq!(engine.get_current_state(), SessionFsmUnicastState::Init);
 
     // ─── outbound.start ─→ LinkOpening ──────────────────────────
-    step_session(&mut engine, SessionFsmUnicastEvent::OutboundStart);
+    step_session(
+        &mut engine,
+        SessionFsmUnicastEvent::OutboundStart,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::LinkOpening
@@ -87,7 +91,11 @@ fn r59_engine_drives_full_outbound_initiator_happy_path() {
     }
 
     // ─── link.opened ─→ Opening.SentInitSyn ─────────────────────
-    step_session(&mut engine, SessionFsmUnicastEvent::LinkOpened);
+    step_session(
+        &mut engine,
+        SessionFsmUnicastEvent::LinkOpened,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::SentInitSyn
@@ -105,7 +113,11 @@ fn r59_engine_drives_full_outbound_initiator_happy_path() {
     }
 
     // ─── init_ack.received ─→ Opening.GotInitAck ────────────────
-    step_session(&mut engine, SessionFsmUnicastEvent::InitAckReceived);
+    step_session(
+        &mut engine,
+        SessionFsmUnicastEvent::InitAckReceived,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::GotInitAck
@@ -122,7 +134,11 @@ fn r59_engine_drives_full_outbound_initiator_happy_path() {
     }
 
     // ─── open_ack.received ─→ Established ───────────────────────
-    step_session(&mut engine, SessionFsmUnicastEvent::OpenAckReceived);
+    step_session(
+        &mut engine,
+        SessionFsmUnicastEvent::OpenAckReceived,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     assert_eq!(
         engine.get_current_state(),
         SessionFsmUnicastState::Established
@@ -139,7 +155,11 @@ fn r59_engine_drives_full_outbound_initiator_happy_path() {
     // exit from Established runs stop_keepalive_worker +
     // stop_lease_monitor; the Closing onentry runs
     // send_close_frame_with_reason.
-    step_session(&mut engine, SessionFsmUnicastEvent::SessionClose);
+    step_session(
+        &mut engine,
+        SessionFsmUnicastEvent::SessionClose,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     assert_eq!(engine.get_current_state(), SessionFsmUnicastState::Closing);
     {
         let t = actions.trace_snapshot();
@@ -162,7 +182,11 @@ fn r59_engine_drives_full_outbound_initiator_happy_path() {
     }
 
     // ─── closing.timeout ─→ Closed (final) ──────────────────────
-    step_session(&mut engine, SessionFsmUnicastEvent::ClosingTimeout);
+    step_session(
+        &mut engine,
+        SessionFsmUnicastEvent::ClosingTimeout,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     assert_eq!(engine.get_current_state(), SessionFsmUnicastState::Closed);
     assert!(engine.is_in_final_state());
     {

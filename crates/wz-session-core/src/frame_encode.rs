@@ -18,88 +18,6 @@
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-// The union of the gates of the items that name it: [`begin_frame`], whose gate holds those of the
-// envelope writers built on it, [`push_body`], [`oam_body`], and [`write_fragment_head`], whose
-// gate holds those of the fragment writers. A heap alone frames an owned message through the
-// vector's sink, which refuses no write, so it does not import it.
-#[cfg(any(
-    all(
-        any(
-            feature = "alloc",
-            all(
-                any(
-                    feature = "codec-push",
-                    feature = "codec-request",
-                    feature = "codec-response",
-                    feature = "codec-response-final",
-                    feature = "codec-declare",
-                ),
-                any(feature = "session-unicast", feature = "session-multicast")
-            )
-        ),
-        any(
-            all(
-                feature = "alloc",
-                any(
-                    all(test, feature = "transport-qos"),
-                    all(
-                        feature = "storage-profile",
-                        feature = "session-unicast",
-                        not(feature = "tx-lend-only"),
-                        wz_data_send
-                    ),
-                    all(
-                        feature = "session-multicast",
-                        feature = "codec-frame",
-                        feature = "storage-profile",
-                        any(
-                            feature = "codec-push",
-                            feature = "codec-response",
-                            feature = "codec-response-final",
-                            feature = "liveliness-token",
-                            feature = "declare-subscriber"
-                        )
-                    )
-                )
-            ),
-            all(
-                feature = "storage-profile",
-                feature = "session-unicast",
-                feature = "transport-tx-lend",
-                wz_data_send
-            ),
-            all(
-                feature = "session-multicast",
-                feature = "codec-frame",
-                feature = "storage-profile",
-                feature = "codec-push",
-                feature = "transport-tx-lend"
-            ),
-            all(test, feature = "codec-push"),
-            all(test, feature = "transport-fragmentation"),
-            all(test, feature = "transport-qos")
-        )
-    ),
-    // `push_body` and `push_capacity_hint`.
-    all(
-        feature = "codec-push",
-        feature = "alloc",
-        any(
-            test,
-            all(
-                feature = "storage-profile",
-                any(feature = "session-unicast", feature = "session-multicast")
-            )
-        )
-    ),
-    all(
-        feature = "codec-linkstate",
-        feature = "codec-push",
-        feature = "session-unicast"
-    ),
-    all(feature = "codec-fragment", feature = "reassembly")
-))]
-use sce_forge_runtime::codec::CodecError;
 #[cfg(feature = "alloc")]
 use sce_forge_runtime::codec::VecSink;
 // The two imports below serve the frame writers, which a build has when it has a heap or a link
@@ -364,9 +282,9 @@ pub(crate) fn encode_frame_envelope<P>(
     worst_case_payload: usize,
     ext_qos: Option<Priority>,
     payload_encode: P,
-) -> Result<Vec<u8>, CodecError>
+) -> Result<Vec<u8>, sce_forge_runtime::codec::CodecError>
 where
-    P: FnMut(&mut Layout<'_>) -> Result<(), CodecError>,
+    P: FnMut(&mut Layout<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
 {
     // +2 for a possible ext_qos ([0x31][VLE(priority)]); harmless slack when absent.
     let mut wire = Vec::with_capacity(worst_case_payload.saturating_add(13));
@@ -421,9 +339,9 @@ pub(crate) fn encode_frame_envelope_into<P>(
     parent_flags: u8,
     ext_qos: Option<Priority>,
     payload_encode: P,
-) -> Result<(), CodecError>
+) -> Result<(), sce_forge_runtime::codec::CodecError>
 where
-    P: FnOnce(&mut Layout<'_>) -> Result<(), CodecError>,
+    P: FnOnce(&mut Layout<'_>) -> Result<(), sce_forge_runtime::codec::CodecError>,
 {
     begin_frame(out, sn, parent_flags, ext_qos);
     payload_encode(out)
@@ -450,7 +368,7 @@ where
 ))]
 pub(crate) fn push_body(
     push: &PushOwned,
-) -> impl Fn(&mut Layout<'_>) -> Result<(), CodecError> + '_ {
+) -> impl Fn(&mut Layout<'_>) -> Result<(), sce_forge_runtime::codec::CodecError> + '_ {
     // Written straight from the owned fields. A borrowed projection holds its
     // lists as the owner's profile holds them, so at `Heap` it would allocate a vector for the
     // extension chain on every send (measured: one allocation and 40 bytes a subscriber on the
@@ -528,7 +446,9 @@ pub(crate) fn push_capacity_hint(push: &PushOwned) -> usize {
     feature = "session-unicast",
     feature = "alloc"
 ))]
-pub(crate) fn oam_body(oam: &OamOwned) -> impl Fn(&mut Layout<'_>) -> Result<(), CodecError> + '_ {
+pub(crate) fn oam_body(
+    oam: &OamOwned,
+) -> impl Fn(&mut Layout<'_>) -> Result<(), sce_forge_runtime::codec::CodecError> + '_ {
     move |out| {
         // R311y880 (R311y879 carry 3) — the EMIT half of the OAM id's two
         // widths. `OamOwned.id` is the WIRE width (a full zint), but upstream's
@@ -546,7 +466,7 @@ pub(crate) fn oam_body(oam: &OamOwned) -> impl Fn(&mut Layout<'_>) -> Result<(),
         // for, which is the confident-wrong-answer failure with the blame moved
         // onto the wire.
         if u64::from(wz_codecs::wire_const::oam_id_from_wire(oam.id)) != oam.id {
-            return Err(CodecError::VleWidthOverflow);
+            return Err(sce_forge_runtime::codec::CodecError::VleWidthOverflow);
         }
         let Ok(()) = oam.encode(out);
         Ok(())
@@ -1286,7 +1206,7 @@ pub fn write_fragment(
     body: FragmentBody<'_>,
     reliable: bool,
     ext_qos: Option<Priority>,
-) -> Result<usize, CodecError> {
+) -> Result<usize, sce_forge_runtime::codec::CodecError> {
     write_fragment_head(
         out,
         crate::sn::to_wire(span.sn),
@@ -1304,7 +1224,7 @@ pub fn write_fragment(
             out.bytes(
                 bytes
                     .get(span.start..span.end)
-                    .ok_or(CodecError::BufferOverflow)?,
+                    .ok_or(sce_forge_runtime::codec::CodecError::BufferOverflow)?,
             );
             bytes.len()
         }
@@ -1334,7 +1254,7 @@ pub fn write_fragment(
         reached < span.end
     };
     if short {
-        return Err(CodecError::BufferOverflow);
+        return Err(sce_forge_runtime::codec::CodecError::BufferOverflow);
     }
     Ok(reached)
 }
@@ -1932,7 +1852,7 @@ mod tests {
         let mut short = alloc::vec![0u8; want.len() - 1];
         assert_eq!(
             over_slice(&mut short, frame),
-            Err(CodecError::BufferOverflow),
+            Err(sce_forge_runtime::codec::CodecError::BufferOverflow),
             "a frame one byte past the slot is an error and not a panic"
         );
     }
@@ -1967,7 +1887,10 @@ mod tests {
                     len += added;
                 }
                 Err(refused) => {
-                    assert_eq!(refused, CodecError::BufferOverflow);
+                    assert_eq!(
+                        refused,
+                        sce_forge_runtime::codec::CodecError::BufferOverflow
+                    );
                     break;
                 }
             }
@@ -2311,7 +2234,7 @@ mod tests {
         let mut buf: Vec<u8> = Vec::new();
         assert_eq!(
             crate::tx_buf::over_vec(&mut buf, oam_body(&wide)),
-            Err(CodecError::VleWidthOverflow),
+            Err(sce_forge_runtime::codec::CodecError::VleWidthOverflow),
             "0x1_0001 is delivered as OAM_LINKSTATE_ID; wz must not emit it"
         );
     }
@@ -2973,9 +2896,12 @@ mod qos_wire_tests {
     #[test]
     fn a_body_that_refuses_its_message_frames_nothing() {
         let framed = encode_frame_envelope(7, frame_flags(true), 0, None, |_sink| {
-            Err(CodecError::LengthOutOfRange)
+            Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
         });
-        assert_eq!(framed, Err(CodecError::LengthOutOfRange));
+        assert_eq!(
+            framed,
+            Err(sce_forge_runtime::codec::CodecError::LengthOutOfRange)
+        );
     }
 
     /// A DEFAULT-priority frame (`ext_qos = None`) is byte-identical to the
@@ -3180,7 +3106,7 @@ mod qos_wire_tests {
         let mut short = alloc::vec![0u8; want.len() - 1];
         assert_eq!(
             over_slice(&mut short, fragment),
-            Err(CodecError::BufferOverflow)
+            Err(sce_forge_runtime::codec::CodecError::BufferOverflow)
         );
     }
 
@@ -3220,7 +3146,7 @@ mod qos_wire_tests {
                     if !known_first.more {
                         assert_eq!(
                             written,
-                            Err(CodecError::BufferOverflow),
+                            Err(sce_forge_runtime::codec::CodecError::BufferOverflow),
                             "a message of {len} bytes fits one chunk"
                         );
                         continue;

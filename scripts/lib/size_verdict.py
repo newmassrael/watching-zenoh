@@ -656,7 +656,8 @@ def selftest() -> int:
 #: sources name, as the repository's file bytes says and with the compiler its rust-toolchain.toml
 #: names; it fails when the file fail is beside it, and the cc of its fingerprint is the file cc's, or
 #: another one for every product when that file says `each`. Each call is a line of the file calls: its words but the
-#: directory it lays in, and the toolchain it is bound to.
+#: directory it lays in, and the toolchain it is bound to. Beside the receipt it lays the image, a file that names the
+#: commit measured, unless the file noimage is beside it.
 _BX = r'''#!/usr/bin/env python3
 import json, os, pathlib, re, subprocess, sys
 here = pathlib.Path(__file__).resolve().parent
@@ -690,29 +691,55 @@ if channel(given) != channel(measured):
 out = into / "products" / action
 out.mkdir(parents=True)
 (out / "receipt").write_text("".join(f"{line}\n" for line in lines))
+if not (here / "noimage").is_file():
+    (out / "image.so").write_text(f"measured {measured}\n")
 print(json.dumps({"key": "k" * 64, "digest": "d" * 64, "made": True, "runs": 1}))
 '''
 
 
+#: An objdump for a verdict of the selftest: each call a line of the file objdump-calls beside it, its words but the
+#: file, and the disassembly of three functions in two sections, the first of which says what the file holds.
+_OBJDUMP = r'''#!/usr/bin/env python3
+import pathlib, sys
+here = pathlib.Path(__file__).resolve().parent
+with (here / "objdump-calls").open("a") as calls:
+    calls.write(" ".join(sys.argv[1:-1]) + "\n")
+held = pathlib.Path(sys.argv[-1]).read_text().strip()
+print(f"\n{sys.argv[-1]}:     file format elf64-x86-64\n\n\nDisassembly of section .text:\n\n"
+      f"0000000000001000 <wz::put>:\n    1000:\tret    # {held}\n\n"
+      "0000000000001010 <wz::get<u8>>:\n    1010:\tcall   1000 <wz::put>\n\n"
+      "Disassembly of section .fini:\n\n0000000000002000 <wz::put_fini>:\n    2000:\tret\n")
+'''
+
+
 def _script_verdict(root: Path, name: str, words: list[str], cc: str = "cc-a", chosen: str | None = "a" * 16,
-                    fail: bool = False) -> tuple[int, str, list[str], Path]:
-    """scripts/size-verdict.sh with `words` over the repository of `root` with a bx of its own: its
-    exit, what it said, bx's calls with each commit named by its subject, and its store of receipts."""
+                    fail: bool = False, asm: str | None = None,
+                    noimage: bool = False) -> tuple[int, str, list[str], Path]:
+    """scripts/size-verdict.sh with `words` over the repository of `root` with a bx and an objdump of
+    its own, SIZE_VERDICT_ASM set to `asm` when given: its exit, what it said, bx's calls with each
+    commit named by its subject, and its store of receipts."""
     import git_tree
 
     bin_dir, store, repo = root / name, root / f"{name}.receipts", root / "repo"
     bin_dir.mkdir()
     (bin_dir / "bx").write_text(_BX)
     (bin_dir / "bx").chmod(0o755)
+    (bin_dir / "objdump").write_text(_OBJDUMP)
+    (bin_dir / "objdump").chmod(0o755)
     (bin_dir / "calls").write_text("")
     (bin_dir / "cc").write_text(cc)
     if chosen is not None:
         (bin_dir / "chosen").write_text(chosen)
     if fail:
         (bin_dir / "fail").write_text("")
+    if noimage:
+        (bin_dir / "noimage").write_text("")
     env = {**git_tree.clean_env(), "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
            "WZ_SIZE_RECEIPTS": str(store), "GIT_CONFIG_GLOBAL": os.devnull}
     env.pop("BX_TOOLCHAIN", None)
+    env.pop("SIZE_VERDICT_ASM", None)
+    if asm is not None:
+        env["SIZE_VERDICT_ASM"] = asm
     script = Path(__file__).resolve().parents[1] / "size-verdict.sh"
     ran = subprocess.run(["bash", str(script), *words], cwd=repo, env=env, capture_output=True, text=True,
                          check=False)
@@ -771,6 +798,27 @@ def selftest_script(expect: Callable[..., None]) -> None:
                len(kept_base) == 1 and kept_base[0].read_text().startswith(f"HOST -\nTOOLCHAIN {ta}\n"), kept_base)
         expect("... and the diff is written where it was",
                any(p.name.endswith("-nostd.txt") for p in (store / "diff").iterdir()), list((store / "diff").iterdir()))
+        # Red if a verdict not asked for disassembles, or one asked for reads another file, takes
+        # another function or a function of another section, or writes it under another name.
+        expect("... and a verdict not asked for the code disassembles nothing",
+               not any(".asm." in p.name for p in (store / "diff").iterdir())
+               and not (root / "plain" / "objdump-calls").exists(), list((store / "diff").iterdir()))
+        rc, said, calls, store = _script_verdict(root, "asm", ["nostd"], asm=r"^wz::(put|get<u8>)$")
+        stem = f"{git('rev-parse', 'HEAD~1^{tree}')[:12]}-{git('rev-parse', 'HEAD^{tree}')[:12]}-nostd.asm"
+        base_asm, head_asm = ((store / "diff" / f"{stem}.{side}") for side in ("base", "head"))
+        got = [p.read_text() if p.is_file() else "" for p in (base_asm, head_asm)]
+        expect("a verdict asked for the code writes the functions it names of each side's image beside the diff",
+               rc == 0 and "delta -96" in said and f"asm base: {base_asm} (2 function(s))" in said
+               and all("<wz::put>:" in g and "<wz::get<u8>>:" in g and "put_fini" not in g
+                       and "Disassembly" not in g for g in got)
+               and f"measured {git('rev-parse', 'HEAD~1')}" in got[0]
+               and f"measured {git('rev-parse', 'HEAD')}" in got[1]
+               and (root / "asm" / "objdump-calls").read_text() == "-d --no-show-raw-insn -C\n" * 2,
+               (rc, said, got))
+        rc, said, _, _ = _script_verdict(root, "asmnone", ["nostd"], asm="^wz::put$", noimage=True)
+        expect("... and a product that holds no image is said so, the verdict made",
+               rc == 0 and "delta -96" in said and "asm base: bx laid no image of nostd" in said
+               and "asm head: bx laid no image of nostd" in said, (rc, said))
 
         rc, said, calls, _ = _script_verdict(root, "unbound", ["nostd"], chosen=None)
         expect("a fleet that records no toolchain leaves the builds unbound",

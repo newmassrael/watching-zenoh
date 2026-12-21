@@ -582,6 +582,10 @@ path = "docs/size/steps/handshake-sieve.md"
 about = "The handshake sieve: a cell zenoh-pico counts no body for"
 
 [[document]]
+path = "docs/size/steps/host-data.md"
+about = "the shared library's data class by symbol, the tables of addresses by RL's items with zenoh-pico's form, and the Windows port's index of held sockets"
+
+[[document]]
 path = "docs/size/steps/heap-native.md"
 about = "Migration lane heap-native: the storage policy is the storage shape"
 
@@ -708,6 +712,10 @@ about = "every branch on a policy's value read by the build's domain at the bran
 [[document]]
 path = "docs/size/steps/links-pico.md"
 about = "the links job as zenoh-pico's: every call of a link ends in the call, one send, one open, one close; structural replacement LNK"
+
+[[document]]
+path = "docs/size/steps/put-locks.md"
+about = "the locks of one put: what each send takes and which can go to zenoh-pico's one transmit lock, and the read's bounded wait for it; step SND-2b"
 
 [[document]]
 path = "docs/size/steps/send-pico.md"
