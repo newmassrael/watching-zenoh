@@ -6161,16 +6161,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::batch_envelope_bytes`], and [`Self::negotiated_sn_mask`], with the peer's caps
     /// read under one hold of their mutex instead of two, for the reliable frames;
     /// [`Self::negotiated_tx_limits_for`] answers for either class. A send reads them off the
-    /// link it leaves by, under its conduit's lock (`TxRoute::write`).
+    /// link it leaves by, past the gate that published them (`TxRoute::write`).
     ///
     /// The budget is what one frame may carry, not the batch size: the batch size counts the
     /// envelope the link and the compression wrap put around the frame, and a frame that
     /// filled the whole batch would reach the peer as a batch past what it negotiated.
     ///
-    /// Settled when this link was established ([`crate::transport_tx::TxLimits`]); `None`
-    /// before that and from a reopen until the link is established again, when the data-send
-    /// gate refuses every data send too. A send asks the gate alone: the gate opens only once
-    /// they are settled.
+    /// Settled when this link was established ([`crate::transport_tx::TxLimits`]) and published
+    /// by the data-send gate's opening: `None` while the gate is shut, before the establishment,
+    /// from a reopen until the next one, and while the link is lost, when every data send is
+    /// refused too.
     #[cfg(wz_data_send)]
     pub fn negotiated_tx_limits(&self) -> Option<(usize, crate::sn::Sn)> {
         self.negotiated_tx_limits_for(crate::reliability::Reliability::Reliable)
@@ -6186,15 +6186,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         class: crate::reliability::Reliability,
     ) -> Option<(usize, crate::sn::Sn)> {
-        self.link.tx.limits.get(class)
+        let tx = &self.link.tx;
+        tx.transport_available
+            .is_open()
+            .then(|| tx.limits.frame(class))
     }
 
     /// Settle this link's send limits ([`crate::transport_tx::TxLimits`]) from what the
     /// handshake negotiated, once the link is established: the envelope reads the lowlatency
     /// outcome of an established link, and the compression outcome, both final by then. Answers
     /// the shape the link's queue takes, over the batch the limits were settled from.
+    ///
+    /// The limits are written behind the shut data-send gate, which publishes them when its caller
+    /// opens it: a send asks the gate before it writes a frame, so none starts on limits half
+    /// written. The gate is already shut on every way here but an establishment entered again
+    /// without a reopen.
     #[cfg(wz_data_send)]
     fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
+        self.link.tx.transport_available.close();
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
         self.settle_class(peer, crate::reliability::Reliability::BestEffort, ring);
@@ -18959,11 +18968,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // re-handshake window (release_link already closed it when the
             // FSM saw the loss; this also covers a reset without a prior
             // terminal). record_established_at re-opens it.
+            // The send limits were settled from the capabilities cleared below: the shut gate
+            // withdraws them until the next establishment settles them anew and opens it.
             self.link.tx.transport_available.close();
-            // The send limits were settled from the capabilities cleared below: withdrawn with
-            // them, behind the closed gate, until the next establishment settles them anew.
-            #[cfg(wz_data_send)]
-            self.link.tx.limits.unsettle();
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
             R::with_own_lock(&self.declaration_sync, |sync| sync.clear());

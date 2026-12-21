@@ -122,6 +122,27 @@ whole: the rest is the leg's way, LC-3's.
 
 Together -350 to -485 a put in C: from 1,101 to some 615 to 750, against the reference's 597.
 
+LC-1's limits are plain fields of the link (a budget a class, the ring, the reassembly bound),
+read and written relaxed: a frame reads them as stored, with no word to unpack and no ordering of
+their own. The link's send gate publishes them. Establishment writes them while the gate is shut
+and then opens it (a release), and the two senders that reach `TxRoute::push`, the unicast
+dispatch and the group's push, ask the gate (an acquire) before they write a frame. So no send that
+asked a shut gate reaches `TxRoute::write`. A reopen shuts the gate first and settles the
+fields again at the next establishment, before the gate opens again.
+
+What can still read them while they change is a send that passed the gate before the reopen shut
+it. Its message belongs to the link's last life. It writes its frame either before the reopen
+resets the conduits, which forget it, or after, into a conduit numbered from the initial SN again,
+cut and numbered by each field as it then stands: the last life's value, or the next one's if the
+next settling overlaps it, field by field. Each is a budget and a ring this link was settled at,
+and `TxRoute::write` sets the ring of the conduit again on every frame, so the first send of the
+new life numbers by the new ring. This is what the step before it allowed as well, except that a
+budget and a ring of two different lives can now pair in that one frame. Upstream never lets it
+happen, since a reopen there is a new transport that the old send cannot reach. It is left as it
+is here because it touches only a message accepted before the link was lost, which the peer of the
+new life has no number for. Closing it needs the reopen to wait out the sends inside the gate, which
+is a lock or a count on every send.
+
 The same work in the reference, by the stages of its one send body and the eleven functions it
 calls (calling thread, 922,048 puts):
 
