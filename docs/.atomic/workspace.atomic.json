@@ -8320,6 +8320,36 @@
       "carry_forward_bullets": [
         "Defect fix on the one-read path; step 2b-2 follows on its own item."
       ]
+    },
+    "Round 6730": {
+      "decision_summary": "A time base links its waits and watches in place, so it holds no table of them on the heap, and a handle keeps its hold in one word.",
+      "changes_bullets": [
+        "The time base's wait and watch tables are deleted in favour of links in place; a handle's hold is one word; main merged in."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2222 passed, 16 failed: the 15 known and the owned round-trip race whose fix is item 3298, 0 other new; forms 30/30 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step of the open-heap replacement; sizes measured on 7c3cb29073 are +0 in nostd, pdef, api and ship, RAM +0."
+      ]
+    },
+    "Round 6731": {
+      "decision_summary": "A link's blocking wait is bounded by what its held lease leaves, and a reply its link let go of is answered as failed rather than as sent.",
+      "changes_bullets": [
+        "Blocking waits read the session core's lease bound; close waits stand apart from it; owed replies and their Final follow what the link wrote; main merged in; the register row files step 2b's first part."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2225 passed, 15 known, 0 new, at 3d048b8540; 30 unit(s): 30 pass, 0 fail, 0 not measured, 0 skipped; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fixes on the link path; the LNK-2b row carries its measured step."
+      ]
     }
   },
   "inventory_entries": {
