@@ -753,6 +753,11 @@ pub(crate) const RECORD_SLOT: usize = match Arena::span(LentByteCells::RECORD_BY
     Some(bytes) => bytes,
     None => 0,
 };
+#[cfg(not(wz_on_use))]
+const _: () = assert!(
+    RECORD_SLOT >= LentByteCells::RECORD_BYTES && RECORD_SLOT.is_multiple_of(ARENA_ALIGN),
+    "a slot holds a record on an arena's alignment"
+);
 
 /// The transport's tables of cells, each of whose record lies in a slot of its own at the head's
 /// front ([`ArenaPart::TableRecords`], [`ArenaPlan::lay_table_records`]): a constant of the build,
@@ -6267,7 +6272,6 @@ mod tests {
             [TableRecord::Cells as usize * RECORD_SLOT, plan.head_bytes()],
             "a slot of its own for each, the last ending the records"
         );
-        assert!(RECORD_SLOT >= LentByteCells::RECORD_BYTES && RECORD_SLOT % ARENA_ALIGN == 0);
     }
 
     /// Random plans lay each row out where the rows of its section before it end, on an arena's
