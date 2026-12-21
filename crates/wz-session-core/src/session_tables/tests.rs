@@ -1008,7 +1008,7 @@ fn a_hold_kept_across_the_tables_writes<P: crate::bounded::Storage>(
     // that do not), so the row stays where it was put while a hold counts it.
     let hold = unsafe { KeyHold::taken(first.handle, first.at) };
     // SAFETY: the tables stand for the test, and the hold counts the row until its facts are last
-    // read.
+    // read, before it is given back.
     let facts = unsafe { hold.head() }.expect("a hold the tables placed");
     let again = tables.declare_keyexpr("demo/held").unwrap();
     assert_eq!((again.handle, again.at), (first.handle, first.at));
@@ -1055,7 +1055,12 @@ fn a_hold_kept_across_the_tables_writes<P: crate::bounded::Storage>(
         0,
         "neither was the last hold, so neither reached the session"
     );
-    assert_eq!(facts.count().holds(), 1, "both given back at the row");
+    assert_eq!(
+        // SAFETY: the row stands, held by the declaration held again, in tables that stand.
+        unsafe { KeyexprFacts::count_at(first.at) }.holds(),
+        1,
+        "both given back at the row"
+    );
     assert_eq!(tables.undeclare_keyexpr(again.handle), Some(first.id));
     assert_eq!(tables.undeclare_keyexpr(other.handle), Some(other.id));
     assert!(tables.keyexprs().is_empty());
