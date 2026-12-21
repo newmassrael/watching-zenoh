@@ -368,55 +368,19 @@ pub(in crate::engine) unsafe fn let_go_state<
     }
 }
 
-/// The links an open made at their place in the engine's transport ([`LinksAt`]), where the
-/// session's tables are the arena's: let go of where they lie if the lend is refused after it made
-/// them, as nothing else holds them until the engine is written whole, and handed to the engine
-/// once nothing refuses ([`Self::held`]).
+/// Let go of the links the lend made at `at` and answer `refused`, the refusal of their own
+/// lends, where the session's tables are the arena's: the one exit of a lend refused once it made
+/// them, a cold body apart from the open's, before the image they lie in goes back.
+///
+/// # Safety
+/// `at` holds whole links, dropped by nothing else, and read by nothing after.
 #[cfg(not(wz_on_use))]
-pub(in crate::engine) struct LinksMade<L> {
-    at: NonNull<L>,
-}
-
-#[cfg(not(wz_on_use))]
-impl<L> LinksMade<L> {
-    /// Make the links of `links` at `at`, over `clock`.
-    ///
-    /// # Safety
-    /// `at` is aligned and valid for writes of `L`, reached by nothing else until the links are
-    /// handed on ([`Self::held`]), and outlives this value.
-    #[inline(always)]
-    pub(in crate::engine) unsafe fn make<C>(
-        links: impl LinksAt<L, C>,
-        clock: &C,
-        at: *mut L,
-    ) -> Self {
-        // SAFETY: the caller's: the place is valid, and so not null.
-        let at = unsafe { NonNull::new_unchecked(at) };
-        // SAFETY: the caller's; a `MaybeUninit` is laid out as the value it holds.
-        links.make_at(clock, unsafe { &mut *at.as_ptr().cast() });
-        Self { at }
-    }
-
-    /// The links, written whole at their place by `LinksAt::make_at`'s contract.
-    #[inline(always)]
-    pub(in crate::engine) fn links(&mut self) -> &mut L {
-        // SAFETY: written whole by `make`, and reached through this value alone.
-        unsafe { self.at.as_mut() }
-    }
-
-    /// The links handed to the engine, which holds them from here: nothing of the lend lets them go.
-    #[inline(always)]
-    pub(in crate::engine) fn held(self) {
-        core::mem::forget(self);
-    }
-}
-
-#[cfg(not(wz_on_use))]
-impl<L> Drop for LinksMade<L> {
-    fn drop(&mut self) {
-        // SAFETY: the links are whole at their place, and dropped by nothing else.
-        unsafe { drop_part(self.at.as_ptr()) }
-    }
+#[cold]
+#[inline(never)]
+pub(in crate::engine) unsafe fn let_go_links<L>(at: *mut L, refused: OpenError) -> OpenError {
+    // SAFETY: the caller's.
+    unsafe { drop_part(at) };
+    refused
 }
 
 /// Drop the part of the engine's place at `part`, whatever form the build gave it. The parts' types

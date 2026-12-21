@@ -182,38 +182,9 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
     let core = unsafe { Session::state_place(NonNull::new_unchecked(engine_at)) }.as_ptr();
-    // The links, made where the engine keeps them and lent there, never a value of this frame;
-    // let go of there on a refusal below, before the image they lie in goes back.
-    // SAFETY: the place of the links lies in the engine's place, valid for writes of them, aligned
-    // for them, reached by nothing else until the engine is handed out, and held by the claim
-    // past the links' hold.
-    let mut made = unsafe {
-        LinksMade::make(
-            links,
-            clock,
-            LinkSupervisor::links_at(addr_of_mut!((*core).engine.transport.links)),
-        )
-    };
-    let links = made.links();
-    // The session's waits where the program's transport lends the links no wake to take them
-    // over: taken first, so a heap that refuses what they keep takes nothing more of the open.
-    #[cfg(not(feature = "app-transport"))]
-    let waits = session_waits(links, handles)?;
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid() };
-    // The links' one wake, in the place the plan laid out for it, lent before the session's waits
-    // are taken: the waits, the session's wake made of them and every waiter on the links park on
-    // it, and the image holds it. A plan laid out for links that make no wake lays no place, and
-    // these, the same stack or the stack of these the config chose (`OpenFrom::Region`), have none
-    // to lend.
-    #[cfg(feature = "app-transport")]
-    if let Some(at) = plan.places().links_wake_from(&laid) {
-        // SAFETY: the span is the wake's alone, of the layout of the links the plan was laid out
-        // for, on an arena's alignment (`ArenaPlan::lay_links_wake`), in the block the place's
-        // count is of.
-        unsafe { lend_wake(links, arena.wake_place(at)) }?;
-    }
     // Held whole to the end, as the value handed back holds it.
     #[cfg(not(feature = "grow-with-peers"))]
     let transport = plan.transport().laid(&laid);
@@ -449,28 +420,56 @@ pub(in crate::engine) fn lend_session<
     // The gossip's rows, each filled before the table is made over them.
     #[cfg(wz_gossip_rows)]
     let gossip = gossip.map(gossip::held::GossipRows::filled).transpose()?;
-    // The program's transport, the one stack that keeps a table of rows, is lent them first,
-    // and then told the rows the session takes before its links are lent anything, so it takes
-    // its room of the heap once, and none where its rows were lent.
-    #[cfg(feature = "app-transport")]
-    if let Some(queues) = program_queues {
-        links.lend_program_queues(queues);
-    }
-    // Taken of the links once their rows and their wake are lent, so what the waits keep of either
-    // is the session's. A refusal here lets go of the links, whose lease withdraws the rows.
-    #[cfg(feature = "app-transport")]
-    let waits = session_waits(links, handles)?;
-    #[cfg(feature = "app-transport")]
-    links.count_rows(plan.links(), crate::arena::ports_of(config));
     // The links' receive cells the engine shares, read before the links are lent the records.
     #[cfg(wz_links_lent)]
     let rx_shares = records.tables.rx();
-    lend_links(links, records);
-    // The ports go to the links last: their book is the heap's, the open's last refusal.
-    #[cfg(feature = "udp-listen")]
-    links.lend_ports(ports).map_err(heap_refused)?;
-    // Nothing refuses from here: the engine holds the links.
-    made.held();
+    // The links, made where the engine keeps them and lent there, never a value of this frame:
+    // after every refusal of the lend that is not theirs, so a refusal of their own lends is the
+    // one that lets go of them, in one body apart from the open's (`let_go_links`).
+    // SAFETY: `core` is the place of the engine's state, valid for it; no reference is made.
+    let links_at =
+        unsafe { LinkSupervisor::links_at(addr_of_mut!((*core).engine.transport.links)) };
+    // SAFETY: the place of the links lies in the engine's place, valid for writes of them, aligned
+    // for them and reached by nothing else; a `MaybeUninit` is laid out as the value it holds.
+    links.make_at(clock, unsafe { &mut *links_at.cast() });
+    // SAFETY: made whole above, at a place nothing else reaches until the engine is handed out.
+    let links = unsafe { &mut *links_at };
+    let lent = (|| {
+        // The links' one wake, in the place the plan laid out for it, lent before the session's
+        // waits are taken: the waits, the session's wake made of them and every waiter on the
+        // links park on it, and the image holds it. A plan laid out for links that make no wake
+        // lays no place, and these, the same stack or the stack of these the config chose
+        // (`OpenFrom::Region`), have none to lend.
+        #[cfg(feature = "app-transport")]
+        if let Some(at) = plan.places().links_wake_from(&laid) {
+            // SAFETY: the span is the wake's alone, of the layout of the links the plan was laid
+            // out for, on an arena's alignment (`ArenaPlan::lay_links_wake`), in the block the
+            // place's count is of.
+            unsafe { lend_wake(links, arena.wake_place(at)) }?;
+        }
+        // The program's transport, the one stack that keeps a table of rows, is lent them next,
+        // and then told the rows the session takes before its links are lent anything, so it
+        // takes its room of the heap once, and none where its rows were lent.
+        #[cfg(feature = "app-transport")]
+        if let Some(queues) = program_queues {
+            links.lend_program_queues(queues);
+        }
+        // Taken of the links once their rows and their wake are lent, so what the waits keep of
+        // either is the session's.
+        let waits = session_waits(links, handles)?;
+        #[cfg(feature = "app-transport")]
+        links.count_rows(plan.links(), crate::arena::ports_of(config));
+        lend_links(links, records);
+        // The ports go to the links last: their book is the heap's, the open's last refusal.
+        #[cfg(feature = "udp-listen")]
+        links.lend_ports(ports).map_err(heap_refused)?;
+        Ok(waits)
+    })();
+    let waits = match lent {
+        Ok(waits) => waits,
+        // SAFETY: the links are whole at their place, and nothing else lets them go.
+        Err(refused) => return Err(unsafe { let_go_links(links_at, refused) }),
+    };
     // SAFETY: `engine_at` is the engine's place the claim holds, valid for writes of an engine that
     // stays there, and `core` the place of its state beside its lock, inside it: nothing refuses
     // from here, each field below is written once, from the local it was made in or by the parts'
