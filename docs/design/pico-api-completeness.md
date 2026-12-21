@@ -1,4 +1,6 @@
-# zenoh-pico's own API tests on the pico C ABI: the two that read pico's internals
+# zenoh-pico API tests that read its internals
+
+Status: reference, 2026-11-30.
 
 Two of zenoh-pico's `tests/z_api_*_test.c` do not run against wz's pico C ABI in the integration
 lane (`crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs`, run-ci Layer
@@ -7,7 +9,7 @@ pico-private symbols it cannot link against wz, and the real library runs both
 (`Control::RunsBesideAZenohd`). This note records what each program reads, what wz implements of
 the behaviour it is named for, and how the two are classified.
 
-## The decision
+## 1. The decision
 
 wz's contract is zenoh-pico's PUBLIC C ABI: the calls and the types its headers give a program to
 use. It is not pico's private struct layouts nor its `_z_*` internals. Both programs fail on wz
@@ -25,7 +27,7 @@ Laying the sample out as pico's `_z_sample_t` and exporting `_z_bytes_*` and
 it put about 120 bytes on every sample marshal, kept sample and reply in every image, the size twin
 `pico-api-coop-nostd` included, to carry pico's internals for two tests that read them.
 
-## `z_api_source_info_test`
+## 2. `z_api_source_info_test`
 
 ### What it reads that is private
 
@@ -55,7 +57,7 @@ Every assertion the program makes through public calls is a behaviour wz has:
   `pico_source_info_twice_and_diff` and `pico_source_info_remaining_planes_twice_and_diff`
   (`crates/wz-integration-tests/tests/it/files/`).
 
-## `z_api_admin_space_test`
+## 3. `z_api_admin_space_test`
 
 ### What it reads that is private
 
@@ -109,7 +111,7 @@ test's private reads; its design when it is taken up:
   its profile (`configs/profiles/host-peer.conf`) has neither `admin-space` nor the session-local
   switches.
 
-## How it is read
+## 4. How it is read
 
 - The program lane: `NOT_RUN` gives each program its own `_PRIVATE` reason naming its reads;
   `private_internals()` is the three API tests that read pico's internals (the two here and

@@ -1,5 +1,7 @@
 # Guarantees of the zenoh-pico preset image beyond zenoh-pico 1.10.2
 
+Status: reference, 2026-12-20.
+
 A census, no code. Each row is a guarantee the wz C ABI of the zenoh-pico preset
 (`crates/wz-capi-pico`) gives that zenoh-pico 1.10.2's own contract does not, cited both
 ways: the wz site that gives it and the vendored zenoh-pico line whose behaviour it exceeds.
@@ -13,7 +15,7 @@ its callers has no symbol of its own; its bytes are estimated from the doors tha
 marked so. That reading is the like-for-like twin, not the zenoh-pico preset itself; the two
 feature sets are set out side by side below ("The twin's features beside the preset's").
 
-## Rows
+## 1. Rows
 
 | # | guarantee beyond zenoh-pico | wz site | zenoh-pico behaviour it exceeds | row | bytes (estimate) |
 |---|---|---|---|---|---|
@@ -47,7 +49,7 @@ only where zenoh-pico's behaviour is undefined (a read past the text) or does no
 for itself); a switch off would have to give that behaviour, so neither has a weaker form to
 switch to.
 
-## Not rows: zenoh-pico's own contract
+## 2. Not rows: zenoh-pico's own contract
 
 - An allocation refused is answered as a value, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` (ruling).
 - A table at its build bound is refused with the code zenoh-pico answers an entity it has no
@@ -63,7 +65,7 @@ switch to.
   from its executor's thread.
 - `z_clock_elapsed_*` clamps a later instant to zero, as zenoh-pico's arithmetic does.
 
-## Already switches
+## 3. Already switches
 
 Every row of `deploy/wz-config.toml` whose `upstream_off` names `zenoh-pico` is a stronger
 guarantee or a wz-own door, off in this preset (`ext-body-rules`, `scouting-ext-read-past`,
@@ -73,7 +75,7 @@ declare judges its `@adv` key no more than zenoh-pico's does. `advanced` is off 
 on in the twin, whose reading above was taken while that declare still judged the key
 (`check_outbound_keyexpr_pico_safe`, 572 B).
 
-## The twin's features beside the preset's
+## 4. The twin's features beside the preset's
 
 The reading above is `pico-api-coop-nostd`, whose features are those of the profile
 `configs/profiles/host-peer.conf` (`pico_windows_package.LIKE_PROFILE`), merged onto
@@ -103,7 +105,7 @@ connectivity events, which the preset leaves out. Each row above is a guarantee 
 code and is in both images where its door is: G1's tests sit in doors of both, G2 in the reply
 doors of both, G3 to G5 in the open and the declarations of both.
 
-## Total
+## 5. Total
 
 G1 and G2 are about 4,000 to 7,000 B of the 593,571 B the size ledger counts for this reading: the
 cost of the null tests, which the retired trap form (note 1) carried too, since it branched to the

@@ -1,4 +1,6 @@
-# A pico config read from one file
+# A zenoh-pico config read from one file
+
+Status: reference, 2026-12-13.
 
 A pico C ABI program hands one file to its config and the sessions opened from it take their mode,
 their endpoints, their scouting and the `zext` member (profile, policies, limits, key ids) from it.

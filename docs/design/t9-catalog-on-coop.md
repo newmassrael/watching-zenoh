@@ -1,7 +1,10 @@
-# The codec catalog on the cooperative engine (Layer F after the tokio engine)
+# The codec catalog on the cooperative engine
 
-Status: subject B (section 3) taken; steps 1 to 3 of section 4 are built (the facade's
-`runtime-coop-host` and the query, liveliness and scouting forwards), steps 4 to 6 are open.
+Status: in progress, 2026-12-13.
+
+Where the codec catalog's switches (Layer F) land once the tokio engine goes. Subject B (section 3)
+is taken; steps 1 to 3 of section 4 are built (the facade's `runtime-coop-host` and the query,
+liveliness and scouting forwards), steps 4 to 6 are open. `crates/wz/Cargo.toml` owns the forwards.
 
 ## 1. What is asked
 

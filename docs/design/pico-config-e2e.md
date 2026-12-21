@@ -1,4 +1,6 @@
-# End-to-end protection stated in a pico config
+# End-to-end protection stated in a zenoh-pico config
+
+Status: reference, 2026-12-07.
 
 A pico C ABI program protects and judges its messages end to end with doors it calls itself today:
 it makes a sender (`zext_e2e_sender_new` or `zext_e2e_sender_from_catalog`) and a receiver, protects

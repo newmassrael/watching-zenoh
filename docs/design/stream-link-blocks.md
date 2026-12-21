@@ -1,6 +1,8 @@
-# A stream link's transmit block, taken with its row
+# A stream link's transmit block taken with its row
 
-Status: design, 2026-12-13. Asked as the structure that has a stream link (tcp, tls) take its
+Status: design, 2026-12-13.
+
+The structure that has a stream link (tcp, tls) take its
 buffers when it takes its row, as a link over a program's transport takes its queues
 (`HostLinkPages`, `crates/wz-capi-coop/src/arena.rs:4294`), so a host session reserves at its
 open the rows of its links and not the bytes of links it has not opened or been given.

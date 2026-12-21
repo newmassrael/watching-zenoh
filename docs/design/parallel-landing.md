@@ -1,7 +1,11 @@
-# Parallel landing: an item waits only for the items it conflicts with
+# Parallel landing of independent items
 
-Status: the landing bundle this note designed (its sections 2 to 5) was withdrawn on 2026-12-05
-(section 3); the window (section 2) is open. The structure is bx RFC 0083 (sections 4.2 to 4.4).
+Status: design, 2026-12-05.
+
+How the landing queue could let an item wait only for the items it conflicts with. The landing
+bundle that would have told bx what an item reaches was withdrawn (section 3); the window (section
+2) is open. The structure is bx RFC 0083 (sections 4.2 to 4.4); `[land]` in `bx.toml` owns the
+values.
 
 ## 1. The defect, measured
 

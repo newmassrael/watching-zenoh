@@ -1,6 +1,10 @@
 # Reassembly chains as one session-wide pool
 
-Status: built on the cooperative engine.
+Status: reference, 2026-12-13.
+
+Why a session's reassembly buffers are one pool of `REASSEMBLY_CHAINS` whatever its faces, and what
+a fragment does when the pool is empty. Built on the cooperative engine; the code
+(`chain_staging.rs`, `crates/wz-capi-coop/src/arena.rs`) owns the mechanism.
 
 ## 1. What is measured
 

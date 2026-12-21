@@ -1,6 +1,9 @@
 # The four images read at every landing of main
 
-Status: built (the steps of section 5). The lane's runs on main give its readings and its time.
+Status: reference, 2026-12-20.
+
+The lane that reads the four images at every landing of main and records each landing's move; its
+runs on main give its readings and its time, and `scripts/lib/landing_size.py` owns the mechanism.
 
 ## 1. The problem
 

@@ -1,6 +1,8 @@
-# Request to bx: a step after a landing, and a confirmation on another machine
+# Request to bx: a post-landing step and a confirmation on another machine
 
-From watching-zenoh, 2026-12-05. Design: `scripts/postsubmit.sh` and `scripts/lib/postsubmit.py`
+Status: design, 2026-12-05.
+
+Two things watching-zenoh asks of bx. Design: `scripts/postsubmit.sh` and `scripts/lib/postsubmit.py`
 (the postsubmit tier: every lane of a new tip of main judged once, by digest, its culprit and its
 flakes found).
 

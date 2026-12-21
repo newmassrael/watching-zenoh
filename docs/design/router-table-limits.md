@@ -1,7 +1,10 @@
 # Router table limits
 
-Status: built: the three declaration planes, the future interests, the index of a numbering
-face's ids and the admin space leaf that reads them.
+Status: reference, 2026-12-08.
+
+The limits a routing node holds its declaration tables to, and how a refusal is counted and read.
+Built: the three declaration planes, the future interests, the index of a numbering face's ids and
+the admin space leaf that reads them; `deploy/wz-config.toml` owns the limits.
 
 ## 1. What is bounded, and why
 
