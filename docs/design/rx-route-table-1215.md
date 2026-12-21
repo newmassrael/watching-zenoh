@@ -1,9 +1,11 @@
-# The receive of one message: a link's route table, folded
+# A link's route table on the receive path, folded
 
-Status: designed and built 2026-12-15 and 12-16, measured on two tips, folded 2026-12-17. None of it
+Status: reference, 2026-12-17.
+
+A link's route table was built on two tips on 2026-12-15 and 12-16, measured and folded; none of it
 is on main. This note keeps what was tried, what it read and why it stops, so it is not built again.
 
-## What was built
+## 1. What was built
 
 The receive's third stage put one table of routes in each link's read in the place of the four
 Pushes it keeps (`docs/design/one-message-paths.md`, R1), of the receive key plans
@@ -13,7 +15,7 @@ good while the tables' count of moves stood. Eight routes a link with `std`, fou
 stages before it went with it: the rows of a kept Push, any count of them, and a stretch handed to
 its subscriber in one call of the callback's.
 
-## What it read
+## 2. What it read
 
 Instructions a message of the read thread, callgrind, 8 B, TCP, batching on, one key, 60,000 reads of
 one frame each. "Per" is the difference of the runs of 1.2 M and 200 K messages, 20 and 3.33 a frame,
@@ -30,7 +32,7 @@ gate holds. Size is against main, in bytes.
 
 zenoh-pico reads 2,649 net in the same runs.
 
-## Why it stops
+## 3. Why it stops
 
 - **A message had little left to give.** Main's run already knows a Push by its bytes and hands it
   with no lock and no match. Its walk, the sample's hand and the callback's four bodies took 166 a
@@ -47,7 +49,7 @@ zenoh-pico reads 2,649 net in the same runs.
 - **The call cannot be kept across reads.** A call begun and held while the read waits on its socket
   would hold an undeclaration until the peer's next frame, so its beginning and end stay a read's.
 
-## What is left of it
+## 4. What is left of it
 
 - The read of a pooled backlog (a buffer read to its end while another is free, then a run of the
   pool's buffers) was built under the same tips and is kept on a branch of its own. In these runs no

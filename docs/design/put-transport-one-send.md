@@ -1,4 +1,6 @@
-# The put's transport: one send
+# One transport send for a put
+
+Status: design, 2026-12-18.
 
 The design of step OL-8d1 (`deploy/size-steps/register/OL-8d1.toml`), the first step of OL-8d of
 `docs/size/win-design/sessions-one-layer.md` section 4 (PUT to its bound). It replaces the three
