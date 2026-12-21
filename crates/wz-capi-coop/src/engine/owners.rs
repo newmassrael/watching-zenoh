@@ -1893,12 +1893,12 @@ mod tests {
         for _ in 0..2 {
             let read = pool.configure(|| {
                 reads.fetch_add(1, Ordering::SeqCst);
-                Ok(NonZeroUsize::new(3))
+                Ok(NonZeroUsize::new(MOST_OWNERS))
             });
             assert_eq!(read, Ok(()));
         }
         assert_eq!(reads.load(Ordering::SeqCst), 1, "the variable is read once");
-        assert_eq!(pool.configured.load(Ordering::Relaxed), 3);
+        assert_eq!(pool.configured.load(Ordering::Relaxed), MOST_OWNERS);
     }
 
     /// An owner's count of turns and of changes to its share is a word of 32 bits: each is read
@@ -2313,7 +2313,9 @@ mod tests {
     /// face past the width, or one made at no face.
     #[test]
     fn owners_are_made_as_faces_come_and_never_past_the_width() {
-        let pool = pool(3);
+        // Three where the build holds them, its places where it holds fewer.
+        let wide = MOST_OWNERS.min(3);
+        let pool = pool(wide);
         assert_eq!(pool.owners_now(), 0, "CONTROL: no face, no owner");
         let fakes: Vec<_> = (0..4).map(|_| Fake::new()).collect();
         assert!(fakes[0].give(pool, 0, RUN));
@@ -2325,18 +2327,18 @@ mod tests {
         }
         assert_eq!(
             pool.owners_now(),
-            3,
+            wide,
             "as wide as named, for 4 sessions of 2 or 3 faces"
         );
         for fake in &fakes {
             for at in 1..3 {
-                assert!(fake.owners.owner_of(at).is_some_and(|owner| owner < 3));
+                assert!(fake.owners.owner_of(at).is_some_and(|owner| owner < wide));
             }
             until("each session's faces turned", || {
                 fake.passes.load(Ordering::SeqCst) > 0
             });
         }
-        assert!(pool.owners_now() <= 3);
+        assert!(pool.owners_now() <= wide);
         stop_all(pool, &fakes.iter().collect::<Vec<_>>());
     }
 
