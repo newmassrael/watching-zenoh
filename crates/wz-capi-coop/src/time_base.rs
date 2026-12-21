@@ -251,6 +251,33 @@ mod tests {
         );
     }
 
+    /// The session's word and the watch the open makes of it take no memory: the word is a hold of
+    /// the time base, which lies in the program's storage, and the watch lies where the session's
+    /// state holds it. Turned red by a word or a watch made in an allocation of its own.
+    #[test]
+    fn the_sessions_word_and_its_watch_take_no_memory() {
+        let program = Program::default();
+        let context = &program as *const Program as *mut c_void;
+        // SAFETY: `program` outlives every hold of its time base.
+        let time_base = unsafe {
+            wz_node_time::time_base::over_calls(
+                Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+                context,
+                read,
+                None,
+            )
+        }
+        .expect("a storage of its own");
+        let taken = crate::tests::redial_heap::counted(|| {
+            let word = clock_moves(Some(&time_base))
+                .expect("a session on a time base has the program's word");
+            let watch = core::pin::pin!(wz_node_time::time_base::TimeBaseWatch::new(&word));
+            drop(word);
+            watch.as_ref().watch(core::task::Waker::noop().clone());
+        });
+        assert_eq!(taken, 0, "the word or its watch took memory");
+    }
+
     /// The program's word wakes the one watch a session keeps, a later waker taking the place of
     /// the earlier, which the watch lets go of. CONTROL: before the word no waker is woken. Turned
     /// red by a word that wakes no watch, or two wakers kept for one session.
