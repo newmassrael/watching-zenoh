@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_capi_port::{SessionDrive, StepRefused, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
@@ -19,24 +19,50 @@ use super::{open, CatchAll, Command, Engine, Router};
 /// How long a wait for an event may take before the test fails rather than hangs.
 const STALL: Duration = Duration::from_secs(5);
 
-/// Step `engine` with the bound `most_ms` until `done`: each step of a session without its
-/// read task steps it.
-fn steps_until(engine: &Engine, most_ms: u32, what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + STALL;
-    while !done() {
-        assert!(Instant::now() < deadline, "stalled waiting for {what}");
-        SessionDrive::step_once(engine, most_ms).expect("a session without its read task steps");
+/// The samples a subscriber was handed, each with the thread its callback ran on.
+type Handed = Mutex<Vec<(std::thread::ThreadId, u8)>>;
+
+/// One step of `engine` beside another thread's: it steps the session, or is told the other does
+/// and hands out nothing.
+fn step_beside(engine: &Engine, most_ms: u32, handed: &Handed) {
+    let here = || {
+        let own = std::thread::current().id();
+        let handed = handed.lock().unwrap();
+        handed.iter().filter(|(on, _)| *on == own).count()
+    };
+    let before = here();
+    match SessionDrive::step_once(engine, most_ms) {
+        Ok(()) => {}
+        Err(StepRefused::ReadUnderWay) => {
+            assert_eq!(here(), before, "a refused step handed a sample out")
+        }
+        Err(refused) => panic!("a session without its read task steps: {refused:?}"),
     }
 }
 
-/// Two threads step one session at once while a batch of samples arrives: neither step is
-/// refused or fails, and each sample of the batch is handed to the subscriber once.
+/// Step `engine` with the bound `most_ms` until `done`.
+fn steps_until(
+    engine: &Engine,
+    most_ms: u32,
+    handed: &Handed,
+    what: &str,
+    mut done: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + STALL;
+    while !done() {
+        assert!(Instant::now() < deadline, "stalled waiting for {what}");
+        step_beside(engine, most_ms, handed);
+    }
+}
+
+/// Two threads step one session at once while a batch of samples arrives: a step is refused for
+/// the other's alone and hands out nothing then, and each sample of the batch is handed to the subscriber once.
 #[test]
 fn two_steps_at_once_hand_each_sample_out_once() {
     const SAMPLES: u8 = 20;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
-    let handed = Arc::new(Mutex::new(Vec::new()));
+    let handed: Arc<Handed> = Arc::default();
     let into = handed.clone();
     let declares_before = router.seen(|s| s.declares);
     engine
@@ -47,30 +73,38 @@ fn two_steps_at_once_hand_each_sample_out_once() {
             wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().extend_from_slice(sample.payload);
+                    let on = std::thread::current().id();
+                    let mut into = into.lock().unwrap();
+                    into.extend(sample.payload.iter().map(|&byte| (on, byte)));
                 }),
             ),
         )
         .expect("the session declares the subscriber");
-    steps_until(&engine, 0, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
+    steps_until(
+        &engine,
+        0,
+        &handed,
+        "the router to see the subscriber",
+        || router.seen(|s| s.declares) > declares_before,
+    );
 
-    let all = |handed: &Mutex<Vec<u8>>| handed.lock().unwrap().len() >= usize::from(SAMPLES);
+    let all = |handed: &Handed| handed.lock().unwrap().len() >= usize::from(SAMPLES);
     let other = engine.clone();
     let seen = handed.clone();
     let beside = std::thread::spawn(move || {
         let deadline = Instant::now() + STALL;
         while !all(&seen) && Instant::now() < deadline {
-            SessionDrive::step_once(&*other, 5).expect("the other thread's step steps");
+            step_beside(&other, 5, &seen);
         }
     });
     router.send(Command::PushBatch("demo/a", SAMPLES));
-    steps_until(&engine, 5, "every sample of the batch", || all(&handed));
+    steps_until(&engine, 5, &handed, "every sample of the batch", || {
+        all(&handed)
+    });
     beside.join().expect("the other thread's steps return");
     // What a step still reads after the batch is nothing more of it.
     SessionDrive::step_once(&*engine, 0).expect("the session steps");
-    let mut handed = handed.lock().unwrap().clone();
+    let mut handed: Vec<u8> = handed.lock().unwrap().iter().map(|&(_, s)| s).collect();
     handed.sort_unstable();
     assert_eq!(
         handed,

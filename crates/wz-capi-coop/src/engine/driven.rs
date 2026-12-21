@@ -184,7 +184,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_within(0, &mut 0)?;
+        super::direct::took_nothing(self.read_within(0, &mut 0))?;
         let ms = self.driven_waits(super::step_bound_us(most_ms), |wait| {
             waits.push(handle_of(wait));
         })?;

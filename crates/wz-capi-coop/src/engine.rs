@@ -16479,7 +16479,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// keep-alive, lease and dial again when the task would.
     pub fn step_reported(&self, most_ms: u32) -> Result<StepReport, StepRefused> {
         let mut now_us = 0;
-        self.step_at(most_ms, &mut now_us)?;
+        match self.step_at(most_ms, &mut now_us) {
+            // What the session is due and how many links are up are reported the same.
+            Ok(()) | Err(StepRefused::ReadUnderWay) => {}
+            Err(refused) => return Err(refused),
+        }
         let (next_due_ms, faces_up) = self.report_read(now_us);
         Ok(StepReport {
             next_due_ms,
@@ -24433,7 +24437,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        self.read_direct(NO_STEP_BOUND_US, &mut 0).map(|_| ())
+        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut 0)).map(|_| ())
     }
 
     /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
@@ -24450,8 +24454,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.told_link_up() {
             return Ok(ReadTook::NoLink);
         }
-        self.read_direct(NO_STEP_BOUND_US, &mut 0)
-            .map(direct::Took::read)
+        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut 0)).map(direct::Took::read)
     }
 
     /// The session's [`SessionDrive::send_keep_alive`].
@@ -24488,7 +24491,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_within(most_ms, now_us).map_err(StepRefused::from)
+        self.read_within(most_ms, now_us).map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -26024,8 +26027,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// ([`SessionDrive::step_once`]), which enters the read here (`step_bound_us`); the read task
     /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
     // The read steps its faces itself (`direct`).
-    fn read_within(&self, most_ms: u32, now_us: &mut u64) -> Result<(), SessionClosed> {
-        self.read_direct(step_bound_us(most_ms), now_us).map(|_| ())
+    fn read_within(&self, most_ms: u32, now_us: &mut u64) -> Result<direct::Took, StepRefused> {
+        self.read_direct(step_bound_us(most_ms), now_us)
     }
 
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
