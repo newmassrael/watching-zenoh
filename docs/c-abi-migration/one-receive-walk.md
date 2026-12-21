@@ -1,18 +1,12 @@
-# Lane one-receive-walk: one record view, one walk, one sink keyed by kind
+# One receive walk: one record view, one walk, one sink keyed by kind
 
-Status: design, 2026-11-29, on `capi-c-engine-1128` at 7f8f67d0b2. Nothing in this document was
-built or measured by the lane; every byte figure is read off the size ledger's per-body readings
-named in each table. The structure it states is `twin-budget.md` section 3.0, layer L3: one
-session, every face a row, the kind as data, one receive walk, one sink; shared state holds data
-only. It replaces the diet targets of `capi-c-engine.md` section 4.5 (-410 to -760 B): the target
-here is the receive at or under zenoh-pico's bytes per case, or each body that cannot reach it
-named with why.
+Status: in progress, 2026-12-22.
 
-Judgement (fixed before any measure): the finished replacement shrinks both
-`pico-client-coop-nostd` and `pico-api-coop-nostd` and does not raise the receive Ir of a Push;
-a replacement that leaves the old path beside the new is not finished. Intermediate commits may
-grow; each names the case bytes and the Ir it expects to move, and one that does not shrink at the
-end of its step is reverted.
+The receive of the cooperative engine under `twin-budget.md` section 3.0, layer L3 (one session,
+every face a row, the kind as data, one receive walk, one sink): how zenoh-pico does the job by
+line, the structure that replaced wz's event-wrapped records, the steps (S1 to S5 landed, S6
+open) and the instructions of a Declare after I1 to I7. The code owns the walk
+(`network_message::pull`, `DirectSink`); the measured figures name their tree.
 
 ## 1. How zenoh-pico does the job, by line
 
@@ -39,54 +33,15 @@ per frame; one switch on the record's tag that is the session's only dispatch; e
 into one plane. There is no event type a record travels in, no second record type a record is
 converted to, no per-plane re-match of the kind, and no ingress policy (a client has none).
 
-## 2. wz's receive, priced body by body
+## 2. The structure
 
-Readings: the API twin's per-body map of 2026-11-29 11:30 (`ts10-api`) and the client's of 12:14
-(`tt7-client`), whole-body bytes summed over areas. These maps collapse a method's type path to
-`<>::`; a body whose owner the name does not fix is marked (owner to confirm) and is priced, not
-deleted, here. The control read (`read_control_in_place`, 5,083 / 2,431) and the fragment read
-(`fragment_in_place`, 3,137 / 3,242) are `base-transport.md` T3 and T4 and are not counted.
-
-| class | body | client B | twin B | what it is |
-|---|---|---:|---:|---|
-| read and walk | `UnicastRx::dispatch_datagram` | 2,051 | 2,108 | the batch walk: unit split, SN, frame header, the walk's call |
-| read and walk | `drive::dispatch_copied` | 681 | 675 | the in-place control read's entry |
-| read and walk | `drive::walk_records_in_place` and its record closure | 338 | (in `take_record`) | `RecordCarrier` unpacked, the walk's consumer |
-| read and walk | `CoopEngine::drive_link` | 1,268 | 8,862 | the link's life carried out; the twin's inlines its peers' and the group's steps |
-| read and walk | `read_direct` | 591 | (inlined) | the read's step over a face |
-| read and walk, group | `GroupRun::step`'s `{closure#2}` | 0 | 14,522 | the group's second walk (B2's, `twin-sessions.md` 6.6) |
-| read and walk, group | `FaceId::of_group_member` | 0 | 1,153 | a member's face (B2's) |
-| conversion | `report_lent_record` + `lent_in_place` (inlined in the walk's consumer) | in 338 | in 5,311 | `WalkedRecord` matched per kind and made an `InPlaceRecord` holding a second enum of the same kinds (`LentRecord`) |
-| conversion, group | `scope_lent_record` (inlined in `take_record`) | 0 | in 5,311 | a member's lent Declare re-made under its column (B2's) |
-| walk consumer | `<closure as EachRecord>::take_record` (owner to confirm) | - | 5,311 | the walk's per-record body in the twin: conversion, member scope, the sink's `record` |
-| decode | `network_message::read_push` | 2,905 | 3,008 | Push read into `PushRead` |
-| decode | `network_message::read_declare` | 3,011 | 2,920 | Declare read into `lent::Declare` (the eager lent form) |
-| decode | `read_interest`, `read_oam`, `read_response`, `read_request`, `read_response_final` | 1,800 | 5,358 | the other kinds |
-| ext judging | `body_read::read_chain` | 1,348 | 2,190 | a chain walked and judged |
-| ext judging | `ext_admit::judge_entry`, `judge_entries` | 969 | 1,535 | the per-entry verdict |
-| ext judging | `chain::read_chain_into`, `ExtEntryIn<Lent>::read_into` | 467 | 394 | the lent Declare's eager chain (RD3 deletes) |
-| per-kind dispatch | `DirectSink::event` (`hand` inlined) | 2,299 | 7,564 | the session's sink: `lent_push(&event)`, then a chain of guards each re-matching the record's kind (`response()`, `is_reply()`, `request()`, `declare()`), the group's notes and lock let go of and taken again |
-| per-kind dispatch | `dispatch_iteration_event_with_local` (five registries) | 1,102 | 4,792 | each registry matching the event again: `InPlace` vs `Poll(FramePayload)`, then the kind |
-| per-kind dispatch | `Subscribers::take_control_of_event` | 1,008 | 956 | the subscribers' control side over an `IterationEvent` |
-| per-kind dispatch | `dispatch_network_message_in` (owner to confirm) | 898 | 1,120 | an owned message's dispatch in `session_actions` |
-| per-kind handlers | `hand_lent_reply`, `hand_lent_query`, `hand_lent_declare` | 0 | 8,968 | the planes' work for one kind each (pico: request + replies 1,025) |
-| delivery | `CoopEngine::deliver`'s `{closure#0}` | 752 | 6,275 | what the record's dispatch left to hand out, after each record that is not a Push |
-| delivery | `hand_row_by_row`'s `{closure#0}` | 750 | 535 | a Push's rows pinned, each called with the session let go of |
-| stats | `count_rx_record`, `RecordClass::of_lent` | 0 | 0 | not in these cases (`transport-stats` off) |
-| rejoined | `lend_rejoined`, `end_rejoined` | 0 | 0 | defaults, empty |
-
-The receive's sum in section 4.5's stages (15,274 / 38,479) stands; the rows above split it by
-what each body does, and add the dispatch and handler bodies section 4.5 left out of its stages.
-
-What the split shows: the bytes are not in one diet-able body. They are in four structures zenoh-pico
-does not have: (a) a record travels inside an event (`IterationEvent::InPlace`) and every
+The receive cost was not in one body a diet could take: it was in four structures zenoh-pico does
+not have: (a) a record travels inside an event (`IterationEvent::InPlace`) and every
 consumer re-matches the event and then the kind; (b) two enums of the same kinds (`WalkedRecord`,
 `LentRecord`) and the conversion between them; (c) the group's second walk and second sink
 (B2); (d) a delivery pass after each record that is not a Push.
 
-## 3. The target structure
-
-Per `twin-budget.md` section 3.0, L3:
+The structure, per `twin-budget.md` section 3.0, L3:
 
 1. **One record view.** `RecordView`, one enum of the lent kinds, made by the one pull
    (`network_message::pull::hand_records`) where the bytes lie; the walk hands it as
@@ -123,20 +78,18 @@ Per `twin-budget.md` section 3.0, L3:
    owned decode of such a unit into an `InboundFrame` slot (`dispatch_unit_borrowed`,
    `read_unit_in`, `decode_unit_in`, `decide_unit_in`) is deleted.
 
-## 4. What the structure deletes, and the steps
+## 3. What the structure deletes, and the steps
 
-Each step compiles alone and carries its red-making test; bytes are the step's expected move, Ir is
-the receive's of one Push (client). "In" means the body is inlined into the named caller.
+S1 to S5 landed; S6 is open (the projection and `RX_LENT_ONLY` stand).
 
-| step | deleted | client B | twin B | Ir |
-|---|---|---:|---:|---:|
-| S1 one record view | `LentRecord` (becomes `RecordView`, the one type) and `WalkedRecord`'s six lent arms (become `Lent`); `lent_in_place`'s per-kind match (in the walk's consumer) | -100 to -300 | -150 to -400 | -5 to -15 |
-| S2 sink keyed by kind | `DirectSink::hand`'s guard chain over the record (`lent_push`, `response()`, `is_reply()`, `request()`, `declare()` re-matched per record) for one `match record.kind()` in `DirectSink::record`; the record no longer wrapped as an event to reach the sink | -150 to -400 | -300 to -800 | -10 to -30 |
-| S3 registries by record | the in-place arms of the five `dispatch_iteration_event_with_local`, `take_control_of_event`, `dispatch_event_but_samples`, `dispatch_event_beside_subscribers`; `Registry::dispatch_record(face, record)` keyed by kind | -400 to -800 | -1,500 to -3,000 | -20 to -60 |
-| S4 DeclareView (RD3) | `read_chain_into`, `ExtEntryIn<Lent>::read_into`, the lent Declare's wire-expression read; needs the codec lane's RD2 (de02b4e718) merged first | -300 to -450 | -250 to -400 | 0 |
-| S5 copying receive deleted | first the adapter (`OwnedRecords`, `OwnedFrames`, `to_owned_outcome`, `with_ingress_qos`); then, after B2 (`twin-sessions.md` section 6.6, the group's walk lent), the nineteen `owned_records` sites, the registries' and hosts' owned arms, `OWNED_RECORDS` and `owned_records` deleted; not the three `drive.rs` control reads (section 3 item 5). Done: owned batches are gone in every build | 0 to -300 | 0 to -300 | 0 |
-| S6 projection deleted | the owned projection of a lent record (`OwedToProjection`, `project_push`, `project_reply`, `project_request`), once the lent form carries what it exists for: a payload in shared-memory slices, a key past the bounded buffer, the timestamp stack; with it the tokio runtime's `RX_LENT_ONLY` assert | not measured | not measured | 0 |
-| **this lane** | | **-950 to -2,250** | **-2,200 to -4,900** | **not up** |
+| step | deleted |
+|---|---|
+| S1 one record view | `LentRecord` (becomes `RecordView`, the one type) and `WalkedRecord`'s six lent arms (become `Lent`); `lent_in_place`'s per-kind match (in the walk's consumer) |
+| S2 sink keyed by kind | `DirectSink::hand`'s guard chain over the record (`lent_push`, `response()`, `is_reply()`, `request()`, `declare()` re-matched per record) for one `match record.kind()` in `DirectSink::record`; the record no longer wrapped as an event to reach the sink |
+| S3 registries by record | the in-place arms of the five `dispatch_iteration_event_with_local`, `take_control_of_event`, `dispatch_event_but_samples`, `dispatch_event_beside_subscribers`; `Registry::dispatch_record(face, record)` keyed by kind |
+| S4 DeclareView (RD3) | `read_chain_into`, `ExtEntryIn<Lent>::read_into`, the lent Declare's wire-expression read |
+| S5 copying receive deleted | first the adapter (`OwnedRecords`, `OwnedFrames`, `to_owned_outcome`, `with_ingress_qos`); then, after B2 (`twin-sessions.md` section 6.6, the group's walk lent), the nineteen `owned_records` sites, the registries' and hosts' owned arms, `OWNED_RECORDS` and `owned_records` deleted; not the three `drive.rs` control reads (section 2 item 5); owned batches are gone in every build |
+| S6 projection deleted | the owned projection of a lent record (`OwedToProjection`, `project_push`, `project_reply`, `project_request`), once the lent form carries what it exists for: a payload in shared-memory slices, a key past the bounded buffer, the timestamp stack; with it the tokio runtime's `RX_LENT_ONLY` assert |
 
 What lending costs the router, measured after S5 (`wz-runtime-tokio/tests/router_hot_path_cost.rs`,
 heap allocations and the bytes they ask for per forward of one Put, against the figures recorded
@@ -160,53 +113,33 @@ lent Put each fan-out makes (one more allocation and 58 bytes a droppable Put, t
 that may not be dropped): that build records its routing on each destination's message, so no
 fan-out is shared and the bytes must outlive the receive buffer.
 
-## 5. Target bytes per case, and what cannot reach zenoh-pico in this lane
+## 4. Instructions of a Declare: every stage, and its target
 
-| case | today | after this lane | zenoh-pico | the rest, and whose |
-|---|---:|---:|---:|---|
-| client receive | 15,274 | 13,000 to 14,300 | 5,966 | decode 6,383 vs 2,449: `read_push` and `read_declare` are the codec's (codec lane, one generated codec); read and walk 5,090 vs 1,745: `dispatch_datagram`, `drive_link`, `read_direct` are `base-transport.md` B-steps; the in-place control read is T3 |
-| twin receive | 38,479 | 33,500 to 36,300 | 10,871 | the group's walk 14,522 and `of_group_member` 1,153 are B2's (`twin-sessions.md`, one session with face rows); `deliver`'s closure 6,275 is the delivery pass after a record, which S3's per-kind planes leave to each plane's own hand-out (named, not taken here) |
-
-What no step can take: a behaviour zenoh-pico lacks. Two are on this path: the ingress admit (a
-policy a client has none of: its fast path must cost nothing where none is stated) and the session's
-lock let go of before each callback (`hand_row_by_row`: zenoh-pico takes the subscription list under
-its lock and calls after it too, so this one is parity, not excess).
-
-## 6. Verification for the main session
-
-Each step names its measurement point in its commit report: build
-`pico-client-coop-nostd` and `pico-api-coop-nostd` at the step's SHA, the receive Ir of one Push
-on the client, and the unit tests of the crates the step touched (`wz-session-core`, and
-`wz-capi-coop` from S2). No budget or ratchet is raised by any step.
-
-## 7. Instructions of a Declare: every stage, and its target
-
-Section 4 prices a Push; this section prices the record that still costs more than zenoh-pico's. One
+This section prices the record that still costs more than zenoh-pico's. One
 operation is one subscriber declared and undeclared by the peer, so two units, two records. The
 case is `declare-recv` of `scripts/pico-compare.sh opcount`, over tcp; a figure is
 (the count at 80 operations - the count at 16) / 64, read off the raw callgrind files with every
-function's own instructions in exactly one stage, so a column sums to the whole. Two trees are read
-and neither is the other's base: the preset at 03607b3626, before the relation's chart answers a
-pair that parts with no wildcard and before a declaration's chain is judged as it is read, and the
-package (`host-peer-ext-admin`) at 7902314bc0, after both. The preset's next count replaces its
-column. Targets are the design's, not a measure.
+function's own instructions in exactly one stage, so a column sums to the whole. Two builds are read:
+the zenoh-pico preset at 03607b3626, before the relation's chart answers a pair that parts with no
+wildcard and before a declaration's chain is judged as it is read, and the extended build
+(`host-peer-ext-admin`) at 7902314bc0, after both. Targets are the design's, not a measure.
 
-Judgement: the same build against zenoh-pico, the preset and the package each, at or under
+Judgement: the same build against zenoh-pico, the preset and the extended build each, at or under
 zenoh-pico's whole (4,067 to 4,080 as the machines count it). A step that moves instructions from
 one build to the other, or that buys bytes with instructions, is no step.
 
-| stage | what it spans in wz | zenoh-pico | preset | target | package | target |
+| stage | what it spans in wz | zenoh-pico | preset | target | extended | target |
 |---|---|---:|---:|---:|---:|---:|
-| 1 link and unit | the stream's read, `unit_walk::read_head`, `UnicastRx::dispatch_datagram`, `reads_on`; the package's `frame_in_place`, `admit_head_in_place` and its clock | 670 | 783 | 560 | 1,150 | 690 |
+| 1 link and unit | the stream's read, `unit_walk::read_head`, `UnicastRx::dispatch_datagram`, `reads_on`; the extended build's `frame_in_place`, `admit_head_in_place` and its clock | 670 | 783 | 560 | 1,150 | 690 |
 | 2 frame to record | `DirectSink::walk_lent`, `walk_records`, `lend_view`, `lend_slot`, `LentRecords::take_record`, `DirectSink::record` | 262 | 508 | 200 | 906 | 260 |
 | 3 decode | `read_declare` and what it calls: the generated reader, the chains, the key | 1,117 | 1,111 | 800 | 981 | 800 |
 | 4 entering and leaving | `take_session`, `DirectSink::declare`, `FaceTable::split_mut`, `end_held`, `CoreGuard`'s let-go | 258 | 408 | 130 | 573 | 150 |
 | 5 choosing the table | `dispatch_declare_record` (the session's and the observer's), `dispatch_record_with_local`, `lend_ref` | 91 | 441 | 160 | 568 | 200 |
-| 6 the peer's rows | `resolve_rows`, `bind`, `apply_undeclared`, the key's text taken and given back; the package's `RawRows`, `lent_raw_space`, `KeySpace::kept` | 1,181 | 572 | 450 | 1,261 | 800 |
+| 6 the peer's rows | `resolve_rows`, `bind`, `apply_undeclared`, the key's text taken and given back; the extended build's `RawRows`, `lent_raw_space`, `KeySpace::kept` | 1,181 | 572 | 450 | 1,261 | 800 |
 | 7 the write filters | `KeyMeets::call`, the walk of the session's own rows, `relate` | 488 | 942 | 420 | 498 | 420 |
 | **whole** | | **4,067** | **4,765** | **2,720** | **5,937** | **3,320** |
 
-The targets leave the preset 1,347 and the package 747 under zenoh-pico. A step that comes to less
+The targets leave the preset 1,347 and the extended build 747 under zenoh-pico. A step that comes to less
 than its row is paid from that and named in its report; the whole is what is judged.
 
 Where zenoh-pico does the same with less, by line, and what wz does instead:
@@ -219,24 +152,24 @@ Where zenoh-pico does the same with less, by line, and what wz does instead:
   (`vendor/zenoh-pico/src/session/interest.c` @ `_z_interest_process_declares(`); wz takes its lock
   once a unit and pays for each the take, the look at whether the session is live, the face's
   parts, the gets that ended, the filters' memo compared and the release: 204 in the preset, 287 in
-  the package.
+  the extended build.
 - **5.** its switch on the tag is the choice; wz matches the kind in the sink, in the session's
   dispatch, in the observer's and in the table's.
-- **6.** the package's rows live in spans lent to it, and every step over them resolves the span
+- **6.** the extended build's rows live in spans lent to it, and every step over them resolves the span
   again (`lent_raw_space`, eight times an operation, 201) and finds the id again.
 
 The steps. Each deletes the body it replaces in the commit that replaces it, is counted on both
 builds, and grows none of the three images (`nostd`, `pdef`, `api`).
 
-| step | the structure | what it deletes | stage | preset | package |
-|---|---|---|---|---:|---:|
-| I1 one hold for a run of quiet units | the sink keeps the hold a quiet Declare leaves (`DirectSink::held`, the place a step's own hold is in already) and the next record takes it over. It is let go of before any call of the program, before a record that takes a face's send place, before the link is read again or waited for, and at the end of the take, so another thread waits for what one read brought at most. The gets that ended and the filters' verdicts are looked at once, as it is let go of | the take, the live look, the ended gets and the memo's compare of every unit after the first | 4 | -280 | -420 |
-| I2 one body from a frame to a kind | one loop reads a record's id, and one body a kind reads the view and hands it to the sink's arm of that kind. A kind keeps a body of its own, so a Push's frame still holds no larger view | `lend_slot`, `LentRecords::take_record` and the function table (`dyn EachRecord`) of a walk; the group's walk and a rejoined message go through the same loop | 2 | -310 | -650 |
-| I3 the kind read once | the arm of I2 names the kind and the kind names its table: the view goes to `dispatch_declare_view_with_local` | the matches of `dispatch_declare_record` and `dispatch_record_with_local` on a record already matched, and the second resolve of the table (`lend_ref`) | 5 | -280 | -370 |
-| I4 the row found once | storage is resolved once a record and lent to each step; an undeclaration finds its row once, and the row says whether another names its entity | `apply_undeclared`'s further looks at the same rows (the find, the scan for a twin, the take, the alias) | 6 | -120 | -460 |
-| I5 the unit's head read in place | a `Frame`'s id, its head, its gates and the start of its records' walk are one body with the walk of the datagram; the stage of a link's fragments is reached for a fragment and for a dropped `Frame` alone, so one body serves either stage. The package's clock read once a take is the single reader's | `UnitStage` and the two bodies of a datagram's dispatch it had, `RxReassembly::dispatch_in_place`, the lend of the Router taken for every unit, the calls between a unit's bytes and its records | 1 | -220 | -460 |
-| I6 the declaration's reader | a chain is judged as it is read (done) and a body with none asks nothing of one | what the generated reader still asks of a body with no chain; the rest of it is the codec's | 3 | -310 | -180 |
-| I7 a filter read by its facts | a pair is answered where it parts (done); the keys of the session's own rows are walked with the storage resolved once; a peer's row keeps whether its key met a filter, under the count of the filters' moves, so its undeclaration reads no key while they stand | the resolve of each row's span (`SpanCols::place`) at each step, and the second read of a key against every filter | 7 | -520 | -280 |
+| step | the structure | what it deletes | stage |
+|---|---|---|---|
+| I1 one hold for a run of quiet units | the sink keeps the hold a quiet Declare leaves (`DirectSink::held`, the place a step's own hold is in already) and the next record takes it over. It is let go of before any call of the program, before a record that takes a face's send place, before the link is read again or waited for, and at the end of the take, so another thread waits for what one read brought at most. The gets that ended and the filters' verdicts are looked at once, as it is let go of | the take, the live look, the ended gets and the memo's compare of every unit after the first | 4 |
+| I2 one body from a frame to a kind | one loop reads a record's id, and one body a kind reads the view and hands it to the sink's arm of that kind. A kind keeps a body of its own, so a Push's frame still holds no larger view | `lend_slot`, `LentRecords::take_record` and the function table (`dyn EachRecord`) of a walk; the group's walk and a rejoined message go through the same loop | 2 |
+| I3 the kind read once | the arm of I2 names the kind and the kind names its table: the view goes to `dispatch_declare_view_with_local` | the matches of `dispatch_declare_record` and `dispatch_record_with_local` on a record already matched, and the second resolve of the table (`lend_ref`) | 5 |
+| I4 the row found once | storage is resolved once a record and lent to each step; an undeclaration finds its row once, and the row says whether another names its entity | `apply_undeclared`'s further looks at the same rows (the find, the scan for a twin, the take, the alias) | 6 |
+| I5 the unit's head read in place | a `Frame`'s id, its head, its gates and the start of its records' walk are one body with the walk of the datagram; the stage of a link's fragments is reached for a fragment and for a dropped `Frame` alone, so one body serves either stage. The extended build's clock read once a take is the single reader's | `UnitStage` and the two bodies of a datagram's dispatch it had, `RxReassembly::dispatch_in_place`, the lend of the Router taken for every unit, the calls between a unit's bytes and its records | 1 |
+| I6 the declaration's reader | a chain is judged as it is read (done) and a body with none asks nothing of one | what the generated reader still asks of a body with no chain; the rest of it is the codec's | 3 |
+| I7 a filter read by its facts | a pair is answered where it parts (done); the keys of the session's own rows are walked with the storage resolved once; a peer's row keeps whether its key met a filter, under the count of the filters' moves, so its undeclaration reads no key while they stand | the resolve of each row's span (`SpanCols::place`) at each step, and the second read of a key against every filter | 7 |
 
 Verification. I1: a unit that calls the program lets go of the hold first; a close seen between two
 units of a run leaves the second undispatched; a writer on another thread gets the lock between two
@@ -252,10 +185,10 @@ The whole, counted as above at 9dc3894d29 on one machine, every step in:
 | build | zenoh-pico | wz | wz over zenoh-pico |
 |---|---:|---:|---:|
 | preset | 4,120 | 3,094 | 0.75 |
-| package | 4,097 | 4,001 | 0.98 |
+| extended | 4,097 | 4,001 | 0.98 |
 
-Both builds are under zenoh-pico, and neither reaches its target (2,720 and 3,320). The package's
-largest bodies are the one that reads a Declare and hands it on (540), the one a link hands its
+Both builds are under zenoh-pico, and neither reaches its target (2,720 and 3,320). The extended
+build's largest bodies are the one that reads a Declare and hands it on (540), the one a link hands its
 datagram to (512) and the session's and its peer's rows (365), over the spans those rows lie in. The images are smaller than the tree the steps started from, by
 the sections the size verdict reads: `api` 136 bytes, `pdef` 296, `nostd` 1,008, and the RAM of
 each unchanged. Two things hold that down where a record is read for links and for groups alike:
