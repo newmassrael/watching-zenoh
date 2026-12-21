@@ -1,7 +1,0 @@
-value = "0828cf3cd1b8ed94d701193e631a948ab16b37b2"
-at = 1797812259
-
-[[prefixes]]
-items = [3285, 3286, 3287]
-verdict = "fail"
-said = "gine.rs:17473: all(wz_send_lock, wz_in_place) and wz_owes_answers"
