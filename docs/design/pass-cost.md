@@ -280,3 +280,111 @@ PC-1's place decoding (estimated +100 to +300 B of code).
   wait lets it go as today.
 - PC-5 takes the lock out of the ABIs' hands; a test lock in session-core's tests
   (app_transport.rs:548, :1197) that counts or blocks becomes a test of the platform lock's form.
+
+## 8. The reading again, on the driven form at the step-at-rest tip
+
+PC-1 and PC-5 landed, and one-drive (`docs/design/one-drive.md`) and step-at-rest
+(`docs/design/step-at-rest.md`, rest-1 to rest-3) replaced the bodies sections 3.2 to 3.4 were to
+change. This section counts what a put and its receive still cross, on the tip of rest-3
+(`85a32d5185`), to choose the next step. The counts are of the code, not of instructions: two
+sessions over one program's transport each (the at-rest tests' `Carry`, `wz-capi-coop`
+`tests::app_listen`), both bound to the test's thread as a program that drives its sessions binds
+them, the listener a peer with the pico preset's limits (10 faces, 1 handshake), the dialler a
+client, a put of 8 bytes followed by two rounds of a step of each (four steps a put).
+
+| per put, both sides | count | where |
+|---|---:|---|
+| takes of a session's lock | 1 | the put's own (`live_to_publish`); no step takes it |
+| readings of the clock | 4 | one a step |
+| holds of the transport's table | 9 | below |
+
+The nine holds:
+
+| hold | per put | needed |
+|---|---:|---|
+| `AppTransport::waits_are_looks`, asked by `AppWaits::bound` at every step's wait | 4 | no: it reads the drive's binding |
+| `AppTransport::send_once`'s gate (the leave to call and the link's gate) | 1 | yes |
+| `AppTransport::send_answered` (the program's answer to the send) | 1 | yes |
+| `AppTransport::received` (the program hands the bytes to the other side) | 1 | yes |
+| `AppStreamSocket::try_read` (the bytes, their end and what was drained) | 1 | yes |
+| `Held::holds_input`, asked by the stream link after its read | 1 | no: the row's mark answers it |
+
+With the build's own limits in place of the preset's (1,000 faces), each session lends more rows
+than a word has bits, no word marks them, and every step's look asks the table (13 holds a put).
+A session of the pico preset lends fewer rows than a word has bits: the listener's are its dial
+role's, its 10 faces', its handshake's and its port's, the client's its dial's.
+
+zenoh-pico does the same work so:
+
+| zenoh-pico | wz after PC-6 |
+|---|---|
+| a put takes the transport's tx mutex once (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`) and writes the socket under it | the put takes the session once; the send is the gate's hold and the answer's, the program called between them with no hold (PC-5, section 3.5: a call into the program under the table's lock could re-enter it) |
+| the socket's receive is the kernel's | the program's `received`: one hold |
+| the client's read task reads its socket with no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `if (!_z_unicast_client_read(ztu, curr_peer, &to_read)) {`); a pass with nothing to read is one receive that finds nothing | a step reads the clock once and its look reads the rows' marks with no hold; a step with nothing to read takes no hold |
+| the read's bytes are taken by `_z_link_socket_recv_zbuf` | `try_read`: one hold |
+| the read task reads no clock; the lease task reads its own | one reading a step |
+
+So sections 3.2 and 3.3 hold already on this form: a step takes no hold of the session and reads the
+clock once, and the put takes the session once. Their rows (`PC-2`, `PC-3`) are withdrawn with
+that reason (coordinator, 2026-12-21); they were not read on the form whose sessions each run a
+read thread (`threads`), where the reading is the thread's loop. Section 3.4 (`PC-4`) is a count
+of instructions in the turn's bodies, which this count cannot see: it is read again from a profile
+of the same put on main once rest-3 lands.
+
+### 8.1 PC-6: the words read with no hold lie outside the table
+
+Two of the facts a step asks of the table are words it could read with no hold: whether a thread
+is bound to drive the transport (`AppLinkTable::is_bound`), asked by every wait, and whether a
+link has something to read, which the row's mark says (`ReadyWord`) and which the stream link asks
+of the table after each read. The marks of a run of rows a session lent already lie in that run's
+storage. The heap's mark word and the drive's binding lie in the table's own bytes, which every
+hold reaches as `&mut AppLinkTable`: that reach claims every byte of the table as its own, so a
+word read through a pointer an earlier hold made is read through a reach the newer hold ended. Read
+under the language's aliasing rules, that is a defect of rest-3's heap word, not observed failing:
+item 1 lands first, as its fix, with a test that the word lies outside the table's bytes
+(`the_heap_s_word_lies_where_no_hold_of_the_table_reaches`, which the interpreter's lane, Vmiri,
+runs too).
+
+The structure:
+
+1. **The mark word lies beside the table, in its transport** (`AppTransport`'s `ready`), in the
+   memory the transport and its table already share, which stands for as long as the table: no
+   allocation of its own. It is written in a hold of the table alone, so the holds keep their
+   order, and read with none (`AppTransport::marked`); the table holds its place (`Rows`),
+   written at the start of every hold from the transport the hold is made through
+   (`AppTransport::with`). The drive's binding left the table for the transport on main by
+   another lane (`9b1487e072`, its word `AppTransport`'s `drive`, its binders counted in the
+   table), which this step's first form also moved and gave way to in the merge.
+
+2. **Every link is marked in the transport's one word, and its read asks its mark whether it
+   holds more** (`Held::holds_input`, `AppTransport::marked`). A link's bit is named by the count
+   in its handle, and the table names each link by a count whose bit no link open beside it holds
+   (`Rows::count_from`), skipping the counts between; so a link finds its bit from the transport
+   alone, whichever rows hold it, the heap's or a run of any length, and the read of one link
+   lowers no other's. The link carries nothing for it, nor do the session's waits or its lease:
+   the run heads' words, `LinkMarks`, `ReadyAt` and `RowsLease::ready` go, and with them the
+   table's answer for a row no word marked (a run of more than 32 rows, a heap row past 32),
+   which every look and every link's read asked under the table's lock. Up to 31 links open at
+   once on one transport each have a bit of their own; one past them takes the word's last bit,
+   which is shared, raised as each is named and never lowered, so a look at such a link asks the
+   table. A session of the pico preset opens at most 13 rows (its 10 faces, its handshake, its
+   dial role and its port), so two of them on one transport never reach it. The answer is the
+   table's: the table raises the mark in the hold that brings the link something and lowers it
+   in the hold whose read leaves it nothing (`Link::lower_if_read`). A mark raised by room
+   alone answers once, and the read after it lowers it.
+
+Deletes: `Rows`'s `heap_ready` word (its place stays) and the hold of `AppTransport::marks`
+(item 1); the hold of `Held::holds_input`, the run head's word (`Run::ready`,
+`Run::ready_word`), `ReadyWord::marked_in` and `MarkedIn`, `Rows::heap_word`, `Rows::word_of`,
+`Rows::ready_of`, `AppLinkTable::ready_word`, `LinkMarks`, `ReadyAt`, `RowsLease::ready`,
+`AppTransport::marks`, `AppWaits::told` and the marks fields of `Held` and `AppWaits` (item 2).
+
+Estimate: 9 holds a put to 4 (the gate, the answer, the hand-in, the read), the four of
+`AppTransport::waits_are_looks` by main's `9b1487e072` and the one of `Held::holds_input` by
+item 2; a hold is the platform's lock taken and let go and the call it makes, about 30 to 40
+instructions, so about -30 to -40 Ir a put on this form for this step, -150 to -200 with main's. RAM: the table's heap word gives way to that word's place
+(`Rows` stays 56 bytes, its padding taken) and the transport gains the word (4 bytes, 8 with
+its alignment, once a program). Item 2 takes 16 bytes off every session's waits (`AppWaits`,
+each clone of them included) and 8 off its lease, adds nothing to a link, and leaves the run head
+its size (the word lay in its padding): below 0 from the first session on. It does not close the gap
+section 1 reads: what this form still pays beyond zenoh-pico is in the turn's bodies (`PC-4`).

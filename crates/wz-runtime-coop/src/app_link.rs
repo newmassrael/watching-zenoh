@@ -59,7 +59,7 @@ use wz_session_core::app_link_table::{
     OpenProgress, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{
-    AppTransport, LinkMarks, RowsLease, Sent, SessionTransport, TransportHold,
+    AppTransport, RowsLease, Sent, SessionTransport, TransportHold,
 };
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
@@ -1158,12 +1158,13 @@ impl Held {
         );
     }
 
-    /// Whether a read of the link answers now: the program queued input the link has not read, or
-    /// ended it, which the read after the last of that input reports. Keeps no waker, so a wait's
-    /// stands.
+    /// Whether a read of the link may answer now: the program queued input the link has not read,
+    /// or ended it, which the read after the last of that input reports. Told by the row's mark
+    /// with no hold of the table, which raises it in the hold that brings the link something and
+    /// lowers it in the read that leaves it nothing; a mark raised by the open's answer or by room
+    /// alone costs one read, which lowers it.
     fn holds_input(&self) -> bool {
-        self.transport
-            .with(|table| table.poll_readable(self.handle, None))
+        self.transport.marked(self.handle)
     }
 
     /// Wait up to `timeout_ms` for `awaited`: whether it came.
@@ -1267,12 +1268,6 @@ fn until(
 pub struct AppWaits {
     transport: TransportHold,
     wake: wait::Waits,
-    /// The words the session's links are marked in: the heap's, in the table of `transport`,
-    /// which these waits hold, and the one of the rows the session lent
-    /// (`SessionLinks::lend_program_queues`), which lies in the storage it lent them of, in the
-    /// session's block; every holder of the session's waits lies in that block too, so it stands
-    /// for as long as they reach it. A row no word marks is asked of the table.
-    marks: LinkMarks,
 }
 
 /// Move the entries of `on` that `is_ready` answers for to its front, each asked once: how many
@@ -1297,7 +1292,6 @@ impl AppWaits {
     #[cfg(test)]
     fn new(transport: TransportHold) -> Self {
         Self {
-            marks: transport.marks(),
             transport,
             wake: wait::Waits::heap(),
         }
@@ -1307,30 +1301,18 @@ impl AppWaits {
     /// (`SessionLinks::lend_wake`): until then each wait looks once.
     fn unwoken(transport: TransportHold) -> Self {
         Self {
-            marks: transport.marks(),
             transport,
             wake: wait::Waits::new(),
         }
     }
 
-    /// Whether `wait`'s link is told by a mark (`Self::marked`): the wake and another stack's
-    /// entries are, and a link whose row a word marks.
-    fn told(&self, wait: LinkWait) -> bool {
-        match wait.on {
-            // SAFETY: the words stand while these waits reach them (`Self::marks`, the field).
-            WaitOn::AppLink(handle) => unsafe { self.marks.marked(handle) }.is_some(),
-            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => true,
-        }
-    }
-
     /// Whether `wait`'s link may have what it waits for, told by its mark with no lock: what waits
-    /// for input alone, whose mark stands until a read leaves the link with none, or on the stack's
-    /// wake. Entries of another stack's are never ready here ([`Self::ready`]), nor a link no word
-    /// marks, which the caller asks of the table (`Self::told`).
+    /// for input alone, whose mark stands until a read leaves the link with none
+    /// (`AppTransport::marked`), or on the stack's wake. Entries of another stack's are never ready
+    /// here ([`Self::ready`]).
     fn marked(&self, wait: LinkWait) -> bool {
         match wait.on {
-            // SAFETY: as `Self::told` states.
-            WaitOn::AppLink(handle) => unsafe { self.marks.marked(handle) }.unwrap_or(false),
+            WaitOn::AppLink(handle) => self.transport.marked(handle),
             WaitOn::Wake(_) => self.wake.take_woken(),
             WaitOn::Socket(_) | WaitOn::Event(_) => false,
         }
@@ -1385,10 +1367,10 @@ impl AppWaits {
 /// the front of `on`, `ready` of them, so the wait's last look leaves its answers there. The
 /// entries are the caller's, seen through cells.
 ///
-/// The entries are told by the marks of their rows ([`AppWaits::marked`]) with no lock, and asked
-/// of the table ([`AppWaits::ready`]), in one hold, only where a mark does not tell (a row has no
-/// word, or an entry waits for room, which no mark stands for) or where the wait goes on to park,
-/// which keeps its waker there. Whether every entry is told is read before any is: the look at the
+/// The entries are told by the marks of their links ([`AppWaits::marked`]) with no lock, and asked
+/// of the table ([`AppWaits::ready`]), in one hold, only where a mark does not tell (an entry waits
+/// for room, which no mark stands for) or where the wait goes on to park, which keeps its waker
+/// there. Whether every entry is told is read before any is: the look at the
 /// wake takes it, and one taken by a look the table's then answers would be lost.
 ///
 /// No wake is lost between the two: the program's call raises the mark and takes the waker kept
@@ -1404,10 +1386,7 @@ impl Look for Found<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
         let (waits, on) = (self.waits, self.on);
         self.ready = 0;
-        if on.iter().all(|entry| {
-            let wait = entry.get();
-            !wait.room && waits.told(wait)
-        }) {
+        if on.iter().all(|entry| !entry.get().room) {
             self.ready = to_front(on, &mut |wait| waits.marked(wait));
             if waker.is_none() {
                 return self.ready == 0;
@@ -2554,15 +2533,10 @@ where
     /// accepts on a listener, takes a row of `queues` in the transport's table and none of the
     /// heap; the rows go back as the links are dropped.
     fn lend_program_queues(&mut self, queues: LentRows) {
-        // The rows a lend before took go back first, and with them the word the waits read: the
-        // table holds one lend of the session's. The session takes its waits after this.
+        // The rows a lend before took go back first: the table holds one lend of the session's.
         self.rows = None;
         self.transport.rows = None;
         self.rows = self.transport.lend_rows(queues);
-        self.waits.marks = self
-            .waits
-            .marks
-            .lending(self.rows.as_ref().and_then(RowsLease::ready));
     }
 
     // The links' one wake, which every link they open and every waiter on them waits on.
@@ -4743,54 +4717,43 @@ mod tests {
         (links, waits, listener)
     }
 
-    /// A look of the session's waits tells its links by the marks of their rows, the rows it lent
-    /// or, where it lent none, the heap's, and takes the table in no look that finds one or none:
-    /// a port with no link accepted is not ready, one with a link is at every look until it is
-    /// taken, and neither look reads the transport. An entry that waits for room and a session
-    /// that lent more rows than a word has bits ask the table, and are told the same. Turned red by
-    /// waits that do not carry the lend's word (`AppLinks::lend_program_queues`) or the heap's
-    /// (`AppWaits::unwoken`), a heap row raised in no word (`Rows::find_marked`), a lend again
-    /// that leaves the word of the rows it gave back, or a look that takes the transport where the
-    /// marks tell (`Found::pending`).
+    /// A look of the session's waits tells its links by their marks in the transport's word,
+    /// whichever rows they lie in: the rows it lent, more rows than the word has bits, or the
+    /// heap's. It takes the table in no look that finds one or none: a port with no link accepted
+    /// is not ready, one with a link is at every look until it is taken, and neither look reads
+    /// the transport. An entry that waits for room asks the table, and is told the same. Turned
+    /// red by a link marked in a word of its run (`Rows::find_marked`), or a look that takes the
+    /// transport where the marks tell (`Found::pending`).
     #[cfg(any(unix, windows))]
     #[test]
-    fn a_look_is_told_by_the_marks_of_the_rows_and_takes_no_lock() {
+    fn a_look_is_told_by_the_marks_of_the_links_and_takes_no_lock() {
         let queue = wz_session_core::limit_binding::Quota::at_most(64);
-        for (rows, told) in [(2, true), (33, false), (0, true)] {
+        for rows in [2, 33, 0] {
             let (_room, lent) = lent_rows(rows, queue);
             let (_script, transport) = transport();
-            let (mut links, waits, listener) = listening(&transport, lent);
-            let port = listener.port.held.handle;
-            // SAFETY: the transport and the rows lent stand past every look below.
-            let marked = |waits: &AppWaits| unsafe { waits.marks.marked(port) };
-            assert_eq!(marked(&waits).is_some(), told, "{rows} rows");
-            let on = LinkWait::input(WaitOn::AppLink(port));
+            let (_links, waits, listener) = listening(&transport, lent);
+            let on = LinkWait::input(WaitOn::AppLink(listener.port.held.handle));
             // Made inside a hold of the table where the marks tell: a look that took it would wait
             // on itself.
             let look = |wait: LinkWait| {
-                if told && !wait.room {
-                    transport.with(|_| waits.wait_ready(&mut [wait], 0))
-                } else {
+                if wait.room {
                     waits.wait_ready(&mut [wait], 0)
+                } else {
+                    transport.with(|_| waits.wait_ready(&mut [wait], 0))
                 }
             };
             assert_eq!(look(on), 0, "CONTROL: none accepted");
             transport
                 .accepted(listener.port.held.handle, "tcp/198.51.100.3:50000")
                 .expect("accepted");
-            assert_eq!((look(on), look(on)), (1, 1), "until it is taken");
+            assert_eq!(
+                (look(on), look(on)),
+                (1, 1),
+                "{rows} rows: until it is taken"
+            );
             assert_eq!(look(LinkWait { room: true, ..on }), 1, "asked of the table");
             assert!(matches!(listener.port.accept(), Ok(Some(_))));
             assert_eq!(look(on), 0, "taken");
-
-            let (_none, none) = lent_rows(0, queue);
-            drop(listener);
-            links.lend_program_queues(none);
-            assert_eq!(
-                marked(&links.waits()).is_some(),
-                rows == 0,
-                "a lend of none leaves no word of the rows it gave back"
-            );
         }
     }
 
@@ -4863,6 +4826,33 @@ mod tests {
             PEER,
         )
         .expect("the program answers up")
+    }
+
+    /// A stream tells whether it may hold input by its mark, with no hold of the table: the
+    /// program's answer that the link is up marks it, the read that finds nothing lowers it, bytes
+    /// that come mark it again and the read that takes them lowers it. Turned red by the table asked
+    /// in place of the mark (`Held::holds_input`), which answers the link just up as holding
+    /// nothing, or by a mark a read leaves standing.
+    #[test]
+    fn a_stream_tells_what_it_holds_by_its_row_s_mark() {
+        let (_script, transport) = bindable();
+        let stream = dialled(&transport);
+        assert!(stream.holds_unread(), "the answer that it is up marks it");
+        let mut buf = [0u8; 8];
+        assert!(
+            matches!(stream.try_read(&mut buf), Ok(None)),
+            "nothing to read"
+        );
+        assert!(
+            !stream.holds_unread(),
+            "the read that found nothing lowered it"
+        );
+        transport
+            .received(stream.held.handle, b"abc", None)
+            .expect("taken");
+        assert!(stream.holds_unread(), "the bytes marked it");
+        assert!(matches!(stream.try_read(&mut buf), Ok(Some(3))));
+        assert!(!stream.holds_unread(), "the read that took them lowered it");
     }
 
     /// On a transport bound to a drive thread, a frame its link is handed on another thread is

@@ -2030,7 +2030,7 @@ typedef struct wz_capi_c_link_cause_t {
  * on it is the program's again, to free or to give again. Its bytes are the
  * library's to write; it needs no initial value. The same size on every
  * target. */
-#define WZ_CAPI_C_TRANSPORT_STORAGE_SIZE 200
+#define WZ_CAPI_C_TRANSPORT_STORAGE_SIZE 208
 typedef struct wz_capi_c_transport_storage_t {
   uint64_t _opaque[WZ_CAPI_C_TRANSPORT_STORAGE_SIZE / 8];
 } wz_capi_c_transport_storage_t;
