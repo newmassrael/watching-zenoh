@@ -1,6 +1,8 @@
-# Formal models of wz: the promises are written here, and SCE's judge checks them
+# Formal models of wz
 
-Status, 2026-12-08: every manifest here is judged by the judge of the SCE revision wz pins, `sce-codegen formal models --manifest`, in Layer FM, once a night (nightly.yml, `formal-models`; section 6). Its refusals of the declarations and how each is met are section 7.
+Status: reference, 2026-12-22.
+
+Every manifest here is judged by the judge of the SCE revision wz pins, `sce-codegen formal models --manifest`, in Layer FM, once a night (nightly.yml, `formal-models`; section 6). Its refusals of the declarations and how each is met are section 7.
 
 wz is to be generated from SCE documents for Rust and C, and checked with TLA+ as SCE ADR 0115 lays
 out (`vendor/sce/docs/adr/0115-*.md`): a promise module (level 1) says what a user may rely on, a
@@ -148,10 +150,8 @@ Neither upstream preset paces fragments; the promise is what a sender over a pac
 | `Restart` | the run starts again at one after a held fragment | two held fragments in a row (`LetsBurst`) | broken |
 | `Subtract` | a held fragment waits the gap less the time already passed | a fragment written later than the gap after the last write (`BoundedDelay`) | broken |
 
-Run by hand with TLC 1.7.4 on 2026-11-28, outside the judge: the holding configuration found no
-violation in 57162 distinct states and refines the promise, and each configuration with a part
-taken out found the violation the table names. Not modelled: a timer that wakes late, a clock
-that goes back, and the time a write takes (the module's "Taken as given").
+Not modelled: a timer that wakes late, a clock that goes back, and the time a write takes (the
+module's "Taken as given").
 
 ### The API of the zenoh-pico preset (2026-11-28)
 
@@ -187,24 +187,6 @@ entry becomes `abstract` and these runs move to the model that refines it.
 | `TimelyLink` | a link that holds delivers within the lease | a DELETE told of a token alive while its link held (`NoFalseDeath`) |
 | the fairness of `LiveSpec` | a get's timeout comes | a get left waiting for ever (`GetsEnd`): no Final need come, and a query refused at its queryable is sent none |
 
-Run by hand with TLC 1.7.4 on 2026-11-28, outside the judge (exit 0 holds, 12 an invariant
-violated, 13 a temporal property violated):
-
-| Configuration | Exit | Distinct states | Found |
-|---|---|---|---|
-| `PicoApiService.cfg` | 0 | 974934 | no violation |
-| `PicoApiService_samples.cfg` | 0 | 492734 | no violation |
-| `PicoApiService_liveliness.cfg` | 0 | 10284 | no violation |
-| `PicoApiService_queries_live.cfg` | 0 | 21484 | no violation, `GetsEnd` holds |
-| `PicoApiService_samples_without_waits.cfg` | 12 | 3234 | `NothingAfterGone` |
-| `PicoApiService_samples_without_one_route_order.cfg` | 12 | 12492 | `InOrder` |
-| `PicoApiService_samples_without_one_route_once.cfg` | 12 | 3030 | `AtMostOnce` |
-| `PicoApiService_samples_without_stream_link.cfg` | 12 | 2678 | `ReliableNoGap` |
-| `PicoApiService_liveliness_without_timely_link.cfg` | 12 | 199 | `NoFalseDeath` |
-| `PicoApiService_queries_live_without_fairness.cfg` | 13 | 21484 | `GetsEnd` |
-
-The states of a violating run are those TLC had found when it stopped, and depend on its workers.
-
 What the mechanism promises above refine of it. Each is a hand model today; the system model that
 would compose them under this promise is SCE ADR 0115 D7's, generated from the documents, and not
 built.
@@ -227,34 +209,23 @@ listeners and the advanced publisher and subscriber; the close of a publisher's 
 session, which is their undeclaration here; a publisher and a subscriber of the same session,
 whose delivery is within the session and is one the promise allows.
 
-### The connection events of the pico C ABI (2026-11-28)
+### The connection events of the zenoh-pico C ABI (2026-11-28)
 
 `conn-events/` holds the model of the owner's ruling on CN4 (`docs/c-abi-migration/feat-conn-scout.md`,
-section 8) after DEC2 and the request R1 to R8 of `docs/c-abi-migration/conn-events-model.md`,
-written and run by hand by the formal track. TLC's 26 runs answer as declared: four hold; twenty
-break the property each names, one or two for each of the thirteen parts and two of progress, with
-no fairness and with the dial role's alone; and two witnesses, declared as failing runs because
-the judge has no form for a state that must be reached, show that the base size reaches a pool
-place used again and a refusal with one place held and one with a face. The model also states an
-inductive invariant, `IndInv`, which implies `SlotBound`, `InFlightBound`, `InOrder`,
-`AtMostOnce`, `NothingAfterGone`, `RefusedOnlyWhenHeld`, `NoLostWakeUp` and
-`AnnouncedByNumber`. Apalache 0.63.0, run by hand, holds base, step and implies at the base and
-the four-change sizes, so those eight hold there for every length of execution, and the base at
-the wider size, whose step and implies are in progress; taking out any one of the eleven parts
-`IndInv` rests on breaks the step with the base holding. The manifest declares those runs
-(`inductive`), which the judge hands to Apalache; the README there has each run's answer. It is a
-directory of its own because the judge reads the modules beside the manifest it is given (SCE ADR
-0146: the paths of a models manifest are read relative to its directory) and refuses a module there
-that its manifest does not declare, so the gate runs the judge once on each manifest under
-`docs/formal`.
+section 8) after DEC2 and the request R1 to R8 of `docs/c-abi-migration/conn-events-model.md`; its
+README says what each part keeps, the sizes each run is made at and the inductive invariant `IndInv`
+Apalache checks. Each model with a manifest of its own is a directory of its own because the judge
+reads the modules beside the manifest it is given (SCE ADR 0146: the paths of a models manifest are
+read relative to its directory) and refuses a module there that its manifest does not declare, so
+the gate runs the judge once on each manifest under `docs/formal`.
 
 ### A session's declarations at its peers (2026-12-02)
 
 Written before the code of lane D4 (`docs/design/d4-declarations-once.md`, section 8.1), as its
-acceptance asks. Run by hand with TLC 1.7.4: the base holds (1,482 distinct states) and each
-configuration below breaks what it names. The run without `Exclusion` is the zenoh-pico preset's
-form (the ruling of 2026-12-02 on R1 of that design: off in the preset, on in wz's release
-profiles); it still refines the service, whose promise without the switch does not hold `Exact`.
+acceptance asks. The run without `Exclusion` is the zenoh-pico preset's form (the ruling of
+2026-12-02 on R1 of that design: `declaration-refusal-excludes` off in the preset, on in the
+profiles that name it, such as `configs/profiles/host-peer-all.conf`); it still refines the
+service, whose promise without the switch does not hold `Exact`.
 
 | Part (constant) | What it keeps | Without it TLC is to find | Promise |
 |---|---|---|---|
@@ -272,7 +243,7 @@ the model as in the engine.
 
 The first promise of the SCE and thin-seam conversion of the zenoh-pico preset, written for the
 place most fixes of the cooperative engine landed (a drop, a lock, a query's end, a close, a
-callback) and where a program of the DLL sees a use after free, a deadlock or a callback after its
+callback) and where a program of the pico C ABI sees a use after free, a deadlock or a callback after its
 undeclaration. `EntityLifecycleService` is at the grain of the C API and names no mechanism;
 `EntityLifecycles` is the structure the architecture aims at, not the code of today: one door of
 the sans-I/O core through which every input passes and which takes each end once, the core's
@@ -300,9 +271,8 @@ Decided on 2026-12-04, under the owner's delegation:
    thread answers `EDEADLK`) and a grace period is not waited from inside a read-side section
    (Linux RCU: `synchronize_rcu` there deadlocks, `call_rcu` defers the free). The free is deferred
    to the last release of the row's latch, which asks no order of the program. The form `TRUE`
-   stays as the configuration that shows why it is not the promise. Section 8.5 of
-   `docs/c-abi-architecture.md` states that form for an undeclaration and is to be amended by the
-   lane that owns that file.
+   stays as the configuration that shows why it is not the promise; section 8.5 of
+   `docs/c-abi-architecture.md` states the form `FALSE`.
 2. An undeclaration of what a close ended waits as one made before the close does, then answers
    CLOSED. Its return is the point after which no call of the row runs (linearizability, Herlihy
    and Wing, 1990), whichever call ended the row; zenoh-pico's answer at once leaves a program no
@@ -325,67 +295,12 @@ Decided on 2026-12-04, under the owner's delegation:
 A row's callback is called at most `MaxCalls` times: a callback re-entered for ever on its own
 thread never returns, which no fairness of one return excludes.
 
-Run by hand with TLC 1.7.4 on 2026-12-04, outside the judge (`-lncheck final`, 12 workers):
-
-| Configuration | Exit | Distinct states | Found |
-|---|---|---|---|
-| `EntityLifecycles.cfg` | 0 | 87985 | no violation, `Refines` and `Ends` hold (3 min 10 s) |
-| `EntityLifecycles_handles.cfg` | 0 | 17168 | no violation |
-| `EntityLifecycles_inside_waits.cfg` | 0 | 22180 | no violation |
-| `EntityLifecycles_without_fairness.cfg` | 13 | 3419 | `Ends` |
-| `EntityLifecycles_inside_waits_without_program_order.cfg` | 13 | 22360 | `Ends` |
-| `EntityLifecycles_without_stop_at_end.cfg` | 12 | 102 | `NothingAfterEnd` |
-| `EntityLifecycles_without_latch_wait.cfg` | 12 | 142 | `NothingAfterEnd` |
-| `EntityLifecycles_without_inside_skips.cfg` | 13 | 62 | `Ends` |
-| `EntityLifecycles_without_last_release.cfg` | 12 | 69 | `DropAfterCalls` |
-| `EntityLifecycles_without_end_once.cfg` | 12 | 724 | `DropOnce` |
-| `EntityLifecycles_without_refuse_closed.cfg` | 12 | 116 | `ClosedHoldsNothing` |
-
-Each of the six configurations with a part taken out, run again with `Refines` alone as the judge
-does, answers 13: the promise is broken without each part.
-
-Candidate defects: where today's code is believed to differ from the promise, read on `origin/main`
-at `2ce0c67a4d`. None is verified by a test or a run; each is a lead for the code's owners.
-
-- `crates/wz-capi-pico/src/abi.rs:566` (`obj_drop`), the body of `z_undeclare_subscriber`
-  (`crates/wz-capi-pico/src/pubsub.rs:4496`) and of every undeclaration `retire_doors!` makes:
-  answers `Z_OK` for a gravestone and after the session's close, where the promise and zenoh-pico
-  answer UNKNOWN (`_Z_ERR_ENTITY_UNKNOWN`) and CLOSED (`_Z_ERR_SESSION_CLOSED`).
-- `crates/wz-capi-coop/src/engine.rs:14331` (`undeclare_row`, `None => {}`): an undeclaration whose
-  row a close already took out of its table returns at once, with no wait for a call of the row
-  running on another thread and before its closure is dropped; the promise waits there as before
-  the close (`NothingAfterEnd`). zenoh-pico also returns at once there.
-- `crates/wz-capi-coop/src/engine.rs:14385` (`wait_for_let_go`: `delivers_here`) and
-  `crates/wz-capi-pico/src/ffi.rs:449` (`wait_at_most`: `InCallback::here`): the code keeps the form
-  `InsideWaits = FALSE` (no wait on any thread inside a callback), where
-  `docs/c-abi-architecture.md` section 8.5 states the form `TRUE`, which the model shows can wait
-  for ever without an order of the program. One of the two is to change.
-- `crates/wz-capi-pico/src/ffi.rs:449` with `crates/wz-capi-pico/src/session.rs:5291`: the door's
-  wait for a session's closures is skipped on a thread inside a callback of any session, not only
-  of the one closed, so a close of one session made in a callback of another may return before the
-  closures of the first are dropped (two sessions, outside the model).
-- Both leads on `crates/wz-capi-pico/src/ffi.rs:449` go with the door's wait, which D3-10 removes
-  (`docs/design/d3-one-call-path.md` section 11.7): the join is the engine's alone, and its form
-  inside a callback is `delivers_here`'s.
-
-Of these four (D-a to D-d, in this order), three are paid in code by the landing filed as ledger
-Round 4924 (merge `20bc4b4e2d`, ledger commit `50cc2d814f`), and the fourth by a later one:
-
-- D-a: the C door answers an undeclaration with what it found, UNKNOWN for a gravestone and
-  CLOSED for what a close ended (`1904ee5517`, `ce479d0c08`; an entity declared on a closed
-  session, `57b9fe4be0`; the advanced subscriber, `7f41afdeac` and `f1ce650a10`).
-- D-b: `undeclare_row` waits for the call and the drop of a row the close took, then answers
-  CLOSED (`2394a6e5fd`); a declaration on a closing session is refused (`53af604a28`, decision 3).
-- D-c: section 8.5 of `docs/c-abi-architecture.md` now states the form `InsideWaits = FALSE` that
-  the code keeps (`43970545ba`, decision 1), with a test that ends another row from inside a
-  callback (`7f02beaf1c`).
-- D-d is paid by `a6179606e3`, which removes the door's `wait_at_most` from
-  `crates/wz-capi-pico/src/ffi.rs`: the engine's undeclare and close join wait, and skip only
-  inside a callback of the same session (`EngineDeliveries::delivers_here`,
-  `crates/wz-capi-port/src/deliveries.rs`), held by the coop test
-  `an_undeclare_inside_another_sessions_callback_waits_for_the_call`. The two other waits that
-  asked a thread-wide mark (a miss listener's retraction, a column's join) ask their own engine
-  since `ad239935cb` and `eff9aaee44`.
+The code keeps the three decisions. The C door answers an undeclaration with what it found,
+UNKNOWN for a gravestone and CLOSED for what a close ended; `undeclare_row` waits for the call and
+the drop of a row the close took, then answers CLOSED; a declaration on a closing session is
+refused. The engine's undeclare and close join wait, and skip only inside a callback of the same
+session (`delivers_here`, `crates/wz-capi-coop/src/engine/deliveries.rs`), held by the coop test
+`an_undeclare_inside_another_sessions_callback_waits_for_the_call`.
 
 Not modelled: a query a queryable keeps, a background declaration, matching and connectivity
 listeners and the advanced entities (whose rows keep the same promise), a get's cancellation, two
@@ -395,37 +310,15 @@ sessions, the samples and replies themselves.
 
 `transport/` holds the first model SCE generates of a wz document, the proposed transport chart
 (`sources/session/proposed/transport.scxml`, `docs/c-abi-migration/transport-l2.md` section 6.8),
-and the contract modules of the two seams beside it: `transport_seam`, the frames and the life of
-the link, with SCE's standard `link_tx` imported below it (SCE ADR 0170, the amendment for the
-first seam written above another), and `session_seam`, what the session keeps of the row. Every
-`<sce:action>` of the chart is named as an operation of one of them; the close reason is the
-chart's own data. Its README states the bounds of each run and why they suffice.
-
-No seams manifest (`seams.json`) is written: it names a body of each seam and the statecharts the
-repository runs, and no Rust body is written against either contract yet (`transport_tx.rs` in
-wz-session-core implements no generated interface), while the chart is proposed and runs nowhere.
-
-Carried:
-
-- Import both seams and call them (sends as `sce:seam` invokes) when SCE order step 8 lets
-  `model` translate a seam invoke (ADR 0170, the amendment of order step 6, item 12). The
-  transport seam's header states, for each send, which state handles `dropped` and how.
-- Send every timer to `#_internal` when `model` translates a delayed send to the internal
-  queue: at SCE b0b41618233 it refuses one (`sce-build/src/formal/document_model.rs`, "a delay to
-  the internal queue"), though `generate` advises it and SCXML 6.2.4 delivers it when due.
-- The timed run of the chart, its deadlines judged on digital clocks, follows the landing of SCE's
-  per-document timed module; the runs declared now are untimed.
-- Run the manifest with `--record` once SCE's `Values.tla` parses again (SCE landing queue item
-  697): no run of it has been made.
-- SCE's `link_tx` writes its frame as `bytes[64]`, so the limit `frame_max` moves the transport
-  seam's frame and not the frame below it; and its world counts no frames, so that a send hands the
-  link one frame is not stated. Both are with the SCE session.
+and the contract modules of its two seams, `transport_seam` (stacked on SCE's standard `link_tx`,
+SCE ADR 0170) and `session_seam`. Its README states the bounds of each run and why they suffice,
+the bodies of the seams, what is judged and what is carried.
 
 ## 3. The judge is SCE's
 
 - The judge wz runs is `sce-codegen formal models --manifest <file>` (SCE ADR 0146, D1 and D7),
-  of the revision `vendor/sce` pins (ac5e3072e04, 2026-12-07), reached as every consumer reaches
-  the pinned binary (`sce_codegen_ensure` and `sce_codegen_binary` of
+  of the revision `vendor/sce` pins, reached as every consumer reaches the pinned binary
+  (`sce_codegen_ensure` and `sce_codegen_binary` of
   `scripts/lib/sce-codegen-oracle.sh`). It reads the modules beside the manifest, pins TLC 1.7.4
   and Apalache by digest in `sce-build/src/formal/toolchain.json`, fetches nothing
   (`sce-codegen formal install` does), refuses a manifest that names a tool, and leaves with 15 when
@@ -583,10 +476,6 @@ ends in Layer FM's time.
 control: `api-trace/traces/refuse_close_returns_inside_query.jsonl` is refused at the close's
 return; the second's, `refuse_settle_with_sample_owed.jsonl`, at the settle.
 
-The checker is wz's until SCE's judge takes a trace of a hand-written model: SCE's `sce-codegen
-formal traces` reads the runs of a document against `AppendixD`, and the runs of a door's and a
-link's tables against `HostHandle` and `LinkChannel`, and no other model. Asked of SCE on
-2026-12-08 (through its requests session); the checker moves into the judge when a traces
-manifest can name a module, its configuration and the mapping of a run's events to its actions,
-and judges altered runs the same way. Until then the move is debt `api-trace-checker-in-sce` of
+The checker is wz's; its move into SCE's judge, which reads a run of a hand-written model through
+a map the repository writes (SCE ADR 0211), is debt `api-trace-checker-in-sce` of
 `docs/formal/api-trace/README.md`, section 6.
