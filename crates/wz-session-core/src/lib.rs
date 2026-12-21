@@ -334,7 +334,7 @@ pub mod caps;
 pub mod policy;
 
 // A table of names kept as one text and the end of each name in it, made as the build compiles:
-// the policies' names. Unconditional, like `policy`.
+// the policies' names and the keys a link reads. Unconditional, like `policy`.
 mod joined_names;
 
 // Where a policy's or a limit's value is decided: the build's domain of each policy, the value
