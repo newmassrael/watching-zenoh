@@ -1,11 +1,11 @@
-# RFC — SCE Forge Extensions for Wire Protocol Synthesis
+# SCE Forge extensions for wire protocol synthesis (RFC)
 
-**Status:** **Draft (2026-04-24)**. Originates from the `watching-zenoh`
-project, which aims to synthesize a Zenoh-protocol-compatible stack
-(Rust for AP, C for MCU) entirely from SCXML + SCE Forge sources. This
-RFC enumerates the SCE capabilities that project requires but SCE does
-not yet provide, with motivation, proposed shape, non-goals, and phased
-rollout.
+Status: reference, 2026-10-30.
+
+The RFC wz sent SCE on 2026-04-24, kept as written: the SCE capabilities a
+Zenoh-protocol-compatible stack synthesized entirely from SCXML and SCE Forge
+sources (Rust for AP, C for MCU) needs and SCE did not provide, with
+motivation, proposed shape, non-goals and phased rollout.
 
 **Counterparts on acceptance:**
 - `ARCHITECTURE.md` → "Scope & Composition" charter admission
