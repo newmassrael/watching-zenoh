@@ -19,11 +19,11 @@ and what it waits for while the session is held.
 | Path | Links | Waits under the session? | How |
 |------|-------|--------------------------|-----|
 | `tcp/` over host sockets | `IpLinks` with `PosixTcpDial`, `WindowsTcpDial` | no | non-blocking connect, asked for writability |
-| `tls/` over host sockets | `IpLinks::with_tls` (`TlsDial`, `HostTls`) | no (this change) | connect begun, then one handshake step per ask |
+| `tls/` over host sockets | `IpLinks::with_tls` (`TlsDial`, `HostTls`) | no | connect begun, then one handshake step per ask |
 | `udp/` over any `IpLinks` | host, Zephyr | no | binds a socket; nothing to wait for |
-| `tcp/`, `udp/` over the program's transport | `AppLinks` | no (this change) | the program is asked; its report is polled |
+| `tcp/`, `udp/` over the program's transport | `AppLinks` | no | the program is asked; its report is polled |
 | `udp/` over lwIP | `LwipLinks` | no | binds a socket; `tcp/`, `tls/` unsupported |
-| `tcp/` over lwIP's raw API | `LwipTcpDial` in an `IpLinks` | no (this change) | SYN handed to lwIP, one poll per ask |
+| `tcp/` over lwIP's raw API | `LwipTcpDial` in an `IpLinks` | no | SYN handed to lwIP, one poll per ask |
 | `udp/` over Zephyr | `ZephyrLinks` | no | binds a socket; `tcp/` unsupported |
 | `tcp/` over Zephyr sockets | `ZephyrIpLinks` (`ZephyrTcpDial`) | **yes** | blocking `connect`; see below |
 | in-memory pair | `MemoryLinks` (`wz-session-mcu`) | no | a pair of queues |
@@ -44,13 +44,10 @@ a zero timeout, then `SO_ERROR`. Witnessed by `crates/wz-capi-coop/src/tests/dia
 
 ## `tls/`: connect, then the handshake one step per ask
 
-Before: the `tls/` branch fell to `open_initiator`, so `TlsDial::dial`
-(`crates/wz-tls-mbedtls/src/stream.rs:564`) ran under the session a blocking connect and then the
-whole handshake, waiting up to `HandshakeBudget::DEFAULT` (100 waits of 100 ms, ten seconds) for
-the peer's records. A peer that took the connection and never answered held every other caller
-of the session for ten seconds per dial.
-
-Now:
+The waiting `TlsDial::dial` (`crates/wz-tls-mbedtls/src/stream.rs:564`) runs a blocking connect
+and then the whole handshake, waiting up to `HandshakeBudget::DEFAULT` (100 waits of 100 ms, ten
+seconds) for the peer's records; under the session, a peer that took the connection and never
+answered would hold every other caller for ten seconds per dial. So the engine never calls it:
 
 - `IpLinks::begin_initiator` begins a `tls/` dial as it begins a `tcp/` one, with the channel's
   `dial_started` and a `PendingStream` that makes an `IpDriver::Tls` once the stream is made
@@ -69,7 +66,7 @@ Now:
   the waiting dial.
 
 The deadline of a begun handshake is the engine's open deadline, not the `HandshakeBudget`, which
-now bounds only the waiting `TlsDial::dial` (still used where a stack opens a link outside the
+bounds only the waiting `TlsDial::dial` (still used where a stack opens a link outside the
 engine). An over-the-wire stall is therefore given up after `open_timeout_ms`, together with the
 zenoh handshake, instead of after ten seconds of TLS alone.
 
@@ -87,24 +84,21 @@ channel's error), `a_heap_tls_dial_is_begun_and_asked_never_waited_for` in `ip_s
 begun dial answers nothing while the channel opens, holds and returns its buffers, never calls the
 waiting dial) and `a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_refuse_it` in
 `crates/wz-capi-coop/tests/tls_provider.rs` (both ends stepped on one thread). The engine-level
-`crates/wz-tls-mbedtls/tests/engine_tls.rs` now opens every `tls/` session through this path.
+`crates/wz-tls-mbedtls/tests/engine_tls.rs` opens every `tls/` session through this path.
 
 ## The program's transport (`AppLinks`)
 
-Before: `AppLinks` had no `begin_initiator`, so the default ran `open_initiator`, whose
-`open_link` (`crates/wz-runtime-coop/src/app_link.rs:357`) asked the program for the link and then
-waited, with the session held, until the program reported it up: parked on a condition variable for
-up to `OPEN_WAIT_MS` (ten seconds, `app_link.rs:69`) on a host, or for a fixed number of turns on an
-image. A program that answers `Pending` and reports `connected` from another thread later held
-every other caller for as long.
-
-Now `AppLinks::begin_initiator` (`app_link.rs:1122`) claims the buffers, asks the program
+`open_initiator`'s `open_link` (`crates/wz-runtime-coop/src/app_link.rs:357`) asks the program
+for the link and then waits until the program reports it up: parked on a condition variable for up
+to `OPEN_WAIT_MS` (ten seconds, `app_link.rs:69`) on a host, or for a fixed number of turns on an
+image; under the session, a program that answers `Pending` and reports `connected` later from
+another thread would hold every other caller for as long. So a dial does not use it:
+`AppLinks::begin_initiator` (`app_link.rs:1122`) claims the buffers, asks the program
 (`SessionTransport::begin_open`) and returns a `PendingAppLink` (`app_link.rs:672`) whose `poll`
 reads the table's `poll_open` without a waker: `Opening` answers nothing, `Open` makes the
 datagram or stream link exactly as `open_initiator` does, `Closed` is a refusal. Dropped while
 under way (the engine's deadline, a close), it releases the link and the program is told to close
-it. A program that answers `Up` at once is answered at the first poll, so a session over it opens
-as before. The open is bounded by the engine's open deadline on the session's clock, which also
+it. A program that answers `Up` at once is answered at the first poll. The open is bounded by the engine's open deadline on the session's clock, which also
 replaces `with_open_bound` for a dial; `OPEN_WAIT_MS` and the open bound still apply to a listen
 and a group join. Tests: `a_begun_dial_waits_for_no_open_and_is_made_once_the_program_reports_it_up`
 and `a_begun_dial_the_program_closes_is_refused_and_one_given_up_is_closed` in `app_link.rs`.
@@ -117,7 +111,7 @@ and `a_begun_dial_the_program_closes_is_refused_and_one_given_up_is_closed` in `
 polling lwIP, for up to `DIAL_TIMEOUT_MS` (five seconds). lwIP's connect is itself asynchronous
 (`tcp_connect` queues the SYN and a callback sets the state), but lwIP here runs `NO_SYS` and
 moves only when polled, so a dial cannot simply return and wait for the callback: someone must
-poll. `LwipTcpDial::dial_started` (`:268`) now hands the SYN to lwIP and returns, and
+poll. `LwipTcpDial::dial_started` (`:268`) hands the SYN to lwIP and returns, and
 `LwipTcpStream::connected` (`:135`) polls lwIP once per ask and reads the state, so an `IpLinks`
 over `LwipTcpDial` dials it like any other `tcp/`. The slot profile's `IpStack` over lwIP (an MCU
 node's own loop, not this engine) still uses the waiting dial. Tests:
@@ -131,9 +125,9 @@ node's own loop, not this engine) still uses the waiting dial. Tests:
 `dial_started`: the trait's default runs `ZephyrTcpSocket::connect`
 (`crates/wz-runtime-zephyr/src/stream.rs:99`), a blocking `connect` (`:112`) under the session, for
 as long as the stack takes to answer or give up the SYN. A `tls/` dial over it (`TlsDial` over
-`ZephyrTcpDial`) now steps its handshake, but its connect waits the same way.
+`ZephyrTcpDial`) steps its handshake, but its connect waits the same way.
 
-Making it non-blocking takes three things this change does not have (Zephyr's sources read at
+Making it non-blocking takes three things that are missing (Zephyr's sources read at
 v4.4.0-6201-gdaad7c59b8e):
 
 1. `O_NONBLOCK` on the socket. Zephyr's `fcntl` is in `subsys/portability/posix/options/fd_mgmt.c`
@@ -155,7 +149,7 @@ counted from the end of that connect, so the session is free between dials.
 
 ## The trait's default (`Dialled`)
 
-After this change the default `begin_initiator` is used by `LwipLinks`, `ZephyrLinks` and
+The default `begin_initiator` is used by `LwipLinks`, `ZephyrLinks` and
 `MemoryLinks`, whose opens bind a socket or a queue and do not wait, and by `ZephyrIpLinks` for
 `tcp/` (above). `IpLinks` itself falls back to `open_initiator` only for `udp/` (a bind) and for a
 protocol it does not carry, which is refused before any socket or buffer is taken.

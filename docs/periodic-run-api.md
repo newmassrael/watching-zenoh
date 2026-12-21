@@ -3,8 +3,8 @@
 A host program that runs its own scheduler (a cyclic task of a fixed period, an event loop,
 a real-time executor) drives a session of the pico C ABI from that scheduler: it sends what
 each cycle produced, takes what arrived since the last one, and keeps the session alive. This
-page states the calls it makes, in the order it makes them, and what each answers on each of
-the two engines and in each of zenoh-pico's two threading arms. The example that runs it is
+page states the calls it makes, in the order it makes them, and what each answers in each of
+zenoh-pico's two threading arms. The example that runs it is
 `crates/wz-capi-pico/examples/c/periodic.c`, beside the read task; a session opened without it
 and stepped by the program, on a time base the program moves one period per cycle, is
 `crates/wz-capi-pico/examples/c/periodic_step.c`. The same order is written as a comment section
@@ -21,7 +21,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 - **Multi-threaded.** The library runs a read task beside the program: it reads the links,
   dispatches the callbacks, checks the lease and sends the keep-alives. The program starts and
   stops it; `zp_read`, `zp_send_keep_alive`, `zp_send_join` and `zp_spin_once` are not in this
-  arm. On the cooperative engine the program may instead open a session without its read task
+  arm. The program may instead open a session without its read task
   and step it itself, once a cycle, with wz's door `zext_session_step` (`zext.h`): one
   library carries both ways, and each open picks one.
 - **Single-threaded.** There is no task. The program steps the session from its own loop with
@@ -45,7 +45,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
    the program pulls with the channel's try-receive, which
    answers `Z_CHANNEL_NODATA` when nothing is waiting. A callback subscriber is the other
    choice: its callback then runs on the read task in the multi-threaded arm, and inside the
-   program's step in the single-threaded arm on the cooperative engine.
+   program's step in the single-threaded arm.
 4. **Each cycle.**
    1. *Send.* `zp_batch_start`, the cycle's puts, `zp_batch_flush`: the puts are gathered into
       the session's batches and leave together at the flush, and the window stays open for the
@@ -65,34 +65,30 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 
 ## What each call answers
 
-| Call | Tokio engine | Cooperative engine |
-|---|---|---|
-| `zp_start_read_task` | starts the session's drive; idempotent | starts a thread that steps the session; idempotent |
-| `zp_stop_read_task` | stops it and returns once no callback runs; while stopped nothing is read and no keep-alive is sent | stops and joins the thread |
-| either, from one of the session's callbacks | refused, `Z_EINVAL`, nothing changes | the same |
-| `zp_start_lease_task`, `zp_stop_lease_task` | `Z_OK`, nothing | `Z_OK`, nothing |
-| `zp_read` (single-threaded) | `Z_OK` for a live session; does nothing: this engine reads continuously on a thread of its own | waits for input up to the socket timeout, steps the session once and runs the callbacks on the caller's thread |
-| `zp_send_keep_alive` (single-threaded) | `Z_OK` for a live session; the engine keeps the lease on its own schedule | sends a keep-alive on every link that is up |
-| `zp_send_join` (single-threaded) | `Z_OK` for a live session; a session that joined a group sends its Join now | `Z_OK` for a live session; nothing to send (no group) |
-| `zp_spin_once` (single-threaded) | `true` while the session is open | one step, as `zp_read`; `false` once the session is closed |
-| `zext_session_step` (multi-threaded) | `ZEXT_ERR_UNSUPPORTED`: the engine steps the session on a thread of its own | one step on the caller's thread, waiting for input no longer than its bound, and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs; `_Z_ERR_SESSION_CLOSED` once the session is closed |
-| `zext_config_set_drive` (multi-threaded) | `ZEXT_ERR_UNSUPPORTED` for the application's drive | the session the config opens is driven by the application on the opening thread |
-| `zp_batch_start`, `_flush`, `_stop` | opens, flushes or closes the window on every face of the session | the same on the session's link |
-| `zp_read`, `zp_send_keep_alive`, `zp_send_join` on a closed or NULL session | `_Z_ERR_SESSION_CLOSED` | the same |
-| the batch calls on a NULL session | `_Z_ERR_SESSION_CLOSED` | the same |
-| the batch calls on a session with no transport | `_Z_ERR_TRANSPORT_NOT_AVAILABLE` | the same |
+| Call | Answer |
+|---|---|
+| `zp_start_read_task` | starts a thread that steps the session; idempotent |
+| `zp_stop_read_task` | stops and joins the thread |
+| either, from one of the session's callbacks | refused, `Z_EINVAL`, nothing changes |
+| `zp_start_lease_task`, `zp_stop_lease_task` | `Z_OK`, nothing |
+| `zp_read` (single-threaded) | waits for input up to the socket timeout, steps the session once and runs the callbacks on the caller's thread |
+| `zp_send_keep_alive` (single-threaded) | sends a keep-alive on every link that is up |
+| `zp_send_join` (single-threaded) | `Z_OK` for a live session; nothing to send (no group) |
+| `zp_spin_once` (single-threaded) | one step, as `zp_read`; `false` once the session is closed |
+| `zext_session_step` (multi-threaded) | one step on the caller's thread, waiting for input no longer than its bound, and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs; `_Z_ERR_SESSION_CLOSED` once the session is closed |
+| `zext_config_set_drive` (multi-threaded) | the session the config opens is driven by the application on the opening thread |
+| `zp_batch_start`, `_flush`, `_stop` | opens, flushes or closes the window on the session's link |
+| `zp_read`, `zp_send_keep_alive`, `zp_send_join` on a closed or NULL session | `_Z_ERR_SESSION_CLOSED` |
+| the batch calls on a NULL session | `_Z_ERR_SESSION_CLOSED` |
+| the batch calls on a session with no transport | `_Z_ERR_TRANSPORT_NOT_AVAILABLE` |
 
 ## What a program with its own scheduler should know
 
-- **On the tokio engine the single-threaded calls do no work.** The engine reads, keeps the
-  lease and dispatches on a thread of its own whatever the program calls, so a callback runs
-  on that thread and not inside the program's `zp_read` or `zp_spin_once`. A program written
-  for the single-threaded arm's promise that its callbacks run only inside its own calls must
-  either lock what its callbacks share or take its samples through channels, which the
-  example does. The cooperative engine keeps the promise; it is the engine of the C library on
-  every host, Windows included (the release DLL, `configs/profiles/host-peer-ext.conf`).
+- **Callbacks run only inside the program's own calls in the single-threaded arm**, as
+  zenoh-pico promises: the cooperative engine runs every session of the C library, on every
+  host, Windows included.
 - **zenoh-pico's multi-threaded arm has no call that steps the session on the program's
-  thread.** wz's cooperative engine has `zext_session_step`, whose report
+  thread.** wz has `zext_session_step`, whose report
   also says when the session is next due, so a program sleeps until then and steps again.
 - **A session the application drives** (`zext_config_set_drive` with `ZEXT_DRIVE_APPLICATION`) goes
   further: no thread of the library runs for it, every call into the program's transport is made
@@ -116,9 +112,8 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
   is refused (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
   another thread is refused. `docs/design/app-driven-session.md` states the whole contract.
 - **The period is the program's.** Nothing in the library paces the cycle. In the
-  multi-threaded arm, and on the tokio engine in either arm, the library keeps the session's
-  lease whatever the program's period. In the single-threaded arm on the cooperative engine the
-  lease is kept only while the program steps the session more often than its keep-alive
+  multi-threaded arm the library keeps the session's lease whatever the program's period. In
+  the single-threaded arm the lease is kept only while the program steps the session more often than its keep-alive
   interval, as in zenoh-pico's single-threaded arm.
 
 ## The Windows platform layer under it
