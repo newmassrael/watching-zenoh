@@ -1,8 +1,9 @@
-# H5: the matching listener as one more kind of the one table of entities
+# The matching listener as a kind of the one table of entities
 
-Status: design, 2026-12-06, on `origin/main` `970eb8566a` with `12ea38b1b4` (h5-1206) on top.
-Size lane, step H5 of `api-one-body-per-job.md` section 3.7. Nothing here was built by this note.
-Every byte figure is the `nm -S` of the `pico-api-coop-nostd` image of `970eb8566a` (built by the
+Status: in progress, 2026-12-06.
+
+Step H5 of `api-one-body-per-job.md` section 3.7; H5c, the cut-over, is not landed
+(`MatchingListeners` stands). Every byte figure is the `nm -S` of the `pico-api-coop-nostd` image of `970eb8566a` (built by the
 main session, 2026-12-06; "reading P"), or is named an estimate.
 
 ## 1. What stands now

@@ -1,7 +1,9 @@
-# H6: an entity's undeclaration read once, and a column's walk by the one begin
+# An entity's undeclaration read once
 
-Status: design, 2026-12-06, on `origin/main` `898535aa4` (H5 landed). Size lane, step H6 of
-`api-one-body-per-job.md` section 3.7. Nothing here was built by this note. Byte figures are the
+Status: reference, 2026-12-06.
+
+Step H6 of `api-one-body-per-job.md` section 3.7, built: an entity's undeclaration read once, and a
+column's walk by the one begin. Byte figures are the
 `nm -S` of the `pico-api-coop-nostd` image of `898535aa4` (the main session's reading,
 2026-12-06; "reading Q"), or are named estimates.
 
