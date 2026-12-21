@@ -1,11 +1,12 @@
-# Feature lane conn-scout: what `connectivity` and `scout` cost, and which part of it is form
+# What `connectivity` and `scout` cost, and which part of it is form
 
-Status: design of the lane, with its first steps committed beside it (section 7). Nothing here was
-built, run or measured by this lane. Every byte figure is either **read** from the documents named
-in section 1 or an **estimate**, labelled so, with its basis. No explain document of the cases was
-on this machine when the note was written, so the pairing below is read from the code of both
-libraries against the owner and body figures those documents left, and each step names what its
-measurement is to read.
+Status: in progress, 2026-11-28.
+
+The scout and connectivity planes paired with zenoh-pico's (sections 2 and 3), the steps that take
+out their form (section 4, as built in section 7), and the face hand-out's carrier, invariants and
+model (sections 8 and 9, which `docs/formal/conn-events/` and `conn-events-model.md` read). A
+byte figure is either **read** from the documents named in section 1 or an **estimate**, labelled
+so, with its basis. The contract rows of these planes are `contract-switches.md`'s.
 
 ## 1. The reading
 
@@ -93,19 +94,16 @@ last (the engine's face watch). Section 8 says why SC7 and CN2 changed.
 
 ## 5. Contract: rows for `contract-switches.md`
 
-Each behaviour of these planes that zenoh-pico lacks, for the owner's ruling (a capability on in a
-build that names nothing, off in the zenoh-pico preset). `contract-switches.md` was not on the base
-of this lane; these rows are to be appended there with its next free ids. Each row's evidence was
-read in the pinned zenoh-pico tree (`vendor/zenoh-pico`), and K3's was corrected by that reading
-(below the table).
+Each behaviour of these planes that zenoh-pico lacks is a row of `contract-switches.md`, which
+holds its evidence in the pinned zenoh-pico tree, its cost, its switch and its defaults: K1, the
+window's group socket (`scout-group-socket`), is its C66, and K2, the verdicts on the datagrams a
+window does not take (`scout-rx-verdicts`), its C67. K3, a listener's history read outside the
+engine's lock so a callback in it may read the connection list, is no switch: zenoh-pico replays
+under its peer lock (`src/api/connectivity.c` @ `_z_connectivity_replay_transport_history`), and
+the owner's ruling keeps one form, an explicit exception, because the off form deadlocks or inverts
+a lock order (section 8, DEC2).
 
-| row | behaviour | evidence in zenoh-pico | off, it loses | estimate (bytes) | proposed switch | defaults |
-|-----|-----------|------------------------|---------------|-----------------:|-----------------|----------|
-| K1 `scout-group-socket` | a window also reads on a socket joined to the scouting group, and asks on it when no interface can be asked on | `src/session/scout.c` @ `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`: a scout opens per-interface unicast links alone and fails with none; no link of it is joined to the group | a Hello sent to the group rather than to the asker is not heard, and a host that lists no interface finds nobody (its window has no member and ends at once, as zenoh-pico's fails) | 800 to 1,500 (`bind_scout_group`, `joined_on`'s join and the group's bind, the group member's arm of `ScoutMembers::from_parts`) | `CONFIG_WZ_CAP_SCOUT_GROUP_SOCKET`, cargo feature `scout-group-socket` of `wz-runtime-posix` and `wz-capi-coop` | on (Kconfig `default y`); `n` in `configs/zenoh-pico_defconfig`; implies nothing |
-| K2 `scout-rx-verdicts` | a datagram a window does not take is classified (self echo, another node's Scout, a locator-less Hello, an unknown MID, undecodable), counted by verdict (`IgnoredCounts`) and logged at the verdict's severity | `src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;` in `_z_scout_recv`, and `_z_scout_read`'s `_Z_ERROR("Failed to receive scouting message from link %zu: %d", i, ret);`: one error code, one line, no count | the counts and the per-verdict lines; a datagram not taken is still dropped and still does not advance the window (`hello_advances_window` is the window's rule, not the verdict's) | 600 to 1,200 (`classify_ignored_scout_rx`, `ScoutingActions::record_ignored`'s arms, `IgnoredCounts`) | `CONFIG_WZ_CAP_SCOUT_RX_VERDICTS`, cargo feature `scout-rx-verdicts` of `wz-session-core`, `wz-capi-coop`, `wz-capi-pico` and `wz-capi-core` | on; `n` in the zenoh-pico defconfig; implies nothing |
-| K3 (no switch) | a listener's history is read outside the engine's lock, so a callback in it may read the connection list (`z_info_transports`, `z_info_links`) | `src/api/connectivity.c` @ `_z_connectivity_replay_transport_history`: the replay calls the closure under `_z_transport_peer_mutex_lock(transport_common);`, and the listener is inserted only after it | nothing: the owner's ruling (section 8, DEC2) keeps one form, an explicit exception to the rule that behaviour zenoh-pico lacks is a switch off in its preset, because the off form deadlocks or inverts a lock order (section 8) | none | none | one form in every build |
-
-K3 corrected: the lane's first reading said zenoh-pico dispatches an arrival and a departure under
+K3 corrected: the first reading said zenoh-pico dispatches an arrival and a departure under
 its session lock. It does not: `_z_connectivity_dispatch_transport_event` and its link twin clone
 the listener map under `_z_session_mutex_lock(session);`, let it go, and call each closure outside
 it. Delivery outside every lock is therefore shared behaviour and no row; what zenoh-pico lacks is
@@ -114,20 +112,6 @@ the replay without a lock, which is K3 as it now stands.
 Not rows: the claim of the process's scout table (the no-heap contract: a static table is shared
 by every thread), a Hello's locator quota (`MAX_LOCATOR_LEN`, the same contract), the link kinds
 zenoh-pico lacks (no code of the plane's own).
-
-What each switch needs to land, none of which this lane can run: a `[[capability]]` of
-`deploy/wz-config.toml` with the id, `kconfig`, `upstream_off = ["zenoh-pico"]`, `abis`
-`["core", "pico"]` (every capability is in `core`, `wz_config.py`'s `validate_caps`, its core
-feature carrying the name alone where the core has no code of it) and `implies = []`, and
-`scripts/lib/wz_config.py` run to emit `deploy/Kconfig.capabilities`, the defconfigs and the
-generated limits it writes (its `--check` fails on a hand-edited one); then the cargo feature at
-every use, with the build without it compiling: K1 gates `bind_scout_group` and the group member
-of `ScoutMembers::open` (a window then has ask members alone, and `from_parts`'s fallback to the
-group goes with it); K2 gates `classify_ignored_scout_rx` and the per-verdict arms, leaving one
-count of datagrams not taken (the conservation the window's tests read: taken or counted). K3 is
-no switch (section 8, DEC2).
-The census (`upstream_feature_census.py`), the prose-name and the no-allocator gates read a new
-capability name, so the main session runs them with the generator.
 
 None of the three implies its plane, as landed: a switch on by default whose Kconfig entry
 selected `scout` or `connectivity` would turn the plane back on in a build that turned it off and
@@ -189,8 +173,7 @@ its plane.
 ## 8. What waits, and why
 
 - **SC5, the members' fixed storage**, landed (section 7): `MAX_SCOUT_INTERFACES` is a limit of
-  `deploy/wz-config.toml`, its generated outputs written by `scripts/lib/wz_config.py --write`,
-  which this lane does not run.
+  `deploy/wz-config.toml`, its generated outputs written by `scripts/lib/wz_config.py --write`.
 - **SC7: its premise is false on the measured cases.** `z_hello_clone` boxes a `HelloState` with a
   `StringArrayState` of `String`s only in a library without the process pools, which is the tokio
   engine's without `object-pool` (`crates/wz-capi-pico/build.rs`). Every cooperative library has
@@ -281,8 +264,7 @@ its plane.
     `MAX_CONNECTIVITY_TOLD_ROWS` are gone from `deploy/wz-config.toml` and `caps.rs`; the generated
     outputs (`caps_generated.rs`, `caps_binding_generated.rs`, `limits_generated.rs`,
     `items_generated.rs`, `statement_vectors.json`, `deploy/Kconfig.limits`) are rewritten by
-    `scripts/lib/wz_config.py --write`, which this lane does not run, and the store's prose that
-    names `MAX_CONNECTIVITY_TOLD_ROWS` is the main session's.
+    `scripts/lib/wz_config.py --write`.
   - **Bytes expected** (`pico-api-coop-nostd`, to read in section 6's cells): text falls by the
     hub's `catch_up`, `stands_as_told`, `Told::came` / `went` / `holds_face_of` and the ring's
     `happened` / `next_event` / overflow arm, and grows by the hand-out's walk
