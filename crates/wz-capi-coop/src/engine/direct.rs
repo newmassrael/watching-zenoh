@@ -9822,6 +9822,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 };
             }
         }
+        #[cfg(all(test, feature = "std"))]
+        self.hold_owner_back(&gone);
         let wait_ms = self.owned_wait_ms(&mine.faces, pending);
         #[cfg(test)]
         {
@@ -9831,6 +9833,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         super::owners::Pass {
             gone,
             wait_ms: Some(wait_ms),
+        }
+    }
+
+    /// What a step of `face` tells while a test has each step find a send of another thread under
+    /// way on the face's link (`Takes::sends_under_way`), as `FaceSite::read_wrote` tells it where
+    /// that send holds the link's send half: the face waits on nothing of its link, and the place's
+    /// holder wakes its reader as it lets go.
+    #[cfg(all(test, feature = "std", wz_owners, wz_face_places))]
+    fn find_send_under_way(takes: &super::Takes, face: &DirectFace<L, C, Abi>) {
+        if !takes.sends_under_way.load(Ordering::SeqCst) {
+            return;
+        }
+        let facts = face.site.facts();
+        let mut told = facts.read();
+        told.waits_for_buffer = true;
+        facts.tell(told);
+        face.site.tell_reader_or_next();
+    }
+
+    /// Hold an owner whose pass gives the faces `gone` back, before the pool lets them go, while a
+    /// test holds such owners (`Takes::owner_backs_held`), told as held (`Takes::owner_back_held`):
+    /// what the test lets go of then reaches the faces while the owner still owns them.
+    #[cfg(all(test, feature = "std", wz_owners))]
+    fn hold_owner_back(&self, gone: &LentSet) {
+        if gone.none() || !self.takes.owner_backs_held.load(Ordering::SeqCst) {
+            return;
+        }
+        self.takes.owner_back_held.store(true, Ordering::SeqCst);
+        while self.takes.owner_backs_held.load(Ordering::SeqCst) {
+            std::thread::sleep(core::time::Duration::from_millis(1));
         }
     }
 
@@ -13259,6 +13291,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A step that ended the pump or moved the link's session tells the life an event, which the
         // turn looks at after the step (`Self::row_turn`).
         let moved = face.tell_facts(read, mark, taken != 0, owes, stopped);
+        #[cfg(all(test, feature = "std", wz_owners, wz_face_places))]
+        Self::find_send_under_way(&self.takes, face);
         // A link of this engine makes room as its read writes what it owed its stack, which the
         // link tells no watcher of: a link the router holds is told the router as its room.
         #[cfg(feature = "router")]
