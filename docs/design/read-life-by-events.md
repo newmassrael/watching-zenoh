@@ -1,6 +1,8 @@
-# A link's life told where its events happen: the read without a look
+# A link's life told where its events happen
 
-Design of the read job's structural replacement for `pico-api-coop-nostd`, written for the lane that owns
+Status: in progress, 2026-12-21.
+
+The read without a look: design of the read job's structural replacement for `pico-api-coop-nostd`, written for the lane that owns
 the read turn (`l3-readturn`), which takes it as the step after its section 8.4 (owner decision
 2026-12-17: one owner for the read's bodies, so two lanes never edit the same body). It is
 `docs/size/win-design/win-wire.md` WW-R1 read against the code, with the session's own turn added, and with

@@ -1,7 +1,8 @@
-# The Linux cells wz loses to zenoh-pico, by cause (lane perf-1209)
+# The Linux cells wz loses to zenoh-pico, by cause
 
-Status: reading and design, 2026-12-09, on `origin/main` `a6db769dd5`. Nothing here was built, run or measured
-by this lane. The figures of section 1 are those of one run the main session made (L-M0 of
+Status: design, 2026-12-11.
+
+Read on `origin/main` `a6db769dd5`. The figures of section 1 are those of one run the main session made (L-M0 of
 `docs/design/perf-cells-win-1209.md` section 5); the verdicts are the gate's own lines in that run's log. The
 per-side figures of section 2 are the same log's (the gate prints each figure of a cell, each side's user and
 kernel seconds and peak resident set among them); what this note divides them into is arithmetic on those lines,

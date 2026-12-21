@@ -1,7 +1,8 @@
-# The Windows cells wz loses to zenoh-pico, by cause (lane perf-1209)
+# The Windows cells wz loses to zenoh-pico, by cause
 
-Status: reading and design, 2026-12-09, on `origin/main` `a6db769dd5`. Nothing here was built, run or
-measured by this lane. The figures of section 1 are those of one run made by the main session; the verdicts
+Status: design, 2026-12-12.
+
+Read on `origin/main` `a6db769dd5`. The figures of section 1 are those of one run made by the main session; the verdicts
 were worked out from its `perf.json` by the gate's rule (`perf_matrix.py` `readings`, `verdict_of`; with three
 repetitions a side the bootstrap's 2.5 and 97.5 percent ends are the ratio of the extremes), not by running the
 gate. Every attribution is marked: **R** read from the code, **E** a reading an earlier lane made (the note it
@@ -13,8 +14,8 @@ what reading decides it. It extends `docs/size/win-budget/win-io-structure.md` (
 ## 1. The reading
 
 Run `windows-20261208T005522` on pc3-win (Windows x64, kernel 10.0.26300, timer 1.0 ms, power plan balanced),
-3 repetitions, client side on CPUs 2 to 5, server side on 6 to 9. Arm W the zenoh-pico preset package
-`wz-capi-pico-0.1.0-zenoh-pico-preset-windows-x64-nostd-92e555aca2` (plan made at `5b33b9ef64`; features
+3 repetitions, client side on CPUs 2 to 5, server side on 6 to 9. Arm W the zenoh-pico preset of
+`libwz_capi_pico`, the x64 Windows build without `std` at `92e555aca2` (plan made at `5b33b9ef64`; features
 `lease-expiry-close, link-udp, liveliness, liveliness-get, multi-thread, multicast-transport, os-host, peer,
 query, queryable, scout, tables-on-use`, so `threads` without `read-team`), arm P zenoh-pico `6a881c21dad1`
 built by MSVC 19.44 as the same build. 180 cells measured, none lost, none disturbed.

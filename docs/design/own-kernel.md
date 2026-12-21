@@ -1,10 +1,11 @@
-# The ownership kernel: one trusted base for counts, claims and lent places (lane own-kernel)
+# The ownership kernel: one trusted base for counts, claims and lent places
 
-Status: design, 2026-12-18. Kind: structural replacement `own-kernel` (CLAUDE.local.md, judgement
-kind 2); its register rows are `deploy/size-steps/register/OK-*.toml`. Nothing here was built or
-run; every count below is read from the tree at `origin/main` of 2026-12-17 by the commands named,
-every byte figure from the size ledger's explain reports of 2026-12-17 (marked [measured]), and
-every other figure is this note's estimate (marked [estimate]).
+Status: design, 2026-12-19.
+
+Kind: structural replacement `own-kernel`; its register rows (`deploy/size-steps/register/OK-*.toml`)
+hold each step's state. Counts are read from the tree at `origin/main` of 2026-12-17 by the
+commands named, byte figures from the size ledger's explain reports of that day (marked
+[measured]), and every other figure is this note's estimate (marked [estimate]).
 
 ## 1. Why: two defects of one shape, and why nothing caught them
 
@@ -181,7 +182,7 @@ A crate of its own, `crates/wz-own`, layer `sys` (rank 0 of `docs/design/crate-l
 atomics and, for its own tests under `cfg(loom)`, loom (a dev-dependency, so no other workspace's
 lock file carries it). Every atomic of the kernel goes through one module, `sync`, which is
 `core`'s (or the polyfill's) in every build and loom's in a test build with `--cfg loom`: the
-interleavings loom searches are those of the code that ships, not of a copy (coordinator's ruling,
+interleavings loom searches are those of the code the images build, not of a copy (coordinator's ruling,
 section 8). A crate and not a module of `wz-runtime-coop`, because the
 counts of section 2.3 lie in crates below the runtime (`wz-session-core` at rank 3, `wz-capi-port`
 and `wz-node-time` at rank 4) and beside it, and because a crate is the unit every verifier of
@@ -394,7 +395,7 @@ runs; mutation testing measures whether the tests would notice a change, which i
 test (section 1) is found by machine.
 
 loom, not the house model checker of `wz-host-sync`: a test build with `--cfg loom` makes every
-atomic of the kernel loom's through the one `sync` module, so the searched code is the shipped
+atomic of the kernel loom's through the one `sync` module, so the searched code is the built
 code; loom 0.7.2 is in the workspace lock already. The house checker keeps its own share, the locks
 and condition variables of `wz-host-sync` and the scenarios of the runtime's `model` feature; the
 counts of `kept` leave its scenarios, which now see the kernel's `core` atomics as plain accesses,
