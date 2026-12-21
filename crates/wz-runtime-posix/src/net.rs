@@ -845,9 +845,21 @@ pub(crate) unsafe fn socket_addr_at(
 /// the stream kind alone (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
 /// `hints.ai_family = PF_UNSPEC`), so that each address of a record is answered once and not
 /// once for each kind; the answer is walked as that open walks it, in its order, each address
-/// read in place.
+/// read in place. A host written as an address in the strict form is that address alone
+/// ([`numeric_address`]), as the resolver would answer it, and the resolver is not asked.
 pub(crate) fn resolve(name: &NamedHost<'_>, found: &mut [SocketAddr]) -> usize {
     let text = crate::resolve::terminated(name);
+    // An address in the strict form is the one address the resolver would answer for it, read
+    // without the resolver, whose code and tables a numeric dial then never makes resident.
+    if let Some(at) = numeric_address(&text, name.port()) {
+        return match found.first_mut() {
+            Some(place) => {
+                *place = at;
+                1
+            }
+            None => 0,
+        };
+    }
     // SAFETY: an all-zero `addrinfo` is a valid value of it: no flags, no family, null pointers.
     let mut hints: libc::addrinfo = unsafe { core::mem::zeroed() };
     hints.ai_family = libc::AF_UNSPEC;
@@ -871,6 +883,35 @@ pub(crate) fn resolve(name: &NamedHost<'_>, found: &mut [SocketAddr]) -> usize {
     // SAFETY: `answers` is the list the call made, freed once, and nothing read of it is held.
     unsafe { libc::freeaddrinfo(answers) };
     count
+}
+
+/// The address the terminated host `text` writes in the strict form of the C library's address
+/// reader (`inet_pton`), at `port`: four decimal numbers of an IPv4 address, none written with
+/// a leading zero, or an IPv6 address without a scope. `getaddrinfo` answers such a text with that
+/// one address of the stream kind, as it reads it by the same reader; every other text, a name, a
+/// scope or a short or octal IPv4 form, is `None`, the resolver's to read by its own grammar.
+fn numeric_address(text: &[u8], port: u16) -> Option<SocketAddr> {
+    // POSIX's strict reader of an address, which the `libc` crate does not declare.
+    extern "C" {
+        fn inet_pton(family: c_int, text: *const libc::c_char, address: *mut libc::c_void)
+            -> c_int;
+    }
+    let mut v4 = [0u8; 4];
+    // SAFETY: `text` ends in a 0 byte and `v4` holds the four bytes an IPv4 address is written in.
+    if unsafe { inet_pton(libc::AF_INET, text.as_ptr().cast(), v4.as_mut_ptr().cast()) } == 1 {
+        return Some(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(v4), port)));
+    }
+    let mut v6 = [0u8; 16];
+    // SAFETY: as above, `v6` holding the sixteen bytes of an IPv6 address.
+    if unsafe { inet_pton(libc::AF_INET6, text.as_ptr().cast(), v6.as_mut_ptr().cast()) } == 1 {
+        return Some(SocketAddr::V6(SocketAddrV6::new(
+            Ipv6Addr::from(v6),
+            port,
+            0,
+            0,
+        )));
+    }
+    None
 }
 
 /// The addresses of the resolver's answers from `first` on, each at `port`, written to the front
@@ -1604,6 +1645,49 @@ mod tests {
         let mut one = [unset; 1];
         assert_eq!(resolve(&name, &mut one), 1);
         assert_eq!(one.first().map(SocketAddr::port), Some(7447));
+        assert_eq!(resolve(&name, &mut []), 0);
+    }
+
+    /// A host written as an address in the strict form is read without the resolver, at the port
+    /// it is dialled at, as the one address the resolver answers for it; a short, octal or hex
+    /// IPv4 form, a scoped IPv6 form and a name are left to the resolver, whose grammar reads them
+    /// otherwise. Turned red by a strict address handed to the resolver, or by a form the C
+    /// library's resolver reads apart from its strict reader read here.
+    #[test]
+    fn a_strict_address_is_read_without_the_resolver() {
+        let read = |text: &str| {
+            let mut terminated = std::vec::Vec::from(text.as_bytes());
+            terminated.push(0);
+            numeric_address(&terminated, 7447)
+        };
+        assert_eq!(
+            read("127.0.0.1"),
+            Some(SocketAddr::from(([127, 0, 0, 1], 7447)))
+        );
+        assert_eq!(
+            read("::1"),
+            Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 7447)))
+        );
+        for text in [
+            "127.1",
+            "010.0.0.1",
+            "0x7f.0.0.1",
+            "fe80::1%lo",
+            "localhost",
+            "",
+        ] {
+            assert_eq!(read(text), None, "{text}");
+        }
+        let name = wz_runtime_coop::locator_text::read_dial_host("tcp/127.0.0.1:7447")
+            .map(|target| match target {
+                wz_runtime_coop::locator_text::DialTarget::Named(name) => name,
+                other => panic!("the host is handed on: {other:?}"),
+            })
+            .expect("the text reads");
+        let unset = SocketAddr::from(([0, 0, 0, 0], 0));
+        let mut found = [unset; 2];
+        assert_eq!(resolve(&name, &mut found), 1);
+        assert_eq!(found, [SocketAddr::from(([127, 0, 0, 1], 7447)), unset]);
         assert_eq!(resolve(&name, &mut []), 0);
     }
 
