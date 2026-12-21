@@ -441,7 +441,11 @@ impl Turns {
     }
 
     /// [`Self::open`] under `policy`, the session's policies in place of the build's defaults.
-    #[cfg(any(feature = "access-acl-multicast", feature = "listen"))]
+    #[cfg(any(
+        feature = "access-acl-multicast",
+        feature = "listen",
+        all(feature = "threads", feature = "local-queryable", feature = "std")
+    ))]
     pub(super) fn open_under(
         &self,
         network: &Arc<Network>,
@@ -489,7 +493,8 @@ impl Turns {
     #[cfg(any(
         feature = "interceptors",
         feature = "multicast-beside-unicast",
-        all(feature = "push", feature = "listen")
+        all(feature = "push", feature = "listen"),
+        all(feature = "threads", feature = "local-queryable", feature = "std")
     ))]
     pub(super) fn for_ms(&self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {

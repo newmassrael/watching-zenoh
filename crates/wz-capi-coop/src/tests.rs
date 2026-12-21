@@ -8496,7 +8496,7 @@ mod link_peer;
 ))]
 #[cfg(feature = "push")]
 mod sample_verdict;
-// Each member is stepped by its read task.
+// Each member is stepped by its read task or by the world's turns.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;
 // A full group's stage, in both forms of the engine's calls.
