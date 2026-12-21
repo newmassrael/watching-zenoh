@@ -448,7 +448,7 @@ impl PeerDeclarations for Peers {
 fn every_kind_of_entity_holds_its_prefix_declaration_alike() {
     let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo").unwrap();
-    let holds = |tables: &Tables| tables.keyexprs().get(prefix.handle).unwrap().holds();
+    let holds = |tables: &Tables| tables.keyexprs().declared(prefix.handle).unwrap().holds();
     let alone = holds(&tables);
     let form = KeyForm {
         prefix: Some(prefix.handle),
@@ -944,16 +944,16 @@ fn a_key_expression_declaration_names_its_row() {
     let again = tables.declare_keyexpr("demo/").unwrap();
     let row = tables
         .keyexprs()
-        .get(first.handle)
+        .declared(first.handle)
         .expect("the declared row");
     assert_eq!(first.at, row.held_at(), "the new row");
     assert_eq!(again.at, first.at, "the row held again is the same row");
     assert!(
         core::ptr::eq(
             first.at.as_ptr().cast_const().cast(),
-            core::ptr::from_ref(row)
+            core::ptr::from_ref(row.head())
         ),
-        "the facts a holder reads lie at the row's own address"
+        "the facts a holder reads lie at the head its slot keeps"
     );
     // SAFETY: the row stands, held by both declarations, and nothing was put in the table since.
     let (facts, held) = unsafe { (first.at.as_ref(), Tables::row_held(again.at)) };
@@ -1030,7 +1030,10 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
             suffix: "x"
         }
     );
-    assert_eq!(tables.keyexprs().get(prefix.handle).unwrap().holds(), 2);
+    assert_eq!(
+        tables.keyexprs().declared(prefix.handle).unwrap().holds(),
+        2
+    );
     // The program lets go of its declaration; the subscriber still holds it.
     assert_eq!(tables.undeclare_keyexpr(prefix.handle), None);
     // The subscriber's retraction retracts the declaration with it.
@@ -1107,7 +1110,7 @@ fn a_prefix_the_key_does_not_start_with_or_that_is_gone_is_not_used() {
             }
         );
     }
-    assert_eq!(tables.keyexprs().get(other.handle).unwrap().holds(), 1);
+    assert_eq!(tables.keyexprs().declared(other.handle).unwrap().holds(), 1);
 }
 
 #[test]
@@ -5447,7 +5450,7 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
     // SAFETY: the words are a standing row's loan, read while nothing writes them.
     let word = |loan: NonNull<[usize; KEY_LOAN_WORDS]>, at: usize| unsafe { (*loan.as_ptr())[at] };
     let count_of = |tables: &Tables, handle: KeyexprHandle| {
-        let row = tables.keyexprs().get(handle).unwrap();
+        let row = tables.keyexprs().declared(handle).unwrap();
         row.held_at().addr().get()
     };
     let form = KeyForm {
@@ -5880,7 +5883,7 @@ fn a_refused_insert_gives_back_every_hold_it_took() {
     });
     subscribe(&mut tables, "demo/a", Locality::Any, 1);
     let held = tables.declare_keyexpr("demo").unwrap();
-    let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
+    let holds = |tables: &Tables, handle| tables.keyexprs().declared(handle).map(|row| row.holds());
     let named = KeyForm {
         prefix: Some(held.handle),
         own: None,
@@ -6475,7 +6478,7 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
     let sub = tables
         .declare_subscriber(key, Locality::Any, form, 1)
         .unwrap();
-    assert_eq!(tables.keyexprs().get(own.handle).unwrap().holds(), 2);
+    assert_eq!(tables.keyexprs().declared(own.handle).unwrap().holds(), 2);
     assert_eq!(
         tables.undeclare_keyexpr(own.handle),
         None,
@@ -6930,7 +6933,10 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
         retraction: Retraction::Own,
     };
     let token = tables.declare_token("demo/t", form).unwrap();
-    assert_eq!(tables.keyexprs().get(declared.handle).unwrap().holds(), 2);
+    assert_eq!(
+        tables.keyexprs().declared(declared.handle).unwrap().holds(),
+        2
+    );
     assert_eq!(tables.undeclare_keyexpr(declared.handle), None);
     let undeclared = tables.undeclare_token(token.handle).unwrap();
     assert_eq!(undeclared.key.map(|gone| gone.id), Some(declared.id));
@@ -7055,7 +7061,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
         .declare_token("demo/f/x", handed_full)
         .expect("the handed hold is counted already");
     assert_eq!(
-        tables.keyexprs().get(full.handle).unwrap().holds(),
+        tables.keyexprs().declared(full.handle).unwrap().holds(),
         KeyexprHolds::MAX,
         "no hold was taken"
     );
@@ -7091,7 +7097,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
         .declare_subscriber("demo/f/k", Locality::Any, besides, 2)
         .expect("its own declaration alone is held");
     assert_eq!(
-        tables.keyexprs().get(full.handle).unwrap().holds(),
+        tables.keyexprs().declared(full.handle).unwrap().holds(),
         KeyexprHolds::MAX,
         "no hold was taken of the caller's"
     );
@@ -7121,7 +7127,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
     let full = tables.declare_keyexpr("demo/f").unwrap();
     while tables.retain_keyexpr(full.handle) {}
     assert_eq!(
-        tables.keyexprs().get(full.handle).unwrap().holds(),
+        tables.keyexprs().declared(full.handle).unwrap().holds(),
         KeyexprHolds::MAX
     );
     let next = tables.next_entity_id();
@@ -7157,7 +7163,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
     );
     assert_eq!(tables.next_entity_id(), next, "no entity id was taken");
     assert_eq!(
-        tables.keyexprs().get(full.handle).unwrap().holds(),
+        tables.keyexprs().declared(full.handle).unwrap().holds(),
         KeyexprHolds::MAX,
         "no hold was taken"
     );
@@ -7166,7 +7172,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
     assert_eq!(tables.undeclare_keyexpr(full.handle), None);
     let token = tables.declare_token("demo/f/x", by_prefix).unwrap();
     assert_eq!(
-        tables.keyexprs().get(full.handle).unwrap().holds(),
+        tables.keyexprs().declared(full.handle).unwrap().holds(),
         KeyexprHolds::MAX
     );
     let row = tables.tokens().get(token.handle).unwrap().key();
@@ -8934,7 +8940,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
     let holds = |tables: &Tables| {
         tables
             .keyexprs()
-            .get(declared.handle)
+            .declared(declared.handle)
             .map(|row| row.holds())
     };
     let filter = tables
@@ -8981,7 +8987,10 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
     ));
     assert_eq!(held_interests(&tables), interests, "no Interest was opened");
     assert_eq!(
-        tables.keyexprs().get(full.handle).map(|row| row.holds()),
+        tables
+            .keyexprs()
+            .declared(full.handle)
+            .map(|row| row.holds()),
         Some(KeyexprHolds::MAX),
         "CONTROL: the count is full"
     );
@@ -9003,7 +9012,7 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
         publishers: 1,
         ..rows()
     });
-    let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
+    let holds = |tables: &Tables, handle| tables.keyexprs().declared(handle).map(|row| row.holds());
     // The caller's hold is the declaration's one count; it hands it to the filter's row.
     let own = tables.declare_keyexpr("demo/pub").unwrap();
     let filter = tables
@@ -11486,7 +11495,7 @@ fn a_rows_count_is_taken_at_its_address_by_its_generation_and_its_last_hold_by_t
     let mut tables = of_build::<Calls>();
     let other = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/row").unwrap();
-    let at: *const _ = tables.keyexprs().get(declared.handle).unwrap().head();
+    let at: *const _ = tables.keyexprs().declared(declared.handle).unwrap().head();
     // SAFETY: the row stands where it was put until its last hold goes, at the end; the table's
     // calls in between take no `&mut` of it.
     let head = unsafe { &*at };
@@ -11547,7 +11556,12 @@ fn the_close_retracts_every_declarations_count_where_its_row_lies() {
     let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/close/a").unwrap();
     let second = tables.declare_keyexpr("demo/close/b").unwrap();
-    let at: *const _ = tables.keyexprs().get(first.handle).unwrap().head().count();
+    let at: *const _ = tables
+        .keyexprs()
+        .declared(first.handle)
+        .unwrap()
+        .head()
+        .count();
     // SAFETY: the close removes no row, so the count stands where it was put to the end.
     let count = unsafe { &*at };
     assert_eq!(
@@ -11592,14 +11606,24 @@ fn the_close_retracts_every_declarations_count_where_its_row_lies() {
 fn a_retracted_declarations_hold_spares_every_later_declaration_of_its_row() {
     let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/row/first").unwrap();
-    let at: *const _ = tables.keyexprs().get(first.handle).unwrap().head().count();
+    let at: *const _ = tables
+        .keyexprs()
+        .declared(first.handle)
+        .unwrap()
+        .head()
+        .count();
     // SAFETY: the table keeps its rows where they were put; the count is read while the first
     // declaration stands and while a later one stands in the same row, never in between.
     let head = unsafe { &*at };
     assert_eq!(head.retain(first.handle), Ok(()));
     assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
     let second = tables.declare_keyexpr("demo/row/second").unwrap();
-    let again: *const _ = tables.keyexprs().get(second.handle).unwrap().head().count();
+    let again: *const _ = tables
+        .keyexprs()
+        .declared(second.handle)
+        .unwrap()
+        .head()
+        .count();
     assert!(
         core::ptr::eq(at, again),
         "the second declaration takes the first's row"
@@ -11658,7 +11682,14 @@ fn a_stale_hold_given_back_on_another_thread_races_no_declaration_of_its_row() {
     unsafe impl Send for Stale {}
     let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/race/first").unwrap();
-    let stale = Stale(tables.keyexprs().get(first.handle).unwrap().head().count());
+    let stale = Stale(
+        tables
+            .keyexprs()
+            .declared(first.handle)
+            .unwrap()
+            .head()
+            .count(),
+    );
     assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
     let rounds = if cfg!(miri) { 8 } else { 256 };
     std::thread::scope(|scope| {
@@ -11737,7 +11768,7 @@ fn a_growable_rows_key_length_takes_a_key_past_u16() {
     let declared = tables
         .declare_keyexpr(&long)
         .expect("no bound on a growable table's key");
-    let row = tables.keyexprs().get(declared.handle).unwrap();
+    let row = tables.keyexprs().declared(declared.handle).unwrap();
     assert_eq!(row.head().key_len(), long.len());
     assert_eq!(row.key(), long);
 }
@@ -11753,7 +11784,7 @@ fn growable_rows_stay_where_they_were_put_past_the_builds_bound() {
     let mut tables = Growable::new();
     let first = tables.declare_keyexpr("k/0").unwrap();
     let at = |tables: &Growable| -> *const KeyexprHead<u32> {
-        tables.keyexprs().get(first.handle).unwrap().head()
+        tables.keyexprs().declared(first.handle).unwrap().head()
     };
     let before = at(&tables);
     let past = caps::MAX_DECLARED_KEYEXPRS + 64;
@@ -12034,7 +12065,7 @@ fn facts_of(
 fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
     let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo").unwrap();
-    let alone = tables.keyexprs().get(prefix.handle).unwrap().holds();
+    let alone = tables.keyexprs().declared(prefix.handle).unwrap().holds();
     let form = KeyForm {
         prefix: Some(prefix.handle),
         own: None,
@@ -12118,7 +12149,7 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
         );
     }
     assert_eq!(
-        tables.keyexprs().get(prefix.handle).unwrap().holds(),
+        tables.keyexprs().declared(prefix.handle).unwrap().holds(),
         alone,
         "each kind let its hold go"
     );
@@ -12711,7 +12742,10 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
         "held"
     );
     assert_eq!(
-        tables.keyexprs().get(other.handle).map(|row| row.holds()),
+        tables
+            .keyexprs()
+            .declared(other.handle)
+            .map(|row| row.holds()),
         Some(1),
         "the declarer's alone"
     );
@@ -13224,7 +13258,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
 fn a_row_admitted_with_room_takes_its_hold_past_holders_without_the_lock() {
     let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/r").unwrap();
-    let at: *const _ = tables.keyexprs().get(declared.handle).unwrap().head();
+    let at: *const _ = tables.keyexprs().declared(declared.handle).unwrap().head();
     // SAFETY: the row stands where it was put until the end; the table's calls in between take no
     // `&mut` of it.
     let head = unsafe { &*at };
@@ -13273,7 +13307,7 @@ fn a_row_admitted_with_room_takes_its_hold_past_holders_without_the_lock() {
 fn an_entity_holds_each_declaration_once_from_its_declaration() {
     let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/h").unwrap();
-    let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
+    let holds = |tables: &Tables, handle| tables.keyexprs().declared(handle).map(|row| row.holds());
     let form = KeyForm {
         prefix: Some(declared.handle),
         own: None,
@@ -13379,7 +13413,7 @@ fn a_key_declared_on_a_set_is_apart_from_the_same_key_on_another_set_or_on_none(
     assert_eq!(
         tables
             .keyexprs()
-            .get(on_three.handle)
+            .declared(on_three.handle)
             .map(|row| row.links()),
         Some(only(3))
     );
@@ -14256,7 +14290,7 @@ fn the_tables_one_call_reads_find_what_their_lends_find() {
         .declare_matching_listener(filter.handle, latched(2))
         .unwrap();
     assert!(core::ptr::eq(
-        tables.keyexpr(key.handle).unwrap(),
+        tables.keyexpr(key.handle).unwrap().row(),
         tables.keyexprs().get(key.handle).unwrap()
     ));
     assert!(core::ptr::eq(
@@ -14383,7 +14417,7 @@ fn a_declarations_facts_are_read_at_its_counts_address() {
         .unwrap();
     assert_ne!(first.id, second.id);
     for declared in [&first, &second] {
-        let row = tables.keyexprs().get(declared.handle).unwrap();
+        let row = tables.keyexprs().declared(declared.handle).unwrap();
         assert_eq!(
             row.held_at(),
             declared.at,
@@ -14780,7 +14814,7 @@ fn stage_of<P: crate::bounded::Storage>(
 ) -> KeyexprStage {
     tables
         .keyexprs()
-        .get(declared.handle)
+        .declared(declared.handle)
         .expect("the declared row")
         .stage()
 }
@@ -14905,7 +14939,7 @@ fn a_retired_declaration_keeps_its_id_and_is_held_again_with_nothing_told() {
     assert!(!again.new, "nothing new to tell");
     assert_eq!((again.handle, again.id), (declared.handle, declared.id));
     assert_eq!(stage_of(&tables, &again), KeyexprStage::OnWire);
-    assert_eq!(tables.keyexprs().get(again.handle).unwrap().holds(), 1);
+    assert_eq!(tables.keyexprs().declared(again.handle).unwrap().holds(), 1);
 
     // An entity's going retires the declaration its key is named by, as its holder's does.
     let form = tables.key_form(again.id, Retraction::AsAnnounced);
@@ -15141,7 +15175,7 @@ fn own_of<F: RowCallbacks, P: Storage>(
     assert!(made.made, "a declaration of its own made now");
     let row = made.told[0].expect("told first");
     KeyexprRef {
-        id: tables.keyexprs().get(row).expect("its row").id(),
+        id: tables.keyexprs().declared(row).expect("its row").id(),
         row: Some(row),
     }
 }
@@ -15695,7 +15729,7 @@ fn a_refused_id_retires_a_revived_declaration_again() {
     let made = own_declared(&mut tables, "demo/r", |_| true).0;
     let handle = made.expect("a key with room").handle;
     assert_eq!(
-        tables.keyexprs().get(handle).map(|row| row.stage()),
+        tables.keyexprs().declared(handle).map(|row| row.stage()),
         Some(KeyexprStage::OnWire),
         "CONTROL: told as it is made"
     );
@@ -15704,8 +15738,9 @@ fn a_refused_id_retires_a_revived_declaration_again() {
         None,
         "retired, not gone"
     );
-    let stage =
-        |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).map(|row| row.stage());
+    let stage = |tables: &SessionTables<Calls, _>| {
+        tables.keyexprs().declared(handle).map(|row| row.stage())
+    };
     assert_eq!(stage(&tables), Some(KeyexprStage::Retired));
 
     let ask = |key| Asked {
@@ -15882,8 +15917,9 @@ fn a_callers_declaration_goes_to_the_wire_once_its_first_row_stands() {
         "CONTROL: held local until its first entity"
     );
     let handle = held.handle;
-    let stage =
-        |tables: &SessionTables<Calls, _>| tables.keyexprs().get(handle).expect("its row").stage();
+    let stage = |tables: &SessionTables<Calls, _>| {
+        tables.keyexprs().declared(handle).expect("its row").stage()
+    };
     let ask = Asked {
         key: "demo/g",
         stated: given_stated(KeyexprRef {

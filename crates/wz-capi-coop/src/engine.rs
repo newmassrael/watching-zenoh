@@ -17045,7 +17045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|core| {
                 tables(&core.0.app)
                     .keyexprs()
-                    .iter()
+                    .declarations()
                     .map(|(_, row)| (row.id(), String::from(row.key())))
                     .collect()
             })
@@ -17067,11 +17067,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for (_, row) in tables.write_filters().iter() {
             recorded.extend(row.own());
         }
-        let held = tables.keyexprs().iter().filter_map(|(handle, row)| {
-            let records = recorded.iter().filter(|held| **held == handle).count();
-            let program = row.holds() as isize - records as isize;
-            (program != 0).then(|| (String::from(row.key()), program))
-        });
+        let held = tables
+            .keyexprs()
+            .declarations()
+            .filter_map(|(handle, row)| {
+                let records = recorded.iter().filter(|held| **held == handle).count();
+                let program = row.holds() as isize - records as isize;
+                (program != 0).then(|| (String::from(row.key()), program))
+            });
         Some(held.collect())
     }
 

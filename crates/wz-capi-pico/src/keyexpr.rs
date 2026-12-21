@@ -354,8 +354,9 @@ impl DeclaredKeyexpr {
             return Ok(KeyHold::NONE);
         };
         // SAFETY: the pointer is to the row this key holds, or its entity's row holds, where it
-        // lies while the key is lent, in tables the key's engine keeps.
-        match unsafe { at.as_ref() }.count().retain(row) {
+        // lies while the key is lent, in tables the key's engine keeps. The declaration may have
+        // been retracted since (the close took it), so the count alone is read.
+        match unsafe { KeyexprFacts::count_at(at) }.retain(row) {
             // SAFETY: the hold just taken is of the row at `at`, which the engine keeps where it is.
             Ok(()) => Ok(unsafe { KeyHold::taken(row, at) }),
             Err(RowHoldRefused::Full) => Err(crate::result::Z_ERR_OVERFLOW),
