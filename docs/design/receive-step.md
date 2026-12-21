@@ -166,17 +166,25 @@ explain reads as 0 B where the case leaves the cfg off:
 | P9 | the pump's due worked out again after every step: `chains_due_ms`, `in_word`, `anew` (the row's word read), `pump.due_ms` where the word is to be read anew, the sum to microseconds, `owed_due_us`, `arm_pump` | `crates/wz-capi-coop/src/engine/direct.rs` @ `self.arm_pump(face, due_us);` | 2 to 4 loads, the arithmetic, 1 store | none: no read deadline per peer | **candidate D2** |
 | P10 | what the step leaves to the others: `buffer_back`, `waits_moved`, `owe_router_room`, `gate_face`, the end's store | `crates/wz-capi-coop/src/engine/direct.rs` @ `let ended = walked == Walked::Ended;` | 1 to 4 branches | none | form (`reassembly-router`, `udp-listen` with `wz_leaders`, `router`); the end's store kept |
 
-**D1: a run of units is what one receive brought, with no clock between.** The run already reads
-nothing more of the stack past its first unit (`FaceRx::holds_whole_unit`), so it is bounded by
-the bytes one receive put in the link's buffer, as zenoh-pico's peer read is. It deletes
-`FaceRx::time_now` (the trait's method, `RowRx`'s, `PumpRx`'s, the group's, and the borrow's
-forward) and the serve inside the loop. The due a run would have served is served by the next step,
-which the row's due word makes owed at once (`wait_due_ms`). Three things need checking before the
-step:
-- what a unit is stamped with: the run's units take the walk's `now_ms`, an earlier clock than now,
-  which counts a lease from the earlier instant;
-- whether a datagram link ever holds a second whole unit;
-- the tests that read a run's serve between units (`crates/wz-session-core/src/face_read/walk.rs` tests `Flooded`, `Leased`).
+**D1: a run of units is what one receive brought, with no clock between** (step
+`receive-step-3`). The run already reads nothing more of the stack past its first unit
+(`FaceRx::holds_whole_unit`), so it is bounded by what the link took off its stack, as zenoh-pico's
+peer read is. The step deletes `FaceRx::time_now`: the trait's method, `RowRx`'s, `PumpRx`'s, the
+group's (with `GroupStep::walk_ms`), the tokio receive's (with its clock field), and the borrow's
+forward. It also deletes the serve inside the loop. The due a run would have served is served by
+the next walk, which the link's due word makes owed at once (`wait_due_ms`). The three readings it
+was held to, each pinned by a test before the code:
+- every unit of a run is taken at the walk's reading
+  (`face_read::walk::tests::a_run_takes_what_its_link_holds_at_the_walks_reading`); a lease is
+  stamped from that reading, earlier than the unit's own by at most the run's length;
+- a datagram link holds the next datagram its socket queued whole
+  (`udp_link::tests::a_datagram_link_holds_the_next_queued_datagram_whole`), so a run on a
+  datagram link takes what its socket queued, as a stream's takes what one read brought;
+- the lease is still judged after the unit the link holds
+  (`face_read::walk::tests::a_due_walk_judges_the_lease_after_the_unit_the_link_holds`, unchanged),
+  and a unit that establishes its link is served at the walk's reading
+  (`face_read::walk::tests::a_unit_that_establishes_its_link_is_served_at_the_walks_reading`): a
+  deadline the session stamped a millisecond past it stands in the link's due for the next walk.
 
 **D2: the pump's due written where it moves.** On an established link whose due lies in its row's
 word, the pump's due holds only the chains' deadline and what the link owes, and with
