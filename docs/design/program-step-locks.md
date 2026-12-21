@@ -256,11 +256,46 @@ cost to be read before it is built: the word takes the 4 bytes of `holds`, `keep
 so no row grows by it; the free list's index is 2 bytes a row, which the row's padding takes or the
 row grows by.
 
-### 8.2 ML-6: the time told wakes nothing it holds no watch for
+### 8.2 ML-6: the time told wakes a watch only where a waiter is parked on it
 
 `zext_time_base_advanced` takes the list of watches and waits (`TimeBase::wake`, `take_due`) at
-every advance, once a pass of the program: 2 holds a get, 1 a put. zenoh-pico reads the time with no
-lock. Target: the list taken only where a watch is linked or a wait is due, told by a word the list
-keeps beside it (the earliest deadline, and whether a watch is linked); 2 to 0 where neither is.
-To be read against the form's watches before it is built: a session's parked waits link a watch
-(`count_on`), and where one is always linked the word saves nothing.
+every advance, once a pass of the program: 2 holds a get, 1 a put, in this count; 6 a get in the
+comparison harness's (section 8.3), where a pump thread of the harness's tells the time as well.
+zenoh-pico reads the time with no lock. Read in the form: every session on a time base links a
+watch for as long as it stands (`TimeBaseLinkClock::watch_moves`,
+`crates/wz-capi-coop/src/time_base.rs`, from the links' `count_on`), so a list that holds a watch
+is the form's every advance, and a word that says only whether a watch is linked saves nothing.
+What the watch is for is a waiter parked on the session's wake with a wait counted on the program's
+time (`Deadline::left`, `Gate::wait_past`): a session stepped with a timeout of 0 parks none, and
+its wake already takes no lock with no waiter counted (`Gate::wake`).
+
+The structure: the time base counts the waiters parked on its watches beside a count of its
+advances, the two read in `Gate`'s order (a waiter raises the parked count and reads the advances
+again; an advance raises its count and reads the parked); a clock tells its time base as a waiter of
+its watch parks and leaves (`LinkClock`); and an advance takes the list only where a waiter is
+parked or a wait of the time base's own is due, which a word of the earliest deadline tells.
+Deletes: `TimeBase::wake`'s hold where neither stands. Target: a get 2 to 0, a put 1 to 0. Cost:
+two words a time base, in its pool's storage.
+
+### 8.3 The comparison harness's count
+
+The package's comparison harness (`d9`'s) runs both sessions in one process of its deterministic
+simulator, in the multi-threaded form on x64 under callgrind, and counts the executions of
+`RawLock::unlock` inside the measured span (a take and an inlined `try_lock` that succeeds; a
+read of a reader-writer lock and an atomic are not counted), over every thread of the process,
+per operation: a put the first session's share, a get both sessions'. A get read 78 at `38a6` and
+84 at `c961f33eae`; zenoh-pico's reference reads 52, its executor's runs and task calls included.
+The sites it names with the largest shares: the first session's `CoreGuard::drop` 15,
+`TimeBase::wake` 6, `pump`, `Port::accept`, `Found::pending` and `Port::asked_when_ready` 3 each;
+the second's `CoreGuard::drop` 6, `AppTransport::send_once` 4, `wait_rows` 3.
+
+Against this count's 55: the harness's pump and executor threads drive the sessions inside its span
+(its `TimeBase::wake`, `pump`, `Port::accept`), and the multi-threaded form takes the session's
+lock again at each crossing of a thread (`CoreGuard`), where this count's one thread takes it once a
+site. `Port::asked_when_ready` is gone with rest-1. The largest of its cells, the session's lock
+(21) and the time told (6), are rows of section 8: the session's lock is held by the step
+(`seat_wait` 4, `session_turn` 2, `accept_links` 2: rest-1 and rest-2) and by the get
+(`decided`, `has_transport`, `live_on_link` 2, `PlaceSession::read`, `hand_query`,
+`hand_reply`, `retire_gets_by` 2: `session-holds.md`); a hold taken again at each crossing of a
+thread is the multi-threaded form's, which this count does not see and the harness's does: a row
+for whichever lane takes the session's crossings (`session-holds.md`), read on the harness.
