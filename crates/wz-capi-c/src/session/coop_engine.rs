@@ -1580,7 +1580,14 @@ fn open_planned(
         .iter()
         .map(|join| join.with_endpoint(String::as_str))
         .collect();
+    // Read before the config goes into the open's input, which is built before the links.
+    #[cfg(feature = "transport_tls")]
+    let accept_ms = config.timeouts.accepting_inactivity_ms;
+    #[cfg(feature = "transport_ws")]
+    let accept_pending = config.accept_pending;
     let engine = Engine::assemble_timed(
+        wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
+            .joining(&group_views),
         (wz_capi_coop::session_time::TimedLinks {
             time_base,
             host: host::clock(),
@@ -1599,9 +1606,9 @@ fn open_planned(
                     endpoints: own_tls,
                 },
                 #[cfg(feature = "transport_tls")]
-                accept_ms: config.timeouts.accepting_inactivity_ms,
+                accept_ms,
                 #[cfg(feature = "transport_ws")]
-                accept_pending: config.accept_pending,
+                accept_pending,
                 #[cfg(all(feature = "transport_unixpipe", unix))]
                 unixpipe_file_mask,
                 #[cfg(feature = "app-transport")]
@@ -1612,8 +1619,6 @@ fn open_planned(
         })
         .clocked()?,
         host::entropy(),
-        wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
-            .joining(&group_views),
         policy,
         key_ids,
         wz_capi_coop::arena::OpenStorage {

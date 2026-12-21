@@ -208,12 +208,14 @@ where
     /// the engine keeps them, and the config given the word. The one way a session of any C ABI is
     /// assembled; the answer is the engine's own.
     // Inlined into its one caller per ABI: a body of its own would only hand its arguments on, a
-    // copy of the open's input among them.
+    // copy of the open's input among them. The input comes first, so a caller that builds it in
+    // its argument builds it before the clock and the links' parts, which are then made beside
+    // it alone rather than held while it is built.
     #[inline(always)]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
+        input: OpenInput<'_>,
         clocked: Clocked<'_, H, M>,
         entropy: <L as LinksEntropy>::Source,
-        input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,

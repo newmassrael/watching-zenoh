@@ -5742,39 +5742,7 @@ unsafe fn place_session(
     let time_base = cfg.time_base.as_ref();
     #[cfg(not(feature = "time-base"))]
     let time_base = None;
-    // The session's clock and the parts of its links made over it, those a config may be refused
-    // for among them: the links themselves are made as the engine is assembled.
-    let clocked = match (wz_capi_coop::session_time::TimedLinks {
-        time_base,
-        host: crate::coop_host::clock(),
-        links: LinkSources {
-            limits,
-            #[cfg(any(
-                feature = "tls-mbedtls",
-                feature = "transport-link-tls",
-                feature = "link-dtls"
-            ))]
-            tls: &tls,
-            #[cfg(feature = "transport-link-quic")]
-            quic,
-            policy: &policy,
-            #[cfg(feature = "transport-link-ws")]
-            accept_pending,
-            #[cfg(feature = "app-transport")]
-            app_transport,
-            #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-            both_stacks: stacks == crate::link_settings::SessionStacks::Both,
-        },
-    })
-    .clocked()
-    {
-        Ok(clocked) => clocked,
-        // Material that cannot make a link's channel, refused as its keys' malformed value is.
-        Err(code) => return Err(code),
-    };
     let assembled = Engine::assemble_timed(
-        clocked,
-        entropy,
         wz_capi_coop::open_source::OpenInput {
             // The engine's config, built where the input holds it, which the open moves into the
             // session.
@@ -5895,6 +5863,38 @@ unsafe fn place_session(
             #[cfg(feature = "link-settings")]
             link_settings,
         },
+        // The session's clock and the parts of its links made over it, those a config may be
+        // refused for among them, made once the input is built, so no frame holds them while it
+        // is: the links themselves are made as the engine is assembled.
+        match (wz_capi_coop::session_time::TimedLinks {
+            time_base,
+            host: crate::coop_host::clock(),
+            links: LinkSources {
+                limits,
+                #[cfg(any(
+                    feature = "tls-mbedtls",
+                    feature = "transport-link-tls",
+                    feature = "link-dtls"
+                ))]
+                tls: &tls,
+                #[cfg(feature = "transport-link-quic")]
+                quic,
+                policy: &policy,
+                #[cfg(feature = "transport-link-ws")]
+                accept_pending,
+                #[cfg(feature = "app-transport")]
+                app_transport,
+                #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+                both_stacks: stacks == crate::link_settings::SessionStacks::Both,
+            },
+        })
+        .clocked()
+        {
+            Ok(clocked) => clocked,
+            // Material that cannot make a link's channel, refused as its keys' malformed value is.
+            Err(code) => return Err(code),
+        },
+        entropy,
         policy,
         key_ids,
         storage,

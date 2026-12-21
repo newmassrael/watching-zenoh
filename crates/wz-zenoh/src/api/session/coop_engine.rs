@@ -528,14 +528,19 @@ impl CoopSession {
             .iter()
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
+        // Read before the config goes into the open's input, which is built before the links.
+        #[cfg(feature = "transport_ws")]
+        let accept_pending = config.accept_pending;
         let engine = Session::assemble_timed(
+            wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
+                .joining(&group_views),
             (TimedLinks {
                 time_base,
                 host: host::clock(),
                 links: links::Made {
                     plan: &host_plan,
                     #[cfg(feature = "transport_ws")]
-                    accept_pending: config.accept_pending,
+                    accept_pending,
                     #[cfg(feature = "app-transport")]
                     limits: &limits,
                     #[cfg(feature = "app-transport")]
@@ -544,8 +549,6 @@ impl CoopSession {
             })
             .clocked()?,
             host::entropy(),
-            wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
-                .joining(&group_views),
             policy,
             key_ids,
             wz_capi_coop::arena::OpenStorage {
