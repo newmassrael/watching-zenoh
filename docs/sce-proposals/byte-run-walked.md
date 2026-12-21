@@ -1,7 +1,7 @@
 # A byte field written from where a chain of chunks holds it
 
 Status: request to the SCE session, forwarded by the coordinator. It follows the advanced cache's
-move to chained chunks (`docs/design/advanced-cache-chunks.md`): a cached sample's payload,
+move to chained chunks (since replaced by `docs/size/steps/adv-kept-sample.md`): a cached sample's payload,
 encoding schema and attachment lie in a chain of fixed chunks of the session's chunk table
 (`crates/wz-session-core/src/chunks.rs`), and a recovery reply writes them from there. Numbered
 SR18, after `docs/sce-proposals/codec-hand-code-zero.md`.
@@ -45,8 +45,8 @@ Acceptance:
   the same slices writes, and compares equal to it (`same_bytes`); a walked run of no slice is
   empty.
 - wz: `wz-codecs` `it` vectors unchanged; the advanced cache's answer of a sample across chunks
-  writes the reply an unchunked sample of the same bytes writes (the test named in
-  `docs/design/advanced-cache-chunks.md` section 8, "answered whole").
+  writes the reply an unchunked sample of the same bytes writes (the chained cache's
+  "answered whole" case; `docs/size/steps/adv-kept-sample.md` replaced that cache).
 - Size: the codec job of `pico-api-coop-nostd` does not rise.
 
 ## 3. What wz does meanwhile
