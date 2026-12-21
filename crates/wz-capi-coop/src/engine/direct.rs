@@ -14258,10 +14258,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         use wz_session_core::session_actions::SentReply;
 
-        // A reply after one its program was told went and that was lost is refused.
-        if self.plane.with_holds(|holds| holds.is_short(&to)) {
-            return false;
-        }
         let owes = self.direct.get(to.place()).map(|face| &face.words.owes);
         let hold = |sent: SentReply| match owes {
             Some(owes) => self
