@@ -3585,7 +3585,7 @@ impl Sim {
         TeamSession {
             turned: Some(self.beside_stepping(&engine, step)),
             engine,
-            run: Some(run),
+            run,
             owners,
         }
     }
@@ -3607,13 +3607,19 @@ impl Sim {
     ))]
     pub(super) fn hand_owners(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
         self.team_pool(&engine, width);
+        // Armed as a driven team, so the seat gives its faces to the owners in the run the test
+        // reads it in (`ReadTask::gives_faces`), as the library's read task gives them: a seat
+        // read with no task armed reads its faces alone.
+        let run = engine
+            .arm_driven_team()
+            .expect("a session with no read task arms a driven read");
         let owners: Rc<RefCell<Vec<TurnedOwner>>> = Rc::default();
         let (turned, clock, net) = (Rc::clone(&owners), self.clock(), self.net.clone());
         let step: Rc<dyn Fn()> = Rc::new(move || turn_owners(&turned, &clock, &net));
         TeamSession {
             turned: Some(self.beside_stepping(&engine, step)),
             engine,
-            run: None,
+            run,
             owners,
         }
     }
@@ -4993,8 +4999,9 @@ impl Drop for HandedSession {
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 pub(super) struct TeamSession {
     engine: EngineHold<IpEngine>,
-    /// The driven read's run, `None` where the test reads the seat (`Sim::hand_owners`).
-    run: Option<DrivenRun>,
+    /// The run the team is armed in: the driven read's, or the one the test reads the seat in as
+    /// its read task reads it (`Sim::hand_owners`).
+    run: DrivenRun,
     owners: Rc<RefCell<Vec<TurnedOwner>>>,
     /// The world's hold, let go of before the close, `None` from then on.
     turned: Option<Beside>,
@@ -5096,9 +5103,7 @@ impl Drop for TeamSession {
         // wait to take back.
         drop(core::mem::take(&mut *self.owners.borrow_mut()));
         drop(WORLD.with(|world| world.owners_made.take()));
-        if let Some(run) = self.run {
-            self.engine.end_driven_reader(run);
-        }
+        self.engine.end_driven_reader(self.run);
         SessionDrive::close(&*self.engine);
     }
 }
