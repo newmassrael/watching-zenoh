@@ -168,9 +168,6 @@ under 8,409 (pico's two receives); L at or under 2,457; E not up; M at or under 
 Client: T at or under 3,483 plus its session bodies; U and R at or under 3,370 plus the link machine's
 carriage; L at or under 666; M at or under 1,000 once compiled.
 
-Row T's session bodies follow the area rule: moving a body to its area is not a cut and is not
-counted as one.
-
 ## 6. Steps, each one compiling commit
 
 | step | what | deletes | twin (est.) | client (est.) | test, red when | owner seams |
