@@ -2104,6 +2104,19 @@ fn a_growing_member_table_claims_no_bound_of_the_pool() {
     assert_eq!(crate::arena::chains_claimed(0, 1), None);
 }
 
+/// A build without groups counts no claim for the groups a config names, which its open refuses by
+/// name: the plan still lays out, its table the links' claims alone. Turned red by a claim that
+/// refuses the plan for a group the build cannot join.
+#[cfg(not(feature = "group"))]
+#[test]
+fn a_build_without_groups_counts_no_claim_for_a_group_it_refuses() {
+    assert_eq!(crate::arena::chains_claimed(0, 2), Some(0));
+    assert_eq!(
+        crate::arena::chains_claimed(3, 2),
+        crate::arena::chains_claimed(3, 0)
+    );
+}
+
 /// A link's stage declares the chain buffers it claims at once: one for each reliability where
 /// the link rejoins in its own buffers, and a Router's slots with the message it keeps where the
 /// session may hold a Router. Turned red by a declaration other than what the stage holds.

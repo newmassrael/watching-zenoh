@@ -3595,9 +3595,13 @@ pub(crate) const fn chains_claimed(links: usize, groups: usize) -> Option<usize>
         Some(each) => group_rows(groups).checked_mul(each),
         None => None,
     };
-    // A build without groups refuses a config that joins one.
+    // A build without groups refuses a config's joins by name at its open, so they claim nothing
+    // and the plan still lays out for the refusal to be made there.
     #[cfg(not(feature = "group"))]
-    let by_groups = if groups == 0 { Some(0) } else { None };
+    let by_groups = {
+        let _ = groups;
+        Some(0)
+    };
     match (by_links, by_groups) {
         (Some(links), Some(groups)) => links.checked_add(groups),
         _ => None,
