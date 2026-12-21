@@ -228,7 +228,12 @@ impl QueryPeer {
             return None;
         };
         let qos = crate::declare_ext_qos::read_request_qos(request);
-        let arrival = Arrival::answering(&mut *pending_final_rids, request.rid, qos)?;
+        // Taken with the replies the query accepts, which its row keeps in the hold that takes it.
+        let accept = crate::reply_acceptance::ReplyKeyExpr::from_parameter_bytes_in(
+            self.reply_keys,
+            super::query_parameters(query),
+        );
+        let arrival = Arrival::asked(&mut *pending_final_rids, request.rid, accept, qos)?;
         // Read and acknowledged before the query is routed, and a value that cannot be read
         // drops the whole query with no Final, as its dispatch does.
         #[cfg(feature = "transport-shm")]

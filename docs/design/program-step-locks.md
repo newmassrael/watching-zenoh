@@ -165,9 +165,11 @@ hold of its own: `arrive` and `answering` at the arrival, `reply_query` and `rep
   with nothing between them another thread is waited for. `FinalHolds::owed_at_short` reads both in
   one, and the hold that lets a Final go reads the next one so. The write takes 2 holds, not 3.
 - **ML-4b**, the arrival: `answering` writes the query's QoS and the replies it accepts into the row
-  `arrive` took, after the walk and before the calls. Both are known as the Request is read, so
-  the arrival can write them in its own hold; the arrival is a trait of the session core's
-  (`RequestFinals::arrive`), which then carries them. 2 holds to 1.
+  `arrive` took, after the walk and before the calls. Both are known as the Request is read (the
+  face's reading of reply keys and the selector's parameters), so the session core takes a query
+  with them (`Arrival::asked`, `RequestFinals::arrive_asked`, provided as `arrive`), and the
+  engine's keeper writes them in the hold that takes the row. 2 holds to 1. The session's own get
+  keeps its `answering`: it has no arrival.
 - The reply's two stay. `reply_behind_owed` reads the shortness again as it writes the reply: read
   with `answer_of` instead, a loss marked between the two would let a reply past it, which
   `4978fcca67` closed.

@@ -455,13 +455,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The replies a query whose selector carries `parameters` accepts, read as the session's API
     /// reads them.
+    #[cfg(feature = "local-queryable")]
     pub(super) fn accepts(&self, parameters: Option<&[u8]>) -> ReplyKeyExpr {
         ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, parameters)
     }
 
     /// Keep what each reply to the query `rid` on the link of `generation` is built from in its
     /// row as its queryables are about to be asked: the replies it accepts and its QoS
-    /// ([`FinalHolds::answering`]), which every reply by its row reads, from any thread.
+    /// ([`FinalHolds::answering`]), which every reply by its row reads, from any thread. A peer's
+    /// query has them written as it arrives (`Arriving::arrive_asked`); this is the session's own.
+    #[cfg(feature = "local-queryable")]
     pub(super) fn answering(
         &self,
         generation: u64,

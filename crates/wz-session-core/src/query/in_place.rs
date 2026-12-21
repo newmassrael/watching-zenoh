@@ -141,6 +141,23 @@ fn arrives_owing(body: &RequestViewVariant<'_>) -> bool {
     false
 }
 
+/// The parameters of the selector of `query`, where it lies: none where the build reads none.
+#[cfg(feature = "request-query")]
+fn view_parameters<'q>(query: &'q QueryView<'_>) -> Option<&'q [u8]> {
+    #[cfg(feature = "query-selector-parameters")]
+    {
+        query
+            .parameters
+            .as_option()
+            .map(|parameters| parameters.into_inner().as_slice())
+    }
+    #[cfg(not(feature = "query-selector-parameters"))]
+    {
+        let _ = query;
+        None
+    }
+}
+
 /// What a queryable is shown of `query` read in place, each field under the
 /// gate the owned projection reads it under. The shareable forms are `None`:
 /// the bytes are the link's, lent for the call, and a queryable that keeps them
@@ -158,24 +175,11 @@ fn lent_projection<'q, 'f: 'q>(
     #[cfg(feature = "rx-shared-bytes")] frame: Option<&crate::link::RxBytes>,
     #[cfg(feature = "pubsub-ts-stack")] ts_stack: Option<&'q crate::ts_stack::TsStack>,
 ) -> QueryProjection<'q> {
-    #[cfg(not(any(
-        feature = "query-selector-parameters",
-        feature = "query-attachment",
-        feature = "query-source-info",
-        all(feature = "alloc", feature = "query-value")
-    )))]
-    let _ = query;
     // In a frame the link lent, the value and the attachment are handed on as the ranges of it
     // they are, as the owned projection of the same Request hands them (`project_owned_query`).
     in_frame(
         QueryProjection {
-            #[cfg(feature = "query-selector-parameters")]
-            parameters: query
-                .parameters
-                .as_option()
-                .map(|parameters| parameters.into_inner().as_slice()),
-            #[cfg(not(feature = "query-selector-parameters"))]
-            parameters: None,
+            parameters: view_parameters(query),
             #[cfg(feature = "query-attachment")]
             attachment: crate::attachment::decode_attachment_ext_in(
                 query.attachment.as_option(),
@@ -383,7 +387,19 @@ impl QueryPeer {
         }
         let (target, carried) = read_envelope_extensions(request);
         let qos = record.effective_qos().unwrap_or(carried);
-        let Some(arrival) = Arrival::answering(&mut *pending_final_rids, request.rid, qos) else {
+        // A query is taken with the replies it accepts, which its row keeps in the hold that takes
+        // it; a publication is taken alone.
+        let arrival = match &request.body {
+            RequestViewVariant::CodecZenohQuery(query) => {
+                let accept = crate::reply_acceptance::ReplyKeyExpr::from_parameter_bytes_in(
+                    self.reply_keys,
+                    view_parameters(query),
+                );
+                Arrival::asked(&mut *pending_final_rids, request.rid, accept, qos)
+            }
+            _ => Arrival::answering(&mut *pending_final_rids, request.rid, qos),
+        };
+        let Some(arrival) = arrival else {
             return Ok(None);
         };
         let query = match &request.body {
