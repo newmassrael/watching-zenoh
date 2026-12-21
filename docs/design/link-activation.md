@@ -1,5 +1,7 @@
 # When a session opens its links
 
+Status: reference, 2026-12-11.
+
 A session whose read task does not start with its open (`auto_start_read_task` false, the task
 then started by `zp_start_read_task` or run on a thread the program makes,
 `zext_session_task_arm` and `zext_session_task_run`) can open its links in the open or at the
@@ -21,9 +23,9 @@ default of every build and preset is upstream's `at-open`.
 
 ## 2. The feature
 
-| | Meaning | wz mechanism | Package part | How a gain is measured |
+| | Meaning | wz mechanism | A caller's part | How a gain is measured |
 |---|---|---|---|---|
-| link-activation | A program that registers its tasks before it knows it will run them dials no peer, binds no port and joins no group for a task it withdraws; one it runs connects on the task's thread, with what it declared meanwhile. | `link-activation` = `at-open` (upstream, the default) or `at-first-run`. The pico ABI's open makes such a session with its links held back (`Session::hold_links_to_first_run`); the program's first run of its armed task opens them on its thread before it reads (`Session::run_program_reader`), and `zp_start_read_task` opens them before it starts the library's task (`CoopDrive::open_held_links`). | It states `at-first-run` where its reference activates links in the task. | Not a gain claim: the two values are two contracts of the open. What the session holds after each step is pinned by the tests. |
+| link-activation | A program that registers its tasks before it knows it will run them dials no peer, binds no port and joins no group for a task it withdraws; one it runs connects on the task's thread, with what it declared meanwhile. | `link-activation` = `at-open` (upstream, the default) or `at-first-run`. The pico ABI's open makes such a session with its links held back (`Session::hold_links_to_first_run`); the program's first run of its armed task opens them on its thread before it reads (`Session::run_program_reader`), and `zp_start_read_task` opens them before it starts the library's task (`CoopDrive::open_held_links`). | A program states `at-first-run` where its reference activates links in the task. | Not a gain claim: the two values are two contracts of the open. What the session holds after each step is pinned by the tests. |
 
 ## 3. The open and the first run
 
