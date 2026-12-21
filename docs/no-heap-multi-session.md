@@ -1,10 +1,6 @@
 # One image, several sessions, no allocator
 
-Status: design note. It states what is built, what is measured, what is
-decided and what is still open; it is not a specification and the atomic store
-does not parse it. Decisions here follow the standing criterion of this tree
-(the long-term correct design, cost not counted); the reason for each is next to
-it.
+Design note: what is built, decided and still open; the reason for each decision is next to it.
 
 ## 1. The question
 
@@ -15,8 +11,8 @@ cooperative local set inside one FreeRTOS task, and a QEMU lane boots them
 profile one session of each kind runs with no allocator: the acceptor, the admin
 node and the multicast image are `gated` in the no-allocator link gate
 (`scripts/lib/no_allocator_link_gate.py`). What does not exist is the product of
-the two: **several sessions in one image that links no allocator.** That is the
-`mcu-freertos-two-session` row of the gate, still `pending`.
+the two: **several sessions in one image that links no allocator.** The gate has no
+row for such an image yet.
 
 The question is not whether it is possible. It is what the shape is, so that the
 memory of every session is bounded by construction and a fault in one session
@@ -53,8 +49,8 @@ cannot take another one down.
 
 ## 3. What is missing
 
-The `mcu-freertos-two-session` image is `pending` for three reasons the gate
-states: the sessions' shells (reference-counted cells and `RefCell`s), the
+The `mcu-freertos-two-session` bin (Q.frt2) links an allocator for three
+reasons: the sessions' shells (reference-counted cells and `RefCell`s), the
 multicast drive loop, and the FreeRTOS allocator bridge. Each has a fixed-memory
 form in a single-session image already; none has been composed.
 
@@ -105,8 +101,7 @@ it judged for an image that claims the whole thing.
 
 **D5. The group pump is generic over a group transport. The trait is in
 `wz-runtime-coop`, next to `SessionDatagramLink`, and the pump is in
-`wz-session-mcu`.** The first draft of this note put both in `wz-runtime-coop`;
-reading the crates corrected it. The unicast pump is in `wz-runtime-coop` because
+`wz-session-mcu`.** The unicast pump is in `wz-runtime-coop` because
 it needs nothing above the runtime, but the group pump needs the multicast
 dispatcher, the JOIN wire and the reply sink of `wz-session-core`, and
 `wz-session-mcu` is the crate that is written once for every network stack and
@@ -139,7 +134,7 @@ its tests unchanged; a Zephyr socket implements it next.
 2. The static runtime carries the three tasks the two-session image needs from
    its fixed task table: the pump, the client session, the application.
 3. The two-session image on the fixed-memory profile, built, linked and judged
-   by the gate on ARMv7-M, promoted from `pending` to `gated`.
+   by the gate on ARMv7-M as a `gated` row.
 4. The `Q.frt2` scenarios on the fixed image and the new containment cases
    (D3), booted under QEMU.
 5. The kernel's objects from static storage (D4), then the gate's judgement
