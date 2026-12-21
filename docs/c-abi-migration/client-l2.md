@@ -1,9 +1,11 @@
-# Lane client-l2: the client's link life as the compiled machine's actions (B16)
+# The client's link life as the compiled machine's actions (B16)
 
-The lane owns B16 of `twin-budget.md` (the case `pico-client-coop-nostd`, layer L2 of the
-owner's structure in `twin-budget.md` section 3.0). Its door steps C1 to C3 are built
-(`OpenSnapshots`, `PRESET_OPEN` and `declaration_prologue` in `wz-capi-pico`; their
-reasons are those items' doc comments). What remains is C4, below.
+Status: design, 2026-11-29.
+
+B16 of `twin-budget.md` (the case `pico-client-coop-nostd`, layer L2 of the owner's structure in
+`twin-budget.md` section 3.0). Its door steps C1 to C3 are built (`OpenSnapshots`,
+`PRESET_OPEN` and `declaration_prologue` in `wz-capi-pico`; their reasons are those items' doc
+comments). What remains is C4, below; this note holds its plan.
 
 ## 1. What of the link's life leaves, and with what
 
@@ -12,7 +14,7 @@ dispatcher over the machine's events beside the machine's interpreted tables: a 
 machine's state and the input that chooses the event, with the walk's numbers (the endpoint row,
 the dial's stage, the deadlines, the role) held and judged in Rust; `drive` raises the event, the
 binding's actions record a duty bit each (`LinkBinding`, `DutyOutbox`), and `carry` reads the
-bits back and calls the owner's `FaceIo`. Two moves take it apart, and neither is this lane's
+bits back and calls the owner's `FaceIo`. Two moves take it apart, and neither is C4's
 alone:
 
 - the decisions: S2 of `sce-seam.md` (section 8) moves the walk's numbers and the choice of the
