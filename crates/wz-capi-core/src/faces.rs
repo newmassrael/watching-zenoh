@@ -2713,6 +2713,15 @@ const _: () = assert!(
     "the faces' tables are of the growable policy: `wz-session-core/heap-tables-refused` is off"
 );
 
+// A hold names its declaration's row by its address and reads it there with no lock of the session
+// (`KeyHold::taken`): the growable policy's rows lie in pages apart from the tables, which no
+// borrow of the tables reaches. Left to the refusal above in a graph that refuses the policy.
+const _: () = assert!(
+    wz_session_core::slot_map::HEAP_TABLES_REFUSED
+        || wz_session_core::session_tables::Keyexprs::<Heap>::ROWS_STAY_APART,
+    "a key's hold reads its row at its address: the faces' tables keep their rows apart from them"
+);
+
 #[derive(Default)]
 struct Inner {
     /// What tells when each C subscription's callback, a liveliness one's too, has been let go of,
@@ -6298,7 +6307,8 @@ impl SharedSession {
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
-        // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
+        // in chunks that are only ever added (`Chunked`), apart from the tables (asserted beside
+        // `Inner`), so a row stays where it was put and no borrow of the tables reaches it.
         Some(unsafe { KeyHold::taken(declared.handle, declared.at) })
     }
 
