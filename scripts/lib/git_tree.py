@@ -38,6 +38,8 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                again (a projection, `derive_inputs.py`) that no ref names
     scope_env(root)            the object variables of the open scope, for a caller's own environment
     object_dirs_env(w, reads)  the variables of any such scope: git writes in `w`, reads `reads` after
+    scope_check(tree)          the scope rule held over the scripts of `tree`: a write of an object no
+                               ref names outside a scope is a finding (`SCOPE_ALLOWED` the reasoned)
     links_beside(top, tree)    `tree` made a work tree of links to the checkout at `top`, where a
                                git run writes what it writes where it runs (a driver's files)
     Declaration(content, presence)
@@ -55,12 +57,14 @@ repository before it runs anything: a hook exports them, and a selftest that com
 temporary repository from inside a hook would otherwise write into the repository being pushed.
 
   python3 scripts/lib/git_tree.py --selftest
+  python3 scripts/lib/git_tree.py --check [<rev>]   (the scope rule, of the checkout or of commit rev)
   python3 scripts/lib/git_tree.py --scratch <root> -- <command>...   (a shell's scratch_objects)
 """
 
 from __future__ import annotations
 
 import array
+import ast
 import base64
 import bisect
 import contextlib
@@ -1207,6 +1211,333 @@ class Fixture:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+# --- The scope rule: what writes an object no ref names writes it in a scope -----------------------
+#
+# A tree, a blob or a commit a script makes only to read (a re-merge, a trial merge, a changed tree
+# to plan) is reachable from no ref. Written into the repository's own store it stays there as a
+# loose object until `git gc` removes it two weeks later: a clone shared by every worktree held over
+# fifty thousand of them in a day, and git's automatic collection then stops ("too many unreachable
+# loose objects") until someone removes `gc.log`. So every tracked Python and shell script under
+# `SCOPE_DIRS` runs a command of `SCOPE_WRITERS` (or `hash-object -w`) in one of
+#
+#   * a `with` of `scratch_objects(...)`, `objects_beside(...)` or `Fixture()`, lexically around it;
+#   * a function that asks this module's `in_scratch`, so a call outside a scope is refused as it runs;
+#   * a reasoned exception of `SCOPE_ALLOWED`, by file, function and command. An exception that names
+#     nothing found is itself a finding, so the list says only what is true.
+#
+# A Python call is found by its words (a call or a list whose string arguments name the command), a
+# shell one by its line; a docstring and a formatted message are not calls. Not judged: the Rust
+# tools (their writes go through `wz_corpus::git::ScratchObjects`) and a command spelled through a
+# variable. `git_tree.py --check [<rev>]` asks it of the checkout or of commit `rev`.
+
+SCOPE_DIRS = ("scripts/", ".githooks/")
+SCOPE_WRITERS = ("write-tree", "commit-tree", "mktree", "merge-tree")
+SCOPE_HASH_WRITE = "hash-object -w"
+#: The scopes a `with` opens around a write: this module's two, and a fixture repository of its own.
+_SCOPE_WITHS = frozenset({"scratch_objects", "objects_beside", "Fixture"})
+_SCOPE_SHELL_WRITE = re.compile(
+    r"\bgit\b[^\n;|&]*?\s(write-tree|commit-tree|mktree|merge-tree|hash-object\b[^\n;|&]*\s-w)\b")
+_SCOPE_SHELL_FUNC = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{?\s*(?:#.*)?$")
+#: The definitions of this file that name the commands as data (the rule's tables and its cases).
+_SCOPE_DATA = frozenset({"SCOPE_WRITERS", "SCOPE_HASH_WRITE", "SCOPE_ALLOWED", "_scope_selftest"})
+_SCOPE_SELF = "scripts/lib/git_tree.py"
+
+#: (file, function, command) -> why the write is not a scope's. A shell script's top level is "".
+SCOPE_ALLOWED: dict[tuple[str, str, str], str] = {
+    (".githooks/pre-commit", "", "write-tree"):
+        "the tree of the index being committed: the commit records the same tree",
+    ("scripts/lib/change-gates.sh", "_wz_change_asked", "write-tree"):
+        "the selftest's own repository (git init in a temporary directory)",
+    ("scripts/lib/derive_inputs.py", "write", SCOPE_HASH_WRITE):
+        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
+    ("scripts/lib/derive_inputs.py", "write", "write-tree"):
+        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
+    ("scripts/lib/derive_inputs.py", "write", "commit-tree"):
+        "written through git_tree.repo_env inside the caller's objects_beside scope (dll_lanes.written)",
+    ("scripts/lib/derived_merge.py", "GitHost.merged_tree", "merge-tree"):
+        "GitHost._keep_objects has this driver's git write in the merge's kept entry first",
+    ("scripts/lib/derived_merge.py", "_rustfmt_case", "write-tree"):
+        "the selftest's own repository (GIT_DIR in its scratch directory)",
+    ("scripts/lib/land_preflight.py", "_judge_size", "commit-tree"):
+        "called by preflight alone, inside its scratch_objects scope",
+    ("scripts/lib/land_preflight.py", "_stack", "commit-tree"):
+        "called by _preflight_merges alone, inside preflight's scratch_objects scope",
+    ("scripts/lib/lane_digest.py", "_paths_changed.change", SCOPE_HASH_WRITE):
+        "runs through _changed_commit's runner, which refuses outside a scratch_objects scope",
+    ("scripts/lib/merge_keeps_parents_gate.py", "attr_source", SCOPE_HASH_WRITE):
+        "the environment it is given is as_git_merge's, made inside its scratch_objects scope",
+    ("scripts/lib/merge_keeps_parents_gate.py", "attr_source", "mktree"):
+        "the environment it is given is as_git_merge's, made inside its scratch_objects scope",
+    ("scripts/lib/merge_keeps_parents_gate.py", "remerge", "merge-tree"):
+        "the environment it is given is as_git_merge's, made inside its scratch_objects scope",
+    ("scripts/lib/pinned_library_gate.py", "snapshot", SCOPE_HASH_WRITE):
+        "a bare repository of its own, whose one commit a pinned build fetches",
+    ("scripts/lib/pinned_library_gate.py", "snapshot", "write-tree"):
+        "a bare repository of its own, whose one commit a pinned build fetches",
+    ("scripts/lib/pinned_library_gate.py", "snapshot", "commit-tree"):
+        "a bare repository of its own, whose one commit a pinned build fetches",
+    ("scripts/lib/push-refs.sh", "wz_empty_base", SCOPE_HASH_WRITE):
+        "the empty tree, one fixed object on every machine",
+    ("scripts/lib/push-refs.sh", "wz_empty_base", "commit-tree"):
+        "one commit of fixed identity and dates: the same object every time",
+    ("scripts/lib/tree_run.py", "selftest", "write-tree"):
+        "the selftest's own fixture repository",
+}
+
+
+class ScopeSite(NamedTuple):
+    """A write: where it is, in which function, the command, and whether a scope holds it."""
+    path: str
+    line: int
+    function: str
+    command: str
+    scoped: bool
+
+
+def _scope_command(words: list[str]) -> str | None:
+    """The writing command `words` run, or None."""
+    for word in words:
+        if word in SCOPE_WRITERS:
+            return None if word == "merge-tree" and "--trivial-merge" in words else word
+    return SCOPE_HASH_WRITE if "hash-object" in words and "-w" in words else None
+
+
+def _scope_words(node: ast.AST) -> list[str]:
+    """The string words of a call's arguments or of a list's items, a list argument's included."""
+    items = list(node.args) if isinstance(node, ast.Call) else list(getattr(node, "elts", []))
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, ast.Starred):
+            item = item.value
+        if isinstance(item, ast.Constant) and isinstance(item.value, str):
+            out.append(item.value)
+        elif isinstance(item, (ast.List, ast.Tuple)):
+            out += [e.value for e in item.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+    return out
+
+
+def _scope_called(node: ast.AST) -> str:
+    """The name a call calls, its attribute's for `a.b(...)`."""
+    if not isinstance(node, ast.Call):
+        return ""
+    func = node.func
+    return func.attr if isinstance(func, ast.Attribute) else func.id if isinstance(func, ast.Name) else ""
+
+
+def _scope_guards(tree: ast.Module) -> set[str]:
+    """The names a module calls this module's `in_scratch` by."""
+    names = {"git_tree.in_scratch"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "git_tree":
+            names |= {a.asname or a.name for a in node.names if a.name == "in_scratch"}
+    return names
+
+
+def _scope_asks_guard(fn: ast.AST, guards: set[str]) -> bool:
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Call):
+            f = node.func
+            spelled = (f.id if isinstance(f, ast.Name) else
+                       f"{f.value.id}.{f.attr}" if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else "")
+            if spelled in guards:
+                return True
+    return False
+
+
+def _scope_docstrings(tree: ast.Module) -> set[int]:
+    out = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                out.add(id(first.value))
+    return out
+
+
+def _scope_defines(node: ast.AST) -> set[str]:
+    """The top-level names `node` defines: a function's or a class's, an assignment's targets."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return {node.name}
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+    return {t.id for t in targets if isinstance(t, ast.Name)}
+
+
+def scope_python_sites(path: str, text: str) -> list[ScopeSite]:
+    """Every object write of the Python module `text`."""
+    tree = ast.parse(text)
+    guards, docs = _scope_guards(tree), _scope_docstrings(tree)
+    data = _SCOPE_DATA if path == _SCOPE_SELF else frozenset()
+    found: dict[tuple[int, str], ScopeSite] = {}
+
+    def visit(node: ast.AST, stack: tuple[str, ...], scoped: bool) -> None:
+        if not stack and _scope_defines(node) & data:
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            inner = scoped or (not isinstance(node, ast.ClassDef) and _scope_asks_guard(node, guards))
+            for child in ast.iter_child_nodes(node):
+                visit(child, (*stack, node.name), inner)
+            return
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                visit(item.context_expr, stack, scoped)
+            inner = scoped or any(_scope_called(i.context_expr) in _SCOPE_WITHS for i in node.items)
+            for child in node.body:
+                visit(child, stack, inner)
+            return
+        if isinstance(node, ast.JoinedStr):
+            return
+        command = None
+        if isinstance(node, (ast.Call, ast.List, ast.Tuple)):
+            command = _scope_command(_scope_words(node))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+            met = _SCOPE_SHELL_WRITE.search(node.value)
+            command = _scope_shell_command(met) if met else None
+        if command:
+            found.setdefault((node.lineno, command), ScopeSite(path, node.lineno, ".".join(stack), command, scoped))
+        for child in ast.iter_child_nodes(node):
+            visit(child, stack, scoped)
+
+    for top in tree.body:
+        visit(top, (), False)
+    return sorted(found.values())
+
+
+def _scope_shell_command(met: re.Match) -> str:
+    word = met.group(1).split()[0]
+    return SCOPE_HASH_WRITE if word == "hash-object" else word
+
+
+def scope_shell_sites(path: str, text: str) -> list[ScopeSite]:
+    """Every object write of the shell script `text`, in the function whose body it is in ("" at the top)."""
+    sites = []
+    function = ""
+    for number, line in enumerate(text.splitlines(), 1):
+        header = _SCOPE_SHELL_FUNC.match(line)
+        if header:
+            function = header.group(1)
+            continue
+        if line.startswith("}"):
+            function = ""
+            continue
+        if line.lstrip().startswith("#"):
+            continue
+        met = _SCOPE_SHELL_WRITE.search(re.sub(r"\s#.*$", "", line))
+        if met:
+            sites.append(ScopeSite(path, number, function, _scope_shell_command(met), False))
+    return sites
+
+
+def scope_kind(path: str, text: str) -> str | None:
+    """"py", "sh" or None: what a tracked file is, by its name or its first line."""
+    first = text.split("\n", 1)[0]
+    if path.endswith(".py") or (first.startswith("#!") and "python" in first):
+        return "py"
+    if path.endswith(".sh") or path.startswith(".githooks/") or (first.startswith("#!") and
+                                                                 re.search(r"\b(ba|z)?sh\b", first)):
+        return "sh"
+    return None
+
+
+def scope_findings(files: Iterable[tuple[str, str]], allowed: dict[tuple[str, str, str], str]) -> list[str]:
+    """What is wrong with `files` (path, text): each write outside a scope that `allowed` gives no
+    reason for, and each entry of `allowed` that names no write."""
+    out, used = [], set()
+    for path, text in files:
+        which = scope_kind(path, text)
+        if which is None:
+            continue
+        try:
+            sites = scope_python_sites(path, text) if which == "py" else scope_shell_sites(path, text)
+        except SyntaxError as err:
+            out.append(f"{path}: not read as Python ({err.msg}, line {err.lineno})")
+            continue
+        for site in sites:
+            key = (site.path, site.function, site.command)
+            if site.scoped:
+                continue
+            if key in allowed:
+                used.add(key)
+                continue
+            out.append(f"{site.path}:{site.line}: `git {site.command}` in {site.function or 'the top level'} "
+                       "writes into the repository's object store: run it in git_tree.scratch_objects "
+                       "(a shell's: git_tree.py --scratch), or give its reason in git_tree.SCOPE_ALLOWED")
+    for key in sorted(set(allowed) - used):
+        out.append(f"SCOPE_ALLOWED names {key}, and no such write is outside a scope: drop it")
+    return out
+
+
+def scope_files(tree: "_Tree") -> list[tuple[str, str]]:
+    """The scripts of `tree` the rule reads: every tracked file under `SCOPE_DIRS` that is UTF-8."""
+    out = []
+    for path in tree.paths():
+        if not path.startswith(SCOPE_DIRS):
+            continue
+        data = tree.read(path)
+        if data is None:
+            continue
+        try:
+            out.append((path, data.decode("utf-8")))
+        except UnicodeDecodeError:
+            continue
+    return out
+
+
+def scope_check(tree: "_Tree") -> int:
+    """0 when every object write of `tree`'s scripts is a scope's or reasoned; 1, saying each, else."""
+    found = scope_findings(scope_files(tree), SCOPE_ALLOWED)
+    for line in found:
+        print(f"FAIL: {line}", file=sys.stderr)
+    if found:
+        return 1
+    print(f"git_tree: every object write of {', '.join(SCOPE_DIRS)} is a scope's or reasoned")
+    return 0
+
+
+def _scope_selftest(expect: Callable[..., None]) -> None:
+    """The cases of the scope rule, each given to `expect`."""
+    bare = ('import subprocess\n\n\ndef plan(root):\n'
+            '    return subprocess.run(["git", "-C", root, "merge-tree", "--write-tree", "a", "b"])\n')
+    # Red if a re-merge in the repository's own objects passes.
+    met = scope_findings([("scripts/lib/x.py", bare)], {})
+    expect("a merge-tree outside a scope is refused", len(met) == 1 and "x.py:5" in met[0], met)
+    scoped = ('from git_tree import git, scratch_objects\n\n\ndef plan(root):\n'
+              '    with scratch_objects(root):\n        return git(root, "commit-tree", "t", "-m", "m")\n')
+    # Red if a write inside this module's scope is refused.
+    expect("a commit-tree inside scratch_objects passes", scope_findings([("scripts/lib/x.py", scoped)], {}) == [])
+    guarded = ('from git_tree import in_scratch\n\n\ndef make(root, run):\n    if not in_scratch(root):\n'
+               '        raise RuntimeError("no scope")\n    return run("write-tree")\n')
+    expect("a function that asks git_tree.in_scratch passes", scope_findings([("scripts/lib/x.py", guarded)], {}) == [])
+    other = guarded.replace("from git_tree import in_scratch", "from derived_merge import in_scratch")
+    # Red if a guard of another module's `in_scratch` (a directory, not an object scope) counts.
+    expect("another module's in_scratch is no guard", len(scope_findings([("scripts/lib/x.py", other)], {})) == 1)
+    words = ('import subprocess\n\n\ndef put(data):\n    """git hash-object -w, in a docstring."""\n'
+             '    raise SystemExit(f"git write-tree failed: {data}")\n'
+             '    return subprocess.run(["git", "hash-object", "--stdin"], input=data)\n')
+    # Red if a docstring, a formatted message or a hash that writes nothing is taken for a write.
+    expect("a docstring, a message and a hash-object without -w are no writes",
+           scope_findings([("scripts/lib/x.py", words)], {}) == [])
+    shell = '#!/bin/bash\nmake() {\n    # git write-tree in a comment\n    git -C "$1" hash-object -w --stdin\n}\ngit write-tree\n'
+    sites = scope_shell_sites("scripts/x.sh", shell)
+    expect("a shell write is found in its function, a comment is not",
+           [(s.line, s.function, s.command) for s in sites] == [(4, "make", SCOPE_HASH_WRITE), (6, "", "write-tree")],
+           sites)
+    reason = {("scripts/x.sh", "make", SCOPE_HASH_WRITE): "a fixed object", ("scripts/x.sh", "", "write-tree"): "the commit's"}
+    expect("a reasoned exception passes", scope_findings([("scripts/x.sh", shell)], reason) == [])
+    stale = {**reason, ("scripts/x.sh", "gone", "mktree"): "nothing"}
+    # Red if an exception that names nothing is kept.
+    met = scope_findings([("scripts/x.sh", shell)], stale)
+    expect("an exception that names no write is a finding", len(met) == 1 and "'gone'" in met[0], met)
+    expect("a file that is no script is not read", scope_findings([("docs/x.md", bare)], {}) == []
+           and scope_kind("scripts/lib/x.toml", "git write-tree\n") is None)
+    data = 'SCOPE_WRITERS = ("write-tree",)\n\n\ndef _scope_selftest(expect):\n    return ["git", "mktree"]\n'
+    # Red if this file's own tables are read as writes, or the same names elsewhere are not.
+    expect("this file's tables and cases are data, the same names in another file are not",
+           scope_findings([(_SCOPE_SELF, data)], {}) == [] and len(scope_findings([("scripts/lib/x.py", data)], {})) == 2)
+    with Fixture() as fx:
+        made = fx.commit({"scripts/x.sh": shell, "docs/x.md": bare})
+        # Red if the check reads another tree than the commit's, or passes a finding.
+        expect("the check of a commit reads its scripts", scope_files(GitTree(fx.root, made)) == [("scripts/x.sh", shell)])
+
 
 def selftest() -> int:
     cases = 0
@@ -1597,6 +1928,7 @@ def selftest() -> int:
                and (tree / "k.txt").resolve() == (fx.root / "k.txt").resolve()
                and (tree / "d" / "e.txt").read_text(encoding="utf-8") == "e\n" and said.endswith("merge: fx-kept\n"),
                (names, said))
+    _scope_selftest(expect)
     print(f"git_tree selftest: {cases} cases pass")
     return 0
 
@@ -1614,7 +1946,10 @@ def main(argv: list[str]) -> int:
         return selftest()
     if len(argv) >= 4 and argv[0] == "--scratch" and argv[2] == "--":
         return run_in_scratch(Path(argv[1]), argv[3:])
-    print("usage: git_tree.py --selftest | --scratch <root> -- <command>...", file=sys.stderr)
+    if argv[:1] == ["--check"] and len(argv) <= 2:
+        root = Path(__file__).resolve().parents[2]
+        return scope_check(GitTree(root, argv[1]) if len(argv) == 2 else WorkTree(root))
+    print("usage: git_tree.py --selftest | --check [<rev>] | --scratch <root> -- <command>...", file=sys.stderr)
     return 2
 
 

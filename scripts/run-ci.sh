@@ -3787,12 +3787,6 @@ layer_c0_test_discipline() {
     # ends every lane job are held to each other.
     _runci_leg failed_lane_evidence_gate.selftest -- python3 scripts/lib/failed_lane_evidence_gate.py --selftest
     _runci_leg failed_lane_evidence_gate --after failed_lane_evidence_gate.selftest -- python3 scripts/lib/failed_lane_evidence_gate.py --check
-    # A tree, blob or commit a script makes only to read is written in a scope of its own objects
-    # (git_tree.scratch_objects, git's quarantine), never into the clone's store, where it stays a
-    # loose object nothing reaches: a shared clone held fifty thousand of them in a day and git's
-    # automatic collection stopped. Every write outside a scope is a reasoned exception.
-    _runci_leg scratch_objects_gate.selftest -- python3 scripts/lib/scratch_objects_gate.py --selftest
-    _runci_leg scratch_objects_gate --after scratch_objects_gate.selftest -- python3 scripts/lib/scratch_objects_gate.py --check
     # The logic census's COVERAGE gate. `docs/zenoh-logic-as-sce-kinds.md` classifies the
     # hand-written protocol logic slice by slice, and its first six slices were scoped by hand:
     # the cooperative engine's C ABI, the MCU network stacks and more were outside it with
