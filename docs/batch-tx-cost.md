@@ -151,7 +151,8 @@ how much of the estimate each of them was.
 The last reading, over loopback, peer mode, each probe pinned to four CPUs, taken before the
 POSIX read moved into the wait: the TCP round trip at 8 B, median, 1.43 times zenoh-pico's on
 Windows x64 (43.8 against 30.7 us) and 1.42 times on Linux (13.1 against 9.3 us), and the pong's
-CPU a round trip 1.63 times zenoh-pico's on Linux; over multicast wz was 1.06 times zenoh-pico's.
+CPU a round trip 1.63 times zenoh-pico's on Linux. Over multicast an earlier reading had wz at
+1.06 times zenoh-pico's.
 This section traces one round trip of the pong side on the cooperative engine (the read task
 wakes, steps, delivers, the callback puts, the put writes) against zenoh-pico's, and counts what
 each does. Read from the source, not measured.
