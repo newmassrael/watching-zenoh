@@ -64,6 +64,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import git_tree  # noqa: E402
+
 CLI = "mnemosyne-cli"
 FORMAT = "wz-validate-once 1"
 CACHE_DIR = "wz-validate-cache"
@@ -317,9 +320,11 @@ def _checkout(top: Path, env: dict[str, str] | None, root: Path) -> tuple[bytes,
             shutil.copyfile(index, scratch)
         else:
             os.unlink(scratch)
-        staged_env = dict(base, GIT_INDEX_FILE=scratch)
-        _git(top, "add", "-A", "--", ".", env=staged_env)
-        listing = _git(top, "ls-files", "--stage", "-z", env=staged_env)
+        # The blobs `add -A` writes name files no commit holds: they land in a scope of this run.
+        with git_tree.scratch_objects(top):
+            staged_env = {**base, "GIT_INDEX_FILE": scratch, **git_tree.scope_env(top)}
+            _git(top, "add", "-A", "--", ".", env=staged_env)
+            listing = _git(top, "ls-files", "--stage", "-z", env=staged_env)
     finally:
         for leftover in (scratch, scratch + ".lock"):
             if os.path.exists(leftover):
@@ -528,6 +533,24 @@ def selftest() -> int:
         serve(dict(base), cache_dir({CACHE_ENV: tmp}, None, common_b), counted)
         check("a pass in one clone is a pass in another on the host", ran == [0])
 
+    with git_tree.Fixture() as fx:
+        fx.commit({"kept.txt": "kept\n"})
+        (fx.root / "kept.txt").write_text("edited\n", encoding="utf-8")
+        (fx.root / "new.txt").write_text("untracked\n", encoding="utf-8")
+        clean = git_tree.clean_env()
+
+        def loose() -> str:
+            return git_tree.git(fx.root, "count-objects").decode().split()[0]
+
+        before = loose()
+        listing, _ = _checkout(fx.root, clean, fx.root)
+        oid = _git(fx.root, "hash-object", "--stdin", env=clean, data=b"untracked\n").decode().strip()
+        stored = subprocess.run(["git", "-C", str(fx.root), "cat-file", "-e", oid], env=clean,
+                                capture_output=True, check=False).returncode == 0
+        # Red if the blobs the key's `add -A` writes reach the repository's objects.
+        check("the checkout's key names an untracked file and writes nothing into the repository",
+              f"100644 {oid} 0\tnew.txt".encode() in listing.split(b"\0") and loose() == before
+              and not stored)
     check("a dot directory is skipped", is_skipped("a/.git/x", False))
     check("target is skipped", is_skipped("crates/x/target/", True))
     check("a dot file is not", not is_skipped("crates/.env", False))
