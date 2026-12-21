@@ -52,11 +52,6 @@ declared population and its pin, in neither count. A file that runs a program so
 refused. The behaviour such a program aims at is held by programs of public calls (the source-info
 and admin-space interop legs, `docs/design/pico-api-completeness.md`).
 
-On 2026-11-30 this moved `a.pico-api.shortfall` from 2 to 0 and locked it: the two were
-`z_api_source_info_test` and `z_api_admin_space_test`, which the control ran and wz could not
-link, both by private reads; `z_api_timestamp_test` was already counted on neither. wz passes
-stays 16 of 18.
-
 Where the tree holds upstream's programs (`vendor/zenoh-pico/tests/z_api_*_test.c`), the files'
 declarations must cover them exactly: a program upstream adds at a pin bump has to be classified
 before the board reads again. zenoh-c's programs come from the oracle checkout, which Layer C0
@@ -129,21 +124,10 @@ a better one passes and prints the row to commit, with the new value and date; a
 reaches its target asks for the row to be locked. A figure with no row, or a row the gate does not
 read, fails: the table and the gate move in the same commit.
 
-## The board as seeded (2026-11-21)
+## The board
 
-The values the table was written with, read from the files named above. The run of `--report`
-on the merged tree is the reading that counts.
-
-| Figure | Value | State | Where it comes from |
-|---|---|---|---|
-| `a.pico-api.wz-passes` | 15 | ratchet | 13 programs of `upstream_tests!` and the 2 session-local programs, of zenoh-pico's 18 `z_api_*_test.c` |
-| `a.pico-api.shortfall` | 2 | ratchet, `pending:completeness-pico-api-shortfall` | `z_api_source_info_test` and `z_api_admin_space_test` run on the original and reach its private `_z_*` helpers, which wz does not export; `z_api_timestamp_test` links against neither library of the integration arm |
-| `a.zenoh-c.wz-passes` | 24 | ratchet | the 24 programs of the lane's `upstream_tests!` |
-| `a.zenoh-c.shortfall` | 0 | locked | the control runs the same 24 |
-| (b) | NOT-MEASURED | local | no catalogue in the tree |
-| `c.partial-atoms` | 2 | ratchet, `pending:completeness-partial-atoms` | `api-compat-rust`, `session-close-ingress` |
-| `c.logic-census-unplaced` | 0 | locked | the coverage gate passes on main |
-| `d.contracts-unenforced` | 0 | locked | every gate of the four contracts is wired into a lane |
+The figures, their states and the date each was read are the rows of
+`deploy/completeness_ratchet.json`; `--report` prints them as one board.
 
 ## What the board does not claim
 
