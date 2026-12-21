@@ -236,7 +236,7 @@ pub(crate) fn longest_taken(f: impl FnOnce()) -> usize {
 /// The bytes of the heap this thread holds once `f` has run that it did not hold before: what the
 /// allocations `f` made on it and did not give back take, less what `f` gave back of blocks taken
 /// before it.
-#[cfg(any(feature = "host-pages", all(feature = "link-dispatch", wz_owners)))]
+#[cfg(any(feature = "host-pages", feature = "link-dispatch"))]
 pub(crate) fn held_after(f: impl FnOnce()) -> i64 {
     HELD_BYTES.with(|held| held.set(0));
     COUNTING.with(|on| on.set(true));
@@ -268,13 +268,13 @@ pub(crate) fn watched() -> Blocks {
 /// for it would, the `first` of that layout let through before it: how a test reaches a refusal
 /// the session answers by name. An infallible allocation refused so aborts the test, so `first`
 /// counts what the test's subject allocates of the layout before the fallible one it means.
-#[cfg(all(feature = "link-dispatch", wz_owners))]
+#[cfg(feature = "link-dispatch")]
 pub(crate) fn refuse_after(layout: Layout, first: usize) {
     REFUSED.with(|refused| refused.set(Some((layout, first))));
 }
 
 /// Whether a refusal [`refuse_after`] named is still owed on this thread, none owed from now.
-#[cfg(all(feature = "link-dispatch", wz_owners))]
+#[cfg(feature = "link-dispatch")]
 pub(crate) fn refusal_owed() -> bool {
     REFUSED.with(|refused| refused.take().is_some())
 }
