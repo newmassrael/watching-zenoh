@@ -4,6 +4,9 @@ section = "3.2.2"
 status = "branch"
 branch = "rl9-1222"
 change = "If054090fb2f32bdefddd3d5e7893b6aed4514300"
+# Measured at c4f6207336 against the merge base 5c9b22662b, so RL-2 is in it (nostd +0,
+# pdef -376, api -536 of its own); RAM +0 in every image.
+measured = ["nostd=-628", "pdef=-1196", "api=-1502", "ship=-884"]
 families = ["payload", "rest"]
 cases = ["*"]
 owner = "one-owner"
