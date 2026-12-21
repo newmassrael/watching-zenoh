@@ -5,7 +5,7 @@ Status: in progress, 2026-12-14.
 Steps A to D are in place for the zenoh-pico oracle and the zenohd routers, the shared-memory
 variant included. Step E (choosing less than a lane) is the design of section E.
 
-## The defect
+## 1. The defect
 
 A test that talks to a foreign implementation found it at a path of the tree and, when nothing was
 there, panicked with a step for someone else to run ("run scripts/build-zenoh-pico-cli.sh first",
@@ -22,7 +22,7 @@ consequences:
    passed having run nothing. `run-ci.sh` now ends such a run on exit 5 (`lane_decline_read.py`,
    `NOWORK_EXIT`). The fixture structure removes the decline itself.
 
-## The structure (textbook: Bazel `data` dependencies, a content-addressed store)
+## 2. The structure (textbook: Bazel `data` dependencies, a content-addressed store)
 
 - **A. Declaration.** `scripts/lib/fixtures.toml` names each fixture and gives:
   - its recipe;
@@ -59,7 +59,7 @@ consequences:
   - `build-zenoh-pico-cli.sh` and `install-mbedtls.sh` hand a direct call to the store, so no
     caller can write through a link into an entry that other trees read.
 
-## Inventory
+## 3. Inventory
 
 | Fixture | Kept by | Recipe and inputs | Products | Read by |
 |---|---|---|---|---|
@@ -82,7 +82,7 @@ consequences:
 | `wz-plugin-example`, `wz-volume-example` | cargo store, located (`build-wz-fixture.sh cdylib <package> --where`) | `build-wz-fixture.sh cdylib <package>` | `target/fixtures/<package>/debug/lib<package>.so` (`.dylib` on macOS) | the plugin loader tests of the zenoh crate and the volume host tests of wz-storage-volumes, `wz_plugin_dynamic_loading_pico.rs`, `apfull_dynamic_volume_pico_interop.rs`; lanes C1bp, C1bv, E14 |
 | `wz-capi-c-release` | cargo store | `build-wz-fixture.sh capi-c release`: the default features, release profile | `target/fixtures/wz-capi-c-release/release/libwz_capi_c.so` | `wz_capi_c_release_cdylib` (the throughput differential); lane P |
 
-## What is left, in order
+## 4. What is left, in order
 
 1. **zenoh-c.** Done: the `zenoh-c` fixture, keyed by the installer, the pin and the overrides
    that move what it unpacks. `install-zenoh-c.sh` with neither location named asks the store for
@@ -132,7 +132,7 @@ consequences:
    may link which, and which link-time hooks a crate needs and another provides, is the crate-layer
    lane's, which extends this table.
 
-## Network fixtures: a test that needs a network states it and runs in its own
+## 5. Network fixtures: a test that needs a network states it and runs in its own
 
 ### The defect
 
@@ -294,7 +294,7 @@ not kept by hand.
    interface address of 127.0.0.1) is carried by the stack's own `lo`, so those tests need no door.
    Not covered: a test binary a leg runs by itself rather than through cargo.
 
-## E. Choosing less than a lane (design)
+## 6. E. Choosing less than a lane
 
 ### Today's unit
 
