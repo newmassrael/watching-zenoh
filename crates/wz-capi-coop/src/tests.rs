@@ -3511,7 +3511,16 @@ fn a_get_on_a_held_back_key_names_it_whole() {
 
 /// A session open under `config` whose links answer their peers' Interests (the
 /// `interest-answer` policy on, which upstream leaves off, and nothing else selected).
-#[cfg(feature = "interest-answer")]
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
 fn open_answering(config: Stated) -> EngineHold<Engine> {
     let mut policy = crate::engine::resolve_policy(&config);
     policy
@@ -3525,64 +3534,6 @@ fn open_answering(config: Stated) -> EngineHold<Engine> {
         policy,
     )
     .expect("the session opens")
-}
-
-/// A subscriber a peer's session declares after a client asked it for its subscribers, current and
-/// future, is told to that client by the declaration itself, with no Interest's id, as a FUTURE
-/// Interest is answered, under the `interest-answer` policy on: the client's face is told only
-/// what the Interest it keeps asks for, and the session is not stepped after the declaration, so
-/// nothing but the declaration's own fan-out tells it. The CONTROL is the Interest's `DeclareFinal`
-/// with no subscriber before it, the session holding none. Turned red by a link that drops the
-/// Interest under the policy on, by a client's face that keeps nothing of what it is asked (then
-/// told nothing of the subscriber), or by a FUTURE declaration stamped with the Interest's id.
-#[cfg(feature = "interest-answer")]
-#[test]
-fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration() {
-    const INTEREST: u64 = 41;
-    let router =
-        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-    let engine = open_answering(config(&router).with(|config| CoopConfig {
-        whatami: WhatAmI::Peer,
-        ..config
-    }));
-    router.send(Command::AskSubscribers(INTEREST, "demo/**"));
-    until(&engine, "the session to answer the Interest", || {
-        router.seen(|s| s.interest_finals.contains(&INTEREST))
-    });
-    assert!(
-        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
-        "CONTROL: no subscriber answered the Interest before one is declared"
-    );
-    let declared_before = router.seen(|s| s.subscribers.len());
-    engine
-        .declare_entity_on_wire(
-            "demo/a",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    // Waited for with the session unstepped.
-    let unstepped = |what: &str, done: &dyn Fn(&Seen) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !router.seen(done) {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for {what} with the session unstepped"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    };
-    unstepped("the declaration the Interest asks for", &|s| {
-        s.subscribers.len() > declared_before
-    });
-    assert!(
-        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
-        "a FUTURE declaration is told with no Interest's id"
-    );
 }
 
 /// A linked peer's Interest is answered under its face's send place, which a send of the
@@ -4213,52 +4164,6 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
         cfg!(wz_interest_future),
         wz_session_core::peer_tables::KEEPS_INTEREST_ROWS,
         "the engine keeps a FUTURE Interest exactly where its session core keeps its row"
-    );
-}
-
-/// A session whose links answer no Interest answers none a peer asks on a link, as zenoh-pico's
-/// unicast session answers none: one built without this crate's `interest-answer` (as the
-/// zenoh-pico preset builds a peer), or with it under the session's policy of that name off, the
-/// default. No `DeclareFinal` names the Interest, and a subscriber declared after it reaches the
-/// peer as a declaration and not as an answer. The CONTROL is that declaration. It runs where the
-/// session listens, joins groups or its core answers, which another crate of the graph turns on:
-/// there the link drops the Interest unread where the core answers (`lent_interest`) and has no
-/// answer where it does not. Turned red by an answer reaching a link that answers none (the
-/// policy not read, or the drop taken out of the link's dispatch, `DirectSink::on_record`).
-#[cfg(wz_initial_final)]
-#[test]
-fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
-    const INTEREST: u64 = 41;
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    router.send(Command::AskSubscribers(INTEREST, "demo/**"));
-    let declared_before = router.seen(|s| s.subscribers.len());
-    engine
-        .declare_entity_on_wire(
-            "demo/a",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "CONTROL: the declaration", || {
-        router.seen(|s| s.subscribers.len() > declared_before)
-    });
-    // Stepped long enough for the Interest, sent before the declaration, to have been read.
-    let settled = Instant::now() + Duration::from_millis(200);
-    until(&engine, "the Interest to be read", || {
-        Instant::now() >= settled
-    });
-    assert!(
-        !router.seen(|s| s.interest_finals.contains(&INTEREST)),
-        "no DeclareFinal answers the Interest"
-    );
-    assert!(
-        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
-        "no subscriber answers it"
     );
 }
 
@@ -8416,18 +8321,8 @@ mod short_writes;
 mod udp_loss;
 // What one session's work costs it, counted in the simulated world.
 mod work_counts;
-// A peer's CURRENT Interests in what a session holds, answered once each, in the simulated world.
-#[cfg(all(
-    feature = "std",
-    feature = "interest-answer",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "push",
-    debug_assertions,
-    wz_plans,
-    wz_face_places
-))]
+// A peer's Interests in what a session holds, asked over its link, in the simulated world.
+#[cfg(any(feature = "interest-answer", wz_initial_final))]
 mod peer_interests;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
