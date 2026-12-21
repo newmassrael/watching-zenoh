@@ -1,7 +1,7 @@
 # The shipped C library with no pointer in its constants
 
 Status: design, 2026-12-19, replacement **RL** of the register (`deploy/size-steps/register/RL.toml`)
-and its steps `RL-1` ... `RL-8`, on `13619cd1a8`. Image: the shared C library (the pico C ABI over
+and its steps `RL-1` ... `RL-9`, on `13619cd1a8`. Image: the shared C library (the pico C ABI over
 the cooperative engine), read by section; the static images carry the same tables as `.rodata`
 with no relocation, so a step moves them by the bytes its table loses and no more.
 
@@ -30,9 +30,9 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 | item | relro B | relocs | replaced by | relro after | step |
 |---|---:|---:|---|---:|---|
 | `TableCall` vtables (43, one per closure `AppTransport::with` is given) | 1,376 | 43 | deleted by PC-5 (`docs/design/pass-cost.md`): the table is held under the platform lock itself, with no call lent to a lock | 0 | PC-5 |
-| dyn closure vtables (`FnOnce`/`FnMut`/`Fn`, 20) | ~900 | ~60 | a call by its code address (3.2) | 0 | RL-2 |
-| `WireWrite` vtables (14) | 448 | 14 | a call by its code address (3.2) | 0 | RL-2 |
-| other one-method trait vtables (`PieceOut`, `InTurnSink`, `OtherSets`, `MemberReplies`, `FaceRows`, `DrawsEntropy`, ...) | ~800 | ~25 | a call by its code address (3.2) | 0 | RL-2 |
+| dyn closure vtables (`FnOnce`/`FnMut`/`Fn`, 20) | ~900 | ~60 | a call by its code address (3.2.2) | 0 | RL-9 |
+| `WireWrite` vtables (14) | 448 | 14 | a call by its code address (3.2.1) | 0 | RL-2 |
+| other one-method trait vtables (`PieceOut`, `InTurnSink`, `OtherSets`, `MemberReplies`, `FaceRows`, `DrawsEntropy`, ...) | ~800 | ~25 | the one implementor named (3.6.1) | 0 | RL-8 |
 | many-method trait vtables (`PlaceIo`/`PushIo`, `SendTo`, `FaceSets`, `SceSink`, `FormOut`, `ReplyOut`, `LinkReadiness`, ...) | ~3,100 | ~200 | the one implementor named (generic) where a build has one, a match of the few where it has several (3.6) | 0 | RL-8 |
 | `wz_capi_pico::encoding::VIEWS` (53 views of 40 B, each its own handle) | 2,120 | 53 | the constant's mark in its handle word (3.1) | 0 (+456 `.rodata`) | RL-1 |
 | `erased_socket` tables (`AppStream`, `AppDatagram`, `TlsStream`, `PosixTcp`, `UdpLinkSocket`, 240 B each) | 1,200 | ~150 | a match of the place's types (3.3) | 0 | RL-3 |
@@ -71,7 +71,7 @@ address range, `OwnedEncoding::Constant`'s reference (it holds the wire word). O
 `encoding_view`, and one classifier of a handle word answer every door; no door reads a handle by
 another path.
 
-### 3.2 A call by its code address (RL-2)
+### 3.2 A call by its code address (RL-2, RL-9)
 
 A `&dyn Trait` of one method and a `&mut dyn FnMut(..)` are a data pointer and a vtable of the
 drop, size, alignment and the method (and, for a closure, `call_once` beside `call_mut`), 32 to
@@ -87,6 +87,44 @@ second form of a borrowed callee is left, and adds no other type of the kind.
 Not this step's: the 43 `TableCall` tables, which PC-5 deletes with the lock they are lent to; a
 callee in a file PC-5 changes (`app_transport.rs`, `app_link_table.rs`, the engines'
 `app_link.rs`, `program_port.rs`) waits for PC-5 to land.
+
+#### 3.2.1 The writer a send hands over (RL-2)
+
+- **Read.** On the shared library of `pico-api-coop-nostd` (the coordinator's build on
+  `d9c30d7c65`), `.data.rel.ro` is 4,936 B: 40 trait tables hold 1,840 B, and the rest is the
+  codec's generated sites, the pico doors' descriptors and `&str` tables, which RL-4, RL-5 and RL-7
+  hold. `WireWrite` has 7 tables there (224 B, 7 relocations), one per writer type:
+  `WrittenDeclaration`, `InterestOf`, `ResponseFinalOf`, `RequestWriter`, `ResponseWriter`,
+  `PushWire` and the multicast publication's closure. 49 places take a `&dyn WireWrite`.
+- **Form.** The writer handed over is the borrowed callee of 3.2: a type `thin_fn!` declares for
+  `Fn(&mut Layout<'_>) -> Result<(), CodecError>`, made where the writer is made. The trait, its
+  blanket implementation over closures, and `write_body` on `dyn WireWrite` go. The stack bound's
+  rule for the call through the writer (`deploy/stack_call_contracts.json`, `tx-encoder`) names
+  the thin type's `call` instead.
+- **zenoh-pico.** `_z_network_message_encode` (`src/protocol/codec/network.c:595`) is one
+  `switch` on the message's tag; no writer is handed over. wz hands one over because the send place
+  counts the bytes before it lends them (`try_encoded_len`) and writes them after; the thin
+  callee keeps that order with no table.
+- **Deleted.** `trait WireWrite` and its blanket implementation (`tx_buf/encode.rs`),
+  `impl dyn WireWrite + '_`, every `&dyn WireWrite` parameter, and the 7 `impl WireWrite for`
+  blocks, each a function the thin type is made of.
+
+#### 3.2.2 Borrowed closures (RL-9)
+
+- **Read.** 13 closure tables in the same library (576 B): `write_walked`, `zp_start_admin_space`,
+  `step_session`, `tell_miss`, two of `Session`'s methods, `SessionLinkActions`, `zbuf_run` twice,
+  `write_fragment`, the `&mut dyn FnMut(&[u8])` forwarded as `FnOnce`, and two the symbol table
+  does not name. The library's crates borrow a `dyn FnMut` or `dyn Fn` at 447 places
+  (`group_transport.rs` 31, `interfaces.rs` 23, `erased_socket.rs` 13, ...), most of them inlined to
+  a direct call where the build has one closure.
+- **Form.** The macros of 3.2, one type per signature, crate by crate; a step that leaves a
+  `&mut dyn FnMut` or `&dyn Fn` parameter in a crate it moved is not taken. A generic `impl FnMut`
+  parameter is not the form: it copies the callee's caller once per closure, where the thin type
+  keeps one body.
+- **zenoh-pico.** A callback is a function pointer and its `void *` argument, held in the
+  closure value (`include/zenoh-pico/session/session.h:82`); no constant table.
+- **Deleted.** Every borrowed `&mut dyn FnMut(..)` and `&dyn Fn(..)` parameter of the library's
+  crates (`TableCall` excepted, PC-5's).
 
 ### 3.3 The socket a place holds, matched (RL-3)
 
@@ -123,6 +161,32 @@ already). Each sub-step names the trait, its implementors per build, and the tex
 monomorphised bodies add against the table's bytes it removes; a sub-step whose text grows past
 what it removes is not taken.
 
+#### 3.6.1 Traits with one implementor in the build (RL-8)
+
+Read on the same library: each trait below has one implementor there, called through a table of
+its own. "src" is the implementors in the sources (other builds' and tests'), "dyn" the places that
+take the trait object. A trait whose only implementor in every build is the one named becomes that
+type; one with others elsewhere is named by the type parameter its composer already holds (3.6).
+
+| trait | methods | implementor here | src | dyn | defined in | B |
+|---|---:|---|---:|---:|---|---:|
+| `SendTo` | 5 | Answer | 7 | 27 | `wz-capi-coop/src/engine/replay.rs` | 128 |
+| `FaceSets` | 10 | FaceTable | 2 | 10 | `wz-capi-coop/src/engine/registry.rs` | 104 |
+| `QueryFace` | 7 | RecordsLent | 1 | 6 | `wz-capi-coop/src/engine/queries.rs` | 80 |
+| `ReplyOut` | 5 | ByValue | 11 | 56 | `wz-session-core/src/query_sink.rs` | 64 |
+| `HelloRecord` | 4 | Marks | 4 | 8 | `wz-session-core/src/scouting_host/window.rs` | 56 |
+| `GroupPush` | 4 | GroupTx | 1 | 5 | `wz-capi-coop/src/engine/group.rs` | 56 |
+| `ArenaMemory` | 3 | HostPages | 18 | 25 | `wz-capi-coop/src/arena.rs` | 48 |
+| `StepClock` | 2 | GroupClock | 2 | 2 | `wz-session-core/src/group_step.rs` | 40 |
+| `GroupRowPlace` | 2 | PeerRow | 0 | 3 | `wz-capi-coop/src/engine/group.rs` | 40 |
+| `OtherSets` | 2 | BesideSets | 3 | 5 | `wz-capi-coop/src/engine/registry.rs` | 40 |
+| `PieceOut` | 1 | SliceText | 3 | 44 | `wz-session-core/src/text_out.rs` | 32 |
+| `DrawsEntropy` | 1 | Bare | 4 | 11 | `wz-runtime-coop/src/session_runtime.rs` | 32 |
+| `FaceRows` | 1 | EngineRows | 2 | 4 | `wz-capi-pico/src/admin_space.rs` | 32 |
+| `MemberReplies` | 1 | StageReplies | 4 | 2 | `wz-capi-coop/src/engine/replay.rs` | 32 |
+
+Deleted per trait: the `dyn` places and, where the implementor is the only one, the trait.
+
 ### 3.7 Generated tables (RL-7)
 
 `ChainAdmit` holds a slice of the identities a chain knows and a reference to its rules; the code
@@ -150,8 +214,8 @@ removes one; the TLS library's own tables; core's `RawWakerVTable`s (`FD_WAKER`,
 ## 5. Order and verdict
 
 Steps land as they are ready, each with its tests green, its measured deltas in its register row,
-and the old path deleted in the step that adds the new one. Order: RL-1, RL-2, RL-3, RL-4, RL-5,
-RL-6, RL-8; RL-7 when the generator moves. The coordinator measures the shared library's sections
+and the old path deleted in the step that adds the new one. Order: RL-1, RL-2, RL-9, RL-3, RL-4,
+RL-5, RL-6, RL-8; RL-7 when the generator moves. The coordinator measures the shared library's sections
 at each tip. The replacement is judged when finished: `.data.rel.ro` and `.rela.dyn` of wz's own
 share at zenoh-pico's level, static RAM not grown at any step, no table form kept beside its
 replacement.
