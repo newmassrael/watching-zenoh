@@ -20,7 +20,7 @@ use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
@@ -78,7 +78,7 @@ impl AppPort for FillingPort {
 /// A member over a filling stack, with the two waits above, whose group holds what its full
 /// socket refuses as `holds` says (`multicast-send-hold`). `None` where the build has no hold,
 /// whose policy admits off alone; a build with the hold that refuses on fails here.
-fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>)> {
+fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, TransportHold)> {
     open_filling_with(holds, |_| {})
 }
 
@@ -86,7 +86,7 @@ fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<Ap
 fn open_filling_with(
     holds: bool,
     change: impl FnOnce(&mut crate::tests::Stated),
-) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>)> {
+) -> Option<(EngineHold<Engine>, Arc<Filling>, TransportHold)> {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
     let selected =
         policy.select_multicast_send_hold(wz_session_core::policy::MulticastSendHold::from(holds));
@@ -100,10 +100,8 @@ fn open_filling_with(
         .select_publisher_admission_retry(wz_session_core::policy::PublisherAdmissionRetry::On)
         .expect("a build carrying admission-retry admits it on");
     let stack = Arc::new(Filling::default());
-    let transport = Arc::new(AppTransport::new(
-        AppLinkTable::new(),
-        Box::new(FillingPort(Arc::clone(&stack))),
-    ));
+    let transport =
+        AppTransport::over_port(AppLinkTable::new(), FillingPort(Arc::clone(&stack)), None);
     let mut config = member_config(1, GROUP).with(|config| CoopConfig {
         tx_queue: TxQueueConf {
             wait_before_drop_us: DROP_WAIT.as_micros() as u64,
@@ -115,10 +113,7 @@ fn open_filling_with(
     });
     change(&mut config);
     let engine = Engine::open_stated_under(
-        app_links(SessionTransport::new(
-            Arc::clone(&transport),
-            &config.limits,
-        )),
+        app_links(SessionTransport::new(transport.clone(), &config.limits)),
         host::Clock,
         host::Entropy,
         config,
@@ -129,7 +124,7 @@ fn open_filling_with(
 }
 
 /// [`open_filling`] under the policy off, upstream's, which every build's domain holds.
-fn open_waiting() -> (EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>) {
+fn open_waiting() -> (EngineHold<Engine>, Arc<Filling>, TransportHold) {
     open_filling(false).expect("off is in every build's domain")
 }
 
@@ -244,7 +239,7 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
     let before = stack.sent.load(Ordering::SeqCst);
     let freeing = {
         let stack = Arc::clone(&stack);
-        let transport = Arc::clone(&transport);
+        let transport = transport.clone();
         std::thread::spawn(move || {
             std::thread::sleep(FULL_FOR);
             writable(&stack, &transport);

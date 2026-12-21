@@ -24,6 +24,8 @@
 //! config, which `z_open` consumes. `wz_capi_c_config_transport` gives a config a reference to
 //! it; the session opened from that config holds one for as long as it has a link; the program's
 //! own goes when it drops it. The program's `drop(context)` runs once, when the last of them goes.
+//! The transport lies in storage the program gives (`wz_capi_c_transport_storage_t`), which is
+//! the program's again once that drop ran.
 //!
 //! # Handles
 //!
@@ -33,11 +35,12 @@
 //! by `wz_capi_c_transport_accepted`, which returns its handle. A handle is never reused.
 
 use std::ffi::{c_char, c_void, CStr};
-use std::sync::Arc;
 
 use wz_capi_coop::program_port::{self, ProgramCalls};
 use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
-use wz_session_core::app_transport::AppTransport;
+use wz_session_core::app_transport::{
+    AppTransport, TransportHold, TransportStorage, TRANSPORT_STORAGE_BYTES,
+};
 use wz_session_core::link::{LinkCause, LinkCauseKind};
 
 use crate::abi::z_loaned_config_t;
@@ -202,6 +205,13 @@ unsafe impl SizedIn for wz_capi_c_link_cause_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
+/// The bytes of a transport's storage, which the program gives `wz_capi_c_transport_new`.
+pub const WZ_CAPI_C_TRANSPORT_STORAGE_SIZE: usize = TRANSPORT_STORAGE_BYTES;
+
+/// Where a transport lies: the program's, which it keeps where it is and uses for nothing else
+/// until the transport's `drop(context)` ran; from that call on it is the program's again.
+pub type wz_capi_c_transport_storage_t = TransportStorage;
+
 /// An owned transport: the handle in its one word, null for the gravestone. wz-own, so there is
 /// no upstream size to pad to.
 #[repr(C)]
@@ -234,7 +244,7 @@ impl wz_capi_c_owned_transport_t {
 /// The program's transport as a config holds it: by reference, and printed by name alone, as the
 /// program's object it is.
 #[derive(Clone)]
-pub(crate) struct HeldTransport(pub(crate) Arc<AppTransport>);
+pub(crate) struct HeldTransport(pub(crate) TransportHold);
 
 impl core::fmt::Debug for HeldTransport {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -276,23 +286,29 @@ pub(crate) unsafe fn transport_of<'a>(
     if handle.is_null() {
         return None;
     }
-    // SAFETY: a live `Arc<AppTransport>` this crate made in `wz_capi_c_transport_new`.
-    Some(unsafe { &*(handle as *const AppTransport) })
+    // SAFETY: a live hold this crate made in `wz_capi_c_transport_new`, which stands while the
+    // loan is used.
+    Some(unsafe { TransportHold::value_of(handle) })
 }
 
 /// A transport over the program's calls in `transport`, which is copied no further than its
-/// `struct_size` (`crate::sized`). `this_` holds the gravestone on every error.
+/// `struct_size` (`crate::sized`), lying in `storage`. `this_` holds the gravestone on every
+/// error, and `storage` is then untouched.
 ///
-/// `Z_OK`; `Z_ENULL` for a NULL `this_` or `transport`, or a NULL `open`, `send` or `close`;
+/// `Z_OK`; `Z_ENULL` for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or
+/// `close`;
 /// `Z_EINVAL` for a `struct_size` short of `close`, or a `datagram_facts` bit no
 /// `WZ_CAPI_C_DATAGRAM_FACT_*` names; `WZ_CAPI_C_E_UNSUPPORTED` for a `reserved` that is not 0, or
 /// for a table past this build's with a call set this build does not have.
 ///
 /// # Safety
-/// `this_` is writable; `transport` is null or holds `struct_size` readable bytes.
+/// `this_` is writable; `storage` is null or a storage of the program's as
+/// `wz_capi_c_transport_storage_t` states; `transport` is null or holds `struct_size` readable
+/// bytes.
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_transport_new(
     this_: *mut wz_capi_c_owned_transport_t,
+    storage: *mut wz_capi_c_transport_storage_t,
     transport: *const wz_capi_c_transport_t,
 ) -> ZResult {
     guarded(|| {
@@ -301,6 +317,9 @@ pub unsafe extern "C" fn wz_capi_c_transport_new(
         }
         // SAFETY: the caller's contract.
         unsafe { *this_ = wz_capi_c_owned_transport_t::null_value() };
+        if storage.is_null() {
+            return Z_ENULL;
+        }
         // SAFETY: as above.
         let calls = match unsafe { read_in(transport) } {
             Ok(calls) => calls,
@@ -327,10 +346,10 @@ pub unsafe extern "C" fn wz_capi_c_transport_new(
         // A session the application drives binds the transport to its drive thread, which the
         // transport names by the calling thread's word.
         let made = program_port::transport(calls, facts, Some(wz_capi_coop::calling_thread));
-        // SAFETY: the caller's contract.
+        // SAFETY: the caller's contract: the storage is the program's to give.
         unsafe {
             *this_ = wz_capi_c_owned_transport_t {
-                handle: Arc::into_raw(Arc::new(made)) as *mut c_void,
+                handle: TransportHold::place(storage, made).into_raw(),
             }
         };
         Z_OK
@@ -359,14 +378,10 @@ pub unsafe extern "C" fn wz_capi_c_config_transport(
         if unsafe { transport_of(transport) }.is_none() {
             return Z_ENULL;
         }
-        // SAFETY: `transport_of` found a live handle, an `Arc<AppTransport>` of this crate's.
-        let raw = unsafe { (*transport).handle } as *const AppTransport;
         // One more reference, for the config: the program's own stays its own.
-        // SAFETY: as above.
-        let shared = unsafe {
-            Arc::increment_strong_count(raw);
-            Arc::from_raw(raw)
-        };
+        // SAFETY: `transport_of` found a live handle, a hold of this crate's.
+        let lent = unsafe { TransportHold::lent((*transport).handle) };
+        let shared = TransportHold::clone(&lent);
         state.transport = Some(HeldTransport(shared));
         Z_OK
     })
@@ -657,12 +672,8 @@ pub unsafe extern "C" fn wz_capi_c_transport_drop(this_: *mut wz_capi_c_moved_tr
         wz_capi_c_transport_drop,
     );
     let _ = guarded(|| {
-        // SAFETY: the caller's contract; a live handle is a leaked `Arc<AppTransport>`.
-        unsafe {
-            crate::abi::retire(this_, |v| {
-                drop(Arc::from_raw(v.handle as *const AppTransport))
-            })
-        };
+        // SAFETY: the caller's contract; a live handle keeps a hold in its word.
+        unsafe { crate::abi::retire(this_, |v| drop(TransportHold::from_raw(v.handle))) };
         Z_OK
     });
 }
@@ -790,6 +801,40 @@ mod tests {
         }
     }
 
+    /// Storage of the test's own, which nothing else is given.
+    fn storage() -> *mut wz_capi_c_transport_storage_t {
+        Box::leak(Box::new(wz_capi_c_transport_storage_t::new()))
+    }
+
+    /// The transport lies in the storage the program gives, whose size is the one the header
+    /// states. Turned red by a transport made anywhere but the storage.
+    #[test]
+    fn a_transport_lies_in_the_programs_storage() {
+        assert!(
+            include_str!("../include/wz_capi_c.h").contains(&format!(
+                "#define WZ_CAPI_C_TRANSPORT_STORAGE_SIZE {WZ_CAPI_C_TRANSPORT_STORAGE_SIZE}\n"
+            )),
+            "the header states the storage's size"
+        );
+        let drops = AtomicUsize::new(0);
+        let storage = storage();
+        // SAFETY: a slot of this frame and a storage of the test's own; dropped once.
+        unsafe {
+            let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
+            assert_eq!(
+                wz_capi_c_transport_new(&mut made, storage, &table(&drops)),
+                Z_OK
+            );
+            let bytes = storage as usize..storage as usize + WZ_CAPI_C_TRANSPORT_STORAGE_SIZE;
+            assert!(
+                bytes.contains(&(made.handle as usize)),
+                "the transport lies in the storage"
+            );
+            wz_capi_c_transport_drop(wz_capi_c_transport_move(&mut made));
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
     /// A transport made, handed to a config and dropped by the program: the program's drop runs
     /// once, when the config's reference goes too, and a second drop of the gravestone does
     /// nothing. Turned red by a drop run per reference, or a config that takes no reference.
@@ -802,7 +847,7 @@ mod tests {
         // SAFETY: a transport and a config of this frame, each dropped once.
         unsafe {
             let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
-            assert_eq!(wz_capi_c_transport_new(&mut made, &calls), Z_OK);
+            assert_eq!(wz_capi_c_transport_new(&mut made, storage(), &calls), Z_OK);
             assert!(wz_capi_c_internal_transport_check(&made));
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
@@ -833,7 +878,7 @@ mod tests {
             unsafe {
                 let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
                 made.handle = std::ptr::dangling_mut::<c_void>();
-                let code = wz_capi_c_transport_new(&mut made, calls);
+                let code = wz_capi_c_transport_new(&mut made, storage(), calls);
                 let gravestone = made.handle.is_null();
                 wz_capi_c_transport_drop(wz_capi_c_transport_move(&mut made));
                 (code, gravestone)
@@ -847,13 +892,22 @@ mod tests {
         // SAFETY: null slots and tables are the cases under test.
         unsafe {
             assert_eq!(
-                wz_capi_c_transport_new(core::ptr::null_mut(), &table(&drops)),
+                wz_capi_c_transport_new(core::ptr::null_mut(), storage(), &table(&drops)),
                 Z_ENULL
             );
             let mut slot: wz_capi_c_owned_transport_t = core::mem::zeroed();
             assert_eq!(
-                wz_capi_c_transport_new(&mut slot, core::ptr::null()),
+                wz_capi_c_transport_new(&mut slot, storage(), core::ptr::null()),
                 Z_ENULL
+            );
+            slot.handle = std::ptr::dangling_mut::<c_void>();
+            assert_eq!(
+                wz_capi_c_transport_new(&mut slot, core::ptr::null_mut(), &table(&drops)),
+                Z_ENULL
+            );
+            assert!(
+                slot.handle.is_null(),
+                "a NULL storage leaves the gravestone"
             );
         }
         assert_eq!(
@@ -904,7 +958,7 @@ mod tests {
         // SAFETY: a transport of this frame, dropped once; null is a case each door handles.
         unsafe {
             let mut made: wz_capi_c_owned_transport_t = core::mem::zeroed();
-            assert_eq!(wz_capi_c_transport_new(&mut made, &calls), Z_OK);
+            assert_eq!(wz_capi_c_transport_new(&mut made, storage(), &calls), Z_OK);
             let loan = wz_capi_c_transport_loan(&made);
             let byte = [7u8];
             assert_eq!(

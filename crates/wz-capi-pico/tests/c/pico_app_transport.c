@@ -63,6 +63,7 @@ static const char *const MEMBER_SOURCE[2] = {"udp/192.0.2.1:7447", "udp/192.0.2.
 static struct {
     z_owned_mutex_t lock;
     zext_owned_transport_t transport[2];
+    zext_transport_storage_t storage[2]; /* where each side's transport lies */
     int side_id[2];
     int faults;
     zext_link_t listener;
@@ -378,7 +379,7 @@ static void pipe_reset(int faults) {
         calls.close = on_close;
         calls.drained = on_drained;
         calls.drop = on_drop;
-        CHECK(zext_transport_new(&pipe_state.transport[side], &calls) == Z_OK, "zext_transport_new");
+        CHECK(zext_transport_new(&pipe_state.transport[side], &pipe_state.storage[side], &calls) == Z_OK, "zext_transport_new");
     }
 }
 

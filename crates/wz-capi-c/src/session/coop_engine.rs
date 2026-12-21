@@ -1139,7 +1139,7 @@ struct ConfigKeeps {
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
     /// The program's transport the session opens its links over, in place of the host's.
     #[cfg(feature = "app-transport")]
-    transport: Option<std::sync::Arc<wz_session_core::app_transport::AppTransport>>,
+    transport: Option<wz_session_core::app_transport::TransportHold>,
     /// Whether the read task or the application drives the session.
     #[cfg(feature = "config-drive")]
     drive: crate::drive_mode::Drive,
@@ -1226,7 +1226,7 @@ struct HostMade<'a> {
     #[cfg(all(feature = "transport_unixpipe", unix))]
     unixpipe_file_mask: Option<u32>,
     #[cfg(feature = "app-transport")]
-    transport: Option<std::sync::Arc<wz_session_core::app_transport::AppTransport>>,
+    transport: Option<wz_session_core::app_transport::TransportHold>,
     /// The limits the links over the program's transport hold their queues to.
     #[cfg(feature = "app-transport")]
     app_limits: &'a wz_session_core::limits::SessionLimits,
@@ -7829,7 +7829,16 @@ mod tests {
                 now_ns: Some(program_now),
                 drop: None,
             };
-            assert_eq!(wz_capi_c_time_base_new(&mut time_base, &calls), Z_OK);
+            assert_eq!(
+                wz_capi_c_time_base_new(
+                    &mut time_base,
+                    Box::leak(Box::new(
+                        crate::time_base::wz_capi_c_time_base_storage_t::new()
+                    )),
+                    &calls
+                ),
+                Z_OK
+            );
             let mut cfg = config_stating(&peer_entries());
             assert_eq!(
                 wz_capi_c_config_time_base(

@@ -30,8 +30,9 @@
 
 use std::fmt;
 
-pub use wz_node_time::time_base::ProgramTime;
 use wz_node_time::time_base::TimeBaseHold;
+pub use wz_node_time::time_base::{ProgramTime, TimeBaseStorage};
+use zenoh_result::{zerror, ZResult};
 
 /// A time the program supplies, which moves only when the program's does. A clone is another hold
 /// of the same time base, so one may run the timers of several sessions; the program's read goes
@@ -43,9 +44,16 @@ use wz_node_time::time_base::TimeBaseHold;
 pub struct TimeBase(TimeBaseHold);
 
 impl TimeBase {
-    /// A time base that reads `time`.
-    pub fn new(time: impl ProgramTime + 'static) -> Self {
-        Self(TimeBaseHold::new(Box::new(time)))
+    /// A time base that reads `time`, lying in `storage`: the program's, never freed. Once the
+    /// last hold of the time base went (the program's read is dropped then), `storage` may be given
+    /// again; refused while a hold of the time base it holds stands.
+    pub fn new(
+        storage: &'static TimeBaseStorage,
+        time: impl ProgramTime + 'static,
+    ) -> ZResult<Self> {
+        TimeBaseHold::new(storage, Box::new(time))
+            .map(Self)
+            .ok_or_else(|| zerror!("the storage holds a time base a hold still has").into())
     }
 
     /// The program's time has moved on: every wait of a session on it whose time came is ended,
@@ -71,7 +79,7 @@ impl fmt::Debug for TimeBase {
 mod tests {
     use zenoh_core::Wait;
 
-    use super::{ProgramTime, TimeBase};
+    use super::{ProgramTime, TimeBase, TimeBaseStorage};
     use crate::api::config::Config;
 
     /// A time that stands still.
@@ -91,7 +99,8 @@ mod tests {
         let mut config =
             Config::from_json5(r#"{ mode: "peer", scouting: { multicast: { enabled: false } } }"#)
                 .expect("a configuration zenoh reads");
-        config.set_time_base(TimeBase::new(Still));
+        static STORAGE: TimeBaseStorage = TimeBaseStorage::new();
+        config.set_time_base(TimeBase::new(&STORAGE, Still).expect("the storage is new"));
         let refused = crate::open(config)
             .wait()
             .err()

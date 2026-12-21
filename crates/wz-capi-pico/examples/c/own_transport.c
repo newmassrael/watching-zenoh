@@ -164,6 +164,9 @@ static struct {
     z_owned_mutex_t lock;
     wire_end_t end[ENDS];
     zext_owned_transport_t transport[HOSTS];
+    /* Where each host's transport lies: the program's, kept until the
+     * transport's drop ran. A static starts all zero. */
+    zext_transport_storage_t storage[HOSTS];
     int host_id[HOSTS];
     unsigned next_port;
     int stopping;
@@ -705,7 +708,7 @@ static int stack_start(void) {
         calls.close = glue_close;
         calls.drained = glue_drained;
         calls.drop = glue_drop;
-        if (zext_transport_new(&net.transport[h], &calls) != Z_OK) return 0;
+        if (zext_transport_new(&net.transport[h], &net.storage[h], &calls) != Z_OK) return 0;
     }
     return z_task_init(&net.wire, NULL, wire_task, NULL) == Z_OK;
 }

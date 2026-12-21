@@ -1830,10 +1830,26 @@ typedef struct wz_capi_c_owned_time_base_t { void *_handle; } wz_capi_c_owned_ti
 typedef struct wz_capi_c_loaned_time_base_t { void *_handle; } wz_capi_c_loaned_time_base_t;
 typedef struct wz_capi_c_moved_time_base_t { wz_capi_c_owned_time_base_t _this; } wz_capi_c_moved_time_base_t;
 
-/* A time base over the calls in time_base, which are copied. this_
- * holds a gravestone on every error. Z_OK; Z_ENULL for a NULL this_ or
- * time_base, or a NULL now_ns. */
+/* Where a time base lies: storage of the program's, which it gives
+ * wz_capi_c_time_base_new. It is all zero when first given (a static, or
+ * WZ_CAPI_C_TIME_BASE_STORAGE_INIT), and the program never frees it nor uses
+ * it for anything else while it runs: a session may read the time base after
+ * its last reference went, and reads it then as past every deadline. Once
+ * the time base's drop(context) ran, the program may give the storage to
+ * wz_capi_c_time_base_new again. The same size on every target; the handle
+ * is the time base's address, so moving the handle moves no time base. */
+#define WZ_CAPI_C_TIME_BASE_STORAGE_SIZE 120
+typedef struct wz_capi_c_time_base_storage_t {
+  uint64_t _opaque[WZ_CAPI_C_TIME_BASE_STORAGE_SIZE / 8];
+} wz_capi_c_time_base_storage_t;
+#define WZ_CAPI_C_TIME_BASE_STORAGE_INIT {{0}}
+
+/* A time base over the calls in time_base, which are copied, lying in
+ * storage. this_ holds a gravestone on every error. Z_OK; Z_ENULL for a
+ * NULL this_, storage or time_base, or a NULL now_ns; Z_EINVAL for a
+ * storage whose time base a reference still holds. */
 z_result_t wz_capi_c_time_base_new(wz_capi_c_owned_time_base_t *this_,
+                                   wz_capi_c_time_base_storage_t *storage,
                                    const wz_capi_c_time_base_t *time_base);
 
 /* The session opened from config times its deadlines by time_base; a
@@ -2008,16 +2024,29 @@ typedef struct wz_capi_c_link_cause_t {
   int32_t native;
 } wz_capi_c_link_cause_t;
 
+/* Where a transport lies: storage of the program's, which it gives
+ * wz_capi_c_transport_new. The program keeps it where it is and uses it
+ * for nothing else until the transport's drop(context) ran; from that call
+ * on it is the program's again, to free or to give again. Its bytes are the
+ * library's to write; it needs no initial value. The same size on every
+ * target. */
+#define WZ_CAPI_C_TRANSPORT_STORAGE_SIZE 200
+typedef struct wz_capi_c_transport_storage_t {
+  uint64_t _opaque[WZ_CAPI_C_TRANSPORT_STORAGE_SIZE / 8];
+} wz_capi_c_transport_storage_t;
+
 typedef struct wz_capi_c_owned_transport_t { void *_handle; } wz_capi_c_owned_transport_t;
 typedef struct wz_capi_c_loaned_transport_t { void *_handle; } wz_capi_c_loaned_transport_t;
 typedef struct wz_capi_c_moved_transport_t { wz_capi_c_owned_transport_t _this; } wz_capi_c_moved_transport_t;
 
 /* A transport over the calls in transport, read no further than its
- * struct_size. this_ holds the gravestone on every error. Z_ENULL for a
- * NULL this_, transport, open, send or close; Z_EINVAL for a size short
+ * struct_size, lying in storage. this_ holds the gravestone on every error,
+ * and storage is then untouched. Z_ENULL for a NULL this_, storage,
+ * transport, open, send or close; Z_EINVAL for a size short
  * of close or an unnamed fact; WZ_CAPI_C_E_UNSUPPORTED for a reserved
  * that is not 0. */
 z_result_t wz_capi_c_transport_new(wz_capi_c_owned_transport_t *this_,
+                                   wz_capi_c_transport_storage_t *storage,
                                    const wz_capi_c_transport_t *transport);
 
 /* The session opened from config opens its links over transport. The

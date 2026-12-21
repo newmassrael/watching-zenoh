@@ -28,14 +28,14 @@
 //! `zext_transport_*` and the zenoh-c ABI's `wz_capi_c_transport_*` make it of a C program's
 //! function pointers, and this of a Rust program's port, under the same lock and table.
 
-use std::{fmt, sync::Arc};
+use std::fmt;
 
 use wz_session_core::app_link_table::DatagramFacts;
 pub use wz_session_core::app_link_table::{
     AppLinkKind, InboundRefusal, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
 pub use wz_session_core::app_transport::AppPort;
-use wz_session_core::app_transport::AppTransport;
+use wz_session_core::app_transport::TransportHold;
 
 /// A transport the program supplies: its port, which the session calls, and the table of its
 /// links. A clone is the same transport, so one may carry the links of several sessions, each
@@ -45,17 +45,17 @@ use wz_session_core::app_transport::AppTransport;
 /// the session; a call of the program's into the transport copies what it hands in and never
 /// waits on the session, so the program may make one from inside a call of its port.
 #[derive(Clone)]
-pub struct ProgramTransport(Arc<AppTransport>);
+pub struct ProgramTransport(TransportHold);
 
 impl ProgramTransport {
     /// A transport over `port`, with no link yet. The links it carries are streams: a group or
     /// a datagram locator over it refuses the open by its locator.
     pub fn new(port: impl AppPort + 'static) -> Self {
-        Self(Arc::new(wz_capi_coop::program_port::transport_over(
-            Box::new(port),
+        Self(wz_capi_coop::program_port::transport_over(
+            port,
             DatagramFacts::default(),
             None,
-        )))
+        ))
     }
 
     /// The program hands in `bytes` that arrived on `link`, copied before this returns. A
@@ -84,7 +84,7 @@ impl ProgramTransport {
 
     /// The transport the session's links are made over, by the engine that carries it.
     #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
-    pub(crate) fn shared(&self) -> &Arc<AppTransport> {
+    pub(crate) fn shared(&self) -> &TransportHold {
         &self.0
     }
 }
@@ -99,6 +99,6 @@ impl fmt::Debug for ProgramTransport {
 /// transport states the same as the configuration it was cloned from.
 impl PartialEq for ProgramTransport {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        TransportHold::ptr_eq(&self.0, &other.0)
     }
 }
