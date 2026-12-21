@@ -1,19 +1,14 @@
-# Lane query-heap: the querier's get by stage, and the router's heap peak by site
+# The querier's get by stage, and the router's heap peak by site
 
-Status: design and instrumentation, 2026-11-28, on main `b5a09705b1`. Nothing was built or run by
-this lane: the stage figures of section 2 are the callgrind files two earlier
-`scripts/pico-compare.sh opprofile` runs left on the measuring host, re-read with the rules of
-`scripts/host-bench/op_stages.tsv` by a prototype of the reader this lane commits
-(`scripts/host-bench/op_stages.py`, which was not run). Section 3 has no figure of wz's router heap
-by site: no run has read it; it designs the read and the structure. Both cells are rows of the closure
-table (`docs/size/readings/closure.md`, branch `closure-table-1128`) marked "no design"; this note is that design.
+Status: in progress, 2026-12-22.
 
-**G0 read, 2026-11-28.** The main session ran `scripts/pico-compare.sh opprofile` on this lane's tip
-(`916c720d8f`, run `host-20261128T034036`) and both selftests: the querier's get is 13,428.9 against
-12,478.1, **1.08**. The rules were written on `b950b95bef`'s names and left 4,636.8 instructions per
-get (35 percent of the line) unclassified on main; the rules of step G0 (section 5) place every
-function of that run but one of 1.0, and correct two rows that gave request and read work to the
-reply. Sections 2.2 to 2.5 are the read with those rules.
+The design of two cells of the closure table (`docs/size/readings/closure.md`): instructions per
+get of the querier, read by stage against zenoh-pico (section 2: the instrumentation, the stages
+`scripts/host-bench/op_stages.tsv` defines, the reads and the steps), and the router's heap peak,
+read by site (section 3: the read, H0, and the structure that brings it down; no run has read wz's
+router heap by site yet). Section 6 reads the read task's turn and the open by structure. The
+first read with the rules of step G0 (`916c720d8f`, run `host-20261128T034036`) put the get at
+13,428.9 against 12,478.1 (1.08).
 
 ## 1. The two cells
 
@@ -54,7 +49,7 @@ selftest (`op_stages.py --selftest`, a Layer C0 leg) holds the reader, the hand-
 the rules and the committed table.
 
 **Rejected: callgrind toggles per stage** (`--collect-atstart=no --toggle-collect=<stage entry>`, one
-run pair per stage). The shipped library is built with fat LTO, and callgrind keeps the code of one
+run pair per stage). The library is built with fat LTO, and callgrind keeps the code of one
 symbol that came from several source files as several function nodes of one name, with a call between
 them. A toggle on that name turns collection off and on again inside the stage, and the nodes'
 inclusive costs overlap: on `b950b95bef` the four nodes named `wz_capi_pico::get::issue_get` have
@@ -349,7 +344,7 @@ Main ran nodrop, rtt and subprofile at once in one tree; each said "the pico lib
 built into the same `target/pico-compare` (the pico build, `bin/`, the logs) and one run's build overwrote what
 another was building or reading. The structure now (`pico-compare.sh`, THE BUILD LOCK): one lock file,
 `$out/.build.lock`, held exclusive by a build and shared by a run from its start to its end (`bench_lock`); the
-libraries, the shipped arm and the bench programs are built once for a tree (`bench_build`: a stamp of the
+libraries, the W arm and the bench programs are built once for a tree (`bench_build`: a stamp of the
 commit, the uncommitted changes, the submodules and the settings that choose a build, looked at again under the
 exclusive lock), so runs of one tree read the same build side by side; parity, perf, run-text, batch and fanin
 build their own arms afresh under the lock (`bench_build_locked`); a run directory carries the script's process
@@ -411,7 +406,7 @@ where the default header's is 24 (`zenoh_commons.h`, the field under `#if define
 paced_pub's `z_publisher_options_default(&opts)` wrote past its struct on its own stack, and
 `z_declare_publisher` read an `allowed_destination` from beyond it. count_sub declares no publisher and
 so lived. A zenoh-c of the unstable arm called from a program of the default header would write past the same
-struct; the product's answer to these calls is not in question, its build was. The arm rule was already
+struct; the library's answer to these calls is not in question, its build was. The arm rule was already
 derived (`wz_config.py --drop-in-features c` over the original's `zenoh_configure.h`, the rule Layer C1cc
 builds its oracle's library by), but only written into `record.txt` and not given to cargo.
 
@@ -699,31 +694,10 @@ Order: H0 first; then the steps by the share of the excess the read gives each.
 
 ## 5. Steps landed
 
-| commit | step | what it did | what its tests hold |
-|---|---|---|---|
-| `d036304dea` | instrumentation (2.1) | `op_stages.py` and `op_stages.tsv`; `pico-compare.sh` `opprofile_stages` writes `stages-<op>.tsv` and the table into `report.txt`; a Layer C0 leg runs the selftest | the selftest: the callgrind reader (name compression, call costs apart from own costs, a summary its costs must add up to), the hand-up of `@caller` bodies by call arcs, the first-match rule, the per-operation difference of two runs, the exit 1 over the unclassified share, the committed table read whole |
-| `b8bbd4e918` | H0's reader (3.2) | `heap_sites.py`: massif's peak snapshot of each arm's router, every byte given to its first site under the allocator, summed by crate and module, the load phase past the idle | its selftest: the reader and the attribution over synthetic massif files |
-| `916c720d8f` | the design | this note: the stages, the read on two trees, steps G0 to G5 and H0 to H4 | none (a note) |
-| `e4e17a1cb7` | G0 | rules for every function main's run named unclassified (4,636.8 per get, 35 percent): the face's turn, `link_wait` and the quiet read's look, the reply's admission (`admit_to`, `hand_lent_reply`, `make_get_call`), the final's row retired and leg ended, the Request's send hold and `TxRoute`, the body and extension reads, the codec's shared leaves as `@caller`; `dispatch_network_message_in` moved from reply to request and the walk's per-record closure to read. Left unclassified on main: `session::release_handle` 1.0 (the session's close, not the get) | two arms of the selftest over the committed table: a face's turn (`CoopEngine::face_turn`) is the get's executor stage, red if its row goes; `SessionLinkActions::dispatch_network_message_in` is request, red if its row goes or a reply row that names it comes back ahead of it. The read of section 2.3 is the prototype of this lane over the three runs' files; main's re-run of `opprofile get` is its verdict |
-| `1d2dd2fb7d` | 2.1a | `get_relay.c`: the get's link, holding what the queryable sends while a get is outstanding and writing it to the querier in one send once the get's ResponseFinal is among it; `opprofile_trial` starts it for every get run, `opprofile_relay_ok` makes a run NOT-MEASURED when an answer escaped it, `opprofile_reads` reports the querier's socket reads per get; `record.txt` names the link | no unit test (a C program under no harness of its own); its verdict is main's three runs of `opprofile get`: the relay's `releases` equal its `requests` and the gets in every run, `recv` per get 1.000 on both arms, and the line of each arm the same in the three runs |
-| `77e911202c` | 2.1b | `op_probe.c` `-a -`: ready first (a get's queryable known by the querier's matching listener, the querier undeclared before the count), then the instant from standard input; every exit prints why (codes, waits, the instant, SIGTERM's phase and operations begun), `first_error=`, `peers_at_end=`, `refused=`; `get_relay.c` binds port 0, says the port it holds, `ended=`; `opprofile_trial` starts each process on the previous one's readiness, writes the instant through `opprofile_gate`, ends the queryable by a second line, retries an attempt with what each process said | six arms of `pico-compare.sh selftest`: `opprofile_said` skips valgrind's lines (red if it reads the file's last line), `opprofile_ready` answers 0 for a process that says ready, 1 for one that ends unready, 2 for one past its bound (red if a look order or a code changes), `opprofile_gate` hands a reader its start and end lines and takes a line after its reader ended without a SIGPIPE (red if the gate is opened write-only); the programs themselves are verified by main's three runs of `opprofile get` |
-| `11094e671a` | 2.1c | `op_probe.c`: the queryable under `-a -` ends on the next line of its input, not on its end, which the script's held gate never gives; `pico-compare.sh`: the build dispatch names `rtt` and `thr` for the upstream examples, `run-text` builds its own, `selftest` and any other mode nothing | one selftest arm: a reader of a held gate sees no end of input after two lines (red if the gate is held write-only and closed, or opened by the reader alone); the queryable's `in_window=` is verified by main's runs of `opprofile get`, the dispatch by `pico-compare.sh selftest` exiting 0 on a tree with no build |
-| `a5fbd233f5` | 2.1c | `bench_window.h`: `bench_await_start`, `bench_await_end_line`, `bench_end_line_due` over `read(2)`; `count_sub.c` and `paced_pub.c` take `-a -`, `op_probe.c` uses the shared ones; `pico-compare.sh`: `bench_gate`, `bench_ready`, `bench_launch_ready`, `bench_stop`, `bench_settled`, `bench_said` shared, `opprofile_trial` rewritten on them, `subprofile_window_trial` the callgrind run of subprofile on readiness with retries | the selftest arms of 2.1b renamed to the shared helpers, the ready line now `ready to start`; two new arms: `bench_launch_ready` starts CMD on its gate, returns once ready, and its process reads the instant and the end line written after (red if the gate is not its input or the wait returns early), and a line of a start missed ("ready 802 ms after the start instant") is not readiness (red if the ready pattern loosens); the programs by main's runs of `opprofile get` and `subprofile` |
-| `c077d8bc14` | 2.1d | `bench_api.h` `bench_wait_matching` (a matching listener on zenoh-pico and wz, the status polled on zenoh-c, spins on a library of one thread) and its four answers; `paced_pub.c` drops `sleep(1)` for it, `-M`; `op_probe.c` `await_subscriber` for every `-a -` operation but get and open; `opprofile_trial` starts count_sub on readiness with one instant for every operation, `PICO_CMP_OPPROF_LEAD_S` and `_SETTLE_S` removed | no new unit test (C programs under no harness, and the script's helpers are those of 2.1c, which the selftest holds); verified by main's runs of `opprofile` (every operation's peer and op lines measured, no attempt line in the report) and `subprofile` (the callgrind window run ready by the match) |
-| `a9337f5491` | 2.1e | `bench_window.h` `bench_say_ready`, which count_sub calls with or without `-a -`; `profile`, `tids` and `subprofile_trial` (strace, perf stat, perf record) start paced_pub on that line, `subprofile_trial` without its `lead` and reporting a subscriber not ready in its `.pub`; `nodrop.py` `trial` reads the line off the pipe (`await_ready`), so parity's no-drop cells too; `rtt` and `thr` start z_ping and z_pub_thr on `bench_listening` (`bench_port_listening` over `/proc/net/tcp`, `tcp6`); `bench_api.h` `bench_endpoint_is_group`, `bench_wait_member` and `BENCH_MEMBER_HEARD`, `bench_wait_matching` taking `on_group`, passed by paced_pub and op_probe | three selftest arms: a table's LISTEN row on the port is a listener and an established row on another port is not, nor a port absent (red if the state test or the suffix match changes); a python listener on a port of `bench_port` is found (red if the hex form or the kernel tables read change); a process that ends unbound answers 1 and "the listener ..." (red if the alive check goes); the programs by main's runs of `nodrop`, `profile`, `rtt`, `thr`, `subprofile`, and `opprofile put,none` with `PICO_CMP_TRANSPORT=multicast` (each op line measured, no attempt line) |
-| `1ec148ce93` | 2.1f | `bench_api.h` `bench_members` and `bench_wait_members` on every build, op_probe's peer count through them; `count_sub.c`: the member-heard line on a group, no `-d`, the end on a line and the publisher's leave (`-L`); `bench_window.h` `bench_read_start` and the line `now`, which paced_pub takes; `pico-compare.sh` `bench_line`, `bench_heard`, profile and tids on a gate with an end line, `subprofile_trial` on readiness with `now`, the window runs and opprofile's group ops on the heard line; `nodrop.py` writes the end line | three selftest arms of `pico-compare.sh selftest`: over tcp `bench_heard` waits for no line (red if the transport test goes), on a group a heard line is heard (red if the pattern changes), a ready line alone is not (red if the pattern loosens to the ready line); the programs by main's runs of `opprofile put,none` with `PICO_CMP_TRANSPORT=multicast`, `subprofile` both transports, `nodrop`, `profile`, `tids` |
-| `d822d14c38` | 2.1f | `readiness.py`: the kernel's tables of tcp, udp and unix sockets and the wait on them; parity, perf (`server_socket`, `Matrix.await_server`) and fanin start their client sides on it, `SETTLE_S` and `LISTEN_SETTLE_S` gone, the Windows plan's `settle_s` kept as `WINDOWS_SETTLE_S`; a Layer C0 leg | `readiness.py --selftest`: a LISTEN row is a listener and an established row is not (red if the state test goes), a bound udp socket is listed whatever its state, a listening unix stream of the name is and a connected one is not (red if the flag test goes), a server that ended or ran out its bound answers why, the endpoint's kind and port, and this process's own listener found in the real tables (red if the hex port read changes); the runners by main's `parity`, `perf` and `fanin` runs |
-| (this commit) | 2.3a | the relay's stage table and the ranking; G2, G6 and the open moved to `turn-structure-1128`, with this lane's read of wz's open by function | none (a note) |
-| `a441ccdb1a` | 2.1g | `pico-compare.sh`: `bench_lock`, `bench_tree_stamp`, `bench_build`, `bench_build_locked`, `bench_run_dir`; the libraries, the shipped arm, the bench programs, the examples, get_relay and the zenoh-c family built once per tree stamp under the exclusive lock, parity, perf, run-text, batch and fanin under it every time, every run under the shared lock | two selftest arms: two builders of one set leave `start end` once (red if the stamp is not looked at again under the exclusive lock, or the lock goes), and a build under the lock waits for a reader that holds it shared (`read done start end`; red if the build takes no lock or the reader takes none); the modes by main's concurrent runs of `nodrop`, `rtt` and `subprofile` in one tree |
-| `ec9a1dc558` | 2.1h | the merge of `c313912d8e`: the build of the libraries named by its modes; `subprofile-c` built under `bench_build_locked` and run from `subprofile_bin` on readiness; perf's paced throughput cell on the listed socket | the selftest arms of 2.1f and 2.1g unchanged; the modes by main's `pico-compare.sh selftest`, `opprofile` and `subprofile` on the merged tree |
-| `b7ae57dc31` | 2.1h | `await_listed` reads its bound on a `clock` and looks `LOOK_S` apart with a `sleep` a caller may hand, the host's by default; the row of `readiness.py` in `python-system-layer.tsv` | `readiness.py --selftest` on a clock that moves only when the wait sleeps: a server that ended unbound answers why with no look waited (red if the alive check moves after the sleep), one unbound past two looks answers the bound (red if the bound is read on another clock), one that binds during the first look is ready at the next (red if the tables are not read again after a look); the layer gate's `--check` holds the row both ways |
-| `c278e6798a` | 2.1i | `bench_api.h`: the zenoh-c family states `Z_FEATURE_MULTI_THREAD 1` | no unit test (a header under no harness); main's `subprofile-c` builds count_sub and paced_pub on both arms |
-| `80290f972f` | 2.1i | `subprofile_words` and `subprofile_refusal`; `subprofile` reports a refused tool `NOT-MEASURED` before its runs | two selftest arms over a PATH of stand-ins: a perf that says "Error:" and the paranoid line and exits 255 answers 1 with its first two lines (red if the probe reads the exit only, or the awk takes a blank line), a valgrind that exits 0 is no refusal (red if the probe reads output as refusal) |
-| `e72dc8cd20` | 2.1i | `massif_sites.py` split from `heap_sites.py`, the Layer C0 leg moved | `massif_sites.py --selftest`, the arms of 3.2 unchanged; the layer gate's `--check` with no row for either file |
-| `e5180fa7e2` | 2.1i | `Undelivered` and `NotOffered` call `Lost.__init__` | `perf_matrix.py --selftest` unchanged; the layer gate's `--check` with the row `clock,random,process` |
-| `80dd88c867` | 2.1j | `parity_c_cargo_words`; `parity_build_c` builds wz-capi-c with the preset's words and the arm of the original's `zenoh_configure.h`, and refuses a header it cannot read | three arms of `pico-compare.sh selftest`: a header without the unstable API adds `wz-capi-c/zenoh-c-no-unstable-api` to the preset's words (red if the arm is dropped or the rule's inverse sense flips), a header of the unstable arm leaves them as they are (red if the arm is added whatever the header says), a header absent is refused with its reason (red if the build goes on unread); the programs by main's `subprofile-c` (W measured beside P) and `parity c` |
+The instrumentation of 2.1 to 2.1j, G0's rules and H0's reader (3.2) are on main; each subsection
+names what its step does.
 
-## 6. The read task's turn and the open, by structure (lane turn-structure-1128)
+## 6. The read task's turn and the open, by structure
 
 Status: design, 2026-11-28, on int-1128m `a3c33c58ac`. Nothing was built or run by this lane. The
 figures are the callgrind files of two opprofile runs left on the measuring host, read function by
@@ -845,28 +819,8 @@ that does not own it), T4 after its read, then T2 and T3 (8.14.6 Q4 and Q3), T5;
 
 ### 6.6 Steps landed
 
-| commit | step | what it did | what its tests hold |
-|---|---|---|---|
-| `a70a823190` | the design | this section: the relay run's turn read by function, why a get makes a whole turn, the turn as an event loop, steps T1 to T5; the open by stage and steps O0 to O5 | none (a note) |
-| `d0e52df349` | T1 | `Registry::gets_mut` reaches a face's gets through `held_mut`, and `Registry::face_mut` (its one caller) went: holding, ending or forgetting a leg moves no `faces_written`, so a get owes neither the bookkeeping, nor a read of the matching listeners, nor a new send epoch. `CoopEngine::read_quiet` lowers the run's deadline to `Ledger::next_due_us` at each pass, under the lock it already takes, so a get asked during the run bounds its next wait | written first on the host's links and timed by the wall clock; rewritten by `9ebf11b0a5` below, which holds them now |
-| `81387d03e9` | the world's tests | det-world-1128 (`1e575ee79a`) merged: `tests::get` and `tests::listen` run in the simulated world, and what the read task does on a thread of its own is `tests::listen_host`'s; T1's three tests left their host forms in the merge | none of its own |
-| `9ebf11b0a5` | T1's tests | each T1 test rewritten where its subject is judged by events: the get's in the world, the read task's in `listen_host` by what the task counts of itself (`Takes`), with no margin of time. The deadline test's host form here still waited for a look after a whole wait bound of 10 s, and was moved into the world by `d7d4078857` | `tests::get::a_run_of_answered_gets_runs_no_bookkeeping` (each seed, the clock still; red if a leg's hold counts as a write: one service a get); `tests::listen_host::a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get` (red if the get ends the quiet read: one face turn a get); the deadline test, superseded by `d7d4078857` |
-| `0619212e0e` | T4 | a reply owes no drain: `DirectSink`'s ResponseFinal arm leaves `after_pushes` as it found it, and `FaceDispatch` (the round's form) does the same for a Response and a Final, so the read's step of a frame that ends a get takes the session's lock once less and runs no `Registry::settle` for it. `Registry::settle` counts its runs in a test build | `tests::get::a_run_of_answered_gets_settles_no_face` (each seed; red if a reply sets `after_pushes` in either form: one settle a get) |
-| `d7d4078857` | T1's deadline test in the world | the world may spend each wait that turned it and found it at rest (`Sim::spend_idle_waits`: the clock moves by the wait's bound, as a host's wait nothing ends; a wait with no bound spends nothing) and run a hook inside the first such wait once its moment holds (`Sim::beside_idle_wait`), the one interleaving a second thread reaches by its schedule; `CoopEngine::read_as_task` makes the read task's read on the test's thread, so the quiet read runs in the world and reaches its deadline on the world's clock. The host form in `listen_host` went | `tests::sim::a_world_that_spends_idle_waits_moves_its_clock_by_their_bound` (red if a wait spends where it found something or before the world spends, or a hook runs before its moment); `tests::listen::a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline` (each seed: the get asked and a put made inside the first wait of a quiet read, the run ends within 300 ms and 1 ms of the world's clock after the ask, the get then ends by Timeout; red if the run keeps the deadline its entry read, which spends the 10 s bound) |
-| `b48a84b654` | the red of the deadline test read by its end | each return of `CoopEngine::read_quiet` notes why its run ended (`QuietEnd`, in `Takes::quiet_end` of a test build, nothing in a shipped one); the deadline test asserts that the run the get was asked in ended at its deadline, where it asserted only that some run of its reads did, which a run before the hook's could satisfy. Under seed `0x5eed0002` the old CONTROL failed; this lane could not run it, so the next run names the end that seed's run took, read before the engine or the test is changed. The get's imports and the hook's slot type are gated with their users (the round form) and the slot is named (`AskedGet`) | `tests::listen::a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline` (each seed; red names the `QuietEnd` of the run the get was asked in) |
-| `a146326470` | T5 | one wake for the session (`Core::wake`, which was the clock's): made at the open for a clock the program moves, else at the read task's start (`CoopEngine::wake_reads`, and `read_as_task` in a test), and watched by the ledger, whose `owe_leg_due` wakes it only where the leg lowered the due, so a run of gets asked within one deadline wakes the read once. The whole read names it beside its links (`wake_beside`, for any clock), and the quiet run keeps it in its set and goes on past a wait it ended, to the pass that reads the clock and the due again, where it ended the run before. The world's stack makes wakes (`SimWaits::wake`, drained when a wait finds them, as a host's are), and a wait a hook ran in that brought nothing about spends its bound | `ledger::tests::a_held_leg_wakes_the_read_only_when_it_lowers_the_due_time` (red if a lowering wakes nothing, or a later deadline wakes); `tests::sim::a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_wait`; `tests::listen::a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadline` (each seed, nothing put: red if the get wakes no read, whose wait spends 10 s, or if the wake ends the run); `clock_moves_tests::the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look` (POSIX, `time-base`) |
-| `7fa6e0bbf6` | T5's wake at the open | the session's wake is made by the open with the session's other holds (`CoopEngine::open`), in every build with `threads` and `query` and, as before, where a clock the program moves asks for it; the ledger is made watching it (`Ledger::watching`, which replaced `Ledger::watch`), and `CoopEngine::wake_reads` and its calls from the read task's start and from `read_as_task` went. A get asked from another thread now ends the wait of whichever read waits, the program's own read among them, and the read task's start allocates nothing again | `tests::starting_the_read_task_makes_nothing_of_the_heap_of_its_own` (red under `a146326470`: one allocation, the wake made at the start); `tests::listen::a_get_asked_during_a_programs_read_ends_its_wait` (each seed: a get asked inside a wait of `SessionDrive::read` with no task started leaves the world's clock where it was asked; red if only the task's start makes the wake, where that wait spends the 10 s bound); `ledger::tests::a_held_leg_wakes_the_read_only_when_it_lowers_the_due_time`, on a watching ledger |
-| `7ae7f968e5` | the quiet run entered owing nothing | the look that judges a face quiet comes before the step of the same turn (`CoopEngine::face_turn`: `life_turn`, then `pump_turn`), and that step can read what moves a count the bookkeeping follows (a peer's declaration, through `Registry::split`); the run was entered on the look's judgment and asked the ledger only after its first wait, which a quiet world lets last the session's bound. Its entry now asks the counts under the lock it already takes (`Ledger::counts_moved`, which `Ledger::owes` reads too) and leaves the turn to the whole read where one moved. This is the reading of the red of seed `0x5eed0002` (`QuietEnd::Owed` on the run the get was asked in): only a count can be owed at a pass that has not reached its deadline (a time owed is the run's deadline, which the pass asks first; the flag is set only in the round form), and only that run's entry was not asked. The get deadline tests read the run's end before they ask whether the put was heard, and the helper is split (`the_run_ended_at_the_gets_deadline`, `the_get_ends_by_its_deadline`) | `ledger::tests::the_counts_moved_are_read_apart_from_the_time` (red if the counts read the time or the owing told); `tests::listen::a_declaration_read_after_the_look_keeps_the_read_out_of_its_quiet_run` (each seed: the client declares while the listener is quiet, one read as the task reads ends its run at its entry with `Owed`, no quiet wait begun and the world's clock still; red if the run is entered, whose wait spends 10 s and ends at its deadline); the two get deadline tests under seed `0x5eed0002` |
-| `3a9b5268d8` | the wake among a read's inputs | a whole read of a build with `threads` and `query` names the session's wake beside its links from the open on, so the world's record of a read's wait counts it; `read_wait_room`'s note names the wake its room already held | `tests::sim::a_reads_wait_is_recorded_with_its_bound_and_the_inputs_it_names` (one link, and the wake where the build makes one) |
-| `8b0e21989a` | a get's wake allocates nothing | with the wake made at the open, every get whose leg lowers the due wakes it inside `get_on_wire`, which the get allocation tests count; the one allocation they found was the world's wake recording its waking (an insert into a set of woken handles), not the session's: the ledger holds the waker it was given at the open (one reference count, then `wake_by_ref` on it) and clones nothing a get. The world now enters each wake at its making and a waking only sets its flag, as a host's write to its descriptor allocates nothing. The waker stays the ledger's own and not a borrow of `Core::wake`: both live in the session's core, and a borrow between them would be a reference into its own holder | `tests::sim::a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_wait` (red if the waking allocates); `tests::get::a_cancellable_get_allocates_nothing_and_its_fan_ends_it` and `tests::get::a_get_that_accepts_any_key_allocates_nothing` (each seed, `listen,query,queryable,threads,std` and the round form; red under `7fa6e0bbf6`: one allocation a get, the world's insert) |
-| `01b49e26e8` | the idle wait on the world's rest by facts | merge of int-1128m `b459c65392`, whose world rests by facts (a session holds no input, owes no write and has nothing waiting at its host; a stand-in has nothing waiting at its address and nothing held or asked), the passes that moved nothing gone. A wait spends its bound (`Sim::spend_idle_waits`) and runs a test's hook (`Sim::beside_idle_wait`) only where none of its inputs is ready, its session's wake among them, on a turn made while the world rested that leaves it resting (`world_rests`, read before and after the turn), where it was a turn that moved nothing. A woken wake is not read by the world's rest: it is no input, and a step bounded at nothing makes no wait to find it, so a world that counted it would not rest under a session that is only stepped; the wait it ends finds it | `tests::sim::a_wait_is_at_rest_only_while_the_world_rests_by_its_facts` (each seed, `tx-stream-owed`: a handed session owing a put whose room is withheld keeps every wait from rest, the hook unrun, and the turns move nothing; once the room is given the put is heard and a wait at rest runs the hook; red if the gate reads a turn that moved nothing); the listen deadline tests and the two sim wait tests, unchanged |
-
-Expected of T1 on `scripts/pico-compare.sh opprofile get` (through the relay): wait + executor from
-2,645 to about 1,300 a get, the querier's line from 13,363 to about 12,050 against P 11,830 (1.02).
-The subprofile's receive: one load and one comparison more a pass of the quiet read, read under the
-lock the pass already holds, against a stream that never left the run; no step of a receive moved.
-The text: `face_mut` gone and its one `writing` call with it, one `min` added to the run: tens of
-bytes, down or level.
+T1 to T5 of 6.3 are on main, as far as the paragraphs below say; their commits hold the code and
+the tests.
 
 **What T4 read.** `Registry::settle`, which a drain runs, reconciles the face's subscribers with
 what the application registered (`wz_interest_answer`) and flushes what was staged for the face's
@@ -884,14 +838,9 @@ drains, which a Final no longer is. That residue is O-T4: such a settle is to be
 place as a debt of its parts (`FaceSite::owe`, paid by whoever holds it under the session's lock),
 not carried by whatever record comes next, which today a keep-alive is not either.
 
-Expected of T4 on `scripts/pico-compare.sh opprofile get` (through the relay): `drain_pushes` and
-its take of the session's lock leave the get, 100 to 190 a get. The subprofile's receive does not
-move: a Push still sets `after_pushes`, and a stream of samples carries no reply. The text: one
-store gone from each of three arms, bytes down or level.
-
 **What is left of the turn, as read in the code.**
 
-- **T5** landed (`a146326470`, its wake moved to the open by `7fa6e0bbf6`, above). The ledger
+- **T5** landed (`a146326470`, its wake moved to the open by `7fa6e0bbf6`). The ledger
   holds the waker (`Ledger::watching`) rather than answering the asker whether it lowered the due:
   the fact that a lower due must reach the read is the ledger's, and every asker (a link's leg, a
   group's, the session's own, a liveliness snapshot) holds its leg through it. Expected: no figure
@@ -1008,27 +957,14 @@ comparison of the limits and `take_on` now linked in a `runtime-plan` build, and
 constant (its sums, its layers' rows, its shape and limits, no list of rows) in its data: about
 +1 KB on the preset cases that listen or join a group, until O1b takes the walk out.
 
-### 6.8 Steps landed (lane open-path-1128)
+### 6.8 Steps landed (open path)
 
-| commit | step | what it did | what its tests hold |
-|---|---|---|---|
-| `c79aea115d` | O0 and the design | 6.7: main's open run on int-1128m read by stage and by call arc, the open doing each job once (O1 to O6); section 5's rows, which a merge had left after section 6 behind a conflict marker, put back in their table | none (a note) |
-| `c5c74da24e` | O1 | `PlanFrom::RegionElseConfig` (`runtime-plan`): the open asks the region's admission of the config once (`assemble`), takes the region whole where it admits it (`OpenFrom::Admitted`, `ArenaRegion::lay_admitted_on`) and lays any other config's rows out at the open (`CoopEngine::from_config`, the one body of both); `ArenaRegion` keeps its plan in the open's form (`RegionPlan`, no list of rows) where the open lays its plans out. wz-capi-pico lays out the dial role's region in every build of the cooperative engine and hands it, with the ABI's places, to a build that may listen, join a group or state a policy | `tests::arena::an_open_by_a_region_else_its_config_takes_the_region_it_admits_and_lays_out_any_other` (`runtime-plan`, each seed: the config the region was laid out for opens and reserves its plan; one of other limits, which the region alone refuses, opens and reserves its own plan; red if the fallback refuses or reserves the region's arena); `tests::arena::a_region_lays_out_its_rows_for_its_own_shape_and_limits_alone` and `a_region_with_the_engines_places_holds_every_row_an_open_lays_out` compare what a region lays out with a plan in the form a region keeps (`as_a_region_keeps`); wz-capi-pico `session::preset_region_tests::the_dial_roles_region_lays_out_under_the_opening_limits` (red if the build's limits refuse the region or it is laid out under limits no config opens under) |
-| `e38eaa9c10` | O2 | `endpoint::checked_endpoint` answers `Kept` (the text is its own kept text, or the reading makes another); `read_open` and `open_request` fold it over the stated and the scouted endpoints and `OpenRequest::reading` hands the engine `Kept::reading`: `open_source::as_written` where every text is kept as written, `engine_text` otherwise; `kept_text` answers a text with no config and no metadata where it lies, held to `MAX_LOCATOR_LEN` | `endpoint::tests::a_plain_text_is_kept_where_it_lies_up_to_the_bound` (red if a plain text is copied into the stack's row or one past the bound passes); `endpoint::tests::the_verdict_hands_the_engine_the_text_the_door_read` (each text: the verdict's reading writes what `engine_text` writes; red if a text the reading shortens or reorders is judged as written); `session::unicast_endpoint_tests::the_engine_reads_each_text_as_picos_link_does` through the verdict; the check's tests answer `Kept::AsWritten` where they answered `()` |
-
-Main verifies each by `scripts/pico-compare.sh opprofile open` (W an open, expected about 55,000:
-`ArenaPlan::count` and `lay_out_open`'s rows gone from a dial role's open, `engine_text` gone and
-the check's `keep_piece` with it), by `subprofile` (receive unchanged), and by the size gate's
-`pico-client-coop-nostd` case (about +1 KB, 6.7).
+O1b and the steps after it are on main, as far as the paragraphs below say; their commits hold the
+code and the tests.
 
 **O1 taken off, O1b begun.** `c5c74da24e` alone grows the preset cases that listen or join a
 group by about 1 KB for its -3,000 an open, so it was reverted (`f990eb1d87`) and comes back with
 O1b, under which the preset case shrinks too.
-
-| commit | step | what it did | what its tests hold |
-|---|---|---|---|
-| `f990eb1d87` | O1 off | the revert of `c5c74da24e`: a `runtime-plan` open lays out every plan at the open again | those of the tree before `c5c74da24e` |
-| `bbb4b80c78` | O1b-1 | where the tables lie is read apart from when the plan is laid out: every item that differed by `any(runtime-plan, tables-on-use)` reads `wz_lent` and `wz_on_use` (the registry's region, the state's places, `SessionArena::reserve` and `of_bytes`), and `build.rs` chooses `Lent` for `runtime-plan`, `listen` or `group` alike. No build changes form: `listen` and `group` still name `runtime-plan` | `faces_lend_tests::a_build_that_takes_faces_lends_its_tables` (`listen` or `group`, without `tables-on-use`: red if the build script reads where the tables lie from `runtime-plan` alone, which O1b-2 would then turn into the region's form for a peer) |
 
 **O1b-2, what is left.**
 
@@ -1063,8 +999,8 @@ and keep one copy of the limits for every region where they are not), `opprofile
 and `subprofile`'s receive, unchanged.
 
 **O1b-2 landed, and the open-only-by-region rule.** Main's ruling on the open question: no
-behaviour changes for a limit a config states. A build with `config-limits` (the release,
-host-peer-ext) keeps the walk as the fallback for a config whose limits no region was laid out
+behaviour changes for a limit a config states. A build with `config-limits` (`host-peer-ext`)
+keeps the walk as the fallback for a config whose limits no region was laid out
 under. A build without it (the zenoh-pico preset turns it off) has no config that can state a
 limit, so its open takes a compile-time region only and the walk leaves the image. The rule is
 written once in wz-capi-pico: `OPENS_BY_REGION` is every build of the cooperative engine that has
@@ -1074,13 +1010,6 @@ neither `config-policy` nor `config-limits`, and `config-limits` now names
 (`LimitsDifferFromBuild`) and open its tables at the preset's bound. It now opens a stated limit
 from its rows at the open, and opens at `PICO_PRESET` the way every build with the key does. No
 named preset is that build.
-
-| commit | step | what it did | what its tests hold |
-|---|---|---|---|
-| `4c6f434d9b` | O1b-2 step 1 | `wz-capi-coop`: `listen` and `group` no longer name `runtime-plan`; where the tables lie stays `wz_lent` (`build.rs`), and the row constants' comments name `wz_lent` where the code reads it | `faces_lend_tests::a_build_that_takes_faces_lends_its_tables` (O1b-1's) now runs in a `listen` or `group` build without `runtime-plan`; every `listen` and `group` leg of the non-default gate compiles that form |
-| `e72be411c0` | O1 again (step 3) | cherry-pick of `c5c74da24e` (same Change-Id). `RegionPlan` (a region keeps no list of rows where the open lays its plans out), `lay_admitted_on`, and the dial role's region in every build of the cooperative engine | as in `c5c74da24e`'s row above |
-| `0828028c67` | step 2 | `ShapeRegion` (a region of one shape: plan, shape, the engine's places), `OpenRegion` = a `ShapeRegion` and its limits, `OpenRegions` = the regions of a build's shapes and ONE copy of their limits (a `?Sized` set, `CoopEngine::open_regions_over` lays each shape out under the set's limits, a refused shape keeps its refusal in its place). `PlanFrom::Regions` (every build) and `PlanFrom::RegionsElseConfig` (`runtime-plan`). The open asks the admission once, in `assemble` (`OpenRegions::admitted`: the config's numbers read once, the first region whose shape admits it, then the limits; else the first region's refusal), and `lend_session` lays the admitted region with no second admission (`OpenFrom::Region(&ShapeRegion)`) | `tests::arena::a_set_of_regions_admits_a_config_by_the_first_region_of_its_shape` (red if a later region is taken over the first that admits, a later refusal replaces the first region's, or other limits are admitted); `a_set_of_regions_holds_what_each_region_alone_holds` (red if a set lays a shape out under other limits or without the places); `an_open_by_a_set_of_regions_takes_the_region_of_its_shape` (each seed: the open reserves its own shape's plan, refuses other limits before it dials, and with `runtime-plan` opens them by their rows) |
-| `f841984b55` | step 4 | wz-capi-pico: `peer` no longer names `runtime-plan`. The preset's shapes, each from the same helpers `open_on_coop` sizes its config by (`faces_besides_dial`, `admitted_faces`, `admitted_handshakes`, `pico_unicast_batch`, `pico_multicast_batch`, now `const`): the dial role; with `peer` a stream listener that dials and one that does not; with `udp-listen` the same two on `udp/`; with `multicast-transport` a group's member. Their regions over `HostLinks` and over `AppLinks` (`app-transport`). `Regions` where `OPENS_BY_REGION`, `RegionsElseConfig` otherwise. A region-only build that cannot lay a shape out is refused when it is compiled. wz-capi-coop: `PlanShape::listening`, `over_udp` (`udp-listen`), `joining` (`group`); `RegionElseConfig` taken out | wz-capi-coop `tests::arena::a_listeners_shape_is_the_shape_of_its_config` and `a_group_members_shape_is_the_shape_of_its_config` (red if a constructor leaves a number of the config out of the shape, which no region would then admit); wz-capi-pico `session::preset_region_tests::every_shape_of_the_build_has_its_region_under_the_opening_limits` and `the_builds_shapes_are_each_their_own_and_the_dial_roles_comes_first`; the `opening_limits_tests` and `object_slot`'s two-querier assertions now read `config-limits` alone. The listening and group opens of every region-only build (`-default,os-host,peer,...` legs, `files::listener_multipeer::`) are the end-to-end check that each shape `open_on_coop` makes is admitted |
 
 **What the package moves (O2, O1b-1, O1b-2, against `9817c64957`), expected, not yet measured.**
 
@@ -1131,12 +1060,6 @@ three; each is repaired at its cause.
    `RegionSet` too, opened through `Regions`, and an open by its config alone pins the default
    type of regions (`PlanFrom::config`).
 
-| commit | step | what it did | what its tests hold |
-|---|---|---|---|
-| `41f53b9de0` | red 1 | `resolve_policy` built where `runtime-plan`, `test`, or `wz_round` with `listen` or `group` | every `listen` and `group` leg of the non-default gate without the round compiles with no item unread |
-| `7345e9432a` | red 2 | a stand-in for each open of `an_open_by_a_set_of_regions_takes_the_region_of_its_shape` that dials | the test itself, under `runtime-plan` (red if an open by the set's region or by the config's rows reserves another plan, or if any of them waits on an address no session answers) |
-| `4f2c76398f` | red 3 | `RegionSet` (`region_of` a shape and limits, `admitted` a config) for `OpenRegions<R>` of any `R` that is a list of regions (an array or a slice) and for `OpenRegion`; `PlanFrom` and `OpenStorage` generic over the regions' type, defaulting to the slice; `open_made_in`, `assemble` made for it; `PlanFrom::Region` taken out and every test that opened by one region opens by it through `Regions`; the sim's opens take any `RegionSet`; wz-capi-pico hands `PresetRegions` by its own type | `tests::arena::every_form_of_a_set_of_regions_admits_by_one_rule` (a set of one shape as an array, the same set as a slice, and the region alone admit the same region or refusal for its own config, more dials, more dials than the region holds, another batch and other limits; red if one form admits by another rule); the earlier set tests now reach the admission through the trait |
-
 Expected after the repair, not yet measured: the client case's function bytes back to the base's
 plus O2's +189, give or take a test of whether the one region was laid out (the region's
 `Result` is data the engine reads through a reference, which no compile-time fold reaches; about
@@ -1175,11 +1098,6 @@ unchanged, the client case 184,183 to 184,297 (+114). Two reds:
    verdict and the reading's slot in `OpenEndpoints` all go with it, where a verdict here only
    chose between two readings at a cost in text.
 
-| commit | step | what it did | what its tests hold |
-|---|---|---|---|
-| `b38706edc1` | red 1 | the arena measurement moved to `session::preset_region_tests`, read off `PRESET_REGIONS`: shape, tables' layers, tables' and region's bytes, rows where kept, a listener's open against `RegionSet::region_of` its shape | none (an ignored measurement); written to compile in every `peer` build of the cooperative engine, the row list under `config-policy` or `config-limits` alone |
-| `4ab38cf0a6` | red 2 | `endpoint::Kept`, its fold in `read_open` and `open_request`, `OpenRequest::reading` and `unicast_endpoints`' reading parameter taken out; `checked_endpoint` answers `()`; the engine is handed `engine_text` | `endpoint::tests::a_plain_text_is_kept_where_it_lies_up_to_the_bound` now holds the check and the engine's reading too (red if either copies a plain text into a row or answers another text); `the_verdict_hands_the_engine_the_text_the_door_read` gone with the verdict; the check's tests answer `()` again; `unicast_endpoint_tests` as before O2 |
-
 Expected, not measured: the client case at about the base's 184,183 less 40 (the package's +114,
 less O2's +189, plus the fast path's 30 to 40 bytes that stay), so no preset case grows; the API
 twin loses O2's verdict too (about -150 more). Open Ir rises from 53,548 by the engine's second
@@ -1209,12 +1127,6 @@ package; each is repaired at its cause, nothing raised and nothing silenced.
 3. `upstream_citation_anchor_gate.py`: two zenoh-pico citations were bare (128 against 126): the
    interest answer's in `wz-session-core/src/pubsub.rs`, whose needle wrapped across a comment
    line, and section 12 of `feat-adv.md`. Each is written as path and needle on one line.
-
-| commit | red | what it did | what its tests hold |
-|---|---|---|---|
-| `9b5e4ebf25` | 1 | `REGION_DIALS` the one read of `MAX_STATIC_CONNECT` for the shapes; `kept_text` against `kept.capacity()`; the gate's `ALLOWED` lists `REGION_DIALS` and drops `preset_over` | `session::preset_region_tests` (every shape's region under the opening limits, red if a shape's dials differ from the region's rows); `endpoint::tests::a_plain_text_is_kept_where_it_lies_up_to_the_bound` (red if the plain path admits a text past the row) |
-| `aa3ccd1a20` | 2 | wz-capi-coop's `OFF_AXIS` row: `group` and `udp-listen` added with their reason, `tables-on-use` deleted | `tests::arena::a_listeners_shape_is_the_shape_of_its_config` (with `udp-listen`), `a_group_members_shape_is_the_shape_of_its_config` (with `group`) |
-| `0cf9bdbc40` | 3 | the two citations anchored (`interest.c` @ `static z_result_t _z_interest_send_decl_subscriber(`; `advanced_publisher.c` and `advanced_subscriber.c` @ their `ze_declare_` functions) | the gate's pico axis: 126 bare, and each needle resolved against the submodule |
 
 Expected, not measured: no byte and no Ir moves. `REGION_DIALS` is the same constant folded into
 the same compile-time regions, and `LocatorText::capacity` is its const generic, which the
