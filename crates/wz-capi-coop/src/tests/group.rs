@@ -2709,7 +2709,7 @@ mod asked {
     use super::super::sim::{SetClock, Sim};
     use super::{
         each_seed, eventually, member_config, members_know_each_other, open_member,
-        two_world_members, until_members_know_each_other, Network, Turns, GROUP,
+        two_world_members, until_members_know_each_other, Engine, Network, Turns, GROUP,
     };
     use crate::tests::AppLinks;
     use crate::{EngineHold, Session};
@@ -2810,23 +2810,8 @@ mod asked {
         )
     }
 
-    /// Declare a queryable on `keyexpr` of `engine`, a member on the host's clock or on the
-    /// world's, that answers each query with `payload`.
-    fn serve<
-        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
-        C: ClockSource + Clone + 'static,
-    >(
-        engine: &EngineHold<Session<AppLinks<E>, C>>,
-        keyexpr: &str,
-        payload: &'static [u8],
-    ) where
-        Session<AppLinks<E>, C>: wz_capi_port::SessionApi<Callbacks = wz_capi_port::PortCallbacks>,
-        EngineHold<Session<AppLinks<E>, C>>: wz_capi_port::EngineHolder,
-        <EngineHold<Session<AppLinks<E>, C>> as wz_capi_port::EngineHolder>::Handle: 'static,
-    {
-        // The port's method: the session's own is not reached for every source and clock.
-        use wz_capi_port::SessionApi as _;
-
+    /// Declare a queryable on `keyexpr` of `engine` that answers each query with `payload`.
+    fn serve(engine: &crate::EngineHold<Engine>, keyexpr: &str, payload: &'static [u8]) {
         engine
             .declare_entity_on_wire(
                 keyexpr,
@@ -2836,16 +2821,41 @@ mod asked {
                     Locality::Remote,
                     false,
                     false,
-                    crate::tests::answering(engine, move |query, out| {
-                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                            query.keyexpr,
-                            payload,
-                        ))
-                        .expect("a reply on the query's own key");
-                    }),
+                    crate::tests::answering(engine, keyed_answer(payload)),
                 ),
             )
             .expect("the engine has queryables in this build");
+    }
+
+    /// [`serve`] on a member the world's turns step.
+    fn serve_in_world(engine: &EngineHold<WorldMember>, keyexpr: &str, payload: &'static [u8]) {
+        engine
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(engine, keyed_answer(payload)),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+    }
+
+    /// A queryable's answer to each query: `payload` on the query's own key.
+    fn keyed_answer(
+        payload: &'static [u8],
+    ) -> impl Fn(&QueryRef<'_>, &mut dyn wz_session_core::query_sink::ReplyOut) + Send + Sync + 'static
+    {
+        move |query, out| {
+            out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                query.keyexpr,
+                payload,
+            ))
+            .expect("a reply on the query's own key");
+        }
     }
 
     #[test]
@@ -3431,7 +3441,7 @@ mod asked {
             let network = Arc::new(Network::default());
             let (first, second) =
                 two_world_members(&turns, &network, |member| member_config(member, GROUP));
-            serve(&second, "demo/group/**", b"through-the-held-place");
+            serve_in_world(&second, "demo/group/**", b"through-the-held-place");
             members_know_each_other(&turns, &first, &second);
 
             let held = first.takes.group_places_held.load(Relaxed);
@@ -3467,7 +3477,7 @@ mod asked {
             let network = Arc::new(Network::default());
             let (first, second) =
                 two_world_members(&turns, &network, |member| member_config(member, GROUP));
-            serve(&second, "demo/group/**", b"answer-past-the-hand-out");
+            serve_in_world(&second, "demo/group/**", b"answer-past-the-hand-out");
             members_know_each_other(&turns, &first, &second);
 
             let handed = Arc::new(AtomicUsize::new(0));
