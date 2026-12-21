@@ -1,8 +1,8 @@
 # rx-per-message: one received Push, from the socket to the callback, against zenoh-pico
 
-Kind: structural replacement `rx-per-message`, step 0 (this note; no code); its steps are RX-1 and
-RX-3 to RX-6, RX-2 withdrawn (section 4.2). Lane: `decl` (worktree `decl-lost-w`). Register row:
-`deploy/size-steps/register/rx-per-message.toml`.
+Kind: structural replacement `rx-per-message`, step 0 (this note; no code); its steps are RX-1 (step 1),
+RX-4 (step 2), RX-3, RX-5 and RX-6, RX-2 withdrawn (section 4.2). Lane: `decl` (worktree
+`decl-lost-w`). Register row: `deploy/size-steps/register/rx-per-message.toml`.
 
 The multi-threaded pico C library loses most of its CPU per message on the receive side. This note
 reads one received Push line by line in zenoh-pico and in wz, in the form the library ships, marks
@@ -40,6 +40,13 @@ form compiles are read. What `crates/wz-capi-coop/build.rs` makes of it on a 64-
 The tables keep delivery plans in this form: `OnUse` names `PlanPresence = KeyPlans`
 (`crates/wz-session-core/src/bounded.rs:1401`), so a key the sender declared by its id carries the
 plan of the rows it reaches (section 3, W9).
+
+The measurement's twin, the multi-threaded release profile, adds `session-step`, `config-drive`,
+`link-tasks`, `link-dispatch`, `task-attributes`, `task-deadlines`, `push-runs` and
+`concurrent-reads` to these. Its line reading shows `engine/push/repeats.rs` inlined in
+`DirectSink::walk_lent`: there every Push of a key after the first on its link is handed as a
+repeat of the one its read kept (`Session::hand_stretch`), and the record pull, the report and the
+sink's arms (W8 to W10) read the first alone. Section 4.4 is written for that path.
 
 ## 2. zenoh-pico's receive
 
@@ -166,18 +173,24 @@ units; it lands as part of PC-3 where PC-3 reaches `run_rx` first.
 
 Deletes: the per-unit `time_now` of `run_rx` (walk.rs:487 to :496).
 
-### 4.4 RX-4: the walk from a unit to its records as one body
+### 4.4 RX-4: a frame's run asks for no stretch past the frame's end
 
-W4 to W6 hand a unit through about eleven bodies before `walk_each_record`. zenoh-pico's are
-`_z_unicast_process_messages`, `_z_unicast_handle_frame` and the decode. The layers that only hand
-on (`InputTurn::datagram`, `dispatch_datagram`, `dispatch_datagram_in` as a body of its own,
-`account_datagram` in a form with no statistics, `walk_lent`, `walk_lent_payload`,
-`walk_lent_into`) are folded into the body below them. `LinkStep::of` is read once per lend where
-the step shows the state cannot move between two units of one lend (a unit of a link in its
-handshake is the last of its walk, sd:4976); where it can, the per-unit reading stays.
+The reading (twin, one Push a frame, per message): `DirectSink::walk_lent` spends 491 Ir of its
+own, 67 of them on `RepeatedPush::on_frame` (repeated_push.rs:123), which is eight calls of it.
+`hand_repeats` (repeats.rs:340) asks `hand_stretch` again after the stretch that handed the
+frame's last record, on no bytes; that call reads the run's cut count, the closed word, the face's
+join count and the rows' count before `find` asks each of the four Pushes kept and finds none.
+zenoh-pico's frame reads records while its payload has bytes
+(`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `while (_z_zbuf_len(msg->_payload) > 0) {`).
+The step ends the loop at the frame's end.
 
-Deletes: named on the measurement, as the out-of-line frames among the list above; none whose body
-another caller still needs.
+Deletes: the stretch asked of each frame past its last record, with its four atomic loads, its
+look into the face table and its four `on_frame`.
+
+The layers this section first named (`InputTurn::datagram` to `walk_lent_into`) are inlined in
+the twin, so folding them deletes no instruction; what `take_input`'s closure spends (195 Ir over
+65 lines, none above 10) is the frame head, the SN gate and the walk of the units, zenoh-pico's P2
+and P3 as well.
 
 ### 4.5 RX-5: the sink takes the Push in one body
 
@@ -185,9 +198,10 @@ W8 to W10 hand a Push through the record pull (`takes`, `lend_next`, `lend_view`
 the report (`report_lent_record`, `lent_in_place`) and four arms of the sink (`record`,
 `record_under_hold`, `hand_record`, `on_record`) before the session is taken. The step makes the
 sink's arm for a Push the body that takes the session and calls `hand_lent_push_held`, the others
-folded into it.
+folded into it. In the twin these bodies read a key's first Push on its link alone (section 1):
+the step is for the forms without `push-runs`.
 
-Deletes: named on the measurement, as RX-4's.
+Deletes: named on the measurement of such a form.
 
 ### 4.6 RX-6: the pin walks the rows the plan names
 
@@ -232,13 +246,13 @@ and its end (P9).
 
 - pass-cost (PC-1 to PC-5) and one-drive own section 3.1; RX-3 is PC-3's rule and lands with it.
 - RX-1 is local (receive.rs, registry.rs) and lands first; RX-6 next (session_tables.rs, the pin);
-  RX-4 and RX-5 after the measurement names their out-of-line frames.
+  RX-4 (named on the twin's lines, 4.4) next; RX-5 after a form without `push-runs` is measured.
 - Every step is measured on the multi-threaded library's receive and its bytes recorded; a step that
   moves no image's bytes up is judged on the measurement alone.
 
 ## 8. Risks
 
-- RX-4 and RX-5 fold bodies other forms reach (a group's walk, the client form, the one-face read);
+- RX-5 folds bodies other forms reach (a group's walk, the client form, the one-face read);
   each fold keeps one body for every form, or it is not made.
 - RX-6 changes the order the pin visits rows only where the plan names them: the table's order is
   kept, as the bits are read in place order.
