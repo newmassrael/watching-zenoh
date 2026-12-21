@@ -444,6 +444,34 @@ fn a_key_expression_past_its_table_is_refused_and_sends_nothing() {
     });
 }
 
+/// A key held with its id is named by the id its hold reads at its row, the one the declarations
+/// list, and held again by its text under the same id; a closed session refuses it as closed.
+/// Turned red by an id read of another row than the hold's, or by a refusal answered with an id.
+#[test]
+fn a_key_held_with_its_id_is_named_by_the_id_its_hold_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let (hold, id) = engine
+            .acquire_keyexpr_id("demo/k/id")
+            .expect("a row is free");
+        assert_eq!(id, crate::tests::held_mapping(&hold));
+        assert_eq!(
+            engine.keyexpr_declarations(),
+            vec![(id, "demo/k/id".to_owned())]
+        );
+        let (again, same) = engine.acquire_keyexpr_id("demo/k/id").expect("held again");
+        assert_eq!(same, id, "the held key is held again under its id");
+        drop((hold, again));
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            engine.acquire_keyexpr_id("demo/k/id2"),
+            Err(Refusal::Closed)
+        );
+    });
+}
+
 /// The engine is handed a key as the caller's borrow and keeps its own copy in its row: a key read
 /// out of a buffer the caller then writes over is declared, listed and held again as it was.
 #[test]

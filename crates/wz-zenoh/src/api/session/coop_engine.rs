@@ -803,10 +803,9 @@ impl CoopSession {
     /// Declare `keyexpr` on the session, as the tokio engine's session declares one: `None` once
     /// the engine has no entity id left, which names the key whole.
     pub(super) fn acquire_keyexpr(&self, keyexpr: &str) -> ZResult<Option<PrefixHold>> {
-        match SessionApi::acquire_keyexpr(self.drive.engine_ref(), keyexpr) {
-            Ok(hold) => Ok(Some(PrefixHold {
-                // SAFETY: the hold was just taken of the engine, which stands for the call.
-                expr_id: unsafe { hold.mapping_id() },
+        match SessionApi::acquire_keyexpr_id(self.drive.engine_ref(), keyexpr) {
+            Ok((hold, expr_id)) => Ok(Some(PrefixHold {
+                expr_id,
                 row: hold.row().map(|row| row.to_bits()),
             })),
             Err(wz_capi_port::Refusal::NoEntityId) => Ok(None),

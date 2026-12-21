@@ -588,3 +588,177 @@ where
         S::place(place, cells, fits, make)
     }
 }
+
+#[cfg(all(test, feature = "app-link"))]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use core::alloc::Layout;
+    use core::net::{Ipv4Addr, SocketAddr};
+    use core::ptr::NonNull;
+    use std::boxed::Box;
+
+    use crate::kept::{Kept, KeptHold};
+    use crate::session_drive::{Dialled, HeapBody, NoListener, NoWaits, WakePlace};
+
+    /// A socket of a family that connects nothing.
+    struct NoSocket;
+
+    impl FamilySocket for NoSocket {
+        type Error = ();
+
+        fn write(&self, _bytes: &[u8]) -> Result<usize, ()> {
+            Err(())
+        }
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+            Err(())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn shutdown(&self) {}
+    }
+
+    struct NoListen;
+
+    impl FamilyListen for NoListen {
+        type Socket = NoSocket;
+
+        fn accept(&self) -> Result<Option<NoSocket>, LinkOpenError> {
+            Ok(None)
+        }
+    }
+
+    /// A family whose locators are none and which connects and listens nowhere.
+    #[derive(Clone)]
+    struct NoFamily;
+
+    impl SockFamilyOpen for NoFamily {
+        type At = ();
+        type Socket = NoSocket;
+        type Listener = NoListen;
+
+        #[cfg(feature = "unixsock-stream")]
+        const FAMILY: SockFamily = SockFamily::UnixsockStream;
+        #[cfg(not(feature = "unixsock-stream"))]
+        const FAMILY: SockFamily = SockFamily::Vsock;
+
+        fn at(_locator: Locator) -> Option<()> {
+            None
+        }
+
+        fn locator((): ()) -> Locator {
+            Locator::udp(SocketAddr::from((Ipv4Addr::LOCALHOST, 7447)))
+        }
+
+        fn connect(&self, (): ()) -> Result<(NoSocket, SockEnds), LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn listen(&self, (): ()) -> Result<(NoListen, ()), LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn accepted(&self, (): (), _socket: &NoSocket) -> Option<SockEnds> {
+            None
+        }
+    }
+
+    /// A stack with no link of its own whose wake takes a word: it keeps where its wake was lent,
+    /// and refuses the lend with `refused`, the bytes a wake of the heap would take, where set.
+    #[derive(Default)]
+    struct Waking {
+        lent_at: Option<NonNull<u8>>,
+        refused: Option<usize>,
+    }
+
+    impl SessionLinks for Waking {
+        type Body = HeapBody;
+        type Pump = crate::ip_stack::OwnedHeapLink;
+        type Dial = Dialled<HeapBody>;
+        type Group = crate::group_transport::NoGroup;
+        type Listener = NoListener<HeapBody>;
+        type Waits = NoWaits;
+
+        const WAKE_LAYOUT: Layout = Layout::new::<u64>();
+
+        fn waits(&self) -> NoWaits {
+            NoWaits
+        }
+
+        fn open_acceptor_in(
+            &self,
+            _port: u16,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn open_initiator_in(
+            &self,
+            _to: Locator,
+            _: &mut dyn BodyPlace<HeapBody>,
+        ) -> Result<(), LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        unsafe fn lend_wake(&mut self, place: WakePlace) -> Result<(), usize> {
+            self.lent_at = Some(place.at);
+            self.refused.map_or(Ok(()), Err)
+        }
+    }
+
+    crate::ip_link::places_behind_tables!(
+        Waking,
+        crate::erased_socket::OneStream<SockStream<NoSocket>>
+    );
+
+    /// What the memory's last count runs: nothing, the test takes the memory back itself.
+    unsafe fn memory_kept(_memory: NonNull<Kept>) {}
+
+    /// The family's links lend the session's wake to the stack they wrap: its layout is the
+    /// stack's, the place the stack makes it in the one the session hands, and the stack's refusal
+    /// theirs. Turned red by links that make no wake of the stack's (the default lend, which
+    /// answers `Ok` and reaches no stack) or lay one out of their own.
+    #[test]
+    fn the_links_lend_the_wake_to_the_stack_they_wrap() {
+        assert_eq!(
+            <SockStreamLinks<Waking, NoFamily> as SessionLinks>::WAKE_LAYOUT,
+            Layout::new::<u64>()
+        );
+        let memory = NonNull::from(Box::leak(Box::new(Kept::new(memory_kept))));
+        // SAFETY: the count of one holder made just above is the test's, handed over once, and
+        // its last runs nothing.
+        let hold = unsafe { KeptHold::of(memory) };
+        let mut links = SockStreamLinks::over(Waking::default(), NoFamily);
+        let mut room = 0u64;
+        let at = NonNull::from(&mut room).cast::<u8>();
+        // SAFETY: the room is aligned and large enough for the stack's wake, the test's alone,
+        // and stands past the links, which write nothing in it.
+        let lent = unsafe {
+            links.lend_wake(WakePlace {
+                at,
+                memory: hold.clone(),
+            })
+        };
+        assert_eq!(lent, Ok(()));
+        assert_eq!(links.links.lent_at, Some(at), "lent where it was handed");
+        links.links.refused = Some(8);
+        let mut other = 0u64;
+        let again = NonNull::from(&mut other).cast::<u8>();
+        // SAFETY: as above, of the second room.
+        let refused = unsafe {
+            links.lend_wake(WakePlace {
+                at: again,
+                memory: hold.clone(),
+            })
+        };
+        assert_eq!(refused, Err(8), "the stack's refusal");
+        assert_eq!(links.links.lent_at, Some(again));
+        drop(hold);
+        // SAFETY: every count of the memory was given back above; the box is taken back once.
+        drop(unsafe { Box::from_raw(memory.as_ptr()) });
+    }
+}

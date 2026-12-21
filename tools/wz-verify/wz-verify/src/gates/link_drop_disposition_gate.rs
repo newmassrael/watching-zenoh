@@ -13,8 +13,9 @@
 //!
 //! Every reason a link driver can refuse a write has a decided disposition on the session's send
 //! gate, and a test that witnesses it. The population is `LinkDropCause`'s variants, parsed out of
-//! its `enum` in `crates/wz-session-core/src/link.rs`; the disposition is read from the `dispose`
-//! closure of `emit_on_link` in `transport_tx.rs`, anchored to the binding; and the witnesses are
+//! its `enum` in `crates/wz-session-core/src/link.rs`; the disposition is read from the body of
+//! `told` in `transport_tx.rs`, where the transmit state reads what a link made of each frame,
+//! anchored to its signature; and the witnesses are
 //! the `#[test]` bodies of `crates/wz-runtime-tokio/src/session/tests.rs` that name a variant.
 //! Exhaustiveness decides each variant at compile time, and this holds that each is also reached by
 //! a test. Every anchor that cannot be found, and an empty population, is a failure.
@@ -53,8 +54,8 @@ pub const LINK_RS: &str = "crates/wz-session-core/src/link.rs";
 pub const DISPOSE_RS: &str = "crates/wz-session-core/src/transport_tx.rs";
 pub const TESTS_RS: &str = "crates/wz-runtime-tokio/src/session/tests.rs";
 pub const ENUM_NAME: &str = "LinkDropCause";
-/// The binding the disposition lives behind.
-pub const DISPOSE_ANCHOR: &str = "let dispose = |outcome: crate::link::LinkSendOutcome|";
+/// The function the disposition lives in.
+pub const DISPOSE_ANCHOR: &str = "fn told(";
 
 static VARIANT_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^\s*([A-Z][A-Za-z0-9]*)\s*(?:\(|,|=|$)", pyre::M));
@@ -129,7 +130,7 @@ pub fn enum_variants(src: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Which variants the disposition closure names, and whether the anchor exists.
+/// Which variants the disposition names, and whether the anchor exists.
 pub fn dispose_arms(src: &str, anchor: &str, variants: &[String]) -> (BTreeSet<String>, bool) {
     let Some(at) = src.find(anchor) else {
         return (BTreeSet::new(), false);
@@ -206,14 +207,14 @@ fn check(corpus: &Corpus) -> Report {
     let (named, anchored) = dispose_arms(&dispose, DISPOSE_ANCHOR, &variants);
     if !anchored {
         failures.push(format!(
-            "disposition anchor not found in {DISPOSE_RS}: expected the closure binding \
+            "disposition anchor not found in {DISPOSE_RS}: expected the function \
              `{DISPOSE_ANCHOR}`. A match that moved is not a match that covers."
         ));
     } else {
         for v in &variants {
             if !named.contains(v) {
                 failures.push(format!(
-                    "`{ENUM_NAME}::{v}` has no arm in the disposition closure \u{2014} decide it \
+                    "`{ENUM_NAME}::{v}` has no arm in the disposition \u{2014} decide it \
                      (close the F2 gate, or say in a comment why the link survives this cause)."
                 ));
             }
@@ -268,12 +269,11 @@ const FIXTURE_ACTIONS: &str = concat!(
     "    // WriterGone is named here, in another function.\n",
     "    let _ = LinkDropCause::WriterGone;\n",
     "}\n",
-    "fn emit_on_link() {\n",
-    "    let dispose = |outcome: crate::link::LinkSendOutcome| {\n",
-    "        match cause {\n",
-    "            crate::link::LinkDropCause::Oversize => {}\n",
-    "        }\n",
-    "    };\n",
+    "fn told(outcome: crate::link::LinkSendOutcome) -> bool {\n",
+    "    match cause {\n",
+    "        crate::link::LinkDropCause::Oversize => {}\n",
+    "    }\n",
+    "    true\n",
     "}\n",
 );
 const FIXTURE_TESTS: &str = concat!(
@@ -312,7 +312,7 @@ fn selftest_checks() -> (usize, Vec<String>) {
     checks += 1;
     if named != BTreeSet::from(["Oversize".to_string()]) {
         failures.push(format!(
-            "disposition reader: expected only the in-closure arm, got {}",
+            "disposition reader: expected only the arm in the function, got {}",
             py_set(&named)
         ));
     }
@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(
             report.stderr,
             "link-drop-disposition FAIL:\n  - `LinkDropCause::WriterGone` has no arm in the \
-             disposition closure \u{2014} decide it (close the F2 gate, or say in a comment why \
+             disposition \u{2014} decide it (close the F2 gate, or say in a comment why \
              the link survives this cause).\n  - `LinkDropCause::WriterGone` is named by no \
              `#[test]` body in crates/wz-runtime-tokio/src/session/tests.rs \u{2014} an \
              exhaustive match is a decision, not a proof that the arm fires.\n"

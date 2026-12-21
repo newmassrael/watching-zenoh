@@ -122,8 +122,9 @@ const RE_FUNCS: [&str; 9] = [
 /// Citations that resolve nowhere today, per file: a ratchet, empty now.
 const BUDGET: &[(&str, usize)] = &[];
 
-/// How many citations declare an upstream, pinned.
-const DECLARED_UPSTREAM: usize = 3;
+/// How many citations declare an upstream, pinned. 3 -> 2: `dissect_name_census`'s row for a
+/// Request's target no longer cites `zenoh:network/request.rs`; the codec names that field now.
+const DECLARED_UPSTREAM: usize = 2;
 
 static TAG_ARCHIVE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -2235,7 +2236,7 @@ make
         );
         assert_eq!(
             report.stderr,
-            "gate-reason-claims: FAIL\n  - 1 citation(s) declare an upstream, pinned at 3 -- \
+            "gate-reason-claims: FAIL\n  - 1 citation(s) declare an upstream, pinned at 2 -- \
              this change REMOVED one (['zenoh:a/b.rs']). The name is checked against the \
              repositories this tree clones and the REMAINDER is checked by nothing, so a \
              declaration moves this number rather than buying silence: move the pin and say \
@@ -2270,7 +2271,7 @@ make
         );
         assert_eq!(
             report.stderr,
-            "gate-reason-claims: FAIL\n  - 1 citation(s) declare an upstream, pinned at 3 -- \
+            "gate-reason-claims: FAIL\n  - 1 citation(s) declare an upstream, pinned at 2 -- \
              this change REMOVED one (['zenoh:a/b.rs']). The name is checked against the \
              repositories this tree clones and the REMAINDER is checked by nothing, so a \
              declaration moves this number rather than buying silence: move the pin and say \
@@ -2278,13 +2279,13 @@ make
              ['zz_missing_name']. A count above budget is a citation this change ADDED: fix the \
              citation, never the budget.\n"
         );
-        let pinned = "REASONS = {'a': '`zenoh:a` `zenoh:b` `zenoh:c` `real_name`'}\n\
+        let pinned = "REASONS = {'a': '`zenoh:a` `zenoh:b` `real_name`'}\n\
                       def main():\n    return REASONS\n";
         let report = run(&files(pinned), None).unwrap();
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert!(report.stdout.ends_with(
             "  budget: 0 citation(s) resolve nowhere, across 0 file(s), exactly as pinned\n  \
-             declared upstream: 3 citation(s) name a repository this tree clones (1 known), \
+             declared upstream: 2 citation(s) name a repository this tree clones (1 known), \
              exactly as pinned; what follows the colon is checked by nothing and says so\n"
         ));
     }
@@ -2293,7 +2294,7 @@ make
     fn gate_reason_claims_reads_an_f_string_citation_through_the_sibling_it_imports() {
         let store = r#"{"inventory_entries": [{"id": "platform-a"}]}"#;
         let gate = "import paths\nREASONS = {'a': 'fed by ' f'`{paths.READER}` -- and ' \
-                    '`zenoh:a` `zenoh:b` `zenoh:c`'}\ndef main():\n    return REASONS\n";
+                    '`zenoh:a` `zenoh:b`'}\ndef main():\n    return REASONS\n";
         let files = |reader: &str| {
             Corpus::in_memory([
                 (STORE, store.to_string()),
