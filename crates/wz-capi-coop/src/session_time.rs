@@ -198,19 +198,6 @@ where
     }
 }
 
-/// The word of the session's time base, `time_base`, given to the config of its `input`, the
-/// one the ABI built, where it lies.
-#[cfg(feature = "time-base")]
-#[inline(always)]
-fn give_word(input: &mut OpenInput<'_>, time_base: Option<&TimeBaseHold>) {
-    input.config.clock_moves = crate::time_base::clock_moves(time_base);
-}
-
-/// A build without `time-base` has no word to give.
-#[cfg(not(feature = "time-base"))]
-#[inline(always)]
-fn give_word(_input: &mut OpenInput<'_>, _time_base: Option<&TimeBaseHold>) {}
-
 impl<L, H, Abi> Session<L, SessionClock<H>, Abi>
 where
     L: CoopLinks + 'static,
@@ -221,16 +208,12 @@ where
     /// the engine keeps them, and the config given the word. The one way a session of any C ABI is
     /// assembled; the answer is the engine's own.
     // Inlined into its one caller per ABI: a body of its own would only hand its arguments on, a
-    // copy of the open's input among them. The input comes first, so a caller that builds it in
-    // its argument builds it before the clock and the links' parts, which are then made beside
-    // it alone rather than held while it is built.
-    // The input is written where it was handed, never bound anew: a new binding is a second
-    // place of it in the caller's frame, which the copy into it fills.
+    // copy of the open's input among them.
     #[inline(always)]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
-        mut input: OpenInput<'_>,
         clocked: Clocked<'_, H, M>,
         entropy: <L as LinksEntropy>::Source,
+        input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
@@ -244,7 +227,15 @@ where
             clock,
             parts,
         } = clocked;
-        give_word(&mut input, time_base);
+        // The word goes into the config the ABI built; a build without `time-base` has none to give.
+        #[cfg(feature = "time-base")]
+        let mut input = input;
+        #[cfg(feature = "time-base")]
+        {
+            input.config.clock_moves = crate::time_base::clock_moves(time_base);
+        }
+        #[cfg(not(feature = "time-base"))]
+        let _ = time_base;
         Self::assemble_at(
             TimedParts::<SessionClock<H>, M> {
                 parts,
