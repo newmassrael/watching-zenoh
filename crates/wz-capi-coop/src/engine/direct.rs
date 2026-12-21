@@ -3579,6 +3579,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Lin
         })
     }
 
+    /// How many chain buffers the session's Routers share are free, as the face's Router reads
+    /// them: what a step that gives one back moves (`Session::buffer_back`). None where the link's
+    /// own buffers rejoin its messages, and while the Router is lent.
+    #[cfg(all(
+        feature = "reassembly-router",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn chain_room(&self) -> usize {
+        self.router
+            .as_ref()
+            .map_or(0, |router| router.staging_available())
+    }
+
     /// Never, where the link's own buffers rejoin its messages (`reassembly-router` off): a first
     /// fragment that finds no buffer free ends the link, as zenoh-pico's does, and leaves no input
     /// to wait.
@@ -5483,9 +5496,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && actions.handshake_loss()
                 == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer;
-        // Input kept for a chain buffer is not read at once, and the face is stepped each pass
-        // until a buffer comes back (`LinkRx::waits_for_chain_buffer`).
-        if read.rx().waits_for_chain_buffer() {
+        // Input kept for a chain buffer is not read at once until a buffer comes back
+        // (`LinkRx::waits_for_chain_buffer`), which the face that gives it back tells the face
+        // (`Session::buffer_back`).
+        let waits_for_chain = read.rx().waits_for_chain_buffer();
+        if waits_for_chain {
             told.holds_input = false;
             told.waits_for_buffer = true;
         }
@@ -5529,6 +5544,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             facts.tell_no_progress(actions.stated_no_progress_us());
         }
         facts.tell(told);
+        // A buffer given back between the look above and the word told found no wait to mark: the
+        // read looks again once its word is told.
+        if waits_for_chain && !read.rx().waits_for_chain_buffer() {
+            facts.buffer_back();
+        }
         moved
     }
 
@@ -13447,6 +13467,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             face.site.facts().take_sorted();
         }
         let read = slot;
+        // The chain buffers free before the step, which a step that gives one back moves: the
+        // faces that wait for one are told so (`Self::buffer_back`).
+        #[cfg(all(
+            feature = "reassembly-router",
+            any(feature = "listen", feature = "group")
+        ))]
+        let room = read.rx().chain_room();
         read.rx_mut().sweep_chains(now_ms);
         let before = read.taken();
         // In the form whose values are all kept by the session's lock the step is made under it,
@@ -13590,6 +13617,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             owes,
             stopped,
         );
+        #[cfg(all(
+            feature = "reassembly-router",
+            any(feature = "listen", feature = "group")
+        ))]
+        if read.rx().chain_room() > room {
+            self.buffer_back();
+        }
         // A step that took a new source off a socket its link shares with a port leaves the port
         // naming no wait (`LinkListener::input_wait`), while the entries the reader's wait keeps
         // still name its socket, whose datagram is gone: the next wait puts them anew, so the port
@@ -13616,6 +13650,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         self.arm_pump(face, due_us);
         ended || moved
+    }
+
+    /// A face's step gave a chain buffer back: each face whose read told it waits for one is
+    /// marked to be read at once (`SiteFacts::buffer_back`), so a step's report is due at once and
+    /// a read's wait ends for it, whichever face the pass read first. The faces' words are marked,
+    /// none of them stepped: the read that comes next steps them.
+    #[cfg(all(
+        feature = "reassembly-router",
+        any(feature = "listen", feature = "group")
+    ))]
+    fn buffer_back(&self) {
+        for face in self.direct.walked() {
+            face.site.facts().buffer_back();
+        }
     }
 
     /// Go on with the rest of the answer to a peer's Interest the link `slot` reads had no room

@@ -1403,6 +1403,10 @@ const READ_WAITS_FOR_ROOM: u32 = 1 << 3;
 const READ_STOPPED: u32 = 1 << 4;
 /// The bit of a read's word that is its peer's Close ([`ReadFacts::peer_closed`]).
 const READ_PEER_CLOSED: u32 = 1 << 5;
+/// The bit of a read's word a face that gave a buffer back sets on a link whose word waits for
+/// one ([`SiteFacts::buffer_back`]): the link's input is read at once again, until its read tells
+/// anew.
+const READ_BUFFER_BACK: u32 = 1 << 6;
 /// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
@@ -1471,12 +1475,14 @@ impl ReadFacts {
         word
     }
 
-    /// The facts `word` holds ([`Self::word`]).
+    /// The facts `word` holds ([`Self::word`]): a wait for a buffer a buffer came back for since
+    /// ([`SiteFacts::buffer_back`]) is input to read at once.
     fn of_word(word: u32) -> Self {
+        let back = word & READ_BUFFER_BACK != 0;
         Self {
             established: word & READ_ESTABLISHED != 0,
-            holds_input: word & READ_HOLDS_INPUT != 0,
-            waits_for_buffer: word & READ_WAITS_FOR_BUFFER != 0,
+            holds_input: word & READ_HOLDS_INPUT != 0 || back,
+            waits_for_buffer: word & READ_WAITS_FOR_BUFFER != 0 && !back,
             waits_for_room: word & READ_WAITS_FOR_ROOM != 0,
             reads_stopped: word & READ_STOPPED != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
@@ -1685,6 +1691,30 @@ impl SiteFacts {
     pub fn tell(&self, facts: ReadFacts) {
         let _one = self.one_teller();
         self.read.store(facts.word(), Ordering::Release);
+    }
+
+    /// A receive buffer came back, given by another face's read or found by this one's after it
+    /// told its link waits for one: where the word the read told waits for a buffer, it says the
+    /// link's input is read at once from now on, until the read tells anew. Whether it was marked.
+    /// The one write of the word by a hand other than its read's, and the one that cannot be lost
+    /// to it: a read that told its wait after a giver looked finds the buffer itself, as it looks
+    /// again once its word is told.
+    pub fn buffer_back(&self) -> bool {
+        let mut now = self.read.load(Ordering::Acquire);
+        loop {
+            if now & READ_WAITS_FOR_BUFFER == 0 || now & READ_BUFFER_BACK != 0 {
+                return false;
+            }
+            match self.read.compare_exchange_weak(
+                now,
+                now | READ_BUFFER_BACK,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(seen) => now = seen,
+            }
+        }
     }
 
     /// The node the link reached, once the read told it; `None` before, and while the place's
@@ -9658,6 +9688,57 @@ mod tests {
         facts.clear();
         facts.tell_sorted();
         assert!(!facts.read().holds_input, "the link went before the tell");
+    }
+
+    /// A buffer given back marks a link whose read told it waits for one, and none else: the
+    /// marked link reads as holding input, not waiting, so a look reads it at once and a step's
+    /// report is due at once, until its read tells anew. CONTROL: a link that holds input or waits
+    /// for room is not marked, and a mark made is made once. Turned red by a mark that does not
+    /// reach what the read's word reads (`ReadFacts::of_word`), one set on a link that waits for no
+    /// buffer, or a word told after the mark that keeps it (`SiteFacts::tell`).
+    #[test]
+    fn a_buffer_given_back_makes_a_link_waiting_for_one_hold_input() {
+        let facts = SiteFacts::new();
+        assert!(
+            !facts.buffer_back(),
+            "CONTROL: nothing told, nothing marked"
+        );
+        for told in [
+            ReadFacts {
+                holds_input: true,
+                ..ReadFacts::default()
+            },
+            ReadFacts {
+                waits_for_room: true,
+                ..ReadFacts::default()
+            },
+        ] {
+            facts.tell(told);
+            assert!(
+                !facts.buffer_back(),
+                "CONTROL: {told:?} waits for no buffer"
+            );
+            assert_eq!(facts.read(), told, "CONTROL: and reads as told");
+        }
+        let waits = ReadFacts {
+            established: true,
+            waits_for_buffer: true,
+            ..ReadFacts::default()
+        };
+        facts.tell(waits);
+        assert!(facts.buffer_back(), "a link waiting for a buffer is marked");
+        assert!(!facts.buffer_back(), "once");
+        assert_eq!(
+            facts.read(),
+            ReadFacts {
+                holds_input: true,
+                waits_for_buffer: false,
+                ..waits
+            },
+            "and reads as holding input, waiting for none"
+        );
+        facts.tell(waits);
+        assert_eq!(facts.read(), waits, "until its read tells anew");
     }
 
     /// Every fact a read tells is read back as it was told, each Close by the session's own word
