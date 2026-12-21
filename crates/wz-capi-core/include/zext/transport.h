@@ -274,7 +274,7 @@ typedef struct zext_transport_t {
  * zext_transport_new and keeps until the transport's drop(context) ran
  * (WHERE IT LIES). Its bytes are the library's to write; it needs no
  * initial value. The same size on every target. */
-#define ZEXT_TRANSPORT_STORAGE_SIZE 200
+#define ZEXT_TRANSPORT_STORAGE_SIZE 208
 typedef struct zext_transport_storage_t {
   uint64_t _opaque[ZEXT_TRANSPORT_STORAGE_SIZE / 8];
 } zext_transport_storage_t;

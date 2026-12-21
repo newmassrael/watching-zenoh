@@ -810,7 +810,7 @@ fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefus
 /// the transport and the count of its holds, on a 64-bit target, the largest. One size on every
 /// target: the storage of a 32-bit one is the 64-bit one's, so a program's storage is one size
 /// whichever target its library is built for.
-pub const TRANSPORT_STORAGE_BYTES: usize = 200;
+pub const TRANSPORT_STORAGE_BYTES: usize = 208;
 
 /// Where a transport lies ([`StorageHold::place`]): storage of the program's, which the transport
 /// and the count of its holds lie in until the last hold goes; the program's drop then says it is
