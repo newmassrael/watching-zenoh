@@ -130,7 +130,7 @@ message or a new door.
   `zext_publisher_get_encoding`.
 - **Program's share.** Whether it watches matching; that a listener's place is there when it does is
   the declaration's (`zext_publisher_options_t::matching_listeners`).
-- **Measurement plan.** None: a read of figures the adapter holds has nothing to compare.
+- **Measurement plan.** None: a read of figures the program holds has nothing to compare.
 
 ## 5. An encoding written as free text, read as MIME type and schema
 

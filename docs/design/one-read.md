@@ -202,7 +202,7 @@ A callback into the program may end the session or ask its time from inside a lo
 lets go of the session before it tells a loss. That is one let go a look that tells something, and
 none in a step that does not.
 
-#### The holds of the session
+**The holds of the session**
 
 Read at `86e9183176` in the form whose program steps its sessions: 36 a put, nine in each of its four
 steps. A completed step takes the session once, and one with nothing to do takes no lock and reads

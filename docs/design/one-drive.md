@@ -76,7 +76,7 @@ The bytes of each line of each body of the read path, api case (the client and t
 same lines; their whole sizes are in each heading). Lines of zenoh-pico's own headers inlined
 into a body are summed per header under its table.
 
-#### `_zp_unicast_read_task_fn`: 1627 / 252 / 1432 B (api / client / peer)
+**`_zp_unicast_read_task_fn`: 1627 / 252 / 1432 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_fut_fn_result_t _zp_unicast_read_task_fn(void *ztu_arg, _z_executor_t *executor)`:
 
@@ -163,7 +163,7 @@ Lines of `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_fut_fn_result_t 
 
 Inlined from headers: `include/zenoh-pico/transport/transport.h` 159, `include/zenoh-pico/runtime/executor.h` 130, `include/zenoh-pico/protocol/iobuf.h` 125, `include/zenoh-pico/session/weak_session.h` 3.
 
-#### `_zp_unicast_read`: 226 / 226 / 226 B (api / client / peer)
+**`_zp_unicast_read`: 226 / 226 / 226 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(_z_transport_unicast_t *ztu, bool single_read)`:
 
@@ -186,7 +186,7 @@ Lines of `vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unic
 
 Inlined from headers: `include/zenoh-pico/transport/transport.h` 12, `include/zenoh-pico/protocol/iobuf.h` 8.
 
-#### `_z_unicast_client_read`: 264 / 264 / 264 B (api / client / peer)
+**`_z_unicast_client_read`: 264 / 264 / 264 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static bool _z_unicast_client_read(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_`:
 
@@ -211,7 +211,7 @@ Lines of `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static bool _z_unic
 
 Inlined from headers: `include/zenoh-pico/protocol/iobuf.h` 39.
 
-#### `_z_unicast_process_messages`: 281 / 281 / 281 B (api / client / peer)
+**`_z_unicast_process_messages`: 281 / 281 / 281 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(_z_transport_unicast_t *ztu, _z_transport_pe`:
 
@@ -236,7 +236,7 @@ Lines of `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _
 
 Inlined from headers: `include/zenoh-pico/protocol/iobuf.h` 2.
 
-#### `_z_unicast_recv_t_msg`: 340 / 340 / 340 B (api / client / peer)
+**`_z_unicast_recv_t_msg`: 340 / 340 / 340 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `z_result_t _z_unicast_recv_t_msg(_z_transport_unicast_t *ztu, _z_transport_message_t *t_ms`:
 
@@ -270,7 +270,7 @@ Lines of `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `z_result_t _z_unicast
 
 Inlined from headers: `include/zenoh-pico/protocol/iobuf.h` 55, `include/zenoh-pico/transport/transport.h` 15.
 
-#### `_z_unicast_update_rx_buffer`: 136 / 136 / 136 B (api / client / peer)
+**`_z_unicast_update_rx_buffer`: 136 / 136 / 136 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `z_result_t _z_unicast_update_rx_buffer(_z_transport_unicast_t *ztu)`:
 
@@ -290,7 +290,7 @@ Lines of `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `z_result_t _z_unicast
 
 Inlined from headers: `include/zenoh-pico/collections/arc_slice.h` 9, `include/zenoh-pico/protocol/iobuf.h` 4.
 
-#### `_z_link_recv_t_msg`: 246 / 246 / 246 B (api / client / peer)
+**`_z_link_recv_t_msg`: 246 / 246 / 246 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/common/rx.c` @ `z_result_t _z_link_recv_t_msg(_z_transport_message_t *t_msg, const _z_link_t *zl, _z_sys_n`:
 
@@ -316,7 +316,7 @@ Lines of `vendor/zenoh-pico/src/transport/common/rx.c` @ `z_result_t _z_link_rec
 
 Inlined from headers: `include/zenoh-pico/protocol/iobuf.h` 9.
 
-#### `_zp_unicast_failed_result`: 469 / 220 / 220 B (api / client / peer)
+**`_zp_unicast_failed_result`: 469 / 220 / 220 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_failed_result(_z_transport_unicast_t *ztu, _z_executor_t *e`:
 
@@ -342,7 +342,7 @@ Lines of `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t
 
 Inlined from headers: `include/zenoh-pico/transport/transport.h` 92, `include/zenoh-pico/session/weak_session.h` 55, `include/zenoh-pico/session/utils.h` 21, `include/zenoh-pico/runtime/executor.h` 19.
 
-#### `_zp_unicast_lease_task_fn`: 673 / 237 / 484 B (api / client / peer)
+**`_zp_unicast_lease_task_fn`: 673 / 237 / 484 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_lease_task_fn(void *ztu_arg, _z_executor_t *executor)`:
 
@@ -374,7 +374,7 @@ Lines of `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t
 
 Inlined from headers: `include/zenoh-pico/transport/transport.h` 192, `include/zenoh-pico/runtime/executor.h` 169, `include/zenoh-pico/session/weak_session.h` 3.
 
-#### `_zp_unicast_keep_alive_task_fn`: 464 / 253 / 456 B (api / client / peer)
+**`_zp_unicast_keep_alive_task_fn`: 464 / 253 / 456 B (api / client / peer)**
 
 Lines of `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_fut_fn_result_t _zp_unicast_keep_alive_task_fn(void *ztu_arg, _z_executor_t *executor)`:
 
