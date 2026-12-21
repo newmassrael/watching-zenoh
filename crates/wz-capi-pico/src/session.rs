@@ -5742,6 +5742,128 @@ unsafe fn place_session(
     let time_base = cfg.time_base.as_ref();
     #[cfg(not(feature = "time-base"))]
     let time_base = None;
+    // The open's input, built before the clock and the links' parts: those go from their making
+    // straight into the assembly, so no frame holds them while the input is built.
+    let input = wz_capi_coop::open_source::OpenInput {
+        // The engine's config, built where the input holds it, which the open moves into the
+        // session.
+        config: wz_capi_coop::CoopConfig {
+            endpoints: dial_list,
+            // A peer's stated endpoints are each a peer of its own; a client's alternatives.
+            dial_set,
+            persistence: persistence.engine(),
+            whatami: dial_whatami,
+            zid,
+            // The node's own address the config states, which heads a zid the engine derives.
+            owned_address,
+            // The numbers of pico's value build switches, as the open's snapshot holds
+            // them: the batch size and lease its InitSyn carries (`BATCH_UNICAST_SIZE`,
+            // `Z_TRANSPORT_LEASE`), the largest message it rejoins (`FRAG_MAX_SIZE`), how
+            // often its keepalive speaks (`Z_TRANSPORT_LEASE_EXPIRE_FACTOR`) and its
+            // handshake's receive deadline (`Z_TRANSPORT_CONNECT_TIMEOUT`).
+            batch_size: pico_unicast_batch(limits),
+            lease_ms: pico_lease_ms(limits),
+            keep_alive: pico_keep_alive(limits),
+            sn_resolution,
+            link_rx,
+            // Built in the dialect below (`pico_link_policy`).
+            tx_queue,
+            timeouts: pico_session_timeouts(limits),
+            open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
+            redial_ms: reconnect.map(|(wait, _)| wait),
+            reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
+            dial_from,
+            // A read waits on the link as long as pico's socket receive times out, its
+            // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
+            idle_wait_ms,
+            // The bounds of an accept are the session's limits: the faces it holds besides
+            // its dial (`MAX_FACES`) and the handshakes under way (`MAX_ACCEPT_PENDING`), at
+            // the pico preset pico's own, ten peers and one handshake at a time.
+            listen: listen_list,
+            accept_pending,
+            max_faces,
+            // The group the listen endpoint names, when it names one.
+            groups: groups.len(),
+            // The word of the session's time base, which its assembly sets
+            // (`Session::assemble_timed`).
+            clock_moves: None,
+            // The clock pico's session stamps with, whatever its role, in the engine's place.
+            node_clock,
+            // The process's snapshot, which `zext_runtime_limits_apply_document` states before
+            // the first machine and this open takes.
+            process_rows: purpose.process_rows(),
+            // A peer this session meets as a peer is told the Final of the initial interest
+            // after its replay, over its first transport only where its policy says so.
+            initial_final: initial_final(&policy),
+            // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
+            // bare `_anyke`, and each token of a liveliness get judged against its key.
+            reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+            // zenoh-pico's wire where it and zenoh write an act apart: a get's consolidation
+            // in pico's numbers, a query's Final with no QoS of its query's, nothing asked of
+            // a peer's new link for its liveliness subscribers, and a close that tells the
+            // peers of its links nothing.
+            wire_dialect: PICO_WIRE_DIALECT,
+            // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
+            // Interest and reads no token of its own
+            // (`vendor/zenoh-pico/src/net/liveliness.c` @
+            // `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`).
+            liveliness_to_self: None,
+            // zenoh-pico bounds no interest of the session's beside its own get's timeout.
+            interest_timeout: None,
+            // zenoh-pico has no namespace.
+            namespace: None,
+            // How the session gossips, from its document's `scouting/gossip` keys.
+            #[cfg(feature = "gossip")]
+            gossip,
+            // zenoh-pico has no gossip: its peers are introduced by scouting alone.
+            #[cfg(not(feature = "gossip"))]
+            gossip: None,
+            // zenoh-pico's sessions forward between none of their faces.
+            node: None,
+            // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
+            // lean transport.
+            transport_mode: None,
+            // zenoh-pico compresses no batch.
+            compression: None,
+            // zenoh-pico authenticates no peer.
+            usrpwd: None,
+            // zenoh-pico's read, lease and keep-alive are futures of one executor, so a
+            // callback that blocks stops its keep-alives too (`vendor/zenoh-pico/src/api/api.c`
+            // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
+            lease_beside_read: None,
+            pubkey: None,
+            // zenoh-pico names no region.
+            region: None,
+            handshake_offer: None,
+            // zenoh-pico holds one link to a peer and runs no multilink extension.
+            max_links: None,
+            // zenoh-pico judges nothing a peer sends.
+            traffic_policy: None,
+            shared_memory: None,
+            // zenoh-pico's peer answers no Scout.
+            scout_answer: None,
+            // The judge of the end-to-end protection the config's document states.
+            #[cfg(feature = "config-e2e")]
+            sample_judge: e2e.clone().map(|e2e| {
+                wz_capi_coop::SessionSampleJudge(
+                    e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
+                )
+            }),
+            // zenoh-pico judges no sample it receives.
+            #[cfg(not(feature = "config-e2e"))]
+            sample_judge: None,
+            // zenoh-pico keeps no transport counters.
+            stats: None,
+        },
+        // The session limits the config states, which the engine's tables are held to, where
+        // the reading stated them: the open writes them once, into the session.
+        limits,
+        endpoints: unicast_endpoints(&dial_views, &listen_text, groups),
+        // What each link states apart from the session's, which the session holds and reads
+        // where it makes each link and joins each group.
+        #[cfg(feature = "link-settings")]
+        link_settings,
+    };
     // The session's clock and the parts of its links made over it, those a config may be refused
     // for among them: the links themselves are made as the engine is assembled.
     let clocked = match (wz_capi_coop::session_time::TimedLinks {
@@ -5772,133 +5894,7 @@ unsafe fn place_session(
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
         Err(code) => return Err(code),
     };
-    let assembled = Engine::assemble_timed(
-        clocked,
-        entropy,
-        wz_capi_coop::open_source::OpenInput {
-            // The engine's config, built where the input holds it, which the open moves into the
-            // session.
-            config: wz_capi_coop::CoopConfig {
-                endpoints: dial_list,
-                // A peer's stated endpoints are each a peer of its own; a client's alternatives.
-                dial_set,
-                persistence: persistence.engine(),
-                whatami: dial_whatami,
-                zid,
-                // The node's own address the config states, which heads a zid the engine derives.
-                owned_address,
-                // The numbers of pico's value build switches, as the open's snapshot holds
-                // them: the batch size and lease its InitSyn carries (`BATCH_UNICAST_SIZE`,
-                // `Z_TRANSPORT_LEASE`), the largest message it rejoins (`FRAG_MAX_SIZE`), how
-                // often its keepalive speaks (`Z_TRANSPORT_LEASE_EXPIRE_FACTOR`) and its
-                // handshake's receive deadline (`Z_TRANSPORT_CONNECT_TIMEOUT`).
-                batch_size: pico_unicast_batch(limits),
-                lease_ms: pico_lease_ms(limits),
-                keep_alive: pico_keep_alive(limits),
-                sn_resolution,
-                link_rx,
-                // Built in the dialect below (`pico_link_policy`).
-                tx_queue,
-                timeouts: pico_session_timeouts(limits),
-                open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
-                redial_ms: reconnect.map(|(wait, _)| wait),
-                reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
-                dial_from,
-                // A read waits on the link as long as pico's socket receive times out, its
-                // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
-                idle_wait_ms,
-                // The bounds of an accept are the session's limits: the faces it holds besides
-                // its dial (`MAX_FACES`) and the handshakes under way (`MAX_ACCEPT_PENDING`), at
-                // the pico preset pico's own, ten peers and one handshake at a time.
-                listen: listen_list,
-                accept_pending,
-                max_faces,
-                // The group the listen endpoint names, when it names one.
-                groups: groups.len(),
-                // The word of the session's time base, which its assembly sets
-                // (`Session::assemble_timed`).
-                clock_moves: None,
-                // The clock pico's session stamps with, whatever its role, in the engine's place.
-                node_clock,
-                // The process's snapshot, which `zext_runtime_limits_apply_document` states before
-                // the first machine and this open takes.
-                process_rows: purpose.process_rows(),
-                // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay, over its first transport only where its policy says so.
-                initial_final: initial_final(&policy),
-                // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
-                // bare `_anyke`, and each token of a liveliness get judged against its key.
-                reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
-                // zenoh-pico's wire where it and zenoh write an act apart: a get's consolidation
-                // in pico's numbers, a query's Final with no QoS of its query's, nothing asked of
-                // a peer's new link for its liveliness subscribers, and a close that tells the
-                // peers of its links nothing.
-                wire_dialect: PICO_WIRE_DIALECT,
-                // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
-                // Interest and reads no token of its own
-                // (`vendor/zenoh-pico/src/net/liveliness.c` @
-                // `_Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT);`).
-                liveliness_to_self: None,
-                // zenoh-pico bounds no interest of the session's beside its own get's timeout.
-                interest_timeout: None,
-                // zenoh-pico has no namespace.
-                namespace: None,
-                // How the session gossips, from its document's `scouting/gossip` keys.
-                #[cfg(feature = "gossip")]
-                gossip,
-                // zenoh-pico has no gossip: its peers are introduced by scouting alone.
-                #[cfg(not(feature = "gossip"))]
-                gossip: None,
-                // zenoh-pico's sessions forward between none of their faces.
-                node: None,
-                // zenoh-pico's unicast transport is the universal one: it offers neither QoS nor the
-                // lean transport.
-                transport_mode: None,
-                // zenoh-pico compresses no batch.
-                compression: None,
-                // zenoh-pico authenticates no peer.
-                usrpwd: None,
-                // zenoh-pico's read, lease and keep-alive are futures of one executor, so a
-                // callback that blocks stops its keep-alives too (`vendor/zenoh-pico/src/api/api.c`
-                // @ `z_result_t zp_start_lease_task(`, a no-op beside the read task's start).
-                lease_beside_read: None,
-                pubkey: None,
-                // zenoh-pico names no region.
-                region: None,
-                handshake_offer: None,
-                // zenoh-pico holds one link to a peer and runs no multilink extension.
-                max_links: None,
-                // zenoh-pico judges nothing a peer sends.
-                traffic_policy: None,
-                shared_memory: None,
-                // zenoh-pico's peer answers no Scout.
-                scout_answer: None,
-                // The judge of the end-to-end protection the config's document states.
-                #[cfg(feature = "config-e2e")]
-                sample_judge: e2e.clone().map(|e2e| {
-                    wz_capi_coop::SessionSampleJudge(
-                        e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
-                    )
-                }),
-                // zenoh-pico judges no sample it receives.
-                #[cfg(not(feature = "config-e2e"))]
-                sample_judge: None,
-                // zenoh-pico keeps no transport counters.
-                stats: None,
-            },
-            // The session limits the config states, which the engine's tables are held to, where
-            // the reading stated them: the open writes them once, into the session.
-            limits,
-            endpoints: unicast_endpoints(&dial_views, &listen_text, groups),
-            // What each link states apart from the session's, which the session holds and reads
-            // where it makes each link and joins each group.
-            #[cfg(feature = "link-settings")]
-            link_settings,
-        },
-        policy,
-        key_ids,
-        storage,
-    );
+    let assembled = Engine::assemble_timed(clocked, entropy, input, policy, key_ids, storage);
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
     let assembled = assembled.inspect(|engine| {
