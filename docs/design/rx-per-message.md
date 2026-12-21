@@ -1,7 +1,7 @@
 # rx-per-message: one received Push, from the socket to the callback, against zenoh-pico
 
 Kind: structural replacement `rx-per-message`, step 0 (this note; no code); its steps are RX-1 (step 1),
-RX-4 (step 2), RX-5'a (step 3), RX-3, RX-5 and RX-6, RX-2 withdrawn (section 4.2). Lane: `decl` (worktree
+RX-4 (step 2), RX-5'a (step 3), RX-5'b (step 4), RX-3, RX-5 and RX-6, RX-2 withdrawn (section 4.2). Lane: `decl` (worktree
 `decl-lost-w`). Register row: `deploy/size-steps/register/rx-per-message.toml`.
 
 The multi-threaded pico C library loses most of its CPU per message on the receive side. This note
@@ -227,7 +227,8 @@ Steps, the deletable first:
   per callback a read of the thread's word, a compare-and-swap and a store.
 - RX-5'b: the Push kept keeps what a plain Put says beside its key and payload (its reliability,
   QoS and the build's flags of it), not a whole sample: the sample of a repeat is written once from
-  those, and each kept Push holds a sample's room less.
+  those, as a sample made anew is, and each kept Push holds a sample's room less. Deletes the kept
+  sample (`RepeatedPush::sample`'s field) and `standing`, which wrote it.
 - RX-5'c: the call on a row begun once for the repeats of a lend, not of a frame, read on the
   measurement of RX-5'a and RX-5'b.
 
