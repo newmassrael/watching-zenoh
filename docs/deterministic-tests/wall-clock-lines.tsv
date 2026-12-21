@@ -1,0 +1,8 @@
+# The ratchet of the lines of the lib test modules that read the wall clock or sleep
+# (`thread::sleep`, `Instant::now`, read with comments and literal bodies blanked), one row per
+# module with any (the deterministic test layer gate,
+# tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs;
+# docs/deterministic-tests/counting-tests.md section 5). A row only falls: a wait of the host's
+# moves to the guard (crates/wz-capi-coop/src/tests/host_guard.rs), a count to the simulated
+# world, and the row is lowered in the same commit and taken out at none.
+path	lines

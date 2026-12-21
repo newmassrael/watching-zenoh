@@ -159,5 +159,8 @@ the first table holds them, each move lowers its row, and the table ends empty.
    never began in 20 s) is not explained by it, and the orders of two reads of one session are not
    searched yet, since the world is one thread's and the checker runs no session read on two
    (a harness gap, the next one of section 3).
-5. The host guard module and the ratchet table (section 5).
+5. The host guard module and the ratchet table (section 5). Built: `tests/host_guard.rs` holds
+   `STALL` and `until`, which `listen_host` takes from it now; the gate holds the ratchet
+   (`CLOCK_TABLE`, `HARNESS`) with its own selftest cases, and the table's first rows are every
+   lib test module's count at this step.
 6. The other modules of section 2, the ones with the most counting tests first.

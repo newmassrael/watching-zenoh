@@ -33,6 +33,7 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
+use super::host_guard::{until, STALL};
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
@@ -89,20 +90,6 @@ impl Deref for Stepped {
 impl Drop for Stepped {
     fn drop(&mut self) {
         SessionDrive::close(&*self.0);
-    }
-}
-
-/// How long a wait for an event of the read tasks may take before the test calls the run
-/// stalled: a guard against a hang, never a verdict.
-const STALL: Duration = Duration::from_secs(20);
-
-/// Wait until `done`, which the step before brought about; past [`STALL`] the run stalled. Every
-/// session is stepped by its own thread, so the test only looks.
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let stalled = Instant::now() + STALL;
-    while !done() {
-        assert!(Instant::now() < stalled, "STALL: waiting for {what}");
-        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
