@@ -15586,7 +15586,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_plan(&self, legs: PlanWrite<'_, '_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
-        let pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let pass = PlanPass { spent, again };
             match legs {
                 PlanWrite::Plan(slot) => self.write_legs(slot, own, pass, no_room),
@@ -15598,7 +15598,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
-        self.until_room(0, &SendWait::of(false), ((), no_room), pass, |()| ());
+        self.until_room(0, &SendWait::of(false), ((), no_room), &mut pass, |()| ());
     }
 
     /// One pass of `Self::write_plan`, `pass`: write the plan's legs until each is written or
@@ -16947,7 +16947,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(0, &wait, (made, no_room), pass, |_| {
+        self.until_room(0, &wait, (made, no_room), &mut pass, |_| {
             self.count_unsent_drop();
             Err(FanoutError::NoRoom)
         })

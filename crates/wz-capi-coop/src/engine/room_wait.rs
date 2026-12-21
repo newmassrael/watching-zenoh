@@ -522,14 +522,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// `first` is the send's first pass, made by its caller with no wait (`again` `None`): what
     /// it came to and the faces it found no room on, which the passes here go on from. The caller
-    /// makes it so a send its links took at once runs no pass behind a callback.
+    /// makes it so a send its links took at once runs no pass behind a callback. `pass` is the
+    /// same pass, handed as `dyn` so its body is one in the image: the first pass's call and the
+    /// later passes' call it, and neither inlines a copy.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     pub(super) fn until_room<O>(
         &self,
         mark: u64,
         wait: &SendWait,
         first: (O, DroppedOn),
-        mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
+        pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
         let (mut out, no_room) = first;
@@ -726,7 +728,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if waited.is_empty() {
             return;
         }
-        let pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             if spent {
                 return;
             }
@@ -743,7 +745,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             waited.as_of(),
             &SendWait::of(false),
             ((), no_room),
-            pass,
+            &mut pass,
             |out| out,
         );
     }
@@ -905,7 +907,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
-        self.until_room(0, &wait, ((), no_room), pass, |()| ());
+        self.until_room(0, &wait, ((), no_room), &mut pass, |()| ());
         after.unwrap_or(0)
     }
 

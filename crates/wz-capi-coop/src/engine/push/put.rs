@@ -3165,7 +3165,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if no_room.is_empty() {
             return first;
         }
-        self.until_room(reached.as_of(), wait, (first, no_room), pass, |_| {
+        self.until_room(reached.as_of(), wait, (first, no_room), &mut pass, |_| {
             self.count_unsent_drop();
             Err(FanoutError::NoRoom)
         })
@@ -3483,7 +3483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reached.as_of(),
             wait,
             begun,
-            |spent, again, no_room| {
+            &mut |spent, again, no_room| {
                 let pass = PromisedPass {
                     wait,
                     first: false,
@@ -3595,7 +3595,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(reached.as_of());
         let made = pass(false, None, &mut no_room);
-        self.until_room(reached.as_of(), &wait, (made, no_room), pass, |_| {
+        self.until_room(reached.as_of(), &wait, (made, no_room), &mut pass, |_| {
             self.count_unsent_drop();
             NodesPass::Ended(Err(FanoutError::NoRoom))
         })
@@ -3886,7 +3886,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             0,
             wait,
             begun,
-            |spent, again, no_room| {
+            &mut |spent, again, no_room| {
                 let Some(core) = self.live_to_send() else {
                     return outcome;
                 };
@@ -4044,7 +4044,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(0, &wait, (made, no_room), pass, |_| {
+        self.until_room(0, &wait, (made, no_room), &mut pass, |_| {
             self.count_unsent_drop();
             NodesPass::Ended(Err(FanoutError::NoRoom))
         })
@@ -4414,7 +4414,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(0, wait, (made, no_room), pass, |_| {
+        self.until_room(0, wait, (made, no_room), &mut pass, |_| {
             self.count_unsent_drop();
             Err(FanoutError::NoRoom)
         })

@@ -18788,7 +18788,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(to.as_of());
         let made = pass(false, None, &mut no_room);
-        self.until_room(to.as_of(), wait, (made, no_room), pass, |_| {
+        self.until_room(to.as_of(), wait, (made, no_room), &mut pass, |_| {
             Err(FanoutError::NoRoom)
         })
     }
@@ -18832,7 +18832,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let wait = SendWait::of(false);
         let sender = self.chain_sender();
-        let pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let how = if spent {
                 wz_session_core::face_send::FaceSend::Spent
             } else {
@@ -18919,7 +18919,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(to.as_of());
         pass(false, None, &mut no_room);
-        self.until_room(to.as_of(), &wait, ((), no_room), pass, |()| ());
+        self.until_room(to.as_of(), &wait, ((), no_room), &mut pass, |()| ());
     }
 
     /// The request `send` of a get, as the take's own pass sent it (`RequestNow`) in the one-lock
@@ -18941,7 +18941,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             to.as_of(),
             wait,
             ((), *to),
-            |spent, again, no_room| {
+            &mut |spent, again, no_room| {
                 let fan = Fan {
                     how: if spent {
                         wz_session_core::face_send::FaceSend::Spent
