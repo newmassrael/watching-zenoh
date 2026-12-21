@@ -3371,7 +3371,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
-        joined: &dyn crate::group_transport::JoinedGroups,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = (endpoint, group, options, joined);
         Err(LinkOpenError::Unsupported)
@@ -3455,7 +3455,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: wz_session_core::link_settings::LinkCarrier,
-        joined: &dyn crate::group_transport::JoinedGroups,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = carrier;
         self.open_group(endpoint, group, options, joined)

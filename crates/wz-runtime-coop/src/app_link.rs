@@ -2599,7 +2599,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-        joined: &dyn crate::group_transport::JoinedGroups,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<GroupHalves<AppGroupTransport<GroupLent<N>>>, LinkOpenError> {
         let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
@@ -2614,11 +2614,11 @@ where
         let facts = self.transport.transport.datagram_facts();
         if facts.contains(DatagramFacts::DESTINATION)
             && !facts.contains(DatagramFacts::INTERFACE)
-            && joined.joined_on_another_interface(udp)
+            && joined.on_another_interface()
         {
             return Err(LinkOpenError::GroupPortShared);
         }
-        let first = joined.port_of(udp, self.tells_groups_apart())?.is_none();
+        let first = joined.port_of(self.tells_groups_apart())?.is_none();
         // A session that lent a table of group buffers gives the group one of them, and a group
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
@@ -4169,7 +4169,7 @@ mod tests {
                 GROUP,
                 &group,
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("a group in the table's buffer");
         assert!(first.receive.lends_until_next_receive());
@@ -4180,7 +4180,11 @@ mod tests {
                     GROUP,
                     &group,
                     crate::group_transport::GroupOptions::default(),
-                    &crate::group_transport::KeptRows::of(&[]).row(0)
+                    &crate::group_transport::JoinedGroup::read(
+                        None,
+                        &core::cell::Cell::new(None),
+                        []
+                    )
                 ),
                 Err(LinkOpenError::Exhausted)
             ),
@@ -4216,21 +4220,29 @@ mod tests {
             transport.with(|table| table.state_datagram_facts(facts));
             let links = AppLinks::new(session(&transport, 64)).woken();
             let apart = links.tells_groups_apart();
-            let rows = crate::group_transport::KeptRows::of(&[FIRST, second]);
+            let (first, other) = (group_of(FIRST), group_of(second));
+            let first_port = core::cell::Cell::new(None);
             let _first = links
                 .open_group(
                     FIRST,
-                    &group_of(FIRST),
+                    &first,
                     GroupOptions::default(),
-                    &rows.row(0),
+                    &crate::group_transport::JoinedGroup::read(first.udp(), &first_port, []),
                 )
                 .expect("the first group");
+            let kept = first_port
+                .get()
+                .map(|port| (first.udp().expect("a UDP group"), port));
             let second = links
                 .open_group(
                     second,
-                    &group_of(second),
+                    &other,
                     GroupOptions::default(),
-                    &rows.row(1),
+                    &crate::group_transport::JoinedGroup::read(
+                        other.udp(),
+                        &core::cell::Cell::new(None),
+                        kept,
+                    ),
                 )
                 .map(drop);
             (apart, second)
@@ -4266,7 +4278,7 @@ mod tests {
                 unpinned,
                 &group_of(unpinned),
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0)
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
             Err(LinkOpenError::Unsupported)
         ));
@@ -4282,7 +4294,7 @@ mod tests {
                 pinned,
                 &group_of(pinned),
                 stated,
-                &crate::group_transport::KeptRows::of(&[]).row(0)
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
             Err(LinkOpenError::Unsupported)
         ));
@@ -4295,7 +4307,7 @@ mod tests {
                 pinned,
                 &group_of(pinned),
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("a group the program joins");
         let (handle, kind, locator) = script.opens.lock().unwrap()[0].clone();
@@ -5155,7 +5167,7 @@ mod tests {
                 endpoint,
                 &group_of(endpoint),
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("CONTROL: a group joined at once");
         assert_eq!(joined.receive.opening(), GroupOpen::Joined, "CONTROL");
@@ -5177,7 +5189,11 @@ mod tests {
                     endpoint,
                     &group_of(endpoint),
                     crate::group_transport::GroupOptions::default(),
-                    &crate::group_transport::KeptRows::of(&[]).row(0),
+                    &crate::group_transport::JoinedGroup::read(
+                        None,
+                        &core::cell::Cell::new(None),
+                        [],
+                    ),
                 )
                 .expect("a join under way is not refused");
             assert_eq!(receive.opening(), GroupOpen::UnderWay, "{report:?}");
@@ -5434,7 +5450,11 @@ mod tests {
                                         "udp/239.7.7.7:7447#iface=lan7",
                                         &group_of("udp/239.7.7.7:7447#iface=lan7"),
                                         crate::group_transport::GroupOptions::default(),
-                                        &crate::group_transport::KeptRows::of(&[]).row(0),
+                                        &crate::group_transport::JoinedGroup::read(
+                                            None,
+                                            &core::cell::Cell::new(None),
+                                            [],
+                                        ),
                                     )
                                     .is_err()
                             };

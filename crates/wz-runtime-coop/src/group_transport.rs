@@ -1323,15 +1323,15 @@ pub trait GroupJoiner<L: RxBytes = ByteBuf> {
     /// `options` is what the session states of this group beside its endpoint; a joiner that
     /// cannot carry out a choice it states refuses the group as
     /// [`LinkOpenError::Unsupported`](wz_session_core::transport_refusal::LinkOpenError::Unsupported)
-    /// rather than join it without that choice. `joined` is the groups the session joined, which
-    /// a joiner of UDP groups reads the port of a group joined again by and keeps a first join's
-    /// port in ([`JoinedGroups`]).
+    /// rather than join it without that choice. `joined` is what the session's rows of groups say
+    /// of this group ([`JoinedGroup`]): a joiner of UDP groups binds the port a join of it again
+    /// finds there, and keeps a first join's port there.
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer<L>,
-        joined: &dyn JoinedGroups,
+        joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Self::Transport>, wz_session_core::transport_refusal::LinkOpenError>;
 
     /// Whether the groups this joiner joins keep each datagram by the address it was sent to, so
@@ -1378,21 +1378,22 @@ impl<L: RxBytes> GroupJoiner<L> for NoGroups {
         group: &wz_session_core::group_locator::GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer<L>,
-        joined: &dyn JoinedGroups,
+        joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<NoGroup>, wz_session_core::transport_refusal::LinkOpenError> {
         let _ = (group, options, rx, joined);
         Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
     }
 }
 
-/// The UDP groups a session joined, each with the port its first join was kept on, and the group
-/// now joined among them: what a join of a group again binds (a group named on port 0 keeps the
-/// port its first join was given), and what refuses a group on a port another group of the
-/// session is on over links that do not keep each datagram by the address it was sent to
-/// (`GroupJoiner::tells_groups_apart`). Two groups whose endpoints are written alike are one
-/// group. Upstream's multicast link binds each group's socket on the family's unspecified address
-/// and the group's port, and refuses no group on another's port
-/// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
+/// What a session's rows of groups say of the UDP group it joins now: the port the group's first
+/// join was kept on, which a join of it again binds (a group named on port 0 keeps the port its
+/// first join was given); whether another group the session joined is on the non-zero port this
+/// one names, which refuses the group over links that do not keep each datagram by the address it
+/// was sent to (`GroupJoiner::tells_groups_apart`); whether the same group is kept on another
+/// interface; and the place in the group's row a first join keeps its port in. Two groups whose
+/// endpoints are written alike are one group. Upstream's multicast link binds each group's socket
+/// on the family's unspecified address and the group's port, and refuses no group on another's
+/// port (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
 /// `// Bind the socket: let's bind to the unspecified address so we can join and read`); the
 /// refusal is this crate's.
 ///
@@ -1400,122 +1401,70 @@ impl<L: RxBytes> GroupJoiner<L> for NoGroups {
 /// holds, so the links that join hold no table of their own and no copy of an endpoint's text;
 /// a session holds a row for each group it may join, so no group is refused for want of room.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-pub trait JoinedGroups {
-    /// Whether `found` answers true of a group a join was kept of, with the port it was kept on,
-    /// asked of each in turn until it does.
-    fn any_kept(
-        &self,
-        found: &mut dyn FnMut(&wz_session_core::group_locator::UdpGroup, u16) -> bool,
-    ) -> bool;
-
-    /// Keep `port` as the one the group now joined was joined on, at its first join.
-    fn keep(&self, port: u16);
+#[derive(Debug, Clone, Copy)]
+pub struct JoinedGroup<'a> {
+    kept: Option<u16>,
+    beside: bool,
+    elsewhere: bool,
+    port: &'a core::cell::Cell<Option<u16>>,
 }
 
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
-impl dyn JoinedGroups + '_ {
-    /// The port `group` was joined on, where a join of it was kept; `None` for its first join.
+impl<'a> JoinedGroup<'a> {
+    /// The group `group` of the row whose port a first join keeps in `port`, read against
+    /// `joined`: each group a join was kept of, with its port, this row's among them. `None` for
+    /// a group of no UDP port, which nothing is kept of and nothing is beside.
+    pub fn read<'g>(
+        group: Option<&wz_session_core::group_locator::UdpGroup>,
+        port: &'a core::cell::Cell<Option<u16>>,
+        joined: impl IntoIterator<Item = (&'g wz_session_core::group_locator::UdpGroup, u16)>,
+    ) -> Self {
+        let mut read = Self {
+            kept: None,
+            beside: false,
+            elsewhere: false,
+            port,
+        };
+        let Some(group) = group else {
+            return read;
+        };
+        let named = group.group().port();
+        for (other, at) in joined {
+            if other.endpoint() == group.endpoint() {
+                read.kept = Some(at);
+            } else if named != 0 {
+                // Port 0 asks the host for a port of its own, which no group is on.
+                read.beside |= at == named;
+                read.elsewhere |= other.group() == group.group() && other.iface() != group.iface();
+            }
+        }
+        read
+    }
+
+    /// The port the group was joined on, where a join of it was kept; `None` for its first join.
     /// [`LinkOpenError::GroupPortShared`](wz_session_core::transport_refusal::LinkOpenError::GroupPortShared)
-    /// for a first join on the non-zero port another kept group is on, unless the links tell
-    /// groups `apart`: port 0 asks the host for a port of its own, which no group is on.
+    /// for a first join on the port another kept group is on, unless the links tell groups
+    /// `apart`.
     pub fn port_of(
         &self,
-        group: &wz_session_core::group_locator::UdpGroup,
         apart: bool,
     ) -> Result<Option<u16>, wz_session_core::transport_refusal::LinkOpenError> {
-        let named = group.group().port();
-        let mut shared = false;
-        let mut kept = None;
-        self.any_kept(&mut |joined, port| {
-            if joined.endpoint() == group.endpoint() {
-                kept = Some(port);
-                return true;
-            }
-            shared |= port == named;
-            false
-        });
-        if kept.is_none() && shared && named != 0 && !apart {
+        if self.kept.is_none() && self.beside && !apart {
             return Err(wz_session_core::transport_refusal::LinkOpenError::GroupPortShared);
         }
-        Ok(kept)
+        Ok(self.kept)
     }
 
-    /// Whether a group of `group`'s address and non-zero port is kept on another interface than
-    /// the one `group` names: one group joined on two interfaces, which a receive that keeps each
-    /// datagram by its destination alone cannot tell apart. Port 0 asks for a port of its own.
-    pub fn joined_on_another_interface(
-        &self,
-        group: &wz_session_core::group_locator::UdpGroup,
-    ) -> bool {
-        group.group().port() != 0
-            && self.any_kept(&mut |kept, _| {
-                kept.group() == group.group() && kept.iface() != group.iface()
-            })
-    }
-}
-
-/// The rows of a session's groups as a test holds them: each group's endpoint, read, and the port
-/// its first join was kept on, as the session's rows keep them.
-#[cfg(all(test, feature = "alloc", feature = "session-unicast"))]
-pub(crate) struct KeptRows(
-    alloc::vec::Vec<(
-        Option<wz_session_core::group_locator::UdpGroup>,
-        core::cell::Cell<Option<u16>>,
-    )>,
-);
-
-#[cfg(all(test, feature = "alloc", feature = "session-unicast"))]
-impl KeptRows {
-    /// A row for each of `endpoints`, none of them joined.
-    pub(crate) fn of(endpoints: &[&str]) -> Self {
-        Self(
-            endpoints
-                .iter()
-                .map(|endpoint| {
-                    let group = wz_session_core::group_locator::parse_group_locator(
-                        endpoint,
-                        wz_session_core::group_locator::PairRule::OF_THE_BUILD,
-                    )
-                    .ok()
-                    .and_then(|group| group.udp().cloned());
-                    (group, core::cell::Cell::new(None))
-                })
-                .collect(),
-        )
+    /// Whether the group's address and non-zero port is kept on another interface than the one
+    /// the group names: one group joined on two interfaces, which a receive that keeps each
+    /// datagram by its destination alone cannot tell apart.
+    pub fn on_another_interface(&self) -> bool {
+        self.elsewhere
     }
 
-    /// The rows as a join of the group of row `row` reads them.
-    pub(crate) fn row(&self, row: usize) -> KeptRow<'_> {
-        KeptRow { rows: self, row }
-    }
-}
-
-/// [`KeptRows`] at the join of one of its groups.
-#[cfg(all(test, feature = "alloc", feature = "session-unicast"))]
-pub(crate) struct KeptRow<'a> {
-    rows: &'a KeptRows,
-    row: usize,
-}
-
-#[cfg(all(test, feature = "alloc", feature = "session-unicast"))]
-impl JoinedGroups for KeptRow<'_> {
-    fn any_kept(
-        &self,
-        found: &mut dyn FnMut(&wz_session_core::group_locator::UdpGroup, u16) -> bool,
-    ) -> bool {
-        self.rows
-            .0
-            .iter()
-            .any(|(group, port)| match (group, port.get()) {
-                (Some(group), Some(port)) => found(group, port),
-                _ => false,
-            })
-    }
-
-    fn keep(&self, port: u16) {
-        if let Some((_, kept)) = self.rows.0.get(self.row) {
-            kept.set(Some(port));
-        }
+    /// Keep `port` as the one the group was joined on, at its first join.
+    pub fn keep(&self, port: u16) {
+        self.port.set(Some(port));
     }
 }
 
@@ -1526,10 +1475,11 @@ mod tests {
 
     /// A group kept on another interface is found by its address and its port alone: the same
     /// interface, another group, another port and port 0 are not, nor is a group whose join was not
-    /// kept. Turned red by a lookup that compares endpoints, or reads a row no join was kept of.
+    /// kept. Turned red by a reading that compares endpoints, or counts a group no join was kept of.
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn a_group_kept_on_another_interface_is_found_by_its_address_and_port() {
+        use core::cell::Cell;
         use wz_session_core::group_locator::{parse_group_locator, PairRule, UdpGroup};
 
         let udp = |endpoint: &str| -> UdpGroup {
@@ -1539,26 +1489,30 @@ mod tests {
                 .expect("a UDP group")
                 .clone()
         };
-        let rows = KeptRows::of(&[
-            "udp/239.1.1.1:7447#iface=eth0",
-            "udp/239.1.1.4:0#iface=eth0",
-        ]);
-        let joined: &dyn JoinedGroups = &rows.row(0);
+        let (port, kept) = (Cell::new(None), udp("udp/239.1.1.1:7447#iface=eth0"));
         let elsewhere = udp("udp/239.1.1.1:7447#iface=eth1");
-        assert!(!joined.joined_on_another_interface(&elsewhere), "none kept");
-        joined.keep(7447);
-        assert!(joined.joined_on_another_interface(&elsewhere));
+        let read = |group: &UdpGroup, joined: &[(&UdpGroup, u16)]| {
+            JoinedGroup::read(Some(group), &port, joined.iter().copied()).on_another_interface()
+        };
+        assert!(!read(&elsewhere, &[]), "none kept");
+        assert!(read(&elsewhere, &[(&kept, 7447)]));
         for (other, why) in [
             ("udp/239.1.1.1:7447#iface=eth0", "the same interface"),
             ("udp/239.1.1.2:7447#iface=eth1", "another group"),
             ("udp/239.1.1.1:7448#iface=eth1", "another port"),
         ] {
-            assert!(!joined.joined_on_another_interface(&udp(other)), "{why}");
+            assert!(!read(&udp(other), &[(&kept, 7447)]), "{why}");
         }
-        (&rows.row(1) as &dyn JoinedGroups).keep(40000);
         assert!(
-            !joined.joined_on_another_interface(&udp("udp/239.1.1.4:0#iface=eth1")),
+            !read(
+                &udp("udp/239.1.1.4:0#iface=eth1"),
+                &[(&udp("udp/239.1.1.4:0#iface=eth0"), 40000)]
+            ),
             "port 0 asks for a port of its own"
+        );
+        assert!(
+            !JoinedGroup::read(None, &port, [(&kept, 7447)]).on_another_interface(),
+            "a group of no UDP port"
         );
     }
 
@@ -1566,12 +1520,13 @@ mod tests {
     /// no groups apart and let be where they do; the same endpoint again finds the port it kept,
     /// and the same group on another interface is another group on its port; port 0 and a port
     /// of its own are on no other group's port, and the port a port-0 group was given is that
-    /// group's. A keep writes the row of the group joined alone. Turned red by a refusal that
+    /// group's. A keep writes the place the reading was handed. Turned red by a refusal that
     /// counts port 0, compares the address, refuses a join of the same endpoint again, keys a
-    /// group by less than its endpoint, ignores `apart`, or keeps in another row.
+    /// group by less than its endpoint, ignores `apart`, or keeps elsewhere.
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     #[test]
     fn a_group_on_a_port_another_joined_group_is_on_is_refused_unless_told_apart() {
+        use core::cell::Cell;
         use wz_session_core::group_locator::{parse_group_locator, PairRule, UdpGroup};
         use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -1582,52 +1537,53 @@ mod tests {
                 .expect("a UDP group")
                 .clone()
         };
-        let endpoints = [
+        let [first, beside, own, any] = [
             "udp/239.1.1.1:7447#iface=lo",
             "udp/239.1.1.2:7447#iface=lo",
             "udp/239.1.1.3:7448#iface=lo",
             "udp/239.1.1.4:0#iface=lo",
-        ];
-        let rows = KeptRows::of(&endpoints);
-        let [first, beside, own, any] = endpoints.map(udp);
-        let joined: &dyn JoinedGroups = &rows.row(0);
-        assert_eq!(joined.port_of(&first, false), Ok(None), "the first join");
-        joined.keep(7447);
+        ]
+        .map(udp);
+        let port = Cell::new(None);
+        let port_of = |group: &UdpGroup, joined: &[(&UdpGroup, u16)], apart: bool| {
+            JoinedGroup::read(Some(group), &port, joined.iter().copied()).port_of(apart)
+        };
+        assert_eq!(port_of(&first, &[], false), Ok(None), "the first join");
+        let first_kept = [(&first, 7447)];
         assert_eq!(
-            joined.port_of(&first, false),
+            port_of(&first, &first_kept, false),
             Ok(Some(7447)),
             "joined again"
         );
         assert_eq!(
-            joined.port_of(&udp("udp/239.1.1.1:7447#iface=eth0"), false),
+            port_of(&udp("udp/239.1.1.1:7447#iface=eth0"), &first_kept, false),
             Err(LinkOpenError::GroupPortShared),
             "the same group on another interface"
         );
-        let at_beside: &dyn JoinedGroups = &rows.row(1);
         assert_eq!(
-            at_beside.port_of(&beside, false),
+            port_of(&beside, &first_kept, false),
             Err(LinkOpenError::GroupPortShared)
         );
-        assert_eq!(at_beside.port_of(&beside, true), Ok(None), "told apart");
-        assert_eq!(joined.port_of(&own, false), Ok(None), "a port of its own");
-        let at_any: &dyn JoinedGroups = &rows.row(3);
-        assert_eq!(at_any.port_of(&any, false), Ok(None), "port 0");
-        at_any.keep(40_000);
+        assert_eq!(port_of(&beside, &first_kept, true), Ok(None), "told apart");
         assert_eq!(
-            at_any.port_of(&any, false),
+            port_of(&own, &first_kept, false),
+            Ok(None),
+            "a port of its own"
+        );
+        assert_eq!(port_of(&any, &first_kept, false), Ok(None), "port 0");
+        let both = [(&first, 7447), (&any, 40_000)];
+        assert_eq!(
+            port_of(&any, &both, false),
             Ok(Some(40_000)),
             "the port given"
         );
         assert_eq!(
-            joined.port_of(&first, false),
-            Ok(Some(7447)),
-            "kept in its own row"
-        );
-        assert_eq!(
-            joined.port_of(&udp("udp/239.1.1.5:40000#iface=lo"), false),
+            port_of(&udp("udp/239.1.1.5:40000#iface=lo"), &both, false),
             Err(LinkOpenError::GroupPortShared),
             "the port a port-0 group was given"
         );
+        JoinedGroup::read(Some(&own), &port, first_kept).keep(7448);
+        assert_eq!(port.get(), Some(7448), "kept where the reading was handed");
     }
 
     /// A buffer of the transport's own is as long as asked; a lent one is the session's cell, read
@@ -2495,7 +2451,7 @@ mod tests {
                     &group,
                     GroupOptions::default(),
                     rx,
-                    &KeptRows::of(&[]).row(0)
+                    &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
                 ),
                 Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
             ));

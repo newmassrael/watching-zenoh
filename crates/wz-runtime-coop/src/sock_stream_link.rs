@@ -550,7 +550,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-        joined: &dyn crate::group_transport::JoinedGroups,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<S::Group>, LinkOpenError> {
         self.links.open_group(endpoint, group, options, joined)
     }

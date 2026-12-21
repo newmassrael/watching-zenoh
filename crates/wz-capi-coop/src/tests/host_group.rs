@@ -378,7 +378,7 @@ mod counted_when_lost {
 
     use wz_runtime_coop::group_transport::{
         GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupSocket,
-        GroupTransport, JoinedGroups, OverGroup, RxBytes, SplitGroup,
+        GroupTransport, JoinedGroup, OverGroup, RxBytes, SplitGroup,
     };
     use wz_runtime_coop::udp_link::DatagramSocket;
     use wz_session_core::group_locator::GroupLocator;
@@ -469,13 +469,12 @@ mod counted_when_lost {
 
         fn join(
             &self,
-            group: &GroupLocator,
+            _group: &GroupLocator,
             _options: GroupOptions,
             _rx: GroupBuffer<L>,
-            joined: &dyn JoinedGroups,
+            joined: &JoinedGroup<'_>,
         ) -> Result<GroupHalves<Sender>, LinkOpenError> {
             let carrier = uncounted(|| {
-                let udp = group.udp().expect("a UDP group");
                 let kept = joined
                     .port_of(udp, false)
                     .expect("one group, on no other's port");
@@ -613,7 +612,7 @@ mod counted_when_lost {
 
     /// A group lost and joined again is handed the port its first join kept in the session's row
     /// of the group, and the first join is handed none. The CONTROL is that the group was joined a
-    /// second time. Turned red by a row that keeps no port (`RowsJoined::keep`), a join handed
+    /// second time. Turned red by a row that keeps no port (`Groups::joined_at`), a join handed
     /// another row's port or none, or a keep the first join's port is not read back from.
     #[test]
     fn a_group_joined_again_is_handed_the_port_its_row_kept() {

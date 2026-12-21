@@ -1202,7 +1202,7 @@ where
         _endpoint: &str,
         group: &GroupLocator,
         options: GroupOptions,
-        joined: &dyn crate::group_transport::JoinedGroups,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<G::Transport>, LinkOpenError> {
         let rx = self.group_rx.buffer()?;
         self.groups.join(group, options, rx, joined)
@@ -3509,7 +3509,7 @@ mod tests {
                 endpoint,
                 &group_of(endpoint),
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0)
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
             Err(LinkOpenError::Unsupported)
         ));
@@ -3599,7 +3599,7 @@ mod tests {
                 _group: &wz_session_core::group_locator::GroupLocator,
                 _options: GroupOptions,
                 rx: crate::group_transport::GroupBuffer<L>,
-                _joined: &dyn crate::group_transport::JoinedGroups,
+                _joined: &crate::group_transport::JoinedGroup<'_>,
             ) -> Result<crate::group_transport::GroupHalves<Held<L>>, LinkOpenError> {
                 let lent = match rx {
                     crate::group_transport::GroupBuffer::Lent(buf) => Some(buf),
@@ -3626,7 +3626,7 @@ mod tests {
                 GROUP,
                 &group,
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("CONTROL: a group with a buffer of its own");
         assert_eq!(
@@ -3667,7 +3667,7 @@ mod tests {
                 GROUP,
                 &group,
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("a group in the table's buffer");
         assert_eq!(groups.in_use(), 1, "the group took the table's buffer");
@@ -3677,7 +3677,11 @@ mod tests {
                     GROUP,
                     &group,
                     crate::group_transport::GroupOptions::default(),
-                    &crate::group_transport::KeptRows::of(&[]).row(0)
+                    &crate::group_transport::JoinedGroup::read(
+                        None,
+                        &core::cell::Cell::new(None),
+                        []
+                    )
                 ),
                 Err(LinkOpenError::Exhausted)
             ),
@@ -3696,7 +3700,7 @@ mod tests {
                 GROUP,
                 &group,
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("the buffer serves the next group");
         let lent = links.groups.lent.borrow();
@@ -3758,7 +3762,7 @@ mod tests {
                 _group: &wz_session_core::group_locator::GroupLocator,
                 _options: GroupOptions,
                 rx: GroupBuffer<L>,
-                _joined: &dyn crate::group_transport::JoinedGroups,
+                _joined: &crate::group_transport::JoinedGroup<'_>,
             ) -> Result<crate::group_transport::GroupHalves<Quiet>, LinkOpenError> {
                 let sized = match rx {
                     GroupBuffer::Sized(bytes) => Some(bytes),
@@ -3784,7 +3788,7 @@ mod tests {
                 GROUP,
                 &group,
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("CONTROL: a group given no length");
         links.lend_groups(HeapGroups::sized(48, 48));
@@ -3793,7 +3797,7 @@ mod tests {
                 GROUP,
                 &group,
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("a group of the session's batch");
         assert_eq!(*links.groups.seen.borrow(), [None, Some(48)]);
@@ -3853,7 +3857,7 @@ mod tests {
                 group: &GroupLocator,
                 options: GroupOptions,
                 rx: crate::group_transport::GroupBuffer,
-                joined: &dyn crate::group_transport::JoinedGroups,
+                joined: &crate::group_transport::JoinedGroup<'_>,
             ) -> Result<crate::group_transport::GroupHalves<Quiet>, LinkOpenError> {
                 assert!(
                     matches!(rx, crate::group_transport::GroupBuffer::Unsized),
@@ -3881,13 +3885,13 @@ mod tests {
             })
             .with_tls(Dial);
         let (joins, refused) = ("udp/239.1.2.3:7447#iface=lo", "udp/239.9.9.9:7447#iface=lo");
-        let rows = crate::group_transport::KeptRows::of(&[joins, refused]);
+        let (joins_group, kept) = (group_of(joins), core::cell::Cell::new(None));
         let mut joined = links
             .open_group(
                 joins,
-                &group_of(joins),
+                &joins_group,
                 crate::group_transport::GroupOptions::default(),
-                &rows.row(0),
+                &crate::group_transport::JoinedGroup::read(joins_group.udp(), &kept, []),
             )
             .expect("the joiner joins the group it names")
             .transport;
@@ -3895,15 +3899,20 @@ mod tests {
         let off = GroupOptions {
             loopback: Some(wz_session_core::policy::MulticastLoopback::Off),
         };
+        let refused_kept = core::cell::Cell::new(None);
         assert!(matches!(
-            links.open_group(refused, &group_of(refused), off, &rows.row(1)),
+            links.open_group(
+                refused,
+                &group_of(refused),
+                off,
+                &crate::group_transport::JoinedGroup::read(None, &refused_kept, []),
+            ),
             Err(LinkOpenError::Refused)
         ));
-        let at_joins: &dyn crate::group_transport::JoinedGroups = &rows.row(0);
         assert_eq!(
-            at_joins.port_of(group_of(joins).udp().expect("a udp group"), false),
-            Ok(Some(7447)),
-            "the joiner keeps its port in the rows the links were handed"
+            (kept.get(), refused_kept.get()),
+            (Some(7447), None),
+            "the joiner keeps its port where the links were handed it"
         );
         assert_eq!(
             *links.groups.stated.borrow(),

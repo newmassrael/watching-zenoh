@@ -937,9 +937,9 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Open the link of the group `plan` names, read once at the session's open
-    /// ([`GroupPlan::read`]): no join reads the endpoint's text again. `joined` is the groups the
-    /// session joined, as its rows of groups keep them, the group `plan` names among them
-    /// ([`JoinedGroups`](crate::group_transport::JoinedGroups)). The stack's refusal is
+    /// ([`GroupPlan::read`]): no join reads the endpoint's text again. `joined` is what the session's
+    /// rows of groups say of the group `plan` names
+    /// ([`JoinedGroup`](crate::group_transport::JoinedGroup)). The stack's refusal is
     /// answered as the stack gave it, so the halves reach the join that holds them in the one
     /// result the stack made them in.
     #[cfg(feature = "group")]
@@ -949,7 +949,7 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn open_group(
         &self,
         plan: &GroupPlan,
-        joined: &dyn crate::group_transport::JoinedGroups,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<GroupHalves<GroupTransportOf<T>>, LinkOpenError> {
         let endpoint = plan.locator.endpoint();
         // Over the stack its endpoint states, where the links hold more than one

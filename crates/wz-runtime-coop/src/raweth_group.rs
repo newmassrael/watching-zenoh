@@ -40,7 +40,7 @@ use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::Present;
 use crate::group_transport::{
     EitherGroup, GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupRx,
-    GroupSend, GroupSocket, GroupTransport, JoinedGroups, OverGroup, RxBytes, SplitGroup,
+    GroupSend, GroupSocket, GroupTransport, JoinedGroup, OverGroup, RxBytes, SplitGroup,
 };
 use crate::session_drive::{NoWaits, WaitOn};
 use crate::sync::{LockKind, Shared};
@@ -390,7 +390,7 @@ impl<L: RxBytes, J: GroupJoiner<L>, O: RawEthOpen> GroupJoiner<L> for RawethJoin
         group: &GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer<L>,
-        joined: &dyn JoinedGroups,
+        joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let Some(endpoint) = group.raweth() else {
             return self
@@ -420,7 +420,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::group_transport::{KeptRows, NoGroups};
+    use crate::group_transport::NoGroups;
     use alloc::collections::VecDeque;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -570,7 +570,7 @@ mod tests {
                 &group,
                 GroupOptions::default(),
                 UNSIZED,
-                &KeptRows::of(&[]).row(0),
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("a reth group joins");
         assert!(joined.transport.open());
@@ -611,7 +611,7 @@ mod tests {
                 &reth,
                 GroupOptions::default(),
                 UNSIZED,
-                &KeptRows::of(&[]).row(0),
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("a reth group joins")
             .transport;
@@ -623,7 +623,7 @@ mod tests {
                 &udp,
                 GroupOptions::default(),
                 UNSIZED,
-                &KeptRows::of(&[]).row(0)
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
             Err(LinkOpenError::Unsupported)
         ));
@@ -634,7 +634,7 @@ mod tests {
                 &down,
                 GroupOptions::default(),
                 UNSIZED,
-                &KeptRows::of(&[]).row(0)
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
             Err(LinkOpenError::Refused)
         ));
@@ -653,7 +653,12 @@ mod tests {
             loopback: Some(wz_session_core::policy::MulticastLoopback::On),
         };
         assert!(matches!(
-            joiner.join(&reth, stated, UNSIZED, &KeptRows::of(&[]).row(0)),
+            joiner.join(
+                &reth,
+                stated,
+                UNSIZED,
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
+            ),
             Err(LinkOpenError::Unsupported)
         ));
         assert!(joiner.raweth.opened.borrow().is_empty());

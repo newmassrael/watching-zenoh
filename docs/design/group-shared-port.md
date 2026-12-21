@@ -32,7 +32,7 @@ Two answers, by build:
 The refusal is made in the joiner, at the join, before the host or the program is asked, over the
 session's rows of groups, which keep the port each group's first join was given beside the
 group's endpoint and are handed to the joiner at each join
-(`wz_runtime_coop::group_transport::JoinedGroups`). The same record gives a group named on port 0
+(`wz_runtime_coop::group_transport::JoinedGroup`). The same record gives a group named on port 0
 the port its first join was given when it is joined again. Both joiners read it:
 
 - the host's (`wz_capi_coop::host_group::HostGroups`), which refuses only in a build that holds

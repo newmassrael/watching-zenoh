@@ -29,7 +29,7 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, WireKey};
 #[cfg(feature = "app-transport")]
 use wz_runtime_coop::group_transport::GroupOpen;
-use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroups, SplitGroup};
+use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroup, SplitGroup};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
@@ -240,7 +240,7 @@ pub(super) struct GroupSlot<
     /// endpoint names no group.
     join: ReadJoin,
     /// The port the group's first join was joined on, kept for every join after it
-    /// ([`JoinedGroups`]); `None` before the first join the stack kept.
+    /// ([`JoinedGroup`]); `None` before the first join the stack kept.
     port: Cell<Option<u16>>,
 }
 
@@ -288,6 +288,12 @@ impl<
                 ),
             ));
         }
+    }
+
+    /// The UDP group the row's endpoint names, as the open read it; `None` for an endpoint of
+    /// another kind or one that names no group.
+    fn udp(&self) -> Option<&wz_session_core::group_locator::UdpGroup> {
+        self.join.endpoint.as_ref().ok()?.locator().udp()
     }
 }
 
@@ -836,9 +842,16 @@ impl<
         self.join(row)?.endpoint.as_ref().ok()
     }
 
-    /// The session's groups as a join of the config's group `row` hands them the stack.
-    pub(super) fn joined_at(self, row: usize) -> RowsJoined<'a, K, C, G, Abi> {
-        RowsJoined { groups: self, row }
+    /// What the rows say of the config's group `row` as a join of it hands it the stack: each
+    /// UDP group a join was kept of, by its endpoint as the open read it, with the port kept in its
+    /// row, and the place in `row`'s row its first join keeps its port in; `None` past the rows.
+    /// The session holds a row for each group it joins, so the stack needs no table of its own.
+    pub(super) fn joined_at(self, row: usize) -> Option<JoinedGroup<'a>> {
+        let slot = self.row(row)?;
+        let kept = (0..self.rows())
+            .filter_map(move |at| self.at(at))
+            .filter_map(|slot| Some((slot.udp()?, slot.port.get()?)));
+        Some(JoinedGroup::read(slot.udp(), &slot.port, kept))
     }
 
     /// The handle on the row of the config's group `row`; `None` past the rows.
@@ -895,55 +908,6 @@ impl<
     /// [`Self::joins`], each with the place of its face in the face table.
     pub(super) fn placed(self) -> impl Iterator<Item = (usize, &'a GroupFace<K, C, G, Abi>)> + 'a {
         self.joins().map(|group| (group.at(), group))
-    }
-}
-
-/// The session's groups as the stack reads them at a join of the config's group `row`
-/// ([`Groups::joined_at`]): each UDP group a join was kept of, by its endpoint as the open read
-/// it, with the port kept in its row, which the join of `row` keeps its first port in. The
-/// session holds a row for each group it joins, so the stack needs no table of its own.
-pub(super) struct RowsJoined<
-    'a,
-    K: ?Sized + DynSink + 'static,
-    C: ClockSource + 'static,
-    G: SplitGroup + 'static,
-    Abi: EngineCallbacks,
-> {
-    groups: Groups<'a, K, C, G, Abi>,
-    row: usize,
-}
-
-impl<
-        K: ?Sized + DynSink + 'static,
-        C: ClockSource + 'static,
-        G: SplitGroup + 'static,
-        Abi: EngineCallbacks,
-    > JoinedGroups for RowsJoined<'_, K, C, G, Abi>
-{
-    fn any_kept(
-        &self,
-        found: &mut dyn FnMut(&wz_session_core::group_locator::UdpGroup, u16) -> bool,
-    ) -> bool {
-        (0..self.groups.rows())
-            .filter_map(|at| self.groups.at(at))
-            .any(|slot| {
-                let group = slot
-                    .join
-                    .endpoint
-                    .as_ref()
-                    .ok()
-                    .and_then(|plan| plan.locator().udp());
-                match (group, slot.port.get()) {
-                    (Some(group), Some(port)) => found(group, port),
-                    _ => false,
-                }
-            })
-    }
-
-    fn keep(&self, port: u16) {
-        if let Some(slot) = self.groups.row(self.row) {
-            slot.port.set(Some(port));
-        }
     }
 }
 
@@ -1764,11 +1728,13 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // The group's row of the session's table of groups, made at the open for each group the
         // config states up to the build's task cells, which a join of the group again finds as the
         // join before left it; the group as the open was handed it, which no join copies; and the
-        // plan the group's joins are opened from, read once at the open ([`read_joins`]).
-        let (Some(slot), Some(group), Some(plan)) = (
+        // plan the group's joins are opened from, read once at the open ([`read_joins`]); and what
+        // the rows say of the group, where the stack keeps its first join's port.
+        let (Some(slot), Some(group), Some(plan), Some(joined)) = (
             super::groups_of(&self.faces).slot(row),
             super::groups_of(&self.faces).join(row),
             super::groups_of(&self.faces).plan(row),
+            super::groups_of(&self.faces).joined_at(row),
         ) else {
             return Err(TransportRefusal::NoTask(
                 wz_runtime_core::error::SpawnRefusal::NoTaskCell,
@@ -1793,7 +1759,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         let halves = self
             .engine
             .transport
-            .open_group(plan, &super::groups_of(&self.faces).joined_at(row))
+            .open_group(plan, &joined)
             .map_err(refused)?;
         #[cfg(all(test, feature = "std"))]
         super::seams::group_join_answered(row);

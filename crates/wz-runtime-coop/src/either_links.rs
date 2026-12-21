@@ -1090,7 +1090,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
-        joined: &dyn crate::group_transport::JoinedGroups,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Left(links) => links
@@ -1197,7 +1197,7 @@ where
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: LinkCarrier,
-        joined: &dyn crate::group_transport::JoinedGroups,
+        joined: &crate::group_transport::JoinedGroup<'_>,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
@@ -1953,7 +1953,7 @@ mod tests {
                 group,
                 &read,
                 crate::group_transport::GroupOptions::default(),
-                &crate::group_transport::KeptRows::of(&[group]).row(0),
+                &crate::group_transport::JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             ),
             Err(LinkOpenError::Unsupported)
         ));

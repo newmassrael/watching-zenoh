@@ -23,7 +23,7 @@
 use core::marker::PhantomData;
 
 use wz_runtime_coop::group_transport::{
-    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedGroups, RxBytes,
+    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupRx, JoinedGroup, RxBytes,
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
@@ -105,13 +105,12 @@ impl<S: MulticastSocket + 'static, L: RxBytes> GroupJoiner<L> for HostGroups<S> 
         group: &GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer<L>,
-        joined: &dyn JoinedGroups,
+        joined: &JoinedGroup<'_>,
     ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let group = group.udp().ok_or(LinkOpenError::Unsupported)?;
         // Only a session that holds more than one group can join two on one port.
         #[cfg(feature = "group-port-kept")]
         let given = joined.port_of(
-            group,
             GroupJoiner::<L>::tells_groups_apart(self)
                 || cfg!(not(feature = "multicast-beside-unicast")),
         )?;
@@ -170,7 +169,7 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
     groups: &HostGroups<S>,
     loopback: Loopback,
     (rx, slots): (GroupRx<Vec<u8>, L>, usize),
-    #[cfg(feature = "group-port-kept")] keeps: Option<&dyn JoinedGroups>,
+    #[cfg(feature = "group-port-kept")] keeps: Option<&JoinedGroup<'_>>,
 ) -> Result<GroupHalves<HostGroupTransport<S, L>>, LinkOpenError> {
     let config = SocketConfig {
         iface: group.iface(),
@@ -257,48 +256,6 @@ mod tests {
         HostGroups::of_policy(&SessionPolicy::defaults())
     }
 
-    /// The session's rows of groups as these tests hold them: each group's endpoint, read, and the
-    /// port its first join was kept on.
-    struct Rows(Vec<(UdpGroup, core::cell::Cell<Option<u16>>)>);
-
-    impl Rows {
-        /// A row for each of `endpoints`, none of them joined.
-        fn of(endpoints: &[&str]) -> Self {
-            Self(
-                endpoints
-                    .iter()
-                    .map(|endpoint| {
-                        let group = read(endpoint).udp().expect("a UDP group").clone();
-                        (group, core::cell::Cell::new(None))
-                    })
-                    .collect(),
-            )
-        }
-
-        /// The rows as a join of the group of row `row` reads them.
-        fn row(&self, row: usize) -> RowOf<'_> {
-            RowOf(self, row)
-        }
-    }
-
-    /// [`Rows`] at the join of the group of one row.
-    struct RowOf<'a>(&'a Rows, usize);
-
-    impl JoinedGroups for RowOf<'_> {
-        fn any_kept(&self, found: &mut dyn FnMut(&UdpGroup, u16) -> bool) -> bool {
-            self.0
-                 .0
-                .iter()
-                .any(|(group, port)| port.get().is_some_and(|port| found(group, port)))
-        }
-
-        fn keep(&self, port: u16) {
-            if let Some((_, kept)) = self.0 .0.get(self.1) {
-                kept.set(Some(port));
-            }
-        }
-    }
-
     /// A joiner whose sockets loop back, so two members on this host hear each other: by the
     /// policy where the build sets it.
     #[cfg(feature = "multicast-loopback")]
@@ -354,26 +311,26 @@ mod tests {
     fn a_group_on_a_joined_groups_port_is_refused_before_the_host_is_asked() {
         let joiner = groups();
         let (joined, beside) = (
-            "udp/239.255.77.13:7447#iface=::1",
-            "udp/239.255.77.14:7447#iface=::1",
+            read("udp/239.255.77.13:7447#iface=::1"),
+            read("udp/239.255.77.14:7447#iface=::1"),
         );
-        let rows = Rows::of(&[joined, beside]);
-        rows.row(0).keep(7447);
+        let kept = [(joined.udp().expect("a UDP group"), 7447)];
+        let port = core::cell::Cell::new(Some(7447));
         assert!(matches!(
             joiner.join(
-                &read(beside),
+                &beside,
                 GroupOptions::default(),
                 UNSIZED,
-                &rows.row(1)
+                &JoinedGroup::read(beside.udp(), &core::cell::Cell::new(None), kept)
             ),
             Err(LinkOpenError::GroupPortShared)
         ));
         assert!(matches!(
             joiner.join(
-                &read(joined),
+                &joined,
                 GroupOptions::default(),
                 UNSIZED,
-                &rows.row(0)
+                &JoinedGroup::read(joined.udp(), &port, kept)
             ),
             Err(LinkOpenError::Refused)
         ));
@@ -388,7 +345,7 @@ mod tests {
                 &read("udp/239.255.77.12:0#iface=::1"),
                 GroupOptions::default(),
                 UNSIZED,
-                &Rows::of(&[]).row(0)
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
             Err(LinkOpenError::Refused)
         ));
@@ -405,7 +362,7 @@ mod tests {
                 &read("udp/224.0.0.1:0#iface=lo"),
                 GroupOptions::default(),
                 UNSIZED,
-                &Rows::of(&[]).row(0),
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("the group is joined on the loopback")
             .transport;
@@ -417,20 +374,31 @@ mod tests {
 
     /// A group named on port 0 joined again binds the port its first join was given, so it is
     /// addressed by one port for as long as the session holds it. Turned red by a join again that
-    /// asks the host for a port anew (`JoinedGroups::port_of` not read), or a first join whose
-    /// port is not kept (`JoinedGroups::keep`).
+    /// asks the host for a port anew (`JoinedGroup::port_of` not read), or a first join whose
+    /// port is not kept (`JoinedGroup::keep`).
     #[cfg(all(feature = "group-port-kept", target_os = "linux"))]
     #[test]
     fn a_group_of_port_0_joined_again_binds_the_port_it_was_given() {
         let joiner = groups();
-        let rows = Rows::of(&["udp/224.0.0.1:0#iface=lo"]);
         let group = read("udp/224.0.0.1:0#iface=lo");
+        let port = core::cell::Cell::new(None);
         let first = joiner
-            .join(&group, GroupOptions::default(), UNSIZED, &rows.row(0))
+            .join(
+                &group,
+                GroupOptions::default(),
+                UNSIZED,
+                &JoinedGroup::read(group.udp(), &port, []),
+            )
             .expect("the group is joined on the loopback")
             .transport;
+        let kept = port.get().map(|at| (group.udp().expect("a UDP group"), at));
         let again = joiner
-            .join(&group, GroupOptions::default(), UNSIZED, &rows.row(0))
+            .join(
+                &group,
+                GroupOptions::default(),
+                UNSIZED,
+                &JoinedGroup::read(group.udp(), &port, kept),
+            )
             .expect("the group is joined again")
             .transport;
         assert_ne!(first.group().port(), 0, "the port the host gave");
@@ -471,7 +439,7 @@ mod tests {
                 &read("reth/02:00:00:00:00:01#iface=wzabsentif0"),
                 GroupOptions::default(),
                 UNSIZED,
-                &Rows::of(&[]).row(0)
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
             Err(LinkOpenError::Refused)
         ));
@@ -480,7 +448,7 @@ mod tests {
                 &read("udp/239.255.77.12:0#iface=::1"),
                 GroupOptions::default(),
                 UNSIZED,
-                &Rows::of(&[]).row(0)
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), [])
             ),
             Err(LinkOpenError::Refused)
         ));
@@ -583,7 +551,7 @@ mod tests {
                 &group,
                 GroupOptions::default(),
                 UNSIZED,
-                &Rows::of(&[]).row(0),
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("member a joins");
         let GroupHalves {
@@ -594,7 +562,7 @@ mod tests {
                 &group,
                 GroupOptions::default(),
                 UNSIZED,
-                &Rows::of(&[]).row(0),
+                &JoinedGroup::read(None, &core::cell::Cell::new(None), []),
             )
             .expect("member b joins");
         assert!(a.open() && b.open());
@@ -705,7 +673,12 @@ mod tests {
                 transport: mut sender,
                 receive: mut sender_reads,
             } = joiner
-                .join(&group, own, UNSIZED, &Rows::of(&[]).row(0))
+                .join(
+                    &group,
+                    own,
+                    UNSIZED,
+                    &JoinedGroup::read(None, &core::cell::Cell::new(None), []),
+                )
                 .expect("the stating member joins");
             let GroupHalves {
                 transport: mut other,
@@ -715,7 +688,7 @@ mod tests {
                     &group,
                     GroupOptions::default(),
                     UNSIZED,
-                    &Rows::of(&[]).row(0),
+                    &JoinedGroup::read(None, &core::cell::Cell::new(None), []),
                 )
                 .expect("the other member joins");
             assert!(sender.open() && other.open());
