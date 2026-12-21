@@ -1,4 +1,6 @@
-# DTLS on one engine: host and MCU, one implementation
+# One DTLS implementation for every engine and target
+
+Status: in progress, 2026-12-18.
 
 Owner ruling 2026-12-17: one DTLS implementation for every target the
 engine runs on (Linux, QNX, Windows, Zephyr), its handshake progress, retransmission

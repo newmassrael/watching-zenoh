@@ -1,6 +1,8 @@
-# Edge parity: the jobs outside L3 at zenoh-pico's bytes
+# The jobs outside L3 at zenoh-pico's bytes
 
-Status: design, 2026-11-30, on `def2719abe`. Lane edge-parity of the byte plan for `pico-api-coop-nostd`
+Status: in progress, 2026-11-30.
+
+Lane edge-parity of the byte plan for `pico-api-coop-nostd`
 (the twin, 582,686 B) under zenoh-pico's 280,287 B. Scope: the six jobs outside the L3 session that no
 designed step owns or prices whole: doors, text and interfaces, connectivity, scouting, tasks, system
 and lock. The steps of section 11 are built; `edge-parity-2.md` re-reads the doors, scouting and

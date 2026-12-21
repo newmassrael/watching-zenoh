@@ -1,6 +1,8 @@
-# E2d: the face site out of the session's record, stepped
+# The face site out of the session's record
 
-Status: F2a, T2-1a, T2-2, T2-3 and T2-5 built, T2-4 withdrawn (9). E2d of `e2-one-read-turn.md`,
+Status: in progress, 2026-12-11.
+
+F2a, T2-1a, T2-2, T2-3 and T2-5 built, T2-4 withdrawn (9). Step E2d of `e2-one-read-turn.md`,
 with CP-F2 and CP-T2 of `core-parity-2.md`. Read on the code at the E2b tip and against the debug
 build of the API twin `pico-api-coop-nostd` (t1al-1205) that `e2-one-read-turn.md` section 1 reads.
 

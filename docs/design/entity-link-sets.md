@@ -1,6 +1,8 @@
-# Entity link sets on the cooperative engine, and a write filter per link
+# Entity link sets and a write filter per link
 
-Status: design, 2026-12-01. Part A on unicast links (4.1 to 4.3) is built on the cooperative
+Status: in progress, 2026-12-16.
+
+Part A on unicast links (4.1 to 4.3) is built on the cooperative
 engine, behind its `link-sets`, and so are the group slots of that engine (3), the pico doors of
 4.4 but the configuration rows, and part B on that engine (`write-filter-scope`). The order of
 the work is section 7.

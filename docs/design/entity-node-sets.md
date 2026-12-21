@@ -1,6 +1,8 @@
 # Node sets, a destination's group fallback and the link report
 
-Status: F4 to F6 built; F1 to F3 (the known-node table and node sets) not built. Base: `docs/design/entity-link-sets.md`, whose slots, sets and
+Status: in progress, 2026-12-14.
+
+F4 to F6 built; F1 to F3 (the known-node table and node sets) not built. Base: `docs/design/entity-link-sets.md`, whose slots, sets and
 `RowLinks::admits` test this document extends and does not replace.
 
 ## 1. What is asked, in one sentence each

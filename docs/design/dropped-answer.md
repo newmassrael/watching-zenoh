@@ -1,6 +1,6 @@
 # A dropped message is answered as dropped, not as sent
 
-Status: design, not implemented.
+Status: design, 2026-12-10.
 
 ## 1. The defect
 

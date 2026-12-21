@@ -1,6 +1,8 @@
-# Edge parity 2: doors, scouting, links and advanced at zenoh-pico's bytes in the worst case
+# Doors, scouting, links and advanced at zenoh-pico's bytes
 
-Status: design, 2026-11-30, on `6e0274026f`. It closes what the second closure analysis of the byte plan
+Status: in progress, 2026-12-14.
+
+Read on `6e0274026f` (sections 1 to 6) and again in section 8. It closes what the second closure analysis of the byte plan
 (closure 2, 2026-11-30) found no step owns, for `pico-api-coop-nostd` (the twin, bar 280,287 B) and
 `pico-client-coop-nostd` (the client, bar 170,500 B). Four jobs of the size ledger's job ratchet:
 

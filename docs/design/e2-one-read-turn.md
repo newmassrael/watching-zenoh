@@ -1,6 +1,8 @@
-# E2: one read turn over due rows, measured
+# One read turn over due rows
 
-Status: E2a and E2b built, E2c not taken, E2d stepped in `e2d-face-site-steps.md`.
+Status: in progress, 2026-12-06.
+
+Step E2 of the read turn: E2a and E2b built, E2c not taken, E2d stepped in `e2d-face-site-steps.md`.
 Read against the debug build of the API twin `pico-api-coop-nostd` (t1al-1205, `capability-cost`,
 with `.debug_line` and `.debug_info`), which carries the same bodies as the stripped twin at the
 same sizes (`session_turn` 7,989, `SessionState::look` 5,940 in both).

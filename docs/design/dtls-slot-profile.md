@@ -1,6 +1,8 @@
-# DTLS on the slot profile: one sealing phase and one port for both engines
+# DTLS on the slot profile
 
-Step 5c of `docs/design/dtls-one-engine.md` (section 8). That note made one DTLS socket for the
+Status: in progress, 2026-12-17.
+
+One sealing phase and one port for both engines. Step 5c of `docs/design/dtls-one-engine.md` (section 8). That note made one DTLS socket for the
 heap form of the host engine (`wz-runtime-coop` faces, `dtls_link`). This note puts the same link
 on the slot profile, the no-heap MCU image (`wz-session-mcu` over
 `wz-runtime-coop`'s `session-slot` form), with one body: one sealing phase and one port that both

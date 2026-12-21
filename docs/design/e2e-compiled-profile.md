@@ -1,6 +1,8 @@
 # The end-to-end profile in its compiled form
 
-Status: design, adopted (section 7), not built. Every byte is a procedure of the libraries run 47994178989 kept (`88c2ab6ef5`, Windows
+Status: design, 2026-12-08.
+
+Adopted (section 7), not built. Every byte is a procedure of the libraries run 47994178989 kept (`88c2ab6ef5`, Windows
 x64, `host-peer-admin` with each door, their PDBs) and every range an estimate.
 
 ## 1. What the doors carry

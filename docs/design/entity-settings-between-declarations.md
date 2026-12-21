@@ -1,4 +1,6 @@
-# An entity's settings changed between its declarations, and read back
+# Entity settings changed between declarations
+
+Status: reference, 2026-12-14.
 
 A program may keep an entity's settings across its declarations: it changes how a publisher sends,
 what metadata its writes carry by default, what a subscriber or a queryable admits, while the
