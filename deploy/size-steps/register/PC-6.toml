@@ -1,0 +1,13 @@
+title = "the words a step reads with no hold lie outside the table: the drive's binding and the heap's marks"
+design = "docs/design/pass-cost.md"
+section = "8.1"
+status = "not-started"
+families = ["links", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "pc6-1221"
+# Counted at 85a32d5185 (note 8): 9 holds of the transport's table a put to 4, about -150 to -200 Ir
+# a put on the driven form. The table loses its binding (8 B) and heap word (4 B); the transport
+# gains one allocation of 16 B at its making.
+estimate = [-100, 50]
+deletes = ["AppLinkTable's drive field", "Rows's heap_ready field", "AppTransport::waits_are_looks's hold", "AppTransport::in_program_call's hold", "AppTransport::marks's hold", "Held::holds_input's hold"]
+after = ["rest-3"]
