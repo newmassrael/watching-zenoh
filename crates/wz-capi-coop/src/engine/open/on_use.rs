@@ -60,7 +60,14 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,
 ) -> Result<Lent<L, C, Abi>, OpenError> {
     let LendAsks {
+        #[cfg(any(
+            feature = "app-transport",
+            feature = "link-settings",
+            feature = "lookup-walk",
+            feature = "queryable"
+        ))]
         config,
+        limits,
         texts,
         #[cfg(feature = "reassembly-router")]
         policy,
@@ -75,7 +82,7 @@ pub(in crate::engine) fn lend_session<
     let mut laid_out = core::mem::MaybeUninit::uninit();
     let plan = from.plan(
         #[cfg(any(feature = "runtime-plan", test))]
-        config,
+        limits,
         #[cfg(any(feature = "runtime-plan", test))]
         &mut laid_out,
     )?;
@@ -147,7 +154,7 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before every key of it is let go of, being held after them by what this hands
     // back and then by the session's state.
-    let keys = unsafe { StateLayout::place(state.as_ptr(), resolve_limits(config)) };
+    let keys = unsafe { StateLayout::place(state.as_ptr(), limits) };
     // The queryables' plane and the declaration watches lie in the session's own state, each in a
     // field of it no other owner reaches; the plain tables take their rows at their first row.
     // SAFETY: the state was placed above, and nothing reaches its places' fields but this open,
@@ -164,7 +171,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "queryable")]
     let tables = PlacedTables::counted(crate::arena::of_limits!(
         crate::arena::held_queries,
-        resolve_limits(config)
+        limits
     )?);
     // A row for each set the plan counts, each face's place made as its first link that names a
     // wait is placed (`LinkRooms::make`).
@@ -188,12 +195,13 @@ pub(in crate::engine) fn lend_session<
         decl_watches,
     } = unsafe {
         state_parts(
+            #[cfg(feature = "queryable")]
+            config,
             #[cfg(any(
-                feature = "queryable",
                 feature = "remote-declaration-watch",
                 feature = "declarations-synced-event"
             ))]
-            config,
+            limits,
             #[cfg(any(
                 feature = "queryable",
                 feature = "remote-declaration-watch",
@@ -204,19 +212,18 @@ pub(in crate::engine) fn lend_session<
             tables,
         )
     }?;
-    let kinds = crate::arena::of_limits!(crate::arena::abi_rows, resolve_limits(config))?;
+    let kinds = crate::arena::of_limits!(crate::arena::abi_rows, limits)?;
     // What makes each face's row: the table of faces is written where the session keeps it below,
     // each of its places the locked part of its face's row, made at its place's first face, the
     // groups' members' rows taken at the first member.
-    let sets = registry::Sets::counted(keys, plan.peers(), resolve_limits(config));
+    let sets = registry::Sets::counted(keys, plan.peers());
     #[cfg(feature = "memory-rows")]
     let held = crate::held_memory::HeldMemory::of::<Abi>(
         state.block_bytes(),
         plan,
         kinds,
-        resolve_limits(config),
-        registry::App::<Abi>::decl_watcher_rows(resolve_limits(config))
-            .map_err(ArenaRefused::Lend)?,
+        limits,
+        registry::App::<Abi>::decl_watcher_rows(limits).map_err(ArenaRefused::Lend)?,
         core::mem::size_of::<direct::DirectFace<L, C, Abi>>(),
     )?;
     let engine_at = claim.value().as_ptr();
@@ -234,8 +241,8 @@ pub(in crate::engine) fn lend_session<
         AppHold::count_at(
             NonNull::new_unchecked(addr_of_mut!((*core).app)),
             keys,
-            crate::arena::of_limits!(crate::arena::table_rows, resolve_limits(config))?,
-            resolve_limits(config),
+            crate::arena::of_limits!(crate::arena::table_rows, limits)?,
+            limits,
         )?;
     }
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
@@ -350,7 +357,7 @@ pub(in crate::engine) fn lend_session<
     let watchers = unsafe {
         StatePlaces::faces(
             StateLayout::places_at((*held.state_at()).holds._state.as_ptr()),
-            &config.limits,
+            limits,
         )
     };
     // The ports go to the links last: their book is the heap's, the open's last refusal.

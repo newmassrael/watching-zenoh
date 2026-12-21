@@ -63,8 +63,9 @@ before submission: nothing of them has to wait for the integrator.
      list of pico functions not compared with zenoh-pico for a function the item's drawing of
      zenoh-pico did not gain (`capi_pico_differential.py --added`, gate `pico-diff`); the size
      steps whose change the item carries and files nowhere (`size_register_gate.py --unfiled`, gate
-     `size`); and what the item puts into the tree that the gates the commit hook asks refuse
-     (`wz-verify change`, gate `change`), where a binary of them is kept;
+     `size`); whether a script of the item writes an object no ref names outside a scope of its
+     own (`git_tree.py --check`, gate `scopes`); and what the item puts into the tree that the gates
+     the commit hook asks refuse (`wz-verify change`, gate `change`), where a binary of them is kept;
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
      that file before it looks at any item, and refuses a key its release does not know, so a file
@@ -327,6 +328,10 @@ TIP_GATES = (
     TipGate("size", "scripts/lib/size_register_gate.py",
             ("python3", "-I", "-B", "scripts/lib/size_register_gate.py", "--unfiled", "{range}"),
             judge="Layer C0 judges it after the landing"),
+    # No gate of the hook: a script that writes a git object no ref names outside a scope of its own
+    # (git_tree.py's scope rule), where it stays a loose object of the shared clone until gc.
+    TipGate("scopes", "scripts/lib/git_tree.py", ("python3", "-I", "-B", "scripts/lib/git_tree.py", "--check", "{head}"),
+            reads=("scripts", ".githooks"), judge="no lane runs it, so what the item adds stands unjudged"),
     # No gate of the pre-push hook: what the commit hook asks of each commit (change-gates.sh), asked of the
     # whole item. A commit made where no binary of the gates was kept went past the hook unasked. What
     # the commit the item left main at already has is main's.

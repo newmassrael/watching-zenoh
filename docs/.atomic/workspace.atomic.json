@@ -8230,6 +8230,36 @@
       "carry_forward_bullets": [
         "Defect fixes judged on correctness; no image changes."
       ]
+    },
+    "Round 6724": {
+      "decision_summary": "Opening a session takes its working state off the stack, so the open path's peak stack falls by about a third.",
+      "changes_bullets": [
+        "The open path's large locals move into the session's own storage; main merged in."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2220 passed, 15 known, 0 new; forms 30/30 pass; gates 0; peak open stack MT 18,024 to 11,704 B, ST 17,944 to 11,640 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Approved open-stack lane; judged on its measured stack drop."
+      ]
+    },
+    "Round 6725": {
+      "decision_summary": "Throwaway git objects are written in git's own quarantine scope, so hooks and merges leave no loose objects in the shared clone.",
+      "changes_bullets": [
+        "git_tree.py holds the scratch scope and its rule; validate_once, derived_merge and wz-verify write in a scope; land preflight checks the rule at the tip."
+      ],
+      "verification_bullets": [
+        "git_tree --selftest 62 and --check rc 0; land_preflight --selftest rc 0; tool_memory_gate PASS; one pre-commit and one derived merge leave 0 unreachable objects (1 each on main); gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix in tooling; no image changes."
+      ]
     }
   },
   "inventory_entries": {
