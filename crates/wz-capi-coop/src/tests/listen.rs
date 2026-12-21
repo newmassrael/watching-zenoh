@@ -5792,6 +5792,29 @@ struct OwnedRest {
     after_callback: usize,
     heard: usize,
     owned: bool,
+    /// The side's takes of the session's lock by the place in the source that made them
+    /// (`Takes::live_sites`), for a trip that costs other than it should to name them.
+    sites: std::collections::BTreeMap<(&'static str, u32), usize>,
+}
+
+/// The takes of the session's lock a trip made between the rests `before` and `after`, by the
+/// place in the source that made them.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "push",
+    feature = "std",
+    not(wz_one_lock)
+))]
+fn sites_between(before: &OwnedRest, after: &OwnedRest) -> Vec<(&'static str, u32, usize)> {
+    after
+        .sites
+        .iter()
+        .filter_map(|(&(file, line), &n)| {
+            let was = before.sites.get(&(file, line)).copied().unwrap_or(0);
+            (n > was).then_some((file, line, n - was))
+        })
+        .collect()
 }
 
 /// The rests of `trips` round trips in the world of `seed` between two sessions whose faces their
@@ -5919,6 +5942,7 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
     };
     let rests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let known = std::rc::Rc::new(core::cell::Cell::new(false));
+    read.takes.track_sites.store(true, Ordering::SeqCst);
     let (side, asks, record, knew) = (
         read.clone(),
         ping_hold.clone(),
@@ -5938,6 +5962,12 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
             heard: heard.load(Ordering::SeqCst),
             owned: side.takes.faces_owned.load(Ordering::SeqCst)
                 > side.takes.owned_given_back.load(Ordering::SeqCst),
+            sites: side
+                .takes
+                .live_sites
+                .lock()
+                .map(|sites| sites.clone())
+                .unwrap_or_default(),
         });
         if rest == trips + 1 {
             return false;
@@ -6006,6 +6036,8 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                 .windows(2)
                 .map(|pair| (pair[1].work.since(pair[0].work), &pair[1]))
                 .collect();
+            // Where the session's lock was taken on a trip, for a trip that costs otherwise.
+            let sites_of = |n: usize| sites_between(&rests[n], &rests[n + 1]);
             assert_eq!(
                 trips.len(),
                 SETTLING + TRIPS,
@@ -6035,11 +6067,17 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
                 let unsteady: Vec<OwnedWork> = trips.iter().map(|(work, _)| *work).collect();
                 panic!(
                     "seed {seed:#x}: {side}: none of {SETTLING} round trips was steady: \
-                     {unsteady:?}"
+                     {unsteady:?}; the last one took the session's lock at {:?}",
+                    sites_of(SETTLING - 1)
                 );
             };
             for (n, (work, rest)) in trips[settled + 1..settled + 1 + TRIPS].iter().enumerate() {
-                assert_eq!(*work, ONE_OWNED_TRIP, "seed {seed:#x}: {side}: trip {n}");
+                assert_eq!(
+                    *work,
+                    ONE_OWNED_TRIP,
+                    "seed {seed:#x}: {side}: trip {n}, which took the session's lock at {:?}",
+                    sites_of(settled + 1 + n)
+                );
                 assert_eq!(
                     rest.after_callback, 0,
                     "seed {seed:#x}: {side}: trip {n}: an owner took the session's lock after its \
