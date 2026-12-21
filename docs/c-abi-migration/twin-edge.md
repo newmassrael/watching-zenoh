@@ -113,9 +113,8 @@ driver 2,104, language 888, transport 697; `FaceLinkRow::clone` sessions 2,180, 
 - One composer of address text, out of line, into a buffer of the longest socket address; every
   sink's `push_ip` and `push_socket_addr` is one write of its text. A sink too short for the
   address takes none of it (a fixed sink's contract: what it holds is a prefix of the document).
-- A row of a face holds plain values: its inline texts are bytes and a length (`InlineText<N>`,
-  `Copy`), so a row is copied by copying its bytes and dropped with nothing to free but a text
-  past its bound, which only a heap engine's row reaches.
+- A row of a face holds plain values, so a row is copied by copying its bytes and dropped with
+  nothing to free; its texts are ids in the session's text table (`face::TextId`).
 - One reader of address text, in the session core beside `locator_grammar`
   (`wz_session_core::address_text`): socket addresses of either family, a port and a bare
   address, as `core::net` reads each; the runtime's locators, the scout's group and a group's
@@ -123,8 +122,8 @@ driver 2,104, language 888, transport 697; `FaceLinkRow::clone` sessions 2,180, 
 - One row a face (open, section 6): a place's untold changes are stamps, and the face keeps the
   one row it came up with until its departure is told (I2 of `feat-conn-scout.md` section 8 makes
   that row the departure's too); a group's member row holds its member once.
-- A group's texts held by the group: a member's row counts the group's one endpoint
-  (`GroupEndpoint`), and the door that writes a member's link reads the group's text where the
+- A group's texts held by the group: a member's row names the group's endpoint
+  (`face::EndpointId`), and the door that writes a member's link reads the group's text where the
   group keeps it.
 
 ## 5. Steps
@@ -132,19 +131,19 @@ driver 2,104, language 888, transport 697; `FaceLinkRow::clone` sessions 2,180, 
 | step | structure | state |
 |------|-----------|-------|
 | TE1 | one composer of address text (`address_text`, out of line); a sink's `push_ip` and `push_socket_addr` push its text once; a fixed sink too short for an address holds none of it | landed |
-| TE2 | a row's inline text a `Copy` value of bytes and a length (`InlineText<N>`) | landed |
+| TE2 | a row's inline text a `Copy` value of bytes and a length | landed, since replaced by text ids (section 6) |
 | TE3 | one reader of address text, `wz_session_core::address_text`, for the runtime's locators and the scout's group (`lang-rt.md` L2, `feat-conn-scout.md` SC6) | landed |
 | TE3b | `read_port` and `Text::port` `#[inline]`, so the dialler's crate compiles the port's rule where it reads it, as before TE3 moved the reader into another crate | landed |
 | TE4 | a group's `#iface=` read by the same reader | landed |
 | TE4b | each rule of the address grammar one body (`ipv4_address`, `ipv6_groups`, `ipv6_address` `#[inline(never)]`), so TE4's readers are calls of what the client links | landed |
 | TE4c | a group endpoint's group, `join=` and `bind=` read by `address_text` (`group_locator`), so `core::net`'s parser keeps no caller | landed |
 | TE5 | one row a face, a place's untold changes as stamps | landed and reverted (section 6) |
-| TE6 | a group's endpoint held by the group and counted by each member's row (`GroupEndpoint`) | landed |
-| TE7 | the scout config's numbers through one out-of-line reader (`config_number`) | landed |
+| TE6 | a group's endpoint held by the group and counted by each member's row | landed, since replaced by `face::EndpointId` (section 6) |
+| TE7 | the scout config's numbers through one out-of-line reader | landed |
 | TE8 | `text_out::SliceText` (`FixedText`'s contract over lent bytes) and the door's link end written through it at its length | landed |
 | TE9 | the open's group text through the open's one reading of an endpoint | open (section 6) |
 
-## 6. Open, and the reasons of two landed shapes
+## 6. Open, and what replaced two landed shapes
 
 **TE5, one row a face** was landed and is reverted: the round it landed in grew the connectivity
 step's sessions area by more than the step's whole excess (+3,775 against +2,228), and TE5 is the
@@ -153,34 +152,11 @@ reading, so it was reverted rather than repaired by guessing at the inlining. It
 face keeping the one row it came up with until its departure is told) stays sound and saves a row
 of RAM a face; it is for a lane that measures each step's inlining in the engine as it lands it.
 
-**TE6, a group's texts held by the group**, landed. `RowEnds::Member` held the
-group's locator and the row held the endpoint the group was joined by, copied into every member's
-row. The first design named the group by its index and had the readers ask the engine for its texts
-(`SessionEngine::group_texts(index)`). That premise does not hold for one of the readers: the
-port's watcher of snapshots made of rows (then `wz_capi_port::face_rows::snapshots_of_rows`, the
-`Gathering`; now the cooperative engine's `SnapshotsOfRows` over `RowGathering`) is a sink of the face plane, told `(kind, &NumberedRow)` with no lock held and with
-no reach of the engine, and a gathering that held the engine would close a cycle (the engine
-holds the plane, the plane its sinks, the sink the engine). Its row must carry what it reads.
-The sound shape is a pointer, not an index: the group's texts (its locator and its endpoint,
-`GroupLabel` in the cooperative engine, fixed for the session's life) are placed once where the
-group is joined, and a member's row holds a counted handle to them (`FaceLinkRow::group`, which
-replaces `group_endpoint` and `RowEnds::Member::src`); `write_src`, `write_dst` and
-`LinkSnapshot::of_row` read through it, a row of a snapshot engine holds its own, and copying a
-row is a count. The group's two texts are one: the locator is the endpoint without its
-metadata and config, as `LinkSnapshot::of_row` and the cooperative engine's `GroupLabel` read it,
-so the handle counts the endpoint alone (`GroupEndpoint`, an `Arc<str>`) and `locator()` is the
-one reader of the locator. The port's watcher reads through `LinkSnapshot::of_row` and the pico
-door through the row, so capi-port's code is unchanged.
-
-The count needs pointer-width atomics, and every target that builds a row has them: the row's
-module (`wz_session_core::face`, and `face_plane` with it) is built only under
-`#[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]` and already counts its watchers with
-`Arc`. So the counted handle is a plain `Arc` on x86_64, aarch64, the Cortex-M3 and later
-(`thumbv7m`, `thumbv7em`, `thumbv8m`) and `riscv32imac`; a target without pointer-width
-atomics (`thumbv6m-none-eabi`, which the no-allocator gate builds, or `riscv32imc`) builds no row
-and no connectivity plane. A fallback for those targets (a row that holds the endpoint's text by
-value) would be an arm that no build compiles, so none is written; if the module is ever built
-there, its gate is what has to move, and the fallback with it.
+**TE2 and TE6, a row's texts in place and a group's endpoint counted**, landed and were since
+replaced: a face's row names its texts by id in the session's text table (`face::TextId`, and
+`face::EndpointId` for the endpoint a group was joined by, the group's row in the session's list of
+groups), so a row is plain values and a member's row holds no text of its group. TE5's design is to
+be read again against those rows.
 
 **TE9, the open's group text through the open's reading.** `GroupText::of` writes the group's
 text by `PicoEndpoint::read` and `write_text("")` through `text_len` and `text`, so
