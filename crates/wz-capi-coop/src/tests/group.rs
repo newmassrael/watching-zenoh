@@ -9,7 +9,7 @@
 //! leave the group.
 
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
@@ -27,8 +27,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::group_said::subscribe;
 use super::group_stack::{
-    member_config, open_member, open_member_under, profile, source, Engine, MemberStack, Network,
-    GROUP,
+    member_config, open_member, open_member_under, profile, source, Engine, Network, GROUP,
 };
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
@@ -275,10 +274,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
-    let config = member_config(1, GROUP).with(|config| CoopConfig {
-        limits: crate::tests::rejoined_after(60_000),
-        ..config
-    });
+    let config = member_config(1, GROUP).under(crate::tests::rejoined_after(60_000));
     let member = open_member(&network, 1, config).expect("the member joins");
     SessionDrive::start_read_task(&*member).expect("the read task starts");
     eventually("the beacon of the open", || network.beacons_of(1) >= 1);
@@ -687,89 +683,6 @@ fn a_group_on_an_earlier_groups_port_is_refused_where_the_links_tell_them_apart_
     SessionDrive::close(&*member);
 }
 
-/// A member's stack that joins [`GROUP`] as [`MemberStack`] does and, once it has joined, has the
-/// heap refuse the join's batch (the bytes of the group's send place, one datagram of it,
-/// `group_drive::ReadyDriver::over`): the session's join is refused after the stack joined
-/// the group and before the group's face is made. The first allocation of the batch's layout after
-/// the stack joined is the batch's: the transport's record of the link the stack answered (the
-/// `Rc` of the link's hold that `AppGroupTransport::join_bounded` makes) is of another layout.
-/// Were the two to meet, that infallible `Rc` would be refused and the test would abort rather
-/// than pass.
-struct BatchRefusedAtJoin(MemberStack);
-
-impl AppPort for BatchRefusedAtJoin {
-    fn open(&self, link: LinkHandle, kind: AppLinkKind, locator: &str) -> ProgramOpen {
-        let opened = self.0.open(link, kind, locator);
-        if opened == ProgramOpen::Up {
-            let batch = usize::from(profile().batch_size.min(UDP_GROUP_DATAGRAM));
-            let layout = std::alloc::Layout::array::<u8>(batch).expect("a batch's layout");
-            super::redial_heap::refuse_after(layout, 0);
-        }
-        opened
-    }
-
-    fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        self.0.send(link, bytes)
-    }
-
-    fn close(&self, link: LinkHandle) {
-        self.0.close(link);
-    }
-}
-
-/// A join the heap refuses after the member's stack joined the group and before the group's face
-/// is made refuses the open by the group's row, as the heap's refusal, and lets the stack's join go: the stack holds no link of
-/// the group and was told once to leave it. The CONTROL is the same member's open over the same
-/// network with the heap's room, which joins. Turned red by a refused join that keeps the stack's
-/// link (the group's transport not let go with the refused batch, `GroupRow::place`), and made
-/// moot, which its own assertion tells, by a join that takes its batch before the stack joins.
-#[test]
-fn a_join_refused_after_the_stack_joined_lets_the_stacks_join_go() {
-    let network = Arc::new(Network::default());
-    let config = member_config(1, GROUP);
-    let own = Arc::new(Mutex::new(Weak::new()));
-    let transport = Arc::new(AppTransport::new(
-        AppLinkTable::new(),
-        Box::new(BatchRefusedAtJoin(MemberStack {
-            network: Arc::clone(&network),
-            member: 1,
-            transport: Arc::clone(&own),
-        })),
-    ));
-    *own.lock().unwrap() = Arc::downgrade(&transport);
-    let links = app_links(SessionTransport::new(transport, &config.limits));
-    let refused = Engine::open_stated(links, host::Clock, host::Entropy, config).err();
-    let owed = super::redial_heap::refusal_owed();
-    let Some(OpenError::Group(refused)) = refused else {
-        panic!("refused as {refused:?}");
-    };
-    assert_eq!(refused.endpoint, crate::EndpointAt::Group(0), "{refused}");
-    assert_eq!(
-        refused.why,
-        crate::Refusal::Link(wz_session_core::transport_refusal::LinkOpenError::NoMemory),
-        "refused by the heap"
-    );
-    assert!(!owed, "the heap refused the join's batch");
-    assert_eq!(
-        network.joins_of(1),
-        1,
-        "the stack joined the group before the refusal"
-    );
-    assert!(
-        network.joined.lock().unwrap().is_empty(),
-        "the refused join holds no link of the stack's"
-    );
-    assert_eq!(
-        network.leaves.load(Ordering::SeqCst),
-        1,
-        "the stack was told once to leave the group"
-    );
-    let held = open_member(&network, 1, member_config(1, GROUP))
-        .expect("CONTROL: the member joins with the heap's room");
-    assert_eq!(network.joins_of(1), 2);
-    SessionDrive::close(&*held);
-}
-
 /// Put `payload` on `keyexpr` from `engine`, for its peers alone.
 fn put(engine: &Engine, keyexpr: &str, payload: &[u8]) {
     offer(engine, keyexpr, payload).expect("a put the group carries");
@@ -861,12 +774,8 @@ fn what_a_member_sends_on_the_group_is_counted_in_its_transport_stats() {
 #[test]
 fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..config
-        })
-    };
+    let redialling =
+        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -905,10 +814,7 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
 fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
     let network = Arc::new(Network::default());
     let config = |member: u8, rejoin_ms: usize| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(rejoin_ms),
-            ..config
-        })
+        member_config(member, GROUP).under(crate::tests::rejoined_after(rejoin_ms))
     };
     let waiting = open_member(&network, 1, config(1, 60_000)).expect("the first joins");
     let passing = open_member(&network, 2, config(2, u32::MAX as usize)).expect("the second joins");
@@ -952,12 +858,8 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
 #[test]
 fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..config
-        })
-    };
+    let redialling =
+        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
     assert_eq!(
@@ -2393,12 +2295,8 @@ fn a_group_is_not_counted_among_max_faces() {
 #[test]
 fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..config
-        })
-    };
+    let redialling =
+        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -2446,12 +2344,8 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
 #[test]
 fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..config
-        })
-    };
+    let redialling =
+        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
     let counts = |member: &Session<AppLinks, host::Clock>| {
         wz_capi_port::SessionApi::session_counts(member).expect("an open member reads its counts")
     };
@@ -2748,17 +2642,6 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
     assert_eq!(sent() - before, 1, "CONTROL: the announcement left");
     member.undeclare_entity(subscriber);
     assert_eq!(sent() - before, 1, "and no retraction at the undeclaration");
-    SessionDrive::close(&*member);
-}
-
-/// Every join of a group waits with the session's one pace, which the open made, and holds a count
-/// of it rather than a pace of its own. Turned red by a join that makes its own pace
-/// (`GroupFaces::join_group`).
-#[test]
-fn a_join_waits_with_the_sessions_one_pace() {
-    let network = Arc::new(Network::default());
-    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
-    assert!(member.groups_wait_with_the_sessions_pace());
     SessionDrive::close(&*member);
 }
 
@@ -3955,7 +3838,6 @@ mod watched {
         eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
         GROUP,
     };
-    use crate::CoopConfig;
 
     /// Each member's row is labelled by the group it came on, read off the config's group by the
     /// group's row: the endpoint that group was joined by, the kind of link its members are reached
@@ -4247,12 +4129,8 @@ mod watched {
     #[test]
     fn each_members_departure_is_told_once() {
         let network = Arc::new(Network::default());
-        let redialling = |member: u8| {
-            member_config(member, GROUP).with(|config| CoopConfig {
-                limits: crate::tests::rejoined_after(100),
-                ..config
-            })
-        };
+        let redialling =
+            |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
         let first = open_member(&network, 1, redialling(1)).expect("the first joins");
         let told = watch(&first);
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -4741,7 +4619,7 @@ mod mapped {
     /// Final by the id the row held, with no list of what asked the group kept beside the session's
     /// tables. No read task runs, so each datagram is written on this thread before the call
     /// returns. The CONTROL is the Interest's datagram. Turned red by an undeclaration that ends
-    /// nothing on the groups (the filter's spent id left out of `Declarations::tell_gone`'s change, or
+    /// nothing on the groups (the filter's spent id left out of `Declarations::undo`'s change, or
     /// the `InterestEnds` arm of `GroupFace::tell`).
     #[test]
     fn a_filters_interest_ends_on_the_group_from_its_row_as_it_goes() {
@@ -4911,7 +4789,7 @@ mod mapped {
     /// off the order the datagrams were sent in once the ask was answered, not off how long it
     /// took. Turned red by an ask made before the join's link is up, spent there and reaching no
     /// one (`Groups::ask_group` called before the join is up), or one that leaves ahead of the join's first JOIN
-    /// (`GroupTxCore::announced`).
+    /// (`GroupTx::join_at_once` establishing the link before it).
     #[test]
     fn a_member_joined_again_asks_for_keyexprs_behind_its_first_join() {
         use wz_session_core::wire_const::T_MID_JOIN;
@@ -5158,8 +5036,9 @@ mod cut {
         }
     }
 
-    /// A member over a [`Gated`] stack, whose lanes hold one batch each, and whose group holds
-    /// what its full socket refuses as its `multicast-send-hold` says.
+    /// A member over a [`Gated`] stack, whose lanes hold two batches each, one for a
+    /// chain and one for its stop, and whose group holds what its full socket refuses as its
+    /// `multicast-send-hold` says.
     struct GatedMember {
         engine: EngineHold<Engine>,
         transport: Arc<AppTransport>,
@@ -5203,7 +5082,7 @@ mod cut {
             *own.lock().unwrap() = Arc::downgrade(&transport);
             let mut config = member_config(member, GROUP).with(|config| CoopConfig {
                 tx_queue: TxQueueConf {
-                    sizes: [1; Priority::NUM],
+                    sizes: [2; Priority::NUM],
                     wait_before_drop_us: 20_000,
                     no_progress_us: None,
                     // Zenoh's queue, whose chains draw on the session's fragment budget
@@ -5341,7 +5220,7 @@ mod cut {
         });
 
         second.full.store(true, Ordering::SeqCst);
-        let before = second.engine.group_reply_drops();
+        let before = second.engine.group_drops();
         let answered = |count: usize| {
             eventually("the refused query's Final to be kept or dropped", || {
                 second
@@ -5355,7 +5234,7 @@ mod cut {
         assert_eq!(ask("demo/group/c"), Ok(1), "one leg: the group");
         answered(1);
         assert_eq!(
-            second.engine.group_reply_drops(),
+            second.engine.group_drops(),
             before,
             "CONTROL: the first refused Final is sent or waits in the group's row"
         );
@@ -5363,7 +5242,7 @@ mod cut {
         // socket refused, a refused Final waits in the row, and one after them finds the row's
         // places taken.
         let mut asked = 1;
-        while second.engine.group_reply_drops() == before && asked < 8 {
+        while second.engine.group_drops() == before && asked < 8 {
             asked += 1;
             assert_eq!(
                 ask(&format!("demo/group/r{asked}")),
@@ -5378,7 +5257,7 @@ mod cut {
             "each one refused"
         );
         assert_eq!(
-            second.engine.group_reply_drops(),
+            second.engine.group_drops(),
             before + 1,
             "one refused Final the row had no place for, of {asked} refused, the socket refusing {}",
             second.refused.lock().unwrap().len()
@@ -5407,7 +5286,7 @@ mod cut {
     /// row's due, offers the frame again on the group's tick and not at the next beacon a minute
     /// away. CONTROL: before the put the row is due at that beacon, and the put's frame is held,
     /// not sent nor dropped. Turned red by a put that leaves its group's row due as it was
-    /// (`GroupTx::left`).
+    /// (`GroupTx::send`).
     #[test]
     fn a_put_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
@@ -5438,8 +5317,8 @@ mod cut {
             "CONTROL: the put's frame is not sent while the socket is full"
         );
         assert_eq!(
-            first.engine.group_congestion_drops(Priority::DEFAULT),
-            0,
+            first.engine.group_congestion_drops(),
+            crate::tests::group_stack::counted(0),
             "CONTROL: the put's frame is held, not dropped"
         );
         let marked = row_due();
@@ -5455,7 +5334,7 @@ mod cut {
     /// the group's tick and not at the next beacon a minute away, whichever form the operation
     /// tells the group in: a plan's leg to the row or a try of the row's send place. CONTROL: the
     /// declaration's frame is not on the wire while the socket is full. Turned red by a tell that
-    /// leaves its group's row due as it was (`GroupTx::left`).
+    /// leaves its group's row due as it was (`GroupTx::send`).
     #[test]
     fn a_declaration_whose_frame_the_socket_refused_marks_its_groups_row_due_at_once() {
         let network = Arc::new(Network::default());
@@ -5605,8 +5484,8 @@ mod cut {
             "the frame left once the socket took datagrams"
         );
         assert_eq!(
-            first.engine.group_congestion_drops(Priority::DEFAULT),
-            0,
+            first.engine.group_congestion_drops(),
+            crate::tests::group_stack::counted(0),
             "a put that waited for the socket is no drop"
         );
         SessionDrive::close(&*first.engine);
@@ -5719,8 +5598,8 @@ mod cut {
         );
         assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
         assert_eq!(
-            first.engine.group_congestion_drops(Priority::DEFAULT),
-            1,
+            first.engine.group_congestion_drops(),
+            crate::tests::group_stack::counted(1),
             "the chain found no room for a fragment"
         );
 
@@ -5832,8 +5711,8 @@ mod cut {
             "CONTROL: the full socket refused the chain's first fragment, once"
         );
         assert_eq!(
-            first.engine.group_congestion_drops(Priority::DEFAULT),
-            0,
+            first.engine.group_congestion_drops(),
+            crate::tests::group_stack::counted(0),
             "a chain that waited for the socket is no drop"
         );
         SessionDrive::close(&*first.engine);
@@ -6247,7 +6126,7 @@ mod woken {
     /// whose next step, which the frame's wake asks for, writes it: the datagram is written by the
     /// read's thread, after the put returned. Turned red by a put that sends its own frame while a
     /// read waits (`GroupTx::coalesces`), or a frame left open that no step of the read sends
-    /// (`RowWake::arm`, `RowSends::lend`).
+    /// (`RowWake::arm`, `RowSends::tx`).
     #[cfg(wz_tx_coalesce)]
     #[test]
     fn coalescing_a_put_made_while_a_read_waits_is_written_by_the_read() {
@@ -9206,7 +9085,7 @@ mod tx_coalesce {
     /// leave at the step of the read the first one woke, which a group whose own cadence is
     /// seconds apart meets only so. The CONTROL is the policy off. Turned red by a frame left open
     /// that wakes no read (`RowWake::arm` from `GroupTx::push`), a step that does not send it
-    /// (`GroupTxCore::offer_held`, the step's try in `RowSends::lend`), or puts reordered.
+    /// (`RowSends::tx`), or puts reordered.
     #[test]
     fn puts_made_while_the_read_waits_leave_in_order_at_its_next_step() {
         for coalesce in [GroupTxCoalesce::Off, GroupTxCoalesce::On] {

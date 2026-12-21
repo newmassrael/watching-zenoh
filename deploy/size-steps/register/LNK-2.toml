@@ -1,11 +1,15 @@
-title = "no write is owed above the link: no hold of its own, no count in the faces"
+title = "nothing owed above the link: no hold of the send half, no count of a write owed"
 design = "docs/size/steps/links-pico.md"
-section = "7"
-status = "not-started"
+section = "8"
+status = "branch"
+branch = "links-delete-1221"
+change = "Iee15a9cef97172e3d4f53593209929b23ba6d934"
 families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
-# Estimated from the line tables of main 88695c4b12.
+# Measured with LNK-2a by scripts/size-verdict.sh at 021d48e2d3 against 1bbd4f667f, RAM 0 in each.
+# The bodies step 2 was to delete and that still stand in the images are LNK-2b's.
 estimate = [800, 2500]
-deletes = ["StreamFlow::write_owed", "StreamFlow::tx_slot_abort", "StreamFlow::end_for_failed_write", "LinkBody::send_blocking", "LinkBody::tx_last", "LinkBody::fact_write_owed_now", "LinkBody::fact_owes_write_if_free", "TxRegion::lend", "TxRegion::slotted", "TxRegion::discard", "net::poll_writable", "faces::told_owes", "Session::batch_written"]
-after = ["LNK-1"]
+measured = ["nostd=-1112", "pdef=-1904", "api=-2080", "ship=-2288"]
+deletes = ["TxHalf::hold", "TxHalf::try_hold", "faces::told_owes", "SiteFacts::wait"]
+after = ["LNK-2a"]

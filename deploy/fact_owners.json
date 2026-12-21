@@ -1504,7 +1504,6 @@
     {"kind": "name", "types": ["wz-capi-coop::engine::LinkSession", "wz-runtime-coop::session_drive::LinkSession"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::Session", "wz-runtime-tokio::session::Session", "wz-tls-mbedtls::channel::Session", "wz-tls-mbedtls::ffi::Session", "wz-tls-rustls::channel::Session", "wz-zenoh::api::session::Session"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::direct::Column", "wz-capi-port::column::Column"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::direct::PlacedActions", "wz-runtime-coop::transport::state::PlacedActions"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::group::GroupRow", "wz-capi-pico::session_groups::GroupRow"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::open::Lent", "wz-capi-pico-ext::lent::Lent", "wz-capi-pico::link_cause::Lent", "wz-capi-pico::publisher_record::Lent", "wz-capi-port::lent::Lent", "wz-capi-port::lodge::Lent", "wz-ext-pubsub::advanced_subscriber::state::Lent", "wz-host-sync::windows::Lent", "wz-link-lwip::tx_pool::Lent", "wz-runtime-tokio::stream_link::Lent", "wz-runtime-tokio::zero_copy::Lent", "wz-session-core::bounded::Lent", "wz-session-core::serde_format::Lent", "wz-session-core::transport_tx::link_place::Lent", "wz-session-mcu::group_drive::driver::Lent", "wz-tls-mbedtls::datagram::Lent"]},
     {"kind": "name", "types": ["wz-capi-core::drive::SessionState", "wz-session-core::session_state::SessionState"]},

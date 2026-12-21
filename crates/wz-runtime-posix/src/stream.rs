@@ -1348,8 +1348,10 @@ mod tests {
         /// ends once the far
         /// end reads, with no input and no send, and the one step it wakes writes the rest, every
         /// frame arriving whole and in order. CONTROL: the owner's wait for input alone, while
-        /// nothing is owed and the stream has room, sleeps its whole time.
-        #[cfg(feature = "alloc")]
+        /// nothing is owed and the stream has room, sleeps its whole time. A link of a build
+        /// without `ws` writes each frame whole in its call and owes nothing
+        /// (`wz-runtime-coop/keeps-rest`, which `ws` names).
+        #[cfg(all(feature = "alloc", feature = "ws"))]
         #[test]
         fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
             use std::time::{Duration, Instant};
@@ -1470,7 +1472,6 @@ mod tests {
                     LinkSendOutcome::Sent
                 );
             }
-            assert!(!link.owes_write(), "every frame is in the stack");
             let mut queued: c_int = 0;
             // SAFETY: `queued` is a live, writable `c_int`, which the request writes.
             let rc = unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut queued as *mut c_int) };

@@ -1,0 +1,11 @@
+title = "the bodies of an owed write that the images still hold"
+design = "docs/size/steps/links-pico.md"
+section = "8"
+status = "not-started"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner-1218"
+# Their sum at 021d48e2d3 is 1,137 nostd and 1,222 api; a part of it moves into the bodies that stay.
+estimate = [400, 1000]
+deletes = ["StreamFlow::write_owed", "StreamFlow::tx_slot_abort", "StreamFlow::end_for_failed_write", "LinkBody::send_blocking", "LinkBody::tx_last", "TxRegion::lend", "TxRegion::slotted", "TxRegion::discard", "net::poll_writable"]
+after = ["LNK-2"]

@@ -291,11 +291,12 @@ fn two_faces(
     let second = sim.stand_in_as(SECOND_AT, 0xc6, CatchAll::None);
     let engine = routed(
         sim,
-        sim.config().with(|config| CoopConfig {
-            limits,
-            max_faces: 2,
-            ..config
-        }),
+        sim.config()
+            .with(|config| CoopConfig {
+                max_faces: 2,
+                ..config
+            })
+            .under(limits),
     );
     engine
         .attach_face(&format!("udp/{SECOND_AT}"))

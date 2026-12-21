@@ -27,6 +27,12 @@ pub(super) type Engine = Session<AppLinks, host::Clock>;
 /// The group every member joins. Synthetic: no socket is opened for it.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
 
+/// What `Session::group_congestion_drops` answers once `drops` messages were dropped: nothing in a
+/// build whose links count none.
+pub(super) fn counted(drops: usize) -> Option<usize> {
+    cfg!(feature = "transport-stats").then_some(drops)
+}
+
 /// The address a member's datagrams come from.
 pub(super) fn source(member: u8) -> String {
     format!("udp/192.0.2.{member}:7447")
@@ -258,7 +264,7 @@ pub(super) fn open_member_under(
 fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
     network: &Arc<Network>,
     member: u8,
-    config: &CoopConfig,
+    config: &crate::tests::Stated,
 ) -> AppLinks<E> {
     let own = Arc::new(Mutex::new(Weak::new()));
     let transport = Arc::new(AppTransport::new(

@@ -264,7 +264,10 @@ CARRIED_SUBJECT = 200
 PROBE_ROUTE = 30
 # 8 -> 9: `wz_reconnect_with_listen_is_rejected` runs to its exit on either engine,
 # so its coop twin is a refusal too; the pair reaches the demo through its run.
-REFUSAL_ONLY = 9
+# 9 -> 6: `r300_outbound_keyexpr_gate.rs` holds one refusal where it held four: a key judged
+# where it is made leaves the demo one flag to refuse, a text that is no key expression. Legs
+# gone, none turned subject, so the subject budget does not move.
+REFUSAL_ONLY = 6
 
 # THE LIVE POLICY SPLIT, budgeted so it cannot go back to being invisible.
 #

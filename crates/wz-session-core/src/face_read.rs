@@ -29,7 +29,7 @@ use crate::runtime_cell::WordCell;
     feature = "storage-profile",
     any(feature = "session-unicast", feature = "session-multicast")
 ))]
-mod walk;
+pub(crate) mod walk;
 #[cfg(all(feature = "storage-profile", feature = "session-unicast"))]
 pub use walk::HandedRx;
 #[cfg(all(

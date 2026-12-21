@@ -3198,6 +3198,13 @@ impl<K, T> Entry<'_, K, T> {
         unsafe { self.row.cast::<Option<T>>().as_mut() }.as_mut()
     }
 
+    /// The whole generation of the row, of which its handle names the low half
+    /// ([`Slots::live_generation`]).
+    pub fn generation(&self) -> u32 {
+        // The look found the slot in this column.
+        self.meta.get(self.at).map_or(0, |slot| slot.generation)
+    }
+
     /// Pin the row while what it owns is called, as [`SlotsMut::pin`] does; `false` when its pins
     /// are at their count's end. The pin is given back by the row's handle
     /// ([`SlotsMut::release`]).

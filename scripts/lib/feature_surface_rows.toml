@@ -217,6 +217,10 @@
 # `pub mod faces` (the pace of a port refused after the open).
 "axis_reachable wz-runtime-coop listen-in-background" = ""
 "axis_reachable wz-runtime-coop model" = ""
+
+# `multicast-send-hold` joins with its OFF_AXIS row: its sites are in `pub mod stream_link`,
+# `pub mod udp_link` and `pub mod erased_socket`, nested.
+"axis_reachable wz-runtime-coop multicast-send-hold" = ""
 "axis_reachable wz-runtime-coop queryable" = ""
 "axis_reachable wz-runtime-coop quic" = ""
 
@@ -1227,6 +1231,11 @@
 # of a new source through (`udp_link::hand_new_sources_to_links`, `#[doc(hidden)]`), in a build
 # only a test turns `model` on in; no library a program links carries it.
 "off_axis wz-runtime-coop model" = ""
+
+# `multicast-send-hold` joins: a group's datagram link keeps the datagram its socket had no room
+# for (`stream_link::paced`), selected by `wz-capi-coop`'s feature of the same name; its sites are
+# fields, functions of the crate and a test's macro call, none an item a consumer names.
+"off_axis wz-runtime-coop multicast-send-hold" = ""
 "off_axis wz-runtime-coop queryable" = ""
 
 # `quic` joins the same way: the locator of a QUIC link (`Locator::Quic`, `QuicLocator`,

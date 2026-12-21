@@ -94,6 +94,7 @@ scripts/lib/tree_run.py	system	process	its subject is a tree as git writes it ou
 scripts/lib/upstream_feature_census.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_release_distance.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/upstream_switch_map.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/validate_once.py	system	process	its subject includes the checkout as git stages it for the key: the selftest has git add the files of a fixture repository it makes into a copy of its index and asks git which objects that wrote
 scripts/lib/verdict_leg_mutation.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/verify_plan.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/wz_config.py	pending	process	census 2026-11-28: reached before the gate

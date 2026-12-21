@@ -1158,13 +1158,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
 /// publish is sent, and inside the hold a wait on a face is refused where a face's lend waits.
 /// Turned red by a droppable leg that waits for the place as a blocking one does
 /// (`Session::on_faces`). Run in the simulated world under each seed of its list.
-#[cfg(all(
-    feature = "threads",
-    feature = "std",
-    debug_assertions,
-    not(any(feature = "listen", feature = "group")),
-    not(wz_one_lock)
-))]
+#[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1236,13 +1230,7 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 /// the publish is sent. Turned red by a droppable leg answered as behind a send whoever holds the
 /// place (`Session::behind_held_place` not reading the row's mark). Run in the simulated world
 /// under each seed of its list.
-#[cfg(all(
-    feature = "threads",
-    feature = "std",
-    debug_assertions,
-    not(any(feature = "listen", feature = "group")),
-    not(wz_one_lock)
-))]
+#[cfg(all(feature = "threads", feature = "std", debug_assertions, wz_dial_alone))]
 #[test]
 fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() {
     use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1287,6 +1275,82 @@ fn a_droppable_publish_waits_out_the_sessions_own_hold_of_the_one_faces_place() 
         assert!(
             answered.is_err(),
             "the publish waited for the place the session's own hold has, not dropped: {answered:?}"
+        );
+    });
+}
+
+/// A close made on one thread while another's put waits for its link's room waits behind that put,
+/// which holds the send lock the Close is written under, as zenoh-pico's waits for its transmit lock
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `ret = _z_transport_tx_send_t_msg(&ztu->_common, &cm, NULL);`): for what is left of the put's
+/// bound, and the stream the put found full takes its Close at once or not at all. So a program's
+/// close returns within one send's bound and the close's own drain. CONTROL: the put waited its
+/// whole bound. Turned red by a Close written beside the put's frame, or by a close that waits for
+/// the stream's room a second time.
+#[cfg(all(
+    feature = "queryable",
+    wz_in_place,
+    wz_send_lock,
+    not(wz_runtime_link_owes)
+))]
+#[test]
+fn a_close_beside_a_put_that_waits_is_held_no_longer_than_the_puts_bound() {
+    use super::ends_in_the_call::{drain_us, opened, WAIT_US};
+    use super::sim::{each_seed, Sim, STAND_IN_AT};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+    use wz_capi_port::{SessionDrive, WireKey};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::qos::CongestionControl;
+    /// The most the closing thread is waited for before the test fails rather than hangs.
+    const STALL: Duration = Duration::from_secs(30);
+    /// The turns a close that waits for nothing is given to return in.
+    const TURNS: usize = 1_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, client) = opened(&sim, true);
+        sim.withhold_room(STAND_IN_AT);
+        let closer = Rc::new(RefCell::new(None));
+        let (begun, session, clock) = (Rc::clone(&closer), client.clone(), sim.clock());
+        sim.beside_withheld_room(move || {
+            let closing = session.clone();
+            let thread = std::thread::spawn(move || {
+                SessionDrive::close(&*closing);
+                clock.now_us()
+            });
+            let deadline = Instant::now() + STALL;
+            while !SessionDrive::is_closed(&*session) {
+                assert!(Instant::now() < deadline, "the close never began");
+                std::thread::yield_now();
+            }
+            (0..TURNS).for_each(|_| std::thread::yield_now());
+            assert!(!thread.is_finished(), "the close waits behind the put");
+            *begun.borrow_mut() = Some(thread);
+        });
+        let from = sim.clock().now_us();
+        let _ = client.publish_on_wire_all(
+            "demo/stall",
+            &WireKey::literal(),
+            b"blocking",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        let put_us = sim.clock().now_us() - from;
+        assert_eq!(put_us, WAIT_US, "CONTROL: the put's bound (seed {seed:#x})");
+        let closed_at = closer
+            .borrow_mut()
+            .take()
+            .expect("CONTROL: the close was made inside the put's wait")
+            .join()
+            .expect("the close returns");
+        let held_us = closed_at - from;
+        assert!(
+            (WAIT_US..=WAIT_US + drain_us()).contains(&held_us),
+            "the close returned {held_us} us after the put began (seed {seed:#x})"
         );
     });
 }

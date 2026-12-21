@@ -42,7 +42,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         row: DeclaredRow,
     ) -> Option<Went<TakenRow<F>, P::Key>> {
         row.table.listener()?;
-        let Some(Undone::Gone(gone)) = self.undeclare(row, Going::Told) else {
+        let Some(Undone::Gone(gone)) = self.undeclare(row, None, Going::Told, false) else {
             return None;
         };
         Some(Went {
@@ -130,7 +130,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: WriteFilterHandle,
     ) -> Option<FilterWent> {
-        let Some(Undone::Gone(gone)) = self.undeclare(DeclaredRow::of(handle), Going::Told) else {
+        let Some(Undone::Gone(gone)) =
+            self.undeclare(DeclaredRow::of(handle), None, Going::Told, false)
+        else {
             return None;
         };
         Some(FilterWent {
