@@ -1,0 +1,159 @@
+# The stack of a put, a get and a read: the pin's room and the send's layers (replacement ST)
+
+Status: design, 2026-12-21, lane `stack-paths-1221`. Replacement ST, steps ST-1 to ST-3
+(`deploy/size-steps/register/ST-*.toml`). Kind: a structural replacement, judged at its
+completion (section 5). Figures are marked **M** where they are a reading of a measured run,
+**R** where read from the code at origin/main `314b44a7cc`, and **E** where estimated.
+
+## 0. The cell
+
+The main session's scoreboard of 2026-12-21 reads the stack of the release form, multi-threaded
+on both sides, x86_64, as lost. No lane held it. This note reads where the depth of the
+operations the DLL serves goes, put, get and the read of a link, against zenoh-pico's same paths
+(`_z_write` to `_z_send_n_msg`, `_zp_unicast_read` to `_z_handle_network_message`).
+
+## 1. How it was read
+
+- The run: the comparison of instruction counts (`scripts/pico-compare.sh opprofile`) of tree
+  `38a6bd7111` on one machine, both libraries multi-threaded, its callgrind files kept. Each
+  operation was run at two counts (put 2,000 and 12,000, get 400 and 1,200); a call edge whose
+  count grows with the operations is one the operation takes, so the graph read is the edges
+  whose count differs between the two runs, which leaves the open, the close and the handshake
+  out. **M**
+- The frames: each function's prologue in the very library the run measured (its `.so` kept
+  beside the run), read as `stack_frame_gate.prologue_frames` reads one: the registers pushed and
+  the `sub` of `rsp`. zenoh-pico's are read in a build of its pinned source on this machine,
+  whose bytes differ from the run's (a build path), so they are **M** of the same source.
+- The depth of a path: the deepest chain of the edges read, each function's frame and its return
+  address (8 B), the program's callbacks counted 0. Only the library's frames count.
+- A step's tip is read again by the main session (`capability_cost_gate.py --frames` and an
+  opprofile run); its figures go in its row.
+
+## 2. The paths
+
+| path | wz bytes (frames) | zenoh-pico bytes (frames) | wz / pico |
+|---|---:|---:|---:|
+| put, the caller | 2,584 (16) | 1,416 (12) | 1.82 |
+| get, the caller | 2,856 (13) | 1,536 (11) | 1.86 |
+| a reply read, the read task | 3,928 (17) | 2,176 (16) | 1.81 |
+| a query read and answered, the read task | 7,616 (27) | 3,376 (19) | 2.26 |
+
+**M**. The chains, wz first:
+
+- put: `z_publisher_put` 56, `write_family` 488, `publish_filtered` 56, `put_on_links` 376,
+  `write_lane` 232, `FaceSite::lend` 72, `LinkLeg::send_on` 168,
+  `SessionLinkActions::dispatch_network_message_in` 200, `TxRoute::push` 136,
+  `PlaceState::push_within` 248, `send_batch` 8, `commit_record` 24, `tx_slot_send` 0 and 232,
+  `hand_over` 104, `PosixTcpSocket::write` 56. zenoh-pico: `z_publisher_put` 0,
+  `_z_publisher_put_impl` 120, `_z_write` 456, `_z_send_n_msg` 72,
+  `_z_transport_tx_send_n_msg` 264, then the encoders (`_z_push_encode` 56 to
+  `_z_wbuf_write_bytes` 136).
+- a query read and answered: `pump` 216, `row_turn` 152, `walk_read` 184, `take_held` 152,
+  `StreamFlow::receive` 456, `walk_lent` 184, `lend_view::<RequestRead>` 856,
+  `DirectSink::request` 1,496, `call_pinned` 792, `run_peer_queryable` 648, the callback, then
+  `send_reply` 696, `write_at_query_place` 120, `Answer::send_to` 24, `dispatch_reply_parts` 200,
+  `dispatch_network_message_in` 200 and the put's send from `TxRoute::push` down. zenoh-pico:
+  `_zp_unicast_read_task_fn` 184, `_z_unicast_process_messages` 328,
+  `_z_unicast_handle_transport_message` 24, `_z_unicast_handle_frame` 408 (the message decoded
+  in it), `_z_handle_network_message` 104, `_z_handle_request` 584, `_z_trigger_queryables` 216,
+  the callback, `z_query_reply` 104, `_z_send_reply` 456, `_z_send_n_msg` 72 and the send.
+
+## 3. The largest frames on the paths
+
+| # | wz frame | bytes | zenoh-pico's counterpart | bytes | the body to cut | step |
+|---:|---|---:|---|---:|---|---|
+| 1 | `DirectSink::request` | 1,496 | `_z_handle_request` | 584 | the pin's room (section 4.1) in its frame, with the pinned query beside it | ST-1 |
+| 2 | `lend_view::<RequestRead>` | 856 | `_z_unicast_handle_frame` (decode) | 408 | the request's view held by value while it is handed | ST-3's reading |
+| 3 | `call_pinned` | 792 | `_z_trigger_queryables` | 216 | the marshals of every kind's call in one body | ST-2 |
+| 4 | `send_reply` | 696 | `z_query_reply` and `_z_send_reply` | 104 and 456 | the reply's parts staged before the send | ST-3's reading |
+| 5 | `run_peer_queryable` | 648 | inside `_z_trigger_queryables` | - | the query marshalled for the callback | ST-2 |
+| 6 | `order_get` | 600 | `z_get` and `z_get_with_parameters_substr` | 40 and 152 | the get's options read whole | ST-3's reading |
+| 7 | `retire_gets_by` | 568 | `_z_trigger_reply_final` and `_z_unregister_pending_query` | 8 and 152 | the ended get's callback taken in its frame | ST-2 |
+| 8 | `issue_order` | 520 | `_z_query` | 568 | none: under its counterpart | - |
+| 9 | `marshal_reply` | 520 | `_z_trigger_query_reply_partial_inner` | 648 | none: under its counterpart | - |
+| 10 | `write_family` | 488 | `_z_publisher_put_impl` | 120 | the put's options and key read in the door's frame | ST-3's reading |
+
+Beside them `pin_and_call` 936 **M**, the one body every sample, token and verdict is handed
+through, on the path of a sample read (not one of the four runs above), holds the same room.
+
+## 4. The steps
+
+### 4.1 ST-1: the pin's room a chunk, the walk fenced
+
+What is there **R**:
+
+- `PinnedRoom` (`crates/wz-session-core/src/session_tables.rs` @ `pub type PinnedRoom`) is
+  sized by the most rows of one kind the table holds, so one pin takes every row a record
+  reaches: 100 rows, 808 B, made in the frame of every delivery (`DirectSink::request` through
+  `hand_query`, `pin_and_call`, `hand_own_get`, the push's receive).
+- A pin already stops where the room is full and the walk goes on from there
+  (`PinnedFanOut`'s `next` and `PinReach::resume_at`; the fan's loop returns `Some(false)` at
+  `calls.room_left() == 0`), and `call_pinned` pins again a walk that was not whole. So the room
+  holding every row is a choice of size, not of behaviour.
+- Rows taken by a later pin are the rows that stand then: a row a callback declared while the
+  first pin's calls ran is reached by a later pin, where zenoh-pico's walk of the infos it took
+  under its lock does not reach it (`vendor/zenoh-pico/src/session/queryable.c` @
+  `_z_session_queryable_get_infos(zn, &qle_infos, q_key, peer)`). With 100 rows this is reached
+  only past 100 rows.
+
+What it becomes: the room holds a chunk of rows (8, 80 B **E**), and the walk keeps the entity
+id the table would hand next at its first pin; a later pin passes every row whose id is at or
+past it (entity ids are handed in order, `EntityIds`). The walk then reaches what the first pin
+saw, as zenoh-pico's does, at any count of rows.
+
+Deleted: the room's bound read off the kinds of rows (the `most` block of `PinnedRoom`).
+Frames **E**: `DirectSink::request` 1,496 to about 770, `pin_and_call` 936 to about 210, the
+query read 7,616 to about 6,890. Image: the room's size is data to the walk, so about 0; the
+fence adds a compare a row (+16 to +64 B **E**).
+
+Tests: a walk over more rows than a chunk reaches each once and in order; a row declared by a
+callback of the first chunk is not reached by the record that callback was handed; one
+undeclared meanwhile is not handed; the full-room reply test (`a_reply_admitted_inside_a_full_rooms_call_reaches_its_get`)
+over the chunk.
+
+### 4.2 ST-2: each kind's call by its own body
+
+What is there **R**: `call_pinned` (`crates/wz-capi-coop/src/engine/pinned.rs` @
+`pub(super) fn call_pinned`) is the one hand-out of every kind; the sample's, the matching
+verdict's and the token's marshals are inlined in it, the reply's (`marshal_reply`) and the
+query's (`run_peer_queryable`) are out of line, and its frame is 792 B **M**. zenoh-pico has a
+body a kind: `_z_trigger_subscriptions_impl` 696, `_z_trigger_queryables` 216,
+`_z_trigger_query_reply_partial_inner` 648.
+
+What it becomes: the walk's match calls one body for each kind of call, made for that kind, so
+`call_pinned`'s frame is the walk's and a path carries one kind's room. Not an attribute on
+each arm: each kind's call is one body that every source of that kind reaches. Deleted: the
+kinds' arms inlined in `call_pinned`. The frame of each body is read at the step's build (the
+main session's `--frames`) before the step lands; target `call_pinned` at most 216 and each
+kind's body at most its zenoh-pico counterpart **E**.
+
+### 4.3 ST-3: the send's layers to zenoh-pico's four
+
+What is there **M**: from the door to the socket a put passes 14 frames (section 2), a reply
+16; zenoh-pico passes `_z_write`, `_z_send_n_msg`, `_z_transport_tx_send_n_msg` and the
+link's send. A frame costs its return address and its pushed registers, about 64 B, before any
+local. Seen on the paths: a message whose route the caller knows is handed to the generic
+dispatch of a network message (`dispatch_network_message_in`, 200) and from it to the route
+(`TxRoute::push`, 136), and a reply passes two such dispatches (`dispatch_reply_parts` 200,
+then `dispatch_network_message_in` 200); the stream's send is the link body's forward and the
+stream's (`tx_slot_send` 0 and 232) and then `hand_over` 104.
+
+What it becomes: layers taken out, none added: each step deletes a layer the send passes and
+calls the one below it from the one above. Which layers go, with the bytes of each and the code
+each deletes, is this section's reading, written with its completion table before ST-3's first
+step (the owner's ruling of 2026-12-18). Target: from the door to the socket at most zenoh-pico's
+depth from `_z_write` down (1,280 **M**).
+
+## 5. Completion
+
+- every path of section 2, read the same way, at or under zenoh-pico's: put 1,416, get 1,536,
+  a reply read 2,176, a query read and answered 3,376;
+- the room's bound by the kinds of rows is gone, and no layer ST-3 takes out is left beside
+  its replacement;
+- the four images of the size verdict do not grow over the replacement, and RAM does not grow;
+- every step's tests green, its deltas in its row.
+
+## 6. Questions
+
+- **Q1** (main session): the frames of zenoh-pico's side from the run's own library, where its
+  bytes are kept.
