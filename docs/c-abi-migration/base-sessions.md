@@ -1,9 +1,13 @@
-# Structural lane base-sessions: the sessions area of the smallest case, body by body
+# The sessions area of the minimal client build, body by body
 
-Status: the reading and the design of the lane, with its first step (S-KEY) carried in beside it.
-Nothing here was built or measured by this lane: every byte figure is either **read** from the size
-ledger's explain document named below or an **estimate** from the code, to be read on that
-document after the merge.
+Status: reference, 2026-11-28.
+
+The sessions area of the size ledger's case `pico-client-coop-nostd`, body by body against
+zenoh-pico, the steps that shape it (sections 3 to 5, 7 and 8), and the reading of its generic and
+inline copies with the gate that holds them (section 6, which `scripts/lib/inline_copies_gate.py`
+and `deploy/inline_copies.json` cite). A byte figure is either **read** from the explain document
+named in its section or an **estimate** from the code. Current figures are the size register's
+(`docs/size/README.md`).
 
 ## 1. The reading
 
@@ -63,27 +67,7 @@ on their instructions too: no step adds a call to them), **won**.
 The area rows move nothing of the case's total: a rule of `deploy/size_ledger.json` that names
 `keyexpr_match` for keyexpr, `link_life` and the session drive's read for transport and
 `ext_admit` for codec would read sessions at about 53,400 (1.94) and the case unchanged. That is
-the ledger's decision, not a step of this lane.
-
-### 2.2 The 2026-11-25 reading of this area, read again
-
-That reading measured 91,252 by symbol (a body inlined into an engine method was the engine's),
-against today's 61,712 by line: its ratios are not comparable to these. Its items:
-
-| item | then | now |
-|------|------|-----|
-| S1 a build-time region | designed | landed: an open by a region lays out no row (`arena.rs`, the preset's region a const of `wz-capi-pico`) |
-| S2 one face for a dial-only build | designed | landed (`faces::OneFace`) |
-| S3 one link state, one dial, one init | designed | partly: `arch-l0-driver.md` 6b-1 landed; 6b-2 to 6b-6 open (section 3, other lanes) |
-| S4 the session's state one value of the region, no count inside | designed | landed in the region form (`StateRegion`, `RegistryRegion`, `LinkRooms` placed in the arena); what is left of the open is the `Core`'s moves (T-OPEN, section 3) |
-| S5 the write filter and the listeners in zenoh-pico's form | designed | landed: one Interest a filter, in its row (`cb9ea0afa0`). The listeners' own table stays: without a heap a filter's row cannot hold its listeners without a bound per filter, which multiplies the rows; not a shape |
-| S6 one sample representation | designed | not in this area's bodies: the sample views are the doors' and the receive's |
-| S7 an unpaced replay in one lap | designed | landed (`ReplayPacing::REACHABLE`) |
-| S8 a key held once | designed | partly: H3 and H4 of `arch-l3-rows` remain (B3, B4 below) |
-| C2 callbacks outside the lock | | landed in the single-thread form (`pin_subscribers`, `PinnedFanOut`) |
-| C3 the session's lock in a one-thread build | | landed (`OneThreadLock`, 344 bytes in this area) |
-| C8 a row's latch | | kept (P11) |
-| C9 generation-checked handles | | an owner's decision (W4): leaving them out leaves a stale handle undefined, as in zenoh-pico |
+the ledger's decision, not a step of this area.
 
 ## 3. Steps, by expected bytes
 
@@ -91,13 +75,13 @@ against today's 61,712 by line: its ratios are not comparable to these. Its item
 call to the receive, the delivery or the put. Each step is read on the case's total and sessions
 row and reverted when they do not move by its expectation.
 
-### 3.1 Shape, this lane
+### 3.1 Shape, in this area
 
 What landed of these, and what replaced B3 and B4 (landed before as D3 and D5), is section 5.5.
 
 | step | change | expected (estimate) | receive | basis |
 |------|--------|--------------------:|---------|-------|
-| **B1 S-KEY (carried here)** | a key's last-holder release (`used` and the merge walk of `give_back`) is one cold body, `KeyStore::release`; `KeyRef`'s drop keeps only the count's exchange in line. Cherry-picked from branch `sz-sessions2` (`2e3073bc1f`, Change-Id `Icc89ee80e84a`), which was not on `main` | -300 to -800 | expected 0: a drop whose block keeps a holder takes no call, and a sample's receive is not expected to drop a block's last holder | `key_arena`'s lines in 25 bodies, 3,142 bytes, against its own bodies of about 840 |
+| **B1 S-KEY** | a key's last-holder release (`used` and the merge walk of `give_back`) is one cold body, `KeyStore::release`; `KeyRef`'s drop keeps only the count's exchange in line. Cherry-picked from branch `sz-sessions2` (`2e3073bc1f`, Change-Id `Icc89ee80e84a`), which was not on `main` | -300 to -800 | expected 0: a drop whose block keeps a holder takes no call, and a sample's receive is not expected to drop a block's last holder | `key_arena`'s lines in 25 bodies, 3,142 bytes, against its own bodies of about 840 |
 | B2 W1's residue | the session core's tables keep the key listener (`WriteFilterRow::for_listener`, `MatchingRow::owns_filter`, `declare_matching_listener_on`, the owned filter's undeclaration and its rank in the engine) only under a session-core feature that `wz-capi-coop/key-matching-listener` names | -150 to -300 | 0 | `undeclare_matching_listener` 511 and 351, `plane_has_room`, `PlaneBounds::of_filter` |
 | B3 D3 (H3) | the subscriber's undeclaration names its retraction from the key the removed row hands back, not from a second count of its block | -60 to -200 | 0 | `undeclare_subscriber`'s 188 `key_arena` bytes |
 | B4 D5 (H4) | `KeyAnchor` of no size where no ABI keeps an anchor (the pico ABI fills one only on its advanced plane) | -100 to -200, and 32 bytes a row | 0 | the anchor's field and drop in each callback row |
@@ -137,11 +121,6 @@ bytes off `used`; `impl Drop for KeyRef` is `#[inline]` and calls it only when t
 lowered was the last. The test `only_the_last_holder_of_a_block_gives_it_back` holds a block kept
 by a dropped and a let-go holder, freed by the last, and the bump area given back whole.
 
-What the main session reads to land it: the case's total and the sessions row against section 1;
-`KeyRef::drop` and the `key_arena` lines of `declare_write_filter`, `SessionKeys::key`,
-`declare_keyexpr_where`, `Declaring::keyed`, `undeclare_subscriber` and `put_on_links` in the
-explain document; the receive at arm W, which should not move.
-
 ## 5. One declaration path (owner, 2026-11-28: structure, not trims)
 
 Read on the explain document of `pico-client-coop-nostd` dated 2026-11-28 and on
@@ -154,7 +133,7 @@ The brief named two causes of the subscriber row's +3,360: the id walk and the k
 count, H2 and H3 of `arch-l3-rows`. Both premises are false on today's tree: H1 (the id minted
 by the tables, D1 and D2), H2 (the row's handle across the port, D4), H3 (the retraction read off
 the row, D3, D3q, D3t) and H4 (`KeyAnchor` of no size, D5) are landed. B3 and B4 of section 3
-are therefore done by those steps and are not steps of this lane.
+are therefore done by those steps.
 
 ### 5.2 The layers a subscriber's declaration passes now
 
@@ -222,18 +201,16 @@ Invariants each table keeps:
 | D-OWN | the own declaration named across the port by its row (`KeyexprRef`), found with no walk (C2) | -20 to -60 | 0 |
 | D-HOLD | the door's hold of the own declaration moves into the row (C3): one count, no retain and release pair | -100 to -250 | 0 |
 
-### 5.5 Landed in this lane (branch `sessions-shape-1128`), not built or measured by it
+### 5.5 Landed
 
-Every figure is an estimate the main session reads on the explain document of
-`pico-client-coop-nostd` and `pico-api-coop-nostd` after the merge; a step that does not move by
-its expectation is reverted. None changes a body of the receive, the delivery or the put.
+Every figure is an estimate, read on the explain documents of `pico-client-coop-nostd` and
+`pico-api-coop-nostd`. None changes a body of the receive, the delivery or the put.
 
 | step | commit | what it did | tests that hold it | expected |
 |------|--------|-------------|--------------------|---------:|
 | B1 S-KEY | `ad9776068c` (cherry-pick of `2e3073bc1f`, same Change-Id) | a key's last-holder release is one cold body, `KeyStore::release` | `key_arena::tests::only_the_last_holder_of_a_block_gives_it_back` | -300 to -800 |
 | S-UND | `753e6012f2` | `undeclare_entity` hands its reading and the row to one closure, so the undeclaration's answer is built once; the tables hand a subscriber's (un)declaration back as made | `session_tables::tests::only_a_change_of_the_subscribers_moves_their_epoch`; the retraction tests of `session_tables/tests.rs` unchanged | -150 to -350 |
 | B2 (W1) | `1885dd6391` | `FilterOwner` names a write filter's owner; the key listener's variant, `MatchingRow::owns_filter`, `PlaneBounds`'s listeners' bound and `declare_matching_listener_on` only under `wz-session-core/key-matching-listener` (on by default), which `wz-capi-coop/key-matching-listener` names and the pico ABI leaves off | `session_tables::tests::a_listener_on_a_filter_leaves_the_filter_standing` (its size assertion in a build without the feature); the two key-listener tests under the feature; `entity_tables::a_build_without_key_listeners_refuses_one_as_not_built` unchanged | -150 to -300 |
-| design | `4187dcd17b` | sections 5.1 to 5.4 | | |
 | D-ENTRY | `745a356f9c` | `SlotMap::vacant` and `Vacant`; `Declaring::admit` and `EntityPlace::put`; `SessionTables::admit_subscriber` and `SubscriberPlace::put`; `Declaring::declare` and `declare_subscriber` adapters over them; the engine admits, then takes the wire key and the sink out of its frame and puts (`refused_row` gone) | `slot_map::tests::a_slot_taken_and_dropped_unwritten_is_free_again`, `session_tables::tests::a_subscriber_admitted_and_dropped_unput_declares_nothing`; every declaration test of `session_tables/tests.rs` and `wz-capi-coop` unchanged | -200 to -450 |
 | D-OWN | `4b8c2e37ae` | `WireKey` names the own declaration as a `KeyexprRef` (`with_own`, `own_declared`); the engine reads it at its row (`keyexpr_at`), and the queryable's and liveliness entities' declarations, whose own id is `0`, no longer walk the declarations for it | `wz-capi-port` `a_key_names_its_entitys_own_declaration_apart_from_the_wire`; `wz-capi-pico` `a_prefix_declaration_names_the_rest_of_the_key_as_suffix` (the row named); `held_keys` unchanged | -20 to -60 |
 
@@ -298,7 +275,7 @@ field offset at each call site of an inlined caller), so the 164 bytes are a cei
 expectation: about -30 to -100 bytes in all, the sign unsure per family. No step is taken on them
 before 6.2 counts their call sites.
 
-The other areas of the case, for the record of the same question (not this lane's bytes):
+The other areas of the case, for the record of the same question (not this area's bytes):
 transport holds 1,119 bytes beyond each family's largest, the SCE runtime's `Engine` once per
 machine (`run_turn`, `new_in_place`, `process_event`, `initialize`), which is SCE's code, read
 only from wz; codec 540, `pull::lend_body` once per record kind, whose view's default and read are
@@ -316,11 +293,11 @@ Those are the families the structure is read for.
 
 ### 6.2 The reading, per inlined function
 
-The listings handed over first were of the shipped, stripped `libwz_capi_pico.so`, which carries no
-line table: `--inlines` names no frame in them (no `inlined by` line). The lane read instead the
+The stripped `libwz_capi_pico.so` carries no line table: `--inlines` names no frame in it (no
+`inlined by` line). The reading is of the
 library of the same build that keeps its debug sections (the size gate's
 `capability-cost/<case>/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`, whose code the
-shipped file carries unchanged), with `objdump -d -l --inlines --no-show-raw-insn -C`. Each run of
+stripped file carries unchanged), with `objdump -d -l --inlines --no-show-raw-insn -C`. Each run of
 instructions is put in the sessions area by its innermost wz source line, as the explain document
 does (52,412 bytes read this way against its 51,857 for `pico-client-coop-nostd`; 266,847 against
 268,078 for `pico-api-coop-nostd`), and counted to every wz function of its inline chain but the
@@ -379,7 +356,7 @@ client listing: the door's `EntityKey::up_to` (320 bytes, its own body), `Entity
 the engine gains the own key's declaration in its hold of the lock and its undoing under a refused
 entity, in every engine of the port. Expected -150 to -300, unchanged; not in this group.
 
-### 6.4 Landed from 6.2 (branch `sessions-shape-1128`), not built or measured by the lane
+### 6.4 Landed from 6.2
 
 Each is the attribute on the one function whose copies the table counts; none adds a call where a
 sample passes. Expected: the family's bytes less one body and about 10 to 15 bytes a call site.
@@ -392,7 +369,7 @@ sample passes. Expected: the family's bytes less one body and about 10 to 15 byt
 
 ### 6.5 The line between size and speed: attributes at the control's entry points, not a crate
 
-The ship profile builds every crate at `opt-level = 3` with fat LTO (`crates/Cargo.toml`,
+The `capi-nostd` profile builds every crate at `opt-level = 3` with fat LTO (`crates/Cargo.toml`,
 `[profile.capi-nostd]`); only `wz-app-schema`, `wz-auth` and `wz-tls-pem` are built for size, by
 crate. A crate's level applies to its own code: a generic it defines is built at the level of the
 crate that instantiates it (the profile's own note). Every family of 6.2 but I-LOC's lies in a
@@ -472,7 +449,7 @@ bytes), so a step of 6.4 undone is refused there even where the client case hold
 is); Layer C0 runs `--selftest`. By hand, `size_ledger_gate.py --measure ID` writes the record the
 gate's `--measure ID` reads.
 
-**Landed** (branch `inline-gate-1128`, built and run by no lane yet):
+**Landed:**
 
 | step | commit | what it did | tests that hold it | size, receive Ir |
 |------|--------|-------------|--------------------|------------------|
@@ -486,7 +463,7 @@ name printed as read under no family is corrected in the same commit.
 **The first run on a merged build read no family of 6.2** (`8c6d3c1f1f`, every case): the
 frames reached the gate (pico-client-coop-nostd: 1,957 functions, 15,538 copies), but every frame
 of wz code named its function by a bare DW_AT_name (`load`, `get<u8>`, `{closure#0}<..>`)
-with no file. The case builds have line tables only, the one build the shipped file is stripped
+with no file. The case builds have line tables only, the one build the stripped library is made
 from, and LLVM writes such a unit's subprograms with a name and `DW_AT_inline` alone: no linkage
 name, no namespace, no DW_AT_decl_file (read with `readelf --debug-dump=info` on the case's
 library). So no family carried a path, the hot names matched none, the families of one bare name
@@ -507,7 +484,7 @@ merged build.
 
 Open: the families of one name in one file are one, since the build states nothing more. A build
 with `debug = "limited"` would state linkage names and declared files, at the cost of changing the
-one build every size figure and the shipped file come from, which is not this lane's to decide.
+one build every size figure and the stripped library come from, which is the owner's to decide.
 
 ## 7. One body per table operation (owner, 2026-11-28: the no-heap tables' bodies)
 
@@ -520,7 +497,7 @@ plans one non-generic body per operation, taking what the type decides as argume
 Read on the unstripped libraries of the `sessions-shape-1128` build (6.2's method: `objdump -d -l
 --inlines` of `capability-cost/<case>/x86_64-unknown-linux-gnu/capi-nostd/libwz_capi_pico.so`),
 each inlined frame put in the `slot_map.rs` function whose lines hold it (`slot_map.rs` is the same
-on this lane's base). Every table of both cases is of the region policy (`Meta, N, Region` in every
+on the base of section 7.3). Every table of both cases is of the region policy (`Meta, N, Region` in every
 frame), so both of its columns are lent tables (`LentSeq`, the `LaidOut` bound).
 
 Copies / bytes / bytes beyond the largest copy:
@@ -566,10 +543,7 @@ delivery and the put keep the wrapper in line and call the same one body they ca
 | T-ENTRY | `entry` and its `Entry` | the entry keeps the row's place `find_lent_row` answered; its read is the row's `Option` alone | -200 to -300 | -600 to -900 | 0: no copy in a hot body |
 | T-ITER | `iter` | read after T-WALK is measured: a walk by cursor would add a call a row where the api case's dispatch walks the subscribers | open | open | open |
 
-Each step is measured by the main session against the same base and reverted when it does not
-shrink.
-
-### 7.3 Landed (branch `table-bodies-1128`), not built or measured by the lane
+### 7.3 Landed
 
 Each step adds one non-generic body for the lent columns and leaves the fixed, growable and on-use
 tables on the slice bodies they had; the receive, the delivery and the put call the same number of
@@ -588,7 +562,7 @@ slice handed to `Core::retire_at` / `pin_at` (about 16 bytes), below the rule fo
 own. T-ITER stays open: `iter` walks two slices in line, and one body would add a call a row in the
 api case's event dispatch; it is read again once T-WALK is measured.
 
-## 8. The next group read on the listing (branch `sessions-next-1128`)
+## 8. The next group read on the listing
 
 ### 8.1 The reading
 
@@ -656,14 +630,14 @@ undoing under a refused entity into `SessionEngine`'s contract (`wz-capi-port` `
 every engine of the port changes in the same commit: `wz-capi-coop`, `wz-capi-core`
 (`engine_port.rs`, `drive/router_node/engine.rs`) and the advanced subscriber host's test
 engine, with zenoh-pico's order of the `DeclKexpr` before the entity's declaration kept by each.
-A contract of four engines changed without a build of any of them is the change this lane cannot
-check before the merge; it goes to a lane that builds them, with 5.6's design and the expectation
+A contract of four engines changed in one commit needs a build of each of them; it goes to a
+change that builds them, with 5.6's design and the expectation
 there (-150 to -300).
 
-### 8.6 Landed in this lane, not built or measured by it
+### 8.6 Landed
 
 | step | commit | what it did | tests that hold it | client | api | receive |
 |------|--------|-------------|--------------------|-------:|----:|---------|
 | L-LIVE | `ef9b6d3b5f` | `FacesHeld`'s drop lets the session and then the faces' places go; `faces` a `ManuallyDrop` | `tests::listen::an_operation_holds_every_face_with_a_link_and_lets_each_go` (no place held after: red if the drop forgets the faces), `an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing` | 0 | -300 to -450 | 0: `face_turn`'s copy loses a call |
-| I-SLOT | `021b8b5859` | `take_lent_slot` and `erased_rows`; `SlotMap::take_slot` the insert's one call | `slot_map::tests::a_lent_table_takes_a_rows_slot_by_the_one_body` (new); `a_slot_taken_and_dropped_unwritten_is_free_again`, `a_lent_table_adds_its_free_slots_by_its_rows_stride` unchanged | -200 to -350 | -450 to -700 | 0: no insert on the receive |
+| I-SLOT (reverted, 8.3) | `021b8b5859` | `take_lent_slot` and `erased_rows`; `SlotMap::take_slot` the insert's one call | `slot_map::tests::a_lent_table_takes_a_rows_slot_by_the_one_body` (new); `a_slot_taken_and_dropped_unwritten_is_free_again`, `a_lent_table_adds_its_free_slots_by_its_rows_stride` unchanged | -200 to -350 | -450 to -700 | 0: no insert on the receive |
 | G-KIND | `4a70793095` | `hold_keyexprs`, one body per storage policy for the put's two holds | `session_tables::tests::every_kind_of_entity_holds_its_prefix_declaration_alike`, `an_entity_holds_the_declaration_of_its_own_key_its_form_states`, `one_declaration_named_twice_by_an_entity_is_held_once` | 0 to -40 | -150 to -250 | 0 |
