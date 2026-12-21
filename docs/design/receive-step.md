@@ -81,14 +81,46 @@ to one value of the bound. Made on branch `rs1-1221`; its test is
 `tests::listen::a_read_bounded_at_nothing_keeps_the_sessions_entries`, red before it at its CONTROL,
 a read that takes nothing.
 
-### 3.2 RS-2: the session's due read three times a step
+### 3.2 RS-2: the dues a step reads, and what its turn moves
 
-A step reads the session's due (`Session::session_came`) in `due_left_us`, in `end_pass` and in
-`report_read`, and walks the rows' dues twice (`face_entries`, `Session::rows_due_us`); zenoh-pico
-reads none in its read. Whether one reading can serve the step turns on what the row's turn moves
-between them: a row's due word and the session's due are written by the turn, and the report has
-to read what the turn left. Not a step until that is read: which writes of the turn move a due,
-and whether each is told where the walk could read it.
+zenoh-pico's read moves no due and reads none. A receipt sets a flag on the peer
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @ `peer->common._received = true;`); the lease is
+judged by a task of its own, which reads and clears that flag once a lease
+(`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `if (curr_peer->common._received) {`, `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `return _z_fut_fn_result_wake_up_after((unsigned long)ztu->_common._lease);`).
+
+wz's step reads the dues at these places:
+
+| reading | where | what it reads |
+|---|---|---|
+| 1 | `seat_wait` @ `let due_us = self.due_left_us(faces_due_us, now_us);`, after `face_entries` | the rows' dues, then the session's word twice: `session_came`, then `due_us` again in `due_left_us` |
+| 2 | `end_pass` @ `if found \|\| self.session_came(pass.now_us) {` | the session's word once |
+| 3 | `report_read` @ `self.due_left_us(self.rows_due_us(), now_us)`, only where the program asks a report | the rows' dues walked again, the session's word twice |
+
+What the turn of a row that reads a Push writes between them:
+
+| write | where | moves a due |
+|---|---|---|
+| the receipt's stamp | `crates/wz-session-core/src/session_actions.rs` @ `pub(crate) fn note_received_at(&self, now_ms: u64) {` | no: one store, no re-arm, as zenoh-pico's flag; the timers find the later lease when the one they hold falls due |
+| the pump's due | `crates/wz-capi-coop/src/engine/direct.rs` @ `self.arm_pump(face, due_us);`, at the end of every step of the row | written each step; on an established link whose word is held it is the chains' due alone, the same as before the step unless a chain was staged |
+| the link's word | `rearm`, `hold_due`, `lower_due` in `session_actions.rs` | only where a stamp other than the receipt's changed (a keep-alive's tick, the establishment, a lease adopted) or the word was to be read anew |
+| the session's word | `crates/wz-capi-coop/src/engine.rs` @ `lock.due.leave(core);` | only where a hold of the session let go with its due's inputs moved (`let_go_moved`); a hold that moved nothing writes nothing |
+| the life's due | `crates/wz-capi-coop/src/engine/direct.rs` @ `face.words.read.due.life.set(at_us);` | only where the turn looked at the life |
+
+So the turn moves a due only where it did more than read: a look, a hold that moved the session,
+a stamp other than the receipt's. Readings 2 and 3 read after it and stay: each is what the turn
+left, and a sign that the turn moved nothing would be a write in every one of those places, to
+save one load (reading 2) or a walk made only for a report the program asked (reading 3), which
+zenoh-pico does not make at all.
+
+What is read twice with nothing between: the session's word inside `due_left_us`.
+`session_came` loads and decodes it, and `due_left_us` loads and decodes it again on the same
+`now_us`. One reading answers both: `None` (owed now) is 0 left, and a due at or before `now_us`
+is 0 left by the subtraction that saturates. RS-2a reads it once: `due_left_us` makes the one
+reading, and `session_came` is `due_left_us(u64::MAX, now_us) == 0`, the router's ring and the
+joined parts read first in `due_left_us` as they are in `session_came` now. Deletes the second
+load and decode of the word at readings 1 and 3, and `session_came`'s own body. Register row
+`deploy/size-steps/register/receive-step-2.toml`. The rows' second walk and reading 2 are not
+steps.
 
 ### 3.3 Not a step: the relay of what the wait found
 
