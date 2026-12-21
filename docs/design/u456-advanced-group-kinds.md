@@ -1,13 +1,14 @@
-# U4, U5, U6: advanced, the group and the get, query and token kinds at zenoh-pico's shape
+# Advanced, the group and the get, query and token kinds at zenoh-pico's shape
 
-Status: design, 2026-11-30, on `def2719abe` (int-1130a). Rows U4, U5 and U6 of the byte plan for
-`pico-api-coop-nostd` (the twin) under zenoh-pico's 280,287 B (`plan.md` sections 1.3, 4 and 5.2): the
-three structures the plan priced (-10,000, -10,000 and -6,000) and no lane had stepped. It applies
+Status: in progress, 2026-12-07.
+
+Rows U4, U5 and U6 of the byte plan for `pico-api-coop-nostd` (the twin) under zenoh-pico's
+280,287 B (`plan.md` sections 1.3, 4 and 5.2): the three structures the plan priced (-10,000, -10,000
+and -6,000), read at `def2719abe`; the state of every step is 4.1. It applies
 `docs/c-abi-architecture.md` P1 (one fact, one owner), P3 (region memory), P5 (static composition) and
 P11 (a callback's life a property of its row), and steps past the lanes that own each area:
 `docs/c-abi-migration/advanced-as-kind.md` sections 5 and 10 (B8, S5, U4a to U4g), `group-face.md`
 (G0 to G6, U5a to U5c), `kinds-cost.md` (K1 to K6), `entity-machine.md` (E1 to E5) and `get-querier.md`.
-Nothing here was built or measured by this note.
 
 ## 0. Reading
 
@@ -470,9 +471,8 @@ cooperative engine's form; what another engine still holds is named under "left"
 | U5-7 | open | | | the table-engine instances of `MulticastPeerPolicy` and `SessionFsmMulticastPolicy` are on main (`multicast_dispatch.rs`). The pinned SCE compiles the chart's class (ADR 0168 stages 1 to 3) and reads host words as inputs (ADR 0172), so nothing waits on SCE: `transport.scxml` takes `heard_ms` and `sent_ms` as inputs and one lease superstate (transport-l2 6.10), and moves up after D5 |
 
 **Read again on main at `9d23f37f95` (2026-12-07)**, by grep of the names each row deletes: the rows
-whose state 1.4 and 3.3 held, and the three open rows above. U4-13 (`CachedSample`, `HeapSamples`,
-`SampleBody::to_cached` stand in `advanced_cache.rs`) and U5-7 (both policies stand in
-`multicast_dispatch.rs`) are open as read at `ecad8ad83b`; U4-12 is partly (`EngineHolder` stands).
+whose state 1.4 and 3.3 held, and the open rows above. U5-7 is open (both policies stand in
+`multicast_dispatch.rs`); U4-12 is partly (`EngineHolder` stands).
 
 | step | state | commit | held by | left |
 |---|---|---|---|---|
@@ -495,10 +495,10 @@ whose state 1.4 and 3.3 held, and the three open rows above. U4-13 (`CachedSampl
 | U6-4 | done | `3bae72d7ff`, `b620a9cc84`, `b50e5ce04f` | the row's tests but one: `the_tokens_of_faces_that_went_are_owed_as_one_relation_of_tokens` is not on main (it went with `OwedTokens`, `c6ba0ebf05`) | nothing on the twin; the observer engines' answer is U1's residual row T1 |
 | U6-5 | done | `522b38a8e3` | `a_cancelled_get_ends_without_a_step`, `a_get_cancelled_before_its_answer_is_handed_nothing_after_the_cancel`; the row's third test, `a_fan_cancelled_inside_its_issue_is_ended_by_the_issue`, is not on main | nothing: `CancellableFan` is gone; one `TokenLink` names its engine and the get's row (`crates/wz-capi-port/src/cancellation.rs` @ `pub const fn of_row(word: u64) -> Self`). `FanCanceller::cancel_fan` stands as the call an engine's canceller answers by that key |
 
-Totals over section 4's 44 steps: 40 done (U5-1 to U5-5 in the twin's form, each with the rest another
-engine holds named above), 2 partly (U4-12, U5-6), 2 open (U4-13, U5-7), 0 withdrawn. None of the four
-can start in this note alone: U4-12's rest is D3-8's, U4-13 waits on D3-4, U5-6's rest and U5-7 on D5
-(U5-7 on TR6 too).
+Totals over section 4's 44 steps: 41 done (U5-1 to U5-5 in the twin's form, each with the rest another
+engine holds named above), 2 partly (U4-12, U5-6), 1 open (U5-7), 0 withdrawn. None of the three
+can start in this note alone: U4-12's rest is D3-8's, U5-6's rest and U5-7 wait on D5 (U5-7 on TR6
+too).
 
 The prerequisites, read the same way: group-face G1 done (`group-face.md` 5.4;
 `a_joined_group_is_the_face_row_at_its_place_and_holds_no_link`), G2 and G4 done (5.5); G3 partly
@@ -515,7 +515,7 @@ group's pump stepped by a read that waits in the group's receive), so the two na
 end state, not a rest (`step_group_row`, `poll_groups` and `read_groups`
 are gone).
 
-So U4 is done but for U4-12 and U4-13, which wait on other lanes. U5-1, U5-3 and U5-5 are done on
+So U4 is done but for U4-12, which waits on D3-8. U5-1, U5-3 and U5-5 are done on
 the twin, each with the small rest named; U5-2 is done but for what T9 deletes; U5-6's walk is done, with a link's copy of it kept, and its rest goes with D5; U5-4 is done
 but for what T9 deletes; U5-7 waits on D5 and TR6.
 
@@ -532,10 +532,8 @@ but for what T9 deletes; U5-7 waits on D5 and TR6.
 
 ## 6. What this note does not claim
 
-- Nothing here was built or measured. Every body figure is the explain at `def2719abe`; every range is an
-  estimate from those bodies and zenoh-pico's for the same job, to be read by line in its lane before it
-  is promised.
+- Every body figure of sections 0 to 3 is the explain at `def2719abe`; every range is an estimate from
+  those bodies and zenoh-pico's for the same job, not a reading of the landed step.
 - The advanced bar (16,316) compares bodies by name; a body inlined into a non-advanced one is counted
   where it was inlined.
-- That the client is unchanged by every step: expected, since it links none of these bodies, and to be
-  read by main at each step.
+- That the client is unchanged by every step: expected, since it links none of these bodies.
