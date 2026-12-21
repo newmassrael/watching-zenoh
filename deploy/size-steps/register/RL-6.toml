@@ -1,0 +1,15 @@
+title = "the process-wide pools made at the first open and reached through one word"
+design = "docs/size/steps/reloc-free.md"
+section = "3.8"
+status = "not-started"
+families = ["open-close"]
+cases = []
+owner = "one-owner"
+# Step 6 of RL, taken apart from it: RL has had no step since RL-1 and no worktree. The shared
+# library's static RAM: wz_capi_coop::engine::owners::PROCESS 1,552 B (made at its first lock
+# since 910efc7bc7, still laid whole in .bss) and wz_node_time::instruments::PROCESS 200 B (note
+# 2). The owner pool is linked only where cfg wz_owners holds (read-team, concurrent-reads, host),
+# so no case of the ledger and not the ship DLL; its measure is the shared library's RAM.
+estimate = [1544, 1736]
+deletes = ["OwnerPool::PROCESS"]
+after = ["RL-1"]

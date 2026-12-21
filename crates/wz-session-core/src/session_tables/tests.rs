@@ -305,6 +305,14 @@ type Tables = SessionTables<Calls, Built>;
 
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
+    /// Give back a chain a taken get lent, through the hold: what a test that reached the tables
+    /// since the take does (`HeldLentChain::give_back` reaches the rows with no hold).
+    #[cfg(feature = "storage-profile")]
+    fn give_held_back(&mut self, lent: crate::reply_hold::HeldLentChain<P>) {
+        let held = self.held_lend();
+        self.held.lend(held).give_chain_back(lent);
+    }
+
     /// The one exit of a hold taken with its row whatever the session rules
     /// ([`KeyGoes::WithRow`]), as the tests read it: the id to retract when that was the last
     /// hold of a told declaration.

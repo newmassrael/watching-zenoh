@@ -3757,14 +3757,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .is_some()
     }
 
-    fn time_now(&mut self) -> (u64, bool) {
-        // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
-        let pump = unsafe { LinkRx::link_mut(&mut self.rx.held) };
-        let now_ms = pump.now_ms();
-        let due = pump.owes_out_of_band() || pump.due_ms(now_ms).is_some_and(|due| due <= now_ms);
-        (now_ms, due)
-    }
-
     fn holds_input(&self) -> bool {
         // SAFETY: as `LinkRx::lent`'s.
         unsafe { self.rx.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer()
@@ -3947,12 +3939,20 @@ pub(crate) struct ReaderOwn {
     #[cfg(feature = "listen")]
     asks: bool,
     /// The bound of a wait for input, in milliseconds, the session's entries in `room` were put
-    /// under where they are kept for the next wait (`Session::seat_wait`), and 0 where that wait
-    /// puts them anew: after a turn of the session that a move of the links owed, as each change
-    /// of what they name does, and before one that takes a connection (`Session::session_turn`).
+    /// under where they are kept for the next wait (`Session::seat_wait`), and [`NOT_KEPT`] where
+    /// that wait puts them anew: after a turn of the session that a move of the links owed, as each
+    /// change of what they name does, and before one that takes a connection
+    /// (`Session::session_turn`). A bound of 0 is kept as any other: a session the application
+    /// drives waits for nothing.
     #[cfg(any(feature = "listen", feature = "group"))]
     kept_ms: u32,
 }
+
+/// The reader's mark of a wait whose session's entries the next wait puts anew
+/// (`ReaderOwn::kept_ms`): the one bound no wait is kept under. A bound of `u32::MAX` ms is kept as
+/// one less, both past any due a session keeps.
+#[cfg(any(not(wz_one_face_read), feature = "listen", feature = "group"))]
+const NOT_KEPT: u32 = u32::MAX;
 
 impl ReaderOwn {
     /// What a reader owns before its first read: the rows `room` the open made, where the
@@ -3976,7 +3976,7 @@ impl ReaderOwn {
             #[cfg(feature = "listen")]
             asks: false,
             #[cfg(any(feature = "listen", feature = "group"))]
-            kept_ms: 0,
+            kept_ms: NOT_KEPT,
         }
     }
 }
@@ -9111,7 +9111,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.waits_moved.load(Ordering::Relaxed)
             && self.waits_moved.swap(false, Ordering::Acquire)
         {
-            own.kept_ms = 0;
+            own.kept_ms = NOT_KEPT;
         }
         let lent = own.lent;
         let waited = match self.pump_wait(own, lead.task, lead.most_us, ready, lent.rows(), now_us)
@@ -11130,7 +11130,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // message that declares has the next wait put nothing anew; a connection taken below
             // may, and a port let go of with it.
             if core.engine.ledger.links_moved(core.seen().moves) {
-                own.kept_ms = 0;
+                own.kept_ms = NOT_KEPT;
             }
             #[cfg(feature = "scout-answer")]
             core.answer_scouts(core::mem::take(&mut own.scouts));
@@ -11154,7 +11154,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The ports the pass's wait found ready are asked first, off the marks it left.
         #[cfg(feature = "listen")]
         let read = if served.accepts || own.ports.row().is_some() {
-            own.kept_ms = 0;
+            own.kept_ms = NOT_KEPT;
             self.accept_links(
                 &mut own.ports,
                 #[cfg(feature = "listen-in-background")]
@@ -11645,9 +11645,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let kept_ms = own.kept_ms;
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let kept_ms = 0u32;
+        let kept_ms = NOT_KEPT;
         #[cfg(any(feature = "listen", feature = "group"))]
-        if kept_ms != 0 {
+        if kept_ms != NOT_KEPT {
             own.room.keep_beside_faces();
         } else {
             own.room.clear();
@@ -11690,7 +11690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = due_us.min(most_us);
         let mut holds = None;
         let _waiting;
-        let (session_us, ports_stack_us, session_look) = if kept_ms == 0 {
+        let (session_us, ports_stack_us, session_look) = if kept_ms == NOT_KEPT {
             let held = holds.insert(self.live()?);
             // Input a group holds is read at once, so nothing is put and the clock is not read for
             // a wait that would be none.
@@ -11761,9 +11761,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 let keeps = keeps && !self.joins_groups;
                 own.kept_ms = if keeps {
-                    core.engine.config.idle_wait_ms
+                    core.engine.config.idle_wait_ms.min(NOT_KEPT - 1)
                 } else {
-                    0
+                    NOT_KEPT
                 };
             }
             #[cfg(not(any(feature = "listen", feature = "group")))]
