@@ -29,8 +29,6 @@
 //! steps its session, or its read task, is what brings the link back.
 
 use crate::atomic::{AtomicBool, AtomicU8, Ordering};
-#[cfg(feature = "time-base")]
-use alloc::sync::Arc;
 use core::any::Any;
 use core::num::{NonZeroU32, NonZeroU64};
 use core::ops::{Deref, DerefMut};
