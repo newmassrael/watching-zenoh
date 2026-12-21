@@ -11,5 +11,7 @@ owner = "decl-ult-1218"
 estimate = [2800, 7600]
 # keyexpr_row_by_id stays: the one search by id, the wire's resolver of ours among its callers,
 # and an id minted unchecked, as zenoh-pico's counter is, names two keys once a u16 wraps.
-deletes = ["SessionTables::declare", "SessionTables::declare_own", "Session::undeclare_entity_as"]
+# undeclare_entity_as stays: folded into undeclare_row_as, every port's call built a row-or-word
+# Result, and by their symbols nostd grew 119, pdef 123, api 387, ship 323; its one word is less.
+deletes = ["SessionTables::declare", "SessionTables::declare_own"]
 after = ["ONE-decl-layer-3", "ONE-decl-body-1", "ONE-decl-body-2", "ONE-decl-body-2b", "ONE-decl-body-3", "ONE-decl-body-3b"]
