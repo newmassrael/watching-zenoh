@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Hosted reds of main are paid: pico option field reader, citation anchor, the ssot tables and the Miri inventory.
+'''
+changes = '''
+querier options read in the publisher form; one-line citation needle; second-form and value tables match the gate, two new copies named to their owning lanes; tests moved to the modules Miri reads; unsafe mapping_id read moved to the port; loom-only modules judged by cfg.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2220 passed; 15 failed; 30 ignored; 0 measured; 0 filtered o, 15 known, 0 new; miri_inventory --check 120 unread OK; ssot gates match their tables; static gates 0.
+'''
+carry = '''
+Defect fixes judged on correctness; no ceiling or budget raised.
+'''
