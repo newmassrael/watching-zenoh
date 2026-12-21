@@ -6318,7 +6318,7 @@ impl SharedSession {
     /// (`vendor/zenoh-pico/src/session/resource.c` @
     /// `_z_resource_slist_value(res_ptr)->_refcount--;`). By the row and not the id: a declaration
     /// retracted whatever held it ([`Self::undeclare_keyexpr`]) leaves its id to a later one once
-    /// the ids wrap, and its row, whose generation moved on, names nothing.
+    /// the ids wrap, and its row, out of every lookup until its last hold frees it, names nothing.
     ///
     /// The count and the retraction are one step under one lock: releasing the
     /// lock between them would let an [`Self::acquire_keyexpr`] find the entry at
@@ -6341,8 +6341,9 @@ impl SharedSession {
 
     /// The keyexpr declarations this session currently holds, `(id, keyexpr)`
     /// — the SSOT every new face is replayed from. In the order of their rows: a
-    /// row a retracted declaration left is taken by the next one, so this is the
-    /// order they were declared in only while none was retracted. A replay does not
+    /// row a retracted declaration left, once its last hold went, is taken by the
+    /// next one, so this is the order they were declared in only while none was
+    /// retracted. A replay does not
     /// depend on it: each declaration names its key whole, so the declarations of
     /// key expressions may reach a peer in any order, as long as all of them come
     /// before the entities that name them ([`Self::face_up`]).

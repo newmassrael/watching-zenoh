@@ -2907,6 +2907,19 @@ impl<'a, K: 'a, T: 'a, L: RowLayout, H: 'a> SlotsRef<'a, K, T, L, H> {
         unsafe { Self::row(self.rows.row(handle.place(), Self::STRIDE)) }
     }
 
+    /// The head the slot of the retired row `handle` names keeps beside it, by a pointer that
+    /// reaches the slot's whole cell, as [`Self::get_headed`] hands a live row's: what a table that
+    /// counts the holders of a row it retired at the row's head reads.
+    pub fn retired_head(&self, handle: Handle<K>) -> Option<NonNull<H>> {
+        let slot = self.meta.get(handle.place())?;
+        if slot.state != State::Retired || slot.named() != handle.generation() {
+            return None;
+        }
+        // SAFETY: the place of a slot this table holds a row in.
+        let place = unsafe { self.rows.row(handle.place(), Self::STRIDE) };
+        Some(RowCell::<H, T>::head_at(place))
+    }
+
     /// The row `pinned` holds in its slot, live or retired.
     pub fn pinned(&self, pinned: &Pinned<K>) -> Option<&'a T> {
         let handle = pinned.handle;

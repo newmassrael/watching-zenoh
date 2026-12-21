@@ -140,7 +140,7 @@ ROW_HOLDS = ("slot_map::tests::two_rows_of_one_walk_",
              "slot_map::tests::a_table_keeps_its_rows_apart_",
              "_tables_head_kept_past_its_borrows_",
              "session_tables::tests::a_hold_kept_across_",
-             "session_tables::tests::a_stale_hold_",
+             "session_tables::tests::a_retracted_hold_",
              "session_tables::tests::a_key_expression_declaration_names_its_row",
              "session_tables::tests::a_declarations_facts_are_read_at_its_counts_address",
              "session_tables::tests::one_declaration_puts_an_entity_of_every_kind_in_its_own_table")

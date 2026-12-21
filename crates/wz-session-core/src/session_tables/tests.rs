@@ -1087,37 +1087,41 @@ fn a_hold_kept_across_a_growable_tables_writes_reads_where_its_row_lies() {
     a_hold_kept_across_the_tables_writes(&mut tables);
 }
 
-/// Put a later declaration in the slot the stale declaration `stale` held, and give back every
-/// other declaration the walk to it put: the table's free slots are walked until the slot comes up.
+/// Put a later declaration in the slot the declaration `went` held, once its last hold was given
+/// back, retracting and giving back every other declaration the walk to it put: the table's free
+/// slots are walked until the slot comes up.
 fn the_slot_taken_again<P: Storage>(
     tables: &mut SessionTables<Calls, P>,
-    stale: &KeyexprDeclared,
+    went: &KeyexprDeclared,
 ) -> KeyexprDeclared {
     for _ in 0..4096 {
         let later = tables
             .declare_keyexpr("demo/later")
             .expect("room for a declaration");
-        if later.at == stale.at {
+        if later.at == went.at {
             return later;
         }
         assert_eq!(tables.retract_keyexpr(later.handle), Some(later.id));
+        assert_eq!(tables.undeclare_keyexpr(later.handle), None);
     }
-    panic!("the stale declaration's slot is never taken again");
+    panic!("the slot its last hold freed is never taken again");
 }
 
-/// A hold whose declaration a retraction took whatever held it names none (`0`) once its slot
-/// holds a later declaration, never that declaration's id, and given back there goes to the
-/// session, which finds its row gone; a hold of the later declaration names its id until the
-/// session's close takes it whatever held it.
+/// A hold whose declaration a retraction took whatever held it keeps the declaration's slot, row
+/// and all: it names none (`0`), reads its own key and length where the row lies, and a
+/// declaration of the same key takes a slot of its own. Given back, the last hold frees the slot,
+/// with nothing retracted again, and a later declaration takes it, whose hold names its own id
+/// until the session's close takes it whatever held it.
 ///
 /// # Control
 ///
-/// A `KeyHold::mapping_id` that reads the id at the row's address unchecked (`KeyexprFacts::id`)
-/// reds the read once the slot is taken again: it names the later declaration's id.
-fn a_stale_hold_names_none_once_its_slot_is_taken_again<P: Storage>(
+/// A retraction that frees the slot while a hold of it is counted reds the slot the same key's
+/// declaration takes; a `KeyHold::mapping_id` that reads the id unmarked reds the retracted read.
+fn a_retracted_hold_keeps_its_slot_until_it_is_given_back<P: Storage>(
     tables: &mut SessionTables<Calls, P>,
 ) {
-    let first = tables.declare_keyexpr("demo/stale").unwrap();
+    let key = "demo/stale";
+    let first = tables.declare_keyexpr(key).unwrap();
     // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
     // rows apart from themselves and stand to the end of the test.
     let stale = unsafe { KeyHold::taken(first.handle, first.at) };
@@ -1129,16 +1133,40 @@ fn a_stale_hold_names_none_once_its_slot_is_taken_again<P: Storage>(
     );
     assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
     assert!(tables.keyexprs().declared(first.handle).is_none());
-    // SAFETY: as above: the row's slot stands, whatever it holds.
+    assert_eq!(tables.keyexpr_by_id(first.id), None);
+    // SAFETY: as above: the hold keeps the row's slot.
     assert_eq!(unsafe { stale.mapping_id() }, 0, "retracted, it names none");
-    let later = the_slot_taken_again(tables, &first);
-    assert_ne!(later.id, 0);
+    assert_eq!(tables.keyexprs().len(), 1, "its slot stays for its hold");
+    let again = tables.declare_keyexpr(key).unwrap();
+    assert!(again.new, "the key is declared anew");
+    assert_ne!(again.at, first.at, "in a slot of its own");
+    assert_ne!(again.id, first.id);
     // SAFETY: as above.
+    let held = unsafe { SessionTables::<Calls, P>::row_held(first.at) };
+    assert_eq!(held.key(), key, "the retracted row's key, where it lies");
+    assert_eq!(held.head().key_len(), key.len());
+    // SAFETY: as above.
+    assert_eq!(unsafe { stale.mapping_id() }, 0);
+    let session = GivenBack::default();
+    stale.release(&session);
     assert_eq!(
-        unsafe { stale.mapping_id() },
-        0,
-        "the slot's later declaration is not the stale hold's"
+        session.0.load(core::sync::atomic::Ordering::Relaxed),
+        1,
+        "the last hold goes to the session"
     );
+    assert_eq!(
+        tables.undeclare_keyexpr(first.handle),
+        None,
+        "which frees the slot with nothing to retract again"
+    );
+    assert_eq!(
+        tables.keyexprs().len(),
+        1,
+        "the same key's declaration alone"
+    );
+    assert_eq!(tables.undeclare_keyexpr(again.handle), Some(again.id));
+    let later = the_slot_taken_again(tables, &first);
+    assert_ne!(later.handle, first.handle, "at the slot's next generation");
     // SAFETY: as `stale`'s.
     let held = unsafe { KeyHold::taken(later.handle, later.at) };
     // SAFETY: as above.
@@ -1147,21 +1175,6 @@ fn a_stale_hold_names_none_once_its_slot_is_taken_again<P: Storage>(
         later.id,
         "the later one's own"
     );
-    let session = GivenBack::default();
-    stale.release(&session);
-    assert_eq!(
-        session.0.load(core::sync::atomic::Ordering::Relaxed),
-        1,
-        "the stale hold takes nothing at the row and goes to the session"
-    );
-    assert_eq!(
-        tables
-            .keyexprs()
-            .declared(later.handle)
-            .map(|row| row.holds()),
-        Some(1),
-        "and the later declaration keeps its hold"
-    );
     tables.close_keyexpr_counts();
     // SAFETY: as above: the close leaves the rows where they lie.
     assert_eq!(unsafe { held.mapping_id() }, 0, "the close took it");
@@ -1169,32 +1182,36 @@ fn a_stale_hold_names_none_once_its_slot_is_taken_again<P: Storage>(
     assert_eq!(session.0.load(core::sync::atomic::Ordering::Relaxed), 2);
 }
 
-/// [`a_stale_hold_names_none_once_its_slot_is_taken_again`] on tables of the region policy.
+/// [`a_retracted_hold_keeps_its_slot_until_it_is_given_back`] on tables of the region policy.
 #[test]
-fn a_stale_hold_of_a_region_table_names_none_once_its_slot_is_taken_again() {
+fn a_retracted_hold_of_a_region_table_keeps_its_slot_until_it_is_given_back() {
     let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
-    a_stale_hold_names_none_once_its_slot_is_taken_again(&mut tables);
+    a_retracted_hold_keeps_its_slot_until_it_is_given_back(&mut tables);
 }
 
-/// [`a_stale_hold_names_none_once_its_slot_is_taken_again`] on tables of the growable policy.
+/// [`a_retracted_hold_keeps_its_slot_until_it_is_given_back`] on tables of the growable policy.
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
-fn a_stale_hold_of_a_growable_table_names_none_once_its_slot_is_taken_again() {
+fn a_retracted_hold_of_a_growable_table_keeps_its_slot_until_it_is_given_back() {
     let mut tables = SessionTables::<Calls, crate::bounded::Heap>::new();
-    a_stale_hold_names_none_once_its_slot_is_taken_again(&mut tables);
+    a_retracted_hold_keeps_its_slot_until_it_is_given_back(&mut tables);
 }
 
-/// A stale hold read on one thread while another puts later declarations in its slot and retracts
-/// them, each round to the slot again: every read names none, with no lock of the session.
+/// A retracted hold read on two threads, its id on one and its key and length on the other, while
+/// the session's thread declares its key again and other keys, retracts each and gives it back:
+/// each later declaration takes a slot of its own, so every read names none and reads the hold's
+/// own key, with no lock of the session.
 ///
 /// # Control
 ///
-/// An id read at the row's address unchecked reds a read that lands while the slot holds a later
-/// declaration; an id written in place with no atomic store is a data race the interpreter reports.
+/// A retraction that frees the slot while the hold is counted reds the slot a later declaration
+/// takes, and a key or a length written in place while a reader reads it is a data race the
+/// interpreter reports.
 #[test]
-fn a_stale_hold_read_beside_its_slots_later_declarations_names_none() {
+fn a_retracted_hold_reads_its_own_declaration_beside_later_ones_on_other_threads() {
     let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
-    let first = tables.declare_keyexpr("demo/stale").unwrap();
+    let key = "demo/stale";
+    let first = tables.declare_keyexpr(key).unwrap();
     // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
     // rows apart from themselves and stand past the scope that reads it.
     let stale = unsafe { KeyHold::taken(first.handle, first.at) };
@@ -1202,26 +1219,117 @@ fn a_stale_hold_read_beside_its_slots_later_declarations_names_none() {
     let rounds = if cfg!(miri) { 4 } else { 256 };
     let done = core::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
-        let reader = scope.spawn(|| {
+        let ids = scope.spawn(|| {
             let mut reads = 0usize;
             loop {
                 let last = done.load(core::sync::atomic::Ordering::Acquire);
-                // SAFETY: the tables stand past the scope, and the row's slot with them.
-                assert_eq!(unsafe { stale.mapping_id() }, 0, "a stale hold names none");
+                // SAFETY: the tables stand past the scope, and the hold keeps the row's slot.
+                assert_eq!(
+                    unsafe { stale.mapping_id() },
+                    0,
+                    "a retracted hold names none"
+                );
                 reads += 1;
                 if last {
                     return reads;
                 }
             }
         });
-        for _ in 0..rounds {
-            let later = the_slot_taken_again(&mut tables, &first);
+        let texts = scope.spawn(|| {
+            let at = stale.row_address().expect("a hold the tables placed");
+            let mut reads = 0usize;
+            loop {
+                let last = done.load(core::sync::atomic::Ordering::Acquire);
+                // SAFETY: as the ids' reader's.
+                let held = unsafe { SessionTables::<Calls, Region>::row_held(at) };
+                assert_eq!(held.key(), key, "its own key");
+                assert_eq!(held.head().key_len(), key.len(), "and its length");
+                reads += 1;
+                if last {
+                    return reads;
+                }
+            }
+        });
+        for round in 0..rounds {
+            let text = if round % 2 == 0 {
+                key
+            } else {
+                "demo/stale/later"
+            };
+            let later = tables.declare_keyexpr(text).unwrap();
+            assert_ne!(
+                later.at, first.at,
+                "a later declaration takes a slot of its own"
+            );
             assert_eq!(tables.retract_keyexpr(later.handle), Some(later.id));
+            assert_eq!(tables.undeclare_keyexpr(later.handle), None);
         }
         done.store(true, core::sync::atomic::Ordering::Release);
-        assert!(reader.join().expect("the reader ends") >= 1);
+        assert!(ids.join().expect("the ids' reader ends") >= 1);
+        assert!(texts.join().expect("the texts' reader ends") >= 1);
     });
     stale.release(&GivenBack::default());
+    assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+    assert!(tables.keyexprs().is_empty(), "the last hold freed the slot");
+}
+
+/// A retracted declaration's row stays counted against the table's rows while a hold of it is: a
+/// full table refuses another declaration, its own key's included, as full, and takes it once the
+/// last hold freed the slot. The bound is the table's as before, so the rows it lays out do not
+/// grow.
+///
+/// # Control
+///
+/// A retraction that frees the slot while a hold of it is counted reds the first refusal.
+#[test]
+fn a_retracted_hold_keeps_its_row_counted_against_a_full_table() {
+    let mut tables = held_tables(&small_rows());
+    let first = tables.declare_keyexpr("k/0").unwrap();
+    let _second = tables.declare_keyexpr("k/1").unwrap();
+    assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+    assert_eq!(
+        tables.declare_keyexpr("k/2").map(|_| ()),
+        Err(RegisterError::TableFull),
+        "the held row's slot is not free"
+    );
+    assert_eq!(
+        tables.declare_keyexpr("k/0").map(|_| ()),
+        Err(RegisterError::TableFull),
+        "nor for its own key, which takes a slot of its own"
+    );
+    assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+    let again = tables.declare_keyexpr("k/0").unwrap();
+    assert_eq!(again.at, first.at, "the slot its last hold freed");
+    assert_ne!(again.handle, first.handle);
+}
+
+/// A declaration no hold counts leaves its slot as it is retracted: one retired with no holder,
+/// under `at-close`. One the session's close emptied stays, for the holders its count no longer
+/// counts.
+///
+/// # Control
+///
+/// A retraction that keeps every row in its slot reds the first emptiness; one that frees a row
+/// the close emptied reds the last count.
+#[test]
+fn a_retracted_declaration_no_hold_counts_leaves_its_slot_at_once() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    let mut tables = ruled(DeclaredKeyAnnounce::AtDeclare, DeclaredKeyRetire::AtClose);
+    let retired = tables.declare_keyexpr("demo/retired").unwrap();
+    assert_eq!(
+        tables.let_go_of_keyexpr(retired.handle, KeyGoes::AsRuled),
+        None
+    );
+    assert_eq!(stage_of(&tables, &retired), KeyexprStage::Retired);
+    assert_eq!(tables.retract_keyexpr(retired.handle), Some(retired.id));
+    assert!(tables.keyexprs().is_empty());
+
+    let closed = tables.declare_keyexpr("demo/closed").unwrap();
+    tables.close_keyexpr_counts();
+    assert_eq!(tables.retract_keyexpr(closed.handle), Some(closed.id));
+    assert_eq!(tables.keyexprs().len(), 1, "the closed row stays");
+    assert_eq!(tables.undeclare_keyexpr(closed.handle), None);
+    assert_eq!(tables.keyexprs().len(), 1, "no hold is counted to free it");
 }
 
 /// A hold taken for a copied holder keeps the declaration until that holder lets go too; a handle
@@ -11848,21 +11956,19 @@ fn the_close_retracts_every_declarations_count_where_its_row_lies() {
     assert_eq!(tables.keyexprs().len(), 2, "the rows stay where they lie");
 }
 
-/// A row a declaration was retracted from whatever held it, taken again by the next declaration,
-/// counts the new declaration's holders only: a hold of the first given back at the address lets
-/// go of nothing, and none is taken there for it. The slot serves 65536 declarations and is spent
-/// before the generation in the count's word comes round, so the next declaration takes another
-/// row and the stale hold never reads as a later declaration's: the bound [`KeyexprHead`]
-/// states, pinned here.
+/// A hold of a retracted declaration is counted apart from every later declaration: a copy takes
+/// none at the row, those counted are given back there but the last, which the tables take and
+/// free the slot by, and a later declaration takes a row of its own until then. The slot taken
+/// again counts the later declaration's holders only, which a stale hold neither takes nor gives
+/// back.
 ///
 /// # Control
 ///
-/// A word that does not carry the slot's generation reds the assertions on the first
-/// declaration's hold after the second declaration took its row; a slot taken again past its
-/// 65536th declaration reds the last assertions.
+/// A retraction that frees the slot while holds are counted reds the row the second declaration
+/// takes; a word that does not carry the slot's generation reds the stale hold's last assertions.
 #[test]
-fn a_retracted_declarations_hold_spares_every_later_declaration_of_its_row() {
-    let mut tables = of_build::<Calls>();
+fn a_retracted_hold_is_counted_apart_from_every_later_declaration() {
+    let mut tables = held_tables(&small_rows());
     let first = tables.declare_keyexpr("demo/row/first").unwrap();
     let at: *const _ = tables
         .keyexprs()
@@ -11870,110 +11976,124 @@ fn a_retracted_declarations_hold_spares_every_later_declaration_of_its_row() {
         .unwrap()
         .head()
         .count();
-    // SAFETY: the table keeps its rows where they were put; the count is read while the first
-    // declaration stands and while a later one stands in the same row, never in between.
+    // SAFETY: the table keeps its rows where they were put, and a counted hold keeps the first
+    // declaration's slot; the count is read while it or a later declaration stands there.
     let head = unsafe { &*at };
     assert_eq!(head.retain(first.handle), Ok(()));
     assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+    assert_eq!(
+        head.retain(first.handle),
+        Err(RowHoldRefused::Released),
+        "a copy of a retracted declaration takes no hold"
+    );
+    assert_eq!(head.holds(), 2, "its holds stay counted");
     let second = tables.declare_keyexpr("demo/row/second").unwrap();
-    let again: *const _ = tables
+    let elsewhere: *const _ = tables
         .keyexprs()
         .declared(second.handle)
         .unwrap()
         .head()
         .count();
     assert!(
-        core::ptr::eq(at, again),
-        "the second declaration takes the first's row"
+        !core::ptr::eq(at, elsewhere),
+        "the second declaration takes a row of its own"
     );
-    assert_ne!(second.handle, first.handle, "at the row's next generation");
-    assert_eq!(head.retain(second.handle), Ok(()));
+    assert!(
+        head.release_shared(first.handle),
+        "a hold that is not the last is given back at the row"
+    );
     assert!(
         !head.release_shared(first.handle),
-        "the first declaration's hold lets go of nothing"
+        "the last goes to the tables"
     );
+    assert_eq!(head.holds(), 1);
+    assert_eq!(
+        tables.undeclare_keyexpr(first.handle),
+        None,
+        "which free the slot with nothing to retract again"
+    );
+    assert_eq!(tables.keyexprs().len(), 1);
+    let third = tables.declare_keyexpr("demo/row/third").unwrap();
+    let again: *const _ = tables
+        .keyexprs()
+        .declared(third.handle)
+        .unwrap()
+        .head()
+        .count();
+    assert!(core::ptr::eq(at, again), "the freed slot is taken again");
+    assert_ne!(third.handle, first.handle, "at the slot's next generation");
     assert_eq!(
         head.retain(first.handle),
         Err(RowHoldRefused::Released),
-        "and takes none"
+        "a stale hold takes none of the later declaration"
     );
-    assert_eq!(head.holds(), 2);
-    assert_eq!(tables.retract_keyexpr(second.handle), Some(second.id));
-    // The slot taken again through every generation it serves.
-    let mut last = second.handle;
-    for _ in 2..=u32::from(u16::MAX) {
-        let taken = tables.declare_keyexpr("demo/row/again").unwrap();
-        last = taken.handle;
-        assert!(tables.retract_keyexpr(taken.handle).is_some());
-    }
-    assert_ne!(
-        last, first.handle,
-        "65535 reuses: the generation has not come round"
-    );
-    let round = tables.declare_keyexpr("demo/row/round").unwrap();
-    assert_ne!(
-        round.handle.place(),
-        first.handle.place(),
-        "the row's slot is spent: the next declaration takes another"
-    );
+    assert_eq!(head.retain(third.handle), Ok(()));
     assert!(
         !head.release_shared(first.handle),
-        "the stale hold still lets go of nothing"
+        "and gives back none of it"
     );
+    assert_eq!(head.holds(), 2);
 }
 
-/// A hold kept past its declaration's retraction is given back at its row's count from another
-/// thread, with no lock of the session, while the table puts later declarations in the row and
-/// retracts them: the count is written only atomically, by the table and by the holder alike, so
-/// the give-back races no write of the row, and lets go of nothing each time.
+/// Holds of a retracted declaration are given back at its row's count from another thread, with no
+/// lock of the session, while the session's thread declares, retracts and gives back later
+/// declarations: each takes a row of its own, and the count is written only atomically, so the
+/// give-backs race no write of the tables, and each lets go of one hold.
 ///
 /// # Control
 ///
-/// A count kept in the row's value, which the table writes whole as it puts each later declaration
-/// in the row, reds the run under the interpreter as a data race on the count.
+/// A retraction that frees the slot while holds are counted reds the row a later declaration
+/// takes; a count kept in the row's value, which the table writes whole as it puts a row, reds the
+/// run under the interpreter as a data race on the count.
 #[test]
-fn a_stale_hold_given_back_on_another_thread_races_no_declaration_of_its_row() {
-    /// The stale hold's count, handed to the thread that gives it back.
-    struct Stale(*const KeyexprCount);
-    // SAFETY: the count is atomic, and its row lies where it was put while the tables stand, which
-    // outlive the thread.
-    unsafe impl Send for Stale {}
-    let mut tables = of_build::<Calls>();
+fn a_retracted_hold_given_back_on_another_thread_races_no_write_of_the_tables() {
+    /// The retracted declaration's count, handed to the thread that gives its holds back.
+    struct Retracted(*const KeyexprCount);
+    // SAFETY: the count is atomic, and its row lies where it was put while a hold counts it, in
+    // tables that outlive the thread.
+    unsafe impl Send for Retracted {}
+    let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
     let first = tables.declare_keyexpr("demo/race/first").unwrap();
-    let stale = Stale(
-        tables
-            .keyexprs()
-            .declared(first.handle)
-            .unwrap()
-            .head()
-            .count(),
-    );
-    assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+    let count: *const KeyexprCount = tables
+        .keyexprs()
+        .declared(first.handle)
+        .unwrap()
+        .head()
+        .count();
     let rounds = if cfg!(miri) { 8 } else { 256 };
+    for _ in 0..rounds {
+        // SAFETY: as `Retracted` states.
+        assert_eq!(unsafe { &*count }.retain(first.handle), Ok(()));
+    }
+    assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+    let retracted = Retracted(count);
     std::thread::scope(|scope| {
         let giver = scope.spawn(move || {
-            let stale = stale;
-            // SAFETY: as `Stale` states.
-            let count = unsafe { &*stale.0 };
+            let retracted = retracted;
+            // SAFETY: as `Retracted` states.
+            let count = unsafe { &*retracted.0 };
             (0..rounds)
                 .filter(|_| count.release_shared(first.handle))
                 .count()
         });
         for _ in 0..rounds {
             let again = tables.declare_keyexpr("demo/race/again").unwrap();
-            assert_eq!(
+            assert_ne!(
                 again.handle.place(),
                 first.handle.place(),
-                "each later declaration takes the stale hold's row"
+                "each later declaration takes a row of its own"
             );
             assert!(tables.retract_keyexpr(again.handle).is_some());
+            assert_eq!(tables.undeclare_keyexpr(again.handle), None);
         }
         assert_eq!(
             giver.join().ok(),
-            Some(0),
-            "the stale hold lets go of nothing"
+            Some(rounds),
+            "every hold but the last is given back at the row"
         );
     });
+    assert_eq!(tables.undeclare_keyexpr(first.handle), None);
+    assert!(tables.keyexprs().is_empty(), "the last hold freed the slot");
 }
 
 /// A declaration's row keeps its key's length in the integer of its table's policy: on a bounded
@@ -12066,12 +12186,13 @@ fn a_reference_finds_its_declaration_by_one_lookup_for_every_reader() {
     let old = tables.declare_keyexpr("demo/k").unwrap();
     let last = tables.declare_keyexpr("demo/z").unwrap();
     assert_eq!(tables.retract_keyexpr(old.handle), Some(old.id));
+    assert_eq!(tables.undeclare_keyexpr(old.handle), None, "its last hold");
     let new = tables.declare_keyexpr("demo/k").unwrap();
     assert_ne!(new.id, old.id);
     assert_eq!(
         new.handle.place(),
         old.handle.place(),
-        "the freed slot is taken again"
+        "the slot its last hold freed is taken again"
     );
 
     let kept_old = KeyexprRef {
@@ -15170,6 +15291,7 @@ fn a_declaration_no_peer_was_told_goes_with_nothing_to_retract() {
 
     let retracted = tables.declare_keyexpr("demo/retracted").unwrap();
     assert_eq!(tables.retract_keyexpr(retracted.handle), None);
+    assert_eq!(tables.undeclare_keyexpr(retracted.handle), None, "its hold");
     assert!(tables.keyexprs().is_empty());
 
     let told = tables.declare_keyexpr("demo/told").unwrap();
