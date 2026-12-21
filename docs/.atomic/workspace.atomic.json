@@ -8512,6 +8512,57 @@
         "publish_stated is the largest symbol of the growth in api and ship (427 and 468 B); a further step may fold its refusal path.",
         "The capi-c integration tests on a link-free session no longer count that nothing reached a subscriber; the pico simulated-world tests still count delivery."
       ]
+    },
+    "Round 6741": {
+      "decision_summary": "Fix a Miri-found data race and uninitialised read on a key expression's count in the session tables.\n- A slot of the key expression table now holds its head (count, id, links, key length, table) beside the row, in a repr(C) cell with the head first; putting or taking the row writes no head byte, and the count is written only atomically.\n- A holder keeps the head's address, so a hold that outlived its row's withdrawal reads only the count (count_at).\n- Tables with no head use a zero-sized head and keep their code and layout.\n- Kind: defect fix, judged by correctness; bytes minimised over three steps.",
+      "changes_bullets": [
+        "crates/wz-session-core: slot_map RowCell, SlotHead and SlotCell, head_in lookup; session_tables KeyexprHead with an atomic count; tests for the two-thread release of a stale hold and for the head bytes kept through rows.",
+        "crates/wz-capi-coop, wz-capi-core: walk declarations through declarations(); wz-capi-pico keyexpr retain reads count_at.",
+        "deploy/fact_owners.json and docs/deterministic-tests/system-layer.tsv rows."
+      ],
+      "verification_bullets": [
+        "Miri: the new two-thread test raced a non-atomic count write against a count read on origin/main; the retracted declarations test read an uninitialised count; both green on the fix, with the slot head test (3 passed, strict provenance).",
+        "Native: wz-session-core session_tables:: 287 and slot_map:: 87; wz-capi-pico keyexpr 46.",
+        "clippy -D warnings: wz-session-core default and storage-profile,session-slot,bounded-heapless; wz-capi-core, wz-capi-coop, wz-capi-pico.",
+        "Static gates and wz-verify facade, prose, deterministic and fact_owner --check: 0.",
+        "size-verdict against 4c195d9b66: nostd +80, pdef -160, api -96, ship +0 flash; RAM +0 on all four (first form +192, +304, -160, +264)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Static policy's rows_at_mut still makes a mutable borrow of a whole column, the class of the session tables aliasing fix; and KeyHold head, mapping_id and the pico facts still form a shared reference to the facts, sound only on a live hold."
+      ]
+    },
+    "Round 6742": {
+      "decision_summary": "Step 1 of the receive's per-message replacement: a Push reads its face once, where its lend finds it, and the peer's class and link come with it.",
+      "changes_bullets": [
+        "lend_push and project_push write the peer's class and link into came with the plan; hand_sample_held reads them, peer_class and peer_link are gone; a received put is handed by the one step after it."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2232 passed, 14 known, 0 new, at d29e42e7ee (two_faces_are_processed_in_parallel stalled once under load and passed alone); forms 6/6 pass; lane: link_sets world 7, declared_put 3 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Measured on 38a6bd7111: nostd -56, pdef -112, api +0, ship +0, RAM +0; steps 2 to 5 of rx-per-message follow."
+      ]
+    },
+    "Round 6743": {
+      "decision_summary": "A face's slot try and the ranked lock try are compiled only in the builds that call them.",
+      "changes_bullets": [
+        "try_slot and form::try_lock_ranked follow the cfg union of their callers, so the std and router forms of capi-coop no longer carry dead bodies."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2232 passed, 14 known, 0 new, at bd2a4b0011 (a_face_given_back_while_a_send_holds_its_link stalled once and passed alone); 2 unit(s): 2 pass, 0 fail, 0 not measured, 0 skipped; lane: clippy std, router and default forms rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Repays the main red the one-read step 2b-2 left in two non-default forms."
+      ]
     }
   },
   "inventory_entries": {
