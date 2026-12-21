@@ -13224,7 +13224,7 @@ mod group_tx_tests {
                     lean: false,
                 },
                 FrameEmit {
-                    reliability: crate::reliability::Reliability::Reliable,
+                    class: crate::transport_tx::FrameClass::Reliable,
                     deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
@@ -17774,7 +17774,9 @@ mod ring_lend {
                 lean: false,
             },
             FrameEmit {
-                reliability: crate::reliability::Reliability::from_reliable_bool(reliable),
+                class: crate::transport_tx::FrameClass::of(
+                    crate::reliability::Reliability::from_reliable_bool(reliable),
+                ),
                 deadline: PushDeadline::new(false, &tx_queue()),
             },
             &Put { value },

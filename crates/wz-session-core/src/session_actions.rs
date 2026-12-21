@@ -6189,7 +6189,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let tx = &self.link.tx;
         tx.transport_available
             .is_open()
-            .then(|| tx.limits.frame(class))
+            .then(|| tx.limits.frame(crate::transport_tx::FrameClass::of(class)))
     }
 
     /// Settle this link's send limits ([`crate::transport_tx::TxLimits`]) from what the
@@ -11692,7 +11692,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 lean,
             },
             crate::transport_tx::FrameEmit {
-                reliability: wire_reliability,
+                class: crate::transport_tx::FrameClass::of(wire_reliability),
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload,
