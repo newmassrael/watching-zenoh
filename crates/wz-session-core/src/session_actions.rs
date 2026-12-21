@@ -598,79 +598,6 @@ pub use crate::session_init_params::{
     TxQueueConf, TxQueueSizeOutOfRange, WAIT_BEFORE_CLOSE_US, WAIT_BEFORE_DROP_US,
 };
 
-/// The frame budget and SN ring this link's sends are held to, one word for each reliability
-/// class, settled when the link is established ([`SessionLinkActions::enter_established`]) and
-/// read by every send without a lock. What they are computed from does not move while the link
-/// is established (the peer's capabilities and the lowlatency and compression outcomes are the
-/// handshake's), and a reconnect establishes the link again, which settles them again.
-///
-/// Before the first establishment, and from a reopen ([`SessionLinkActions::reset_for_reopen`],
-/// which clears the capabilities they are computed from) until the next one, the limits are
-/// unsettled and `get` answers `None`. That state is a bit of its own: every ring
-/// resolution and every budget, `0` included, is a value a settled word can hold, so neither
-/// can stand for "not settled".
-///
-/// A word holds the ring resolution in bits 0-7, the budget in bits 8-23 (at most 65535: the
-/// batch advertisements are `u16`) and the settled bit (`SETTLED`) in bit 24. The three are stored and
-/// loaded as one word, so a reader never sees a budget of one establishment with the ring or
-/// the settled bit of another.
-#[cfg(wz_data_send)]
-#[derive(Debug)]
-pub struct TxLimits {
-    reliable: AtomicU32,
-    best_effort: AtomicU32,
-}
-
-#[cfg(wz_data_send)]
-impl TxLimits {
-    /// The bit of a word that says the word was settled.
-    const SETTLED: u32 = 1 << 24;
-
-    /// Limits not settled yet.
-    const fn new() -> Self {
-        Self {
-            reliable: AtomicU32::new(0),
-            best_effort: AtomicU32::new(0),
-        }
-    }
-
-    fn word(&self, class: crate::reliability::Reliability) -> &AtomicU32 {
-        match class {
-            crate::reliability::Reliability::Reliable => &self.reliable,
-            crate::reliability::Reliability::BestEffort => &self.best_effort,
-        }
-    }
-
-    /// Settle the limits of `class`.
-    fn settle(&self, class: crate::reliability::Reliability, budget: usize, ring: u8) {
-        let budget = u32::from(u16::try_from(budget).unwrap_or(u16::MAX));
-        self.word(class).store(
-            Self::SETTLED | (budget << 8) | u32::from(ring),
-            Ordering::Release,
-        );
-    }
-
-    /// Withdraw the limits of both classes: the link they were settled for is being opened
-    /// again, and its next establishment settles them anew.
-    #[cfg(feature = "session-reconnect")]
-    fn unsettle(&self) {
-        for class in [
-            crate::reliability::Reliability::Reliable,
-            crate::reliability::Reliability::BestEffort,
-        ] {
-            self.word(class).store(0, Ordering::Release);
-        }
-    }
-
-    /// The settled `(budget, ring resolution)` of `class`, or `None` while it is unsettled.
-    #[inline]
-    fn get(&self, class: crate::reliability::Reliability) -> Option<(usize, u8)> {
-        let word = self.word(class).load(Ordering::Acquire);
-        ((word & Self::SETTLED) != 0)
-            .then_some((((word >> 8) & 0xFFFF) as usize, (word & 0xFF) as u8))
-    }
-}
-
 /// The link set an aggregated session routes by (`transport-multilink`), the one type its
 /// session core holds and every transmit route borrows.
 ///
@@ -800,25 +727,6 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// them, a publish's leg names its key by them, and the session's calls write them, each
     /// under the locks of its own path alone.
     facts: R::OwnLock<SessionFacts>,
-    /// The largest message this profile can REASSEMBLE, in bytes — the TX
-    /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
-    /// this is refused by the conduit's send place
-    /// with [`SendWireError::ExceedsReassemblyCap`] instead of being emitted
-    /// into a receiver that will drop it mid-stage.
-    ///
-    /// `usize::MAX` (the default) means "no cap", so a host that never calls
-    /// [`set_max_reassembly_bytes`](SessionLinkActions::set_max_reassembly_bytes)
-    /// keeps the pre-existing behavior byte for byte. The AP host sets it to
-    /// its reassembly pool's slot size; the MCU hosts set theirs.
-    ///
-    /// An `AtomicU64`, read by every send and written once: it is the host's own
-    /// bound, so no peer's handshake moves it. This file's `AtomicU64` is the
-    /// native one on the host profiles and `atomic64`'s on `no_std`, one critical
-    /// section an access where the core has no 64-bit atomic (which is why this
-    /// slot was a mutex before: on such a core the two cost the same).
-    /// `usize::MAX` is stored as `u64::MAX`.
-    #[cfg(feature = "transport-fragmentation")]
-    pub max_reassembly_bytes: AtomicU64,
     /// Whether a send of the caller's own asks its link for room once, with no wait
     /// ([`RoomAsk::Tries`] or [`RoomAsk::Spent`]): written by the session's owner
     /// ([`SessionLinkActions::set_room_ask`]) under the lock it makes every send of the session
@@ -1784,9 +1692,6 @@ pub struct LinkState<R: SessionRuntime> {
     /// (`HalvesMaking::lend_due`, `crate::due_word`), so the table's wait reads it with nothing
     /// of the link held; the link's own elsewhere.
     due_ms: LinkDue<R::Word>,
-    /// The send limits this link was established with.
-    #[cfg(wz_data_send)]
-    tx_limits: TxLimits,
     /// Where the link's session stands against its establishment, as the session machine's
     /// effects move it ([`EstablishPhase`]): the one answer to "is the session established"
     /// ([`SessionLinkActions::is_established`]), to "did this transport reach a session" (the
@@ -4267,8 +4172,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 tx: crate::transport_tx::LinkTx::over_place(place),
                 stamps: StampWords::new(),
                 due_ms: due,
-                #[cfg(wz_data_send)]
-                tx_limits: TxLimits::new(),
                 establish_phase: core::sync::atomic::AtomicU8::new(EstablishPhase::Before as u8),
                 close_reason: <R::Word as crate::runtime_cell::WordCell>::new(CloseReason::word_of(
                     None,
@@ -4443,10 +4346,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     #[cfg(feature = "transport-multilink")]
                     multilink_pubkey: None,
                 }),
-                // "No cap" until a host declares one — a profile that never
-                // configures its reassembly bound keeps the prior behavior.
-                #[cfg(feature = "transport-fragmentation")]
-                max_reassembly_bytes: AtomicU64::new(u64::MAX),
                 #[cfg(feature = "alloc")]
                 room_once: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
@@ -5336,9 +5235,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// One message the session answered as sent that no frame carried, counted lost on the link
     /// its conduit routes to ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
-    fn count_lost_message(&self, reliability: crate::reliability::Reliability, route: Priority) {
-        self.route()
-            .with_conduit_link(reliability, route, |link| link.count_lost_messages(1));
+    fn count_lost_message(
+        &self,
+        on: &crate::transport_tx::TxRoute<'_, R>,
+        reliability: crate::reliability::Reliability,
+        route: Priority,
+    ) {
+        on.with_conduit_link(reliability, route, |link| link.count_lost_messages(1));
     }
 
     /// R2952 — a congestion drop, counted: upstream's `tx_n_dropped` is the
@@ -5352,6 +5255,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "transport-stats", wz_data_send))]
     fn count_congestion_drop(
         &self,
+        on: &crate::transport_tx::TxRoute<'_, R>,
         reliability: crate::reliability::Reliability,
         route: Priority,
         class: &crate::stats::NetworkStatsClass,
@@ -5360,7 +5264,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .stats
             .inc_tx_drop(crate::stats::StatDrop::Transport, 1, 0);
         // Labelled by the band of the conduit the message's frame was to ride.
-        self.route().with_conduit_link(reliability, route, |link| {
+        on.with_conduit_link(reliability, route, |link| {
             self.drop_for_congestion(link, route, class)
         });
     }
@@ -5423,9 +5327,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             });
         if !granted {
             #[cfg(feature = "transport-stats")]
-            self.count_congestion_drop(wire_reliability, route, count.class());
+            self.count_congestion_drop(&self.route(), wire_reliability, route, count.class());
             #[cfg(feature = "link-loss-count")]
-            self.count_lost_message(wire_reliability, route);
+            self.count_lost_message(&self.route(), wire_reliability, route);
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
@@ -5669,6 +5573,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 crate::policy::KeepAlivePace::AfterLastSend
             )
             .then_some(&self.clock as &dyn crate::transport_tx::SendClock),
+            #[cfg(all(
+                feature = "transport-multilink",
+                feature = "session-unicast",
+                any(
+                    all(
+                        not(feature = "tx-lend-only"),
+                        any(feature = "codec-init-body", feature = "codec-open-body"),
+                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+                    ),
+                    wz_data_send
+                )
+            ))]
+            chosen: None,
         }
     }
 
@@ -6243,17 +6160,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The frame budget and SN ring mask together: [`Self::negotiated_batch_mtu`] less
     /// [`Self::batch_envelope_bytes`], and [`Self::negotiated_sn_mask`], with the peer's caps
     /// read under one hold of their mutex instead of two, for the reliable frames;
-    /// [`Self::negotiated_tx_limits_for`] answers for either class, and is what every send
-    /// resolves, for its own class, before it takes its conduit's lock.
+    /// [`Self::negotiated_tx_limits_for`] answers for either class. A send reads them off the
+    /// link it leaves by, past the gate that published them (`TxRoute::write`).
     ///
     /// The budget is what one frame may carry, not the batch size: the batch size counts the
     /// envelope the link and the compression wrap put around the frame, and a frame that
     /// filled the whole batch would reach the peer as a batch past what it negotiated.
     ///
-    /// Settled when this link was established ([`TxLimits`]); `None` before that and from a
-    /// reopen until the link is established again, when the data-send gate refuses every data
-    /// send too. A send reads them behind that gate, and reads `None` as its refusal: the gate
-    /// can close between the two reads.
+    /// Settled when this link was established ([`crate::transport_tx::TxLimits`]) and published
+    /// by the data-send gate's opening: `None` while the gate is shut, before the establishment,
+    /// from a reopen until the next one, and while the link is lost, when every data send is
+    /// refused too.
     #[cfg(wz_data_send)]
     pub fn negotiated_tx_limits(&self) -> Option<(usize, crate::sn::Sn)> {
         self.negotiated_tx_limits_for(crate::reliability::Reliability::Reliable)
@@ -6269,16 +6186,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         class: crate::reliability::Reliability,
     ) -> Option<(usize, crate::sn::Sn)> {
-        let (budget, ring) = self.link.tx_limits.get(class)?;
-        Some((budget, crate::sn::mask_from_res(ring)))
+        let tx = &self.link.tx;
+        tx.transport_available
+            .is_open()
+            .then(|| tx.limits.frame(class))
     }
 
-    /// Settle this link's send limits ([`TxLimits`]) from what the handshake negotiated, once
-    /// the link is established: the envelope reads the lowlatency outcome of an established
-    /// link, and the compression outcome, both final by then. Answers the shape the link's queue
-    /// takes, over the batch the limits were settled from.
+    /// Settle this link's send limits ([`crate::transport_tx::TxLimits`]) from what the
+    /// handshake negotiated, once the link is established: the envelope reads the lowlatency
+    /// outcome of an established link, and the compression outcome, both final by then. Answers
+    /// the shape the link's queue takes, over the batch the limits were settled from.
+    ///
+    /// The limits are written behind the shut data-send gate, which publishes them when its caller
+    /// opens it: a send asks the gate before it writes a frame, so none starts on limits half
+    /// written. The gate is already shut on every way here but an establishment entered again
+    /// without a reopen.
     #[cfg(wz_data_send)]
     fn settle_tx_limits(&self) -> crate::link::TxQueueShape {
+        self.link.tx.transport_available.close();
         let peer = self.fact_inbound_peer_init_caps(|slot| *slot);
         let ring = PeerInitCaps::negotiated_seq_num_res(self.params.seq_num_res.wire_code(), peer);
         self.settle_class(peer, crate::reliability::Reliability::BestEffort, ring);
@@ -6293,7 +6218,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Settle the send limits of one reliability class of this link at `ring`
-    /// ([`TxLimits`]), and answer the batch they were settled from.
+    /// ([`crate::transport_tx::TxLimits`]), and answer the batch they were settled from.
     #[cfg(wz_data_send)]
     // Out of line: the two classes of `Self::settle_tx_limits` each inlined the formula whole.
     #[inline(never)]
@@ -6305,16 +6230,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> usize {
         let batch = self.batch_mtu_for(peer, class);
         let budget = batch.saturating_sub(self.batch_envelope_bytes_for(class));
-        self.link.tx_limits.settle(class, budget, ring);
+        self.link
+            .tx
+            .limits
+            .settle(class, budget, crate::sn::mask_from_res(ring));
         batch
     }
 
     /// Enter the established state on this bundle's link: what the session machine's
     /// `Established` entry does to the bundle, and the one door a test takes to stand a bundle
     /// where a session that completed its handshake stands. Stamps the establishment, settles
-    /// the link's send limits ([`TxLimits`]) from what the handshake negotiated, lets go of
-    /// the held handshake answer, opens the data-send gate and shapes the link's outbound
-    /// queue. Entered again, after a reconnect, it does all of it again.
+    /// the link's send limits ([`crate::transport_tx::TxLimits`]) from what the handshake
+    /// negotiated, lets go of the held handshake answer, opens the data-send gate and shapes the
+    /// link's outbound queue. Entered again, after a reconnect, it does all of it again.
     pub fn enter_established(&self) {
         // The shared monotonic clock, the scale the lease comparator reads its stamps on.
         let now = self.clock.now_monotonic_ms();
@@ -6432,9 +6360,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Write the peer's capabilities ([`HandshakeFacts::inbound_peer_init_caps`]). The send
-    /// limits are settled from them when the link is established ([`TxLimits`]), so a write
-    /// after establishment reaches the sends at the next establishment; the inbound gates take
-    /// the ring they give at the admitted Open's seed.
+    /// limits are settled from them when the link is established
+    /// ([`crate::transport_tx::TxLimits`]), so a write after establishment reaches the sends at
+    /// the next establishment; the inbound gates take the ring they give at the admitted Open's
+    /// seed.
     pub fn set_peer_init_caps(&self, caps: Option<PeerInitCaps>) {
         self.fact_inbound_peer_init_caps(|slot| *slot = caps);
     }
@@ -6601,7 +6530,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the link answers the connection, and the ABI the rule. A build with no
     /// such rule (no `tcp-mss-batch`) asks for no connection. Out of line: both
     /// ends' Inits, the check of the peer's and the batch of an established link
-    /// read it, and none on a send's way (`TxLimits` is what a send reads).
+    /// read it, and none on a send's way (the link's `TxLimits` is what a send reads).
     #[inline(never)]
     pub fn own_batch_advertisement(&self) -> u16 {
         let facts = self.link.tx.facts();
@@ -6621,7 +6550,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Declare the largest message this profile can reassemble, in bytes —
-    /// see [`SessionCore::max_reassembly_bytes`]. The host passes the bound its
+    /// the link's to refuse a longer chain by ([`crate::transport_tx::TxLimits`]), which
+    /// every send that leaves by it reads. The host passes the bound its
     /// own reassembly Router is built with (the AP tokio host:
     /// `wz_runtime_tokio::reassembly`'s chain bound, which is none, so it passes
     /// `usize::MAX` and refuses nothing, as upstream's sender does not); nothing
@@ -6633,17 +6563,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// a chain the receiver drops mid-stage.
     #[cfg(feature = "transport-fragmentation")]
     pub fn set_max_reassembly_bytes(&self, bytes: usize) {
-        self.max_reassembly_bytes
-            .store(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Release);
+        self.link.tx.limits.set_reassembly(bytes);
     }
 
     /// The configured reassembly cap, or `usize::MAX` when the host declared
-    /// none. Resolved BEFORE the conduit lock is taken by
-    /// `Self::dispatch_network_message_at`, for the same disjoint-mutex
-    /// discipline `negotiated_batch_mtu` / `negotiated_sn_mask` follow.
+    /// none: the link's, which each send that leaves by it reads.
     #[cfg(feature = "transport-fragmentation")]
     pub fn max_reassembly_bytes(&self) -> usize {
-        usize::try_from(self.max_reassembly_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX)
+        self.link.tx.limits.reassembly()
     }
 
     /// Name how each send of the caller's own on this session asks its link for room from now on,
@@ -11450,23 +11377,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // would wait another `wait_before_close` for a link that has just been found not to
         // take one (zenoh 1.10.2 disables the pipelines when it decides the close).
         //
-        // The gate's answer is the frame budget and SN ring the message's class is sent with
-        // ([`Self::negotiated_tx_limits_for`]): they are settled before the gate opens, and a
-        // reopen withdraws them behind the closed gate, so limits not settled when they are read
-        // are the same refusal as a gate found closed (the gate closed between the two reads).
-        // Read once, here, before any conduit lock is taken.
+        // The frame budget and SN ring the message is sent with are the link's, settled before
+        // its gate first opens and read where the frame is written, off the link it leaves by
+        // (`TxRoute::write`): the gate is all a send asks here.
         let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
-        let limits = if self.sends_open() {
-            self.negotiated_tx_limits_for(wire_reliability)
-        } else {
-            None
-        };
-        let Some((mtu, sn_mask)) = limits else {
+        if !self.sends_open() {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
             self.drop_for_no_link(priority, _count.class());
             return Err(SendWireError::TransportUnavailable);
-        };
+        }
+        // The link the message leaves by is chosen once (`TxRoute::select_link`), here: its frame
+        // is written on it, and the message is counted, dropped or lost on it.
+        let route = self.route();
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let target = route.select_link(wire_reliability, priority);
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let route = route.choosing(crate::transport_tx::ChosenLink {
+            reliability: wire_reliability,
+            priority,
+            link: target.as_ref().map(|target| &target.tx),
+        });
         // R2825 — the network-message counter, on the link this message's
         // conduit is routed to: the same `(reliability, priority)` choice the
         // frame carrying it will make in `send_wire`, so a message and its
@@ -11490,15 +11421,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "transport-stats")]
             self.tx.stats.inc_tx_network(_count.class());
             #[cfg(feature = "transport-stats")]
-            self.route()
-                .with_conduit_link(wire_reliability, priority, |link| {
-                    self.count_network_message(
-                        crate::stats_registry::StatsDirection::Tx,
-                        link,
-                        priority,
-                        _count.class(),
-                    )
-                });
+            route.with_conduit_link(wire_reliability, priority, |link| {
+                self.count_network_message(
+                    crate::stats_registry::StatsDirection::Tx,
+                    link,
+                    priority,
+                    _count.class(),
+                )
+            });
         };
         // transport-lowlatency — the lean send path (zenoh
         // `TransportBodyLowLatencyRef::Network(b) => write the bare
@@ -11545,35 +11475,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         {
             return Ok(Dispatched::Sent);
         }
-        // Outbound MTU = the negotiated-min batch budget
-        // ([`Self::negotiated_batch_mtu`]: min(own, peer) with `0` as the
-        // unset/65535 sentinel — R311kd closes the R311jm "honor the
-        // peer's advertised batch_size" carry). (UDP's 65507-byte datagram
-        // cap is below the 65535 default, so a UDP deployment expecting
-        // >64 KB payloads must configure `batch_size <= 65507`.) R311jp —
-        // the same budget bounds the batching accumulator (pico shares one
-        // `_wbuf` capacity between both concerns). The budget is
-        // the batch less its envelope ([`Self::batch_envelope_bytes`]): a
-        // streamed link's length and a compressing session's header ride in
-        // the same negotiated batch as the frame.
-        //
-        // R311kb — and the negotiated SN ring every mint below walks
-        // ([`Self::negotiated_sn_mask`]). Both are `mtu` and `sn_mask`, the
-        // gate's answer above, settled at establishment
-        // ([`Self::negotiated_tx_limits_for`]) and read before any conduit
-        // lock. The budget is the message's class's: a best-effort
-        // message batches and fragments to what the link's best-effort carriage
-        // takes, which a datagram companion bounds below its streams.
-
-        // This profile's own reassembly budget, resolved HERE, before the
-        // batch lock: the accessor takes a mutex,
-        // and session mutex scopes stay disjoint by discipline. Without
-        // `transport-fragmentation` nothing fragments, so no cap applies.
-        #[cfg(feature = "transport-fragmentation")]
-        let max_reassembly_bytes = self.max_reassembly_bytes();
-        #[cfg(not(feature = "transport-fragmentation"))]
-        let max_reassembly_bytes = usize::MAX;
-
         // R311jq / R311kf — ONE `tx_mutex` hold covers the WHOLE TX
         // decision: the batching absorb / overflow-reopen / oversize arms
         // AND the immediate frame-per-message path, mint through emit.
@@ -11722,12 +11623,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // peer before the puts that name what it undeclares. The link is told that what it holds
         // leaves before the Control frame does.
         if priority == Priority::Control {
-            self.route()
-                .with_conduit_link(wire_reliability, priority, |link| {
-                    if let Some(driver) = link.hold() {
-                        driver.tx_fence();
-                    }
-                });
+            route.with_conduit_link(wire_reliability, priority, |link| {
+                if let Some(driver) = link.hold() {
+                    driver.tx_fence();
+                }
+            });
         }
         // From the lock on, the message is the transmit state's: the conduit's windows decide
         // whether it joins the open frame, and it is written in one walk for every build and both
@@ -11772,7 +11672,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        let route = self.route();
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -11792,10 +11691,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 lean,
             },
             crate::transport_tx::FrameEmit {
-                reliable,
-                mtu,
-                sn_mask,
-                max_reassembly_bytes,
+                reliability: wire_reliability,
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload,
@@ -11872,7 +11768,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(wire_reliability, priority, _count.class());
+                self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
                 #[cfg(feature = "alloc")]
                 if held_dropped {
                     return Err(SendWireError::HeldConduit);
@@ -11887,7 +11783,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // Answered as sent and on no wire: lost on the link it was for. A sender told of
                 // its drop above holds no message the session accepted.
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost_message(wire_reliability, priority);
+                self.count_lost_message(&route, wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -11898,7 +11794,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(wire_reliability, priority, _count.class());
+                self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
                 #[cfg(all(feature = "session-multicast", feature = "alloc"))]
                 if of_group {
                     return Ok(Dispatched::NoRoom);
@@ -11907,7 +11803,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost_message(wire_reliability, priority);
+                self.count_lost_message(&route, wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
@@ -19072,11 +18968,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // re-handshake window (release_link already closed it when the
             // FSM saw the loss; this also covers a reset without a prior
             // terminal). record_established_at re-opens it.
+            // The send limits were settled from the capabilities cleared below: the shut gate
+            // withdraws them until the next establishment settles them anew and opens it.
             self.link.tx.transport_available.close();
-            // The send limits were settled from the capabilities cleared below: withdrawn with
-            // them, behind the closed gate, until the next establishment settles them anew.
-            #[cfg(wz_data_send)]
-            self.link.tx_limits.unsettle();
             // The next peer has been asked for nothing: the answers owed by the last are not
             // owed to it, and the replay asks again, noting each interest as it does.
             R::with_own_lock(&self.declaration_sync, |sync| sync.clear());

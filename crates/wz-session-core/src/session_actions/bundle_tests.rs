@@ -12508,6 +12508,88 @@ mod group_tx_tests {
         (GroupTx::new(sink, 7, limits, waits()), socket)
     }
 
+    /// Whether `route` hands a frame of `reliability` and `priority` to `link`.
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+    fn hands_to(
+        route: &crate::transport_tx::TxRoute<'_, PlainRuntime>,
+        link: &crate::transport_tx::LinkTx<PlainRuntime>,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> bool {
+        route.with_conduit_link(reliability, priority, |to| core::ptr::eq(to, link))
+    }
+
+    /// A route that chose a link for one message hands that message's channel to the link it
+    /// chose, the route's own where it chose that, and chooses again for any other channel: the
+    /// other reliability, and in a build of a conduit per priority another priority. Turned red by
+    /// a choice read for a frame of another channel, or a chosen link passed over.
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+    #[test]
+    fn a_link_chosen_for_a_message_takes_its_channel_alone() {
+        use crate::transport_tx::{ChosenLink, LinkTx, TxRoute};
+        let (group, _socket) = group_of(limits());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Socket::default());
+        let other = LinkTx::<PlainRuntime>::new(
+            sink,
+            #[cfg(feature = "transport-stats")]
+            None,
+        );
+        let chosen = TxRoute {
+            chosen: Some(ChosenLink {
+                reliability: Reliability::Reliable,
+                priority: Priority::DEFAULT,
+                link: Some(&other),
+            }),
+            ..group.route()
+        };
+        assert!(hands_to(
+            &chosen,
+            &other,
+            Reliability::Reliable,
+            Priority::DEFAULT
+        ));
+        assert!(
+            hands_to(
+                &chosen,
+                chosen.own,
+                Reliability::BestEffort,
+                Priority::DEFAULT
+            ),
+            "another reliability is chosen again, the group's own link"
+        );
+        #[cfg(feature = "transport-qos")]
+        assert!(
+            hands_to(
+                &chosen,
+                chosen.own,
+                Reliability::Reliable,
+                Priority::DataHigh
+            ),
+            "another conduit is chosen again"
+        );
+        let plain = group.route();
+        assert!(hands_to(
+            &plain,
+            plain.own,
+            Reliability::Reliable,
+            Priority::DEFAULT
+        ));
+        let own = TxRoute {
+            chosen: Some(ChosenLink {
+                reliability: Reliability::Reliable,
+                priority: Priority::DEFAULT,
+                link: None,
+            }),
+            ..group.route()
+        };
+        assert!(hands_to(
+            &own,
+            own.own,
+            Reliability::Reliable,
+            Priority::DEFAULT
+        ));
+    }
+
     /// Under a window each conduit holds a frame of its own: a RealTime message sent after a Data
     /// one joins no frame of the Data conduit and closes none, and the drain sends the more urgent
     /// conduit's frame first, each numbered on its own conduit. Turned red by conduits that share
@@ -13142,10 +13224,7 @@ mod group_tx_tests {
                     lean: false,
                 },
                 FrameEmit {
-                    reliable: true,
-                    mtu: limits().frame_budget,
-                    sn_mask: limits().sn_mask,
-                    max_reassembly_bytes: usize::MAX,
+                    reliability: crate::reliability::Reliability::Reliable,
                     deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
@@ -17695,10 +17774,7 @@ mod ring_lend {
                 lean: false,
             },
             FrameEmit {
-                reliable,
-                mtu: 1024,
-                sn_mask: crate::sn::mask_from_res(2),
-                max_reassembly_bytes: usize::MAX,
+                reliability: crate::reliability::Reliability::from_reliable_bool(reliable),
                 deadline: PushDeadline::new(false, &tx_queue()),
             },
             &Put { value },
@@ -18247,5 +18323,39 @@ fn only_an_accepted_link_and_one_dialled_to_a_peer_wait_for_the_peers_declaratio
         let holds = holds_in(|| read = actions.peer_declarations_settled());
         assert_eq!(read, settled, "a dialled link whose InitAck said {role:?}");
         assert_eq!(holds, 0, "the role is read under no lock");
+    }
+}
+
+/// A message's link is chosen once: the frame it is written in and the count of it read the one
+/// choice. Turned red by a send that chooses again to count the message, or to write its frame.
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    feature = "transport-stats",
+    feature = "codec-push",
+    not(feature = "tx-lend-only")
+))]
+mod one_link_choice {
+    use super::bundle;
+    use crate::transport_tx::LINKS_CHOSEN;
+
+    #[test]
+    fn a_message_counted_on_its_link_chooses_the_link_once() {
+        let (actions, _link) = bundle();
+        actions.set_peer_init_caps(Some(crate::peer_init_caps::PeerInitCaps {
+            seq_num_res: 2,
+            req_id_res: 2,
+            batch_size: 1024,
+        }));
+        actions.enter_established();
+        for (n, reliable) in [(1, true), (2, false), (3, true)] {
+            LINKS_CHOSEN.with(|chosen| chosen.set(0));
+            assert_eq!(actions.send_push_literal("a/b", b"x", reliable), Ok(()));
+            assert_eq!(
+                LINKS_CHOSEN.with(core::cell::Cell::get),
+                1,
+                "message {n} chose its link once"
+            );
+        }
     }
 }

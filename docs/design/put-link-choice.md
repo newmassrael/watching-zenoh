@@ -68,7 +68,7 @@ them and the step that takes each share, and "moves" says where each piece of th
 
 | fact | known when | read today | after |
 |---|---|---|---|
-| the link's frame budget, number ring and reassembly bound | the link is settled (`settle_tx_limits`) | each message: `negotiated_tx_limits_for`, `max_reassembly_bytes`, then `frame_by` and `on_ring` on the place under the conduit | written on each conduit's place once, when the link is settled; a message reads none (LC-1) |
+| the link's frame budget, number ring and reassembly bound | the link is settled (`settle_tx_limits`) | each message: `negotiated_tx_limits_for`, `max_reassembly_bytes`, then `frame_by` and `on_ring` on the place under the conduit | kept on the link, settled once; a message reads them off the link it leaves by under the conduit, which the links of a session share (LC-1) |
 | the conduit a publisher's band rides | the link's QoS outcome and the declaration | each message: `conduit_priority`, then `conduit_of` in the place | one of the two (LC-1) |
 | whether the put drops, its deadline and how it takes the conduit | the declaration (congestion) and the session's open (queue profile) | each put: `drops_put`, `Outbound::droppable`, `PushDeadline`'s five forms, `ConduitTake` | read off the kept put (LC-4) |
 | the faces it goes to | the take that keeps the put | each put: every row walked and asked | the kept set's bits (LC-2) |
@@ -114,13 +114,31 @@ whole: the rest is the leg's way, LC-3's.
 
 | step | what | deletes | estimate, Ir a put |
 |---|---|---|---:|
-| LC-1 | the link's limits written on its conduits' places when it is settled | the per-message reads of `negotiated_tx_limits_for`, `max_reassembly_bytes`, `conduit_priority`; `FrameEmit`'s `mtu`, `sn_mask`, `max_reassembly_bytes`; the calls of `frame_by` and `on_ring` in `TxRoute::write` | -40 to -60 |
+| LC-1 | the link's limits kept on the link (`TxLimits` on `LinkTx`), settled once and read by each send off the link it leaves by | the per-message reads of `negotiated_tx_limits_for`, `max_reassembly_bytes`, `conduit_priority` and `mask_from_res`; `FrameEmit`'s `mtu`, `sn_mask`, `max_reassembly_bytes`; `SessionCore::max_reassembly_bytes` | -40 to -60 |
 | LC-2 | the faces of a put walked by the bits of its set, the row the walk holds handed to the leg | the walk of every row in `walk_face_legs` and `reached_by` asked of each; the set's bit asked again of a place read off its bits; the leg's `face_owes`, which read the face's row again by its place (LC-3's hand-off) | -50 to -70 |
 | LC-3 | a put's first pass called by it | `SendPass` and its `call`; `until_room`'s first-pass arm (its callers hand the first pass made); the per-leg naming of the sender; the rest of the leg's way through `face_leg` | -110 to -150 |
 | LC-4 | a kept put's riding facts read as kept, one put body from the door to `put_by`, with `ONE-put` | `prepared_body`'s rebuild, `drops_put` on a kept put, the form and size asked in `put_by` of a kept head, `send_as`, and `ONE-put`'s deletes (section 9) | -120 to -160, and A's share of `ONE-put` |
 | LC-5 | the conduit reached by the holder of its face's place | `TxRoute::push`'s try on that way, `SenderInside` there | -30 to -45 |
 
 Together -350 to -485 a put in C: from 1,101 to some 615 to 750, against the reference's 597.
+
+LC-1's limits are the link's: for each class one 32-bit word, the budget in its low 16 bits and
+the ring as the count of high bits of `Sn` its mask leaves clear in the next 8, and the reassembly
+bound apart. A frame reads its class's word with one relaxed load and unpacks it with a mask and a
+shift; the word is 32 bits on every target, so a target with no 64-bit atomic reads it as cheaply.
+The link's send gate publishes the words. Establishment writes them while the gate is shut and
+then opens it (a release), and the two senders that reach `TxRoute::push`, the unicast dispatch
+and the group's push, ask the gate (an acquire) before they write a frame. So no send that asked a
+shut gate reaches `TxRoute::write`. A reopen shuts the gate first and settles the words again at
+the next establishment, before the gate opens again.
+
+What can still read a word while it changes is a send that passed the gate before the reopen shut
+it. The reopen does not keep it out: it resets the conduits under each one's lock
+(`TxConduits::reset`), and a send that takes the lock after that writes its frame into the new
+life's conduit. Since a class's budget and ring are one word, that frame is cut and numbered by one
+life's limits whole, the last or the next, never a budget of one with the ring of the other, and
+`TxRoute::write` sets the conduit's ring again on every frame. Whether that frame should leave on
+the new link at all is a question of the reopen, not of the limits, and stays as it was before LC-1.
 
 The same work in the reference, by the stages of its one send body and the eleven functions it
 calls (calling thread, 922,048 puts):
