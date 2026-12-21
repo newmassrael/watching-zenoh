@@ -356,6 +356,62 @@ keeps no word.
 None of the four images is of that form: with the steps before it, over main `8b63f26613`, they stand
 where 2b-1 left them (3.7).
 
+### 3.9 A row's mark is its state
+
+Step 2c-2. zenoh-pico's wait asks its sockets and marks each peer it found ready on the peer
+(`_z_unicast_wait_iter_set_ready`, `transport/unicast/read.c:166`); the kernel's answer is a state,
+true until the bytes are read. The program's transport told a row's readiness as an event: a wait
+took the whole word of marks, the read that left bytes behind raised its mark again, and the first
+look of every wait asked the table under its lock. The mark is a state now, as a socket's readiness
+is: the program's call raises it, and the read that finds the row empty lowers it
+(`rows::ReadyWord`, session core). Both are made under the table's lock; only the look is made with
+none.
+
+| deleted | what did its work |
+|---|---|
+| the take of the word by a wait (`take_ready`) and the second mark after a read that left input | the mark itself, which stands until the read that empties the row |
+| the mark raised again for what no step of a pass claimed, and the port's and the dial's second look | the same |
+| the bit the rows past the word's shared | a run of more than 32 rows has no word, and its session asks the table as it did |
+| the table's hold in the first look of a wait (`AppWaits`) | one load for each row (`AppWaits::marked`) |
+| the walk of the rows for dials under way that a step made before its read | the dial's answer among the wait's entries (`Session::dial_answered`); a build of one face, whose empty step makes no wait, asks its one dial |
+| the second walk of the rows for a step's report | the walk of their dues (`Session::rows_due_us`), 0 where one holds input |
+| the count of handshakes among what the session's due is read off | nothing: the due reads no such count |
+
+No wake is lost between a look that reads no mark and the sleep after it. The program's call makes
+its change, raises the mark and takes the waker kept for the row, in one hold of the table. Before a
+wait sleeps it keeps its waker and asks the table in one hold of its own. Of the two holds one is
+first: where it is the call's, the wait's finds the input; where it is the wait's, the call finds the
+waker and wakes it. The mark read before either decides nothing about sleep. Nor is input lost under
+a mark that was lowered: the read lowers it in the hold in which it saw the row empty, so what comes
+after raises it again. What can remain is a mark with nothing to read, which costs one read.
+
+Where a wait does not read the wake:
+
+| place | why nothing is lost |
+|---|---|
+| a look bounded at nothing (`Found::pending` with no waker) | it does not sleep; what comes after it is marked for the next |
+| a look that found a row marked | the same: the row is read, and the rest stay marked |
+| a session over both stacks whose program's links came | the system's wake is left unread, with its mark (`Waits::beside_waited`), so it ends the next wait that sleeps |
+
+The orders of these are searched by the host's model checker, and turned red by each of: a mark
+lowered outside the hold, a mark raised before the write, and the write of the system's wake left
+out under a raised mark.
+
+Which stacks a session's links lie on is fixed at its open (`Sides`), so it is read with no lock. A
+look bounded at nothing, by the stacks:
+
+| the session's links | locks | system calls | rows walked |
+|---|---:|---:|---|
+| the program's alone | 0 | 0 | the program's, one load each |
+| the system's alone | 0 | 1 | the system's, as before |
+| both | 0 | 1 | each stack its own |
+
+A wait over both answered every link of the program's once anything had come; it answers what came.
+
+Measured over main `1ff2802d48` with step 2c-1, flash: nostd +0, pdef -32, api -64, ship -48; RAM +0
+in each. None of the four holds the program's transport, so what the marks took away is not in
+these; what an empty step executes there is counted apart.
+
 2b-2 is the rest of step 2: the slot of a row in a session with one reader, the one hold of a step
 that finds input, and the refusal by name.
 
@@ -404,7 +460,8 @@ No type, wrapper or place is added. The one function added answers for a method 
    the seat is one word (3.6). 2b, in two: 2b-1, made, takes the session out of a step that finds
    nothing and hands its one clock reading down (3.7); 2b-2 leaves one hold of the session at most in
    a step that finds input. 2c, before 2b-2, in two: 2c-1, made, has a build of one thread read the
-   session's due word (3.8); 2c-2 has a step look at the rows the program's transport marked alone. A read that
+   session's due word (3.8); 2c-2, made, has a step look at the rows the program's transport marked alone, by marks that are
+   states (3.9). A read that
    finds the session read already is refused by the seat and says so: `Session::sit_to_read` answers
    it as a step that went well, so a program that loops on that answer makes empty steps for as long
    as the other reads. Under `concurrent-reads` a step with a bound waits for the leader and then

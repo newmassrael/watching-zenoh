@@ -3801,6 +3801,17 @@ pub(crate) struct Takes {
     /// The faces of [`Self::faces_owned`] given back to the seat.
     #[cfg(wz_owners)]
     pub(crate) owned_given_back: core::sync::atomic::AtomicUsize,
+    /// Set by a test so that an owner whose pass gives faces back holds before the pool lets them
+    /// go, until cleared (`direct`).
+    #[cfg(all(wz_owners, feature = "std"))]
+    pub(crate) owner_backs_held: core::sync::atomic::AtomicBool,
+    /// Whether an owner was held so (`Takes::owner_backs_held`).
+    #[cfg(all(wz_owners, feature = "std"))]
+    pub(crate) owner_back_held: core::sync::atomic::AtomicBool,
+    /// Set by a test so that each step of a face finds a send of another thread under way on the
+    /// face's link (`direct`), as a step finds one that holds the link's send half.
+    #[cfg(all(wz_owners, feature = "std", wz_face_places))]
+    pub(crate) sends_under_way: core::sync::atomic::AtomicBool,
     /// The passes of the seat whose program calls an owner of the pool took to make.
     #[cfg(wz_owners)]
     pub(crate) calls_owed: core::sync::atomic::AtomicUsize,
@@ -7666,10 +7677,6 @@ struct DueInputs {
     ledger: u32,
     links: u32,
     written: u64,
-    /// The handshakes under way, which decide whether the ports are held
-    /// (`FacesAdded::hold_ports_while_handshaking`).
-    #[cfg(feature = "listen")]
-    handshakes: usize,
     #[cfg(feature = "ticker")]
     tickers: u32,
     #[cfg(feature = "liveliness")]
@@ -7733,8 +7740,6 @@ impl LetGoInputs {
         |at| at.due.links ^= 1,
         #[cfg(any(feature = "listen", feature = "group"))]
         |at| at.due.written ^= 1,
-        #[cfg(feature = "listen")]
-        |at| at.due.handshakes ^= 1,
         #[cfg(all(any(feature = "listen", feature = "group"), feature = "ticker"))]
         |at| at.due.tickers ^= 1,
         #[cfg(all(any(feature = "listen", feature = "group"), feature = "liveliness"))]
@@ -13081,8 +13086,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ledger: self.engine.ledger.moves(),
             links: self.engine.transport.links.moves(),
             written: self.matching.written(),
-            #[cfg(feature = "listen")]
-            handshakes: self.engine.lives.handshakes(),
             #[cfg(feature = "ticker")]
             tickers: self.engine.tickers.moves(),
             #[cfg(feature = "liveliness")]
@@ -13100,8 +13103,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ledger,
             links,
             written,
-            #[cfg(feature = "listen")]
-            handshakes,
             #[cfg(feature = "ticker")]
             tickers,
             #[cfg(feature = "liveliness")]
@@ -13117,8 +13118,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let unmoved = unmoved && retractions == self.departed.retractions_moved();
         #[cfg(feature = "router")]
         let unmoved = unmoved && router_tick_us == self.engine.router_tick_us;
-        #[cfg(feature = "listen")]
-        let unmoved = unmoved && handshakes == self.engine.lives.handshakes();
         unmoved && written == self.matching.written()
     }
 
@@ -24388,7 +24387,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if Session::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
         }
-        self.ask_dials_at_step();
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        self.ask_dial_at_step();
         self.read_within(most_ms, now_us).map_err(StepRefused::from)
     }
 
