@@ -8933,6 +8933,36 @@
       "carry_forward_bullets": [
         "The session's own open still allocates (552 and 376 bytes on the MT x64 pair against 0 for the reference form); the next step lays the session in program storage too."
       ]
+    },
+    "Round 6768": {
+      "decision_summary": "Owner ruling 2026-12-22: the receive width defaults to 2, capacity is a build limit apart from width, and a width past capacity is refused at open.",
+      "changes_bullets": [
+        "owners MOST_RECEIVE_OWNERS limit (default 16, CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS); width from the named count, then ZENOH_RUNTIME rx, then 2; os::cpus and the width clamp deleted; name_read_team and open refuse past capacity; capi-c test asserts the refusal under capacity 2."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: 2252 passed, 14 known failures, 0 new; land-forms 9 of 9; owners tests ran=27 at capacity 16 and 2; capi-c blocked_callback ran=2 at 16 and 2; size 0 on all four images; RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix per owner ruling. Behaviour change: hosts with 3+ CPUs now default to width 2. The package release profile writes capacity 2 (measurement session). Next: RL-6 step 2, one owner mark."
+      ]
+    },
+    "Round 6769": {
+      "decision_summary": "A numeric address is dialled without the name resolver: the libc resolver code is no longer woken on a dialling program.",
+      "changes_bullets": [
+        "wz-runtime-posix reads a strict numeric address with one inet_pton into one non-generic numeric_address; the answer passes the same read_answers as a resolved name; the two SocketAddr builders and the first_mut branch are deleted."
+      ],
+      "verification_bullets": [
+        "tests a_strict_address_is_read_without_the_resolver and two resolver tests ran=3 green; clippy wz-runtime-posix 0; size nostd, pdef, api +384, ship 0; RAM 0; measured RSS libc code -64 KB on dialling programs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix, bytes minimized from +464 to +384. The .so code residency moves with layout (fault-around); code layout step C4 is filed to the RSS lane."
+      ]
     }
   },
   "inventory_entries": {
