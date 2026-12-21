@@ -629,17 +629,15 @@ fn a_step_that_hands_a_sample_out_takes_the_session_once_at_most() {
     for sample in 1..=2 {
         router.push("demo/a", b"hello");
         sim.turn();
-        engine.note_lock_sites(true);
         let (held, read) = (takes(), engine.clock_reads());
         engine.step_reported(0).expect("steps");
         let (held, read) = (takes() - held, engine.clock_reads() - read);
-        engine.note_lock_sites(false);
         assert_eq!(
             received.load(Ordering::SeqCst),
             sample,
             "CONTROL: the step hands the sample out"
         );
-        assert!(held <= 1, "the step's takes: {:?}", engine.lock_sites());
+        assert!(held <= 1, "the step takes the session {held} times");
         assert_eq!(read, 1, "a step that did not wait");
     }
 }
