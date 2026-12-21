@@ -2905,7 +2905,23 @@ fn engine_rests<L: CoopLinks + 'static>(
     net: &Net,
     host: IpAddr,
 ) -> bool {
-    !engine.holds_input() && !engine.owes_write() && net.waiting_on(host) == 0
+    unseen(engine, || !engine.holds_input() && !engine.owes_write()) && net.waiting_on(host) == 0
+}
+
+/// `look`, a look of the world's at `engine`, left out of the session's counts of its own
+/// work: the takes of the session's lock it made (a group's input is read under it,
+/// `Session::groups_hold_input`) are no work of the session's, and a host's session is never
+/// looked at so. The world turns on one thread, so nothing of the session runs beside the look.
+fn unseen<L: CoopLinks + 'static, T>(engine: &Session<L, SetClock>, look: impl FnOnce() -> T) -> T {
+    let takes = &engine.takes;
+    let core = takes.core.load(Ordering::Relaxed);
+    #[cfg(feature = "std")]
+    let sites = takes.track_sites.swap(false, Ordering::Relaxed);
+    let seen = look();
+    takes.core.store(core, Ordering::Relaxed);
+    #[cfg(feature = "std")]
+    takes.track_sites.store(sites, Ordering::Relaxed);
+    seen
 }
 
 /// A wait a session asked of its links, as the world records it (`Sim::take_asked_waits`).
