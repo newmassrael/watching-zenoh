@@ -2810,13 +2810,6 @@ pub struct PushParts<'a> {
     pub head: Option<crate::lent_push::PutHead>,
 }
 
-/// A publisher's head judged once to write every plain Put on its key over a link
-/// ([`SessionLinkActions::kept_head`]), which each send of such a Put writes as it is
-/// ([`SessionLinkActions::send_kept`]).
-#[cfg(all(feature = "codec-push", feature = "alloc"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeptHead(crate::lent_push::PutHead);
-
 /// The form a Push is written in ([`PushParts::form`]).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Clone, Copy)]
@@ -14808,9 +14801,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         &self,
         key: crate::named_key::NamedKey<'_>,
         parts: &PushParts<'_>,
-    ) -> Option<KeptHead> {
+    ) -> Option<crate::lent_push::KeptHead> {
         match parts.form(key)? {
-            PushForm::Head(head) if !self.rewrites_originated_keys() => Some(KeptHead(*head)),
+            PushForm::Head(head) if !self.rewrites_originated_keys() => {
+                Some(crate::lent_push::KeptHead(*head))
+            }
             _ => None,
         }
     }
@@ -14823,7 +14818,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn send_kept(
         &self,
         key: crate::named_key::NamedKey<'_>,
-        kept: &KeptHead,
+        kept: &crate::lent_push::KeptHead,
         value: crate::byte_run::RunRef<'_>,
         send: SendAs,
         how: PushAsk,
