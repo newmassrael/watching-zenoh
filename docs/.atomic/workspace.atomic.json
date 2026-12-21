@@ -8911,6 +8911,28 @@
       "carry_forward_bullets": [
         "Structural replacement receive, step 3 (every image smaller, RAM 0). The suspect listen_host give-back test ran 20 times green before submit."
       ]
+    },
+    "Round 6767": {
+      "decision_summary": "Lay the entropy source, the time base and the program's transport in storage the program supplies, so opening them takes no heap.\n- zext_entropy_new, zext_time_base_new and zext_transport_new (and the zenoh-c twins) take a storage of a stated size the value lies in; a counted hold shares it.\n- Deleted bodies: the time base pool and its leaked box, the transport's Arc, its boxed port and boxed program calls, and the boxing in transport_over.\n- Kind: structural replacement on the approved ABI break; bytes +0 on all four images and RAM +0 (measured before main added the transport's drive word, which moves the transport storage to 200 bytes).",
+      "changes_bullets": [
+        "crates/wz-capi-pico, wz-capi-c: storage-taking constructors and storage size constants for entropy, time base and transport; C examples and tests follow.",
+        "crates/wz-session-core app_transport, wz-runtime-coop app_link, wz-node-time: the transport and time base are held by count in program storage.",
+        "crates/wz-fuzz pico-dll and scripts/host-bench/perf_probe.c call the new constructors.",
+        "crates/wz-fuzz/pico-ext: a plain build that compiles (default names every forwarded row) and rows for the two publication switches the release profile names; scripts/fuzz.sh builds with --no-default-features and the profile; fuzz_seeds reads multi-line rows and checks default."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings, one crate per command, 15 forms over session-core, node-time, capi-pico, capi-c, capi-coop, capi-core, pico-ext, runtime-tokio, runtime-coop, capi-port and zenoh.",
+        "Named tests: session-core 28, node-time 31, capi-pico lib 54 and integration 16, capi-c 13, capi-coop 156, runtime-coop 50, zenoh 4.",
+        "C programs through scripts/pico-c-program.sh with the package features: pico_app_transport, pico_app_transport_dial, own_transport, periodic_step, supervision all rc 0.",
+        "wz-fuzz-pico-ext clippy -D warnings plain and in the release profile form (fuzz_seeds --features-of) rc 0; both were red on origin/main 045047fb80; fuzz_seeds --selftest rc 0.",
+        "size-verdict against b6017161d0: nostd, pdef, api and ship +0 flash and +0 RAM."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The session's own open still allocates (552 and 376 bytes on the MT x64 pair against 0 for the reference form); the next step lays the session in program storage too."
+      ]
     }
   },
   "inventory_entries": {
