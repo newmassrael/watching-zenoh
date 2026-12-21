@@ -1,7 +1,9 @@
 title = "program step locks 1: whether the transport is bound, read with no lock"
 design = "docs/design/program-step-locks.md"
 section = "4.1"
-status = "not-started"
+status = "branch"
+branch = "mt-put-locks-1221"
+change = "I852cc078e7d5a5fc446aa84ca976ce23000aaeb7"
 families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "mt-put-locks-1221"

@@ -135,6 +135,11 @@ pub struct AppTransport {
     sends_not_made: AtomicU32,
     /// The word of the thread inside a call into the program, 0 for none ([`CallMark`]).
     calling: AtomicUsize,
+    /// The ABI's word for the thread every call into the program is made on, 0 while no session
+    /// bound one, when any thread may call the program: written in the hold of the table that
+    /// counts its binders ([`AppLinkTable::bind_drive`]), read with none, as each step looks at
+    /// it and a reader acts on what it read once a hold would have been let go of anyway.
+    drive: AtomicUsize,
 }
 
 /// What a hold of the table took of what is due ([`AppTransport::take_due`]).
@@ -157,6 +162,7 @@ impl AppTransport {
             calls_owed: AtomicBool::new(false),
             sends_not_made: AtomicU32::new(0),
             calling: AtomicUsize::new(0),
+            drive: AtomicUsize::new(0),
         }
     }
 
@@ -177,14 +183,33 @@ impl AppTransport {
     /// Refused for a transport given no reader, and while another thread holds the binding.
     pub fn bind_drive(&self) -> Result<usize, DriveRefused> {
         let word = self.caller();
-        self.with(|table| table.bind_drive(word)).map(|()| word)
+        self.with(|table| {
+            let bound = table.bind_drive(self.drive.load(Ordering::Relaxed), word)?;
+            self.drive.store(bound, Ordering::Release);
+            Ok(word)
+        })
     }
 
     /// One session bound by `word` lets its binding go. Once the last has, the calls the other
     /// threads left due are performed on this one, any thread now being allowed to make them.
     pub fn release_drive(&self, word: usize) {
-        self.with(|table| table.release_drive(word));
+        self.with(|table| {
+            let bound = table.release_drive(self.drive.load(Ordering::Relaxed), word);
+            self.drive.store(bound, Ordering::Release);
+        });
         self.settle();
+    }
+
+    /// Whether a session bound the transport to a drive thread.
+    pub fn is_bound(&self) -> bool {
+        self.drive.load(Ordering::Acquire) != 0
+    }
+
+    /// Whether the thread whose word is `word` may call the program now: any thread while no
+    /// session bound one, else the bound thread alone.
+    fn may_call_as(&self, word: usize) -> bool {
+        let bound = self.drive.load(Ordering::Acquire);
+        bound == 0 || bound == word
     }
 
     /// Make `f`'s call into the program. On a transport that can be bound the call is marked as
@@ -204,14 +229,13 @@ impl AppTransport {
             return false;
         }
         let word = self.caller();
-        // The mark is read first, so a step outside every call takes no hold.
-        word != 0 && self.calling.load(Ordering::Relaxed) == word && self.with(|t| t.is_bound())
+        word != 0 && self.calling.load(Ordering::Relaxed) == word && self.is_bound()
     }
 
     /// Whether a wait for a program event must be a look of no time: on a bound transport the
     /// program may hand its events in on the drive thread alone, after the call that would wait.
     pub fn waits_are_looks(&self) -> bool {
-        self.thread.is_some() && self.with(|table| table.is_bound())
+        self.thread.is_some() && self.is_bound()
     }
 
     /// Count a datagram send not made because the calling thread may not call the program.
@@ -242,8 +266,7 @@ impl AppTransport {
         if self.thread.is_none() {
             return true;
         }
-        let word = self.caller();
-        self.with(|table| table.may_call(word))
+        self.may_call_as(self.caller())
     }
 
     /// Perform, on a thread that may call the program, the closes and drained that a thread that
@@ -263,8 +286,7 @@ impl AppTransport {
         let word = self.caller();
         let mut retired = None;
         let first = self.with(|table| {
-            table
-                .may_call(word)
+            self.may_call_as(word)
                 .then(|| self.take_due(table, word, &mut retired))
         });
         if let Some(first) = first {
@@ -330,7 +352,7 @@ impl AppTransport {
         word: usize,
         retired: &mut Option<Retired>,
     ) -> Taken {
-        let calls = table.may_call(word);
+        let calls = self.may_call_as(word);
         let taken = match table.next_due_where(calls) {
             None => Taken::Done,
             Some(Due::Wake(waker)) if !table.has_due_where(calls) => Taken::Last(waker),
@@ -396,7 +418,7 @@ impl AppTransport {
         let marks = self.thread.is_some();
         loop {
             let gate =
-                self.with(|table| table.may_call(word).then(|| table.begin_send(link, None)));
+                self.with(|table| self.may_call_as(word).then(|| table.begin_send(link, None)));
             let ticket = match gate {
                 None => return Sent::NotHere,
                 Some(SendGate::Go(ticket)) => ticket,
@@ -1361,6 +1383,39 @@ mod tests {
                 .expect("the other thread")
         });
         assert!(freed);
+    }
+
+    /// Whether the transport is bound, and whether a thread may call the program, is read with no
+    /// hold of the table: answered while another thread holds it, as at every look of a step.
+    /// CONTROL: the same answers with the table free. Turned red by a reading that takes the
+    /// table's lock, which waits out the hold and answers nothing within the bound.
+    #[test]
+    fn the_binding_is_read_with_no_hold_of_the_table() {
+        let (_, transport) = bindable();
+        let word = transport.bind_drive().expect("binds");
+        let read = || {
+            (
+                transport.is_bound(),
+                transport.waits_are_looks(),
+                transport.may_call(),
+            )
+        };
+        let free = std::thread::scope(|scope| scope.spawn(read).join().expect("the other thread"));
+        assert_eq!(free, (true, true, false), "CONTROL: the table free");
+        let (tell, told) = std::sync::mpsc::channel();
+        let held = std::thread::scope(|scope| {
+            transport.with(|_| {
+                scope.spawn(|| tell.send(read()).expect("the test waits"));
+                told.recv_timeout(std::time::Duration::from_secs(10)).ok()
+            })
+        });
+        assert_eq!(
+            held,
+            Some((true, true, false)),
+            "answered under another's hold"
+        );
+        transport.release_drive(word);
+        assert!(!transport.is_bound(), "the binder let it go");
     }
 
     /// A call into the program of a bound transport is marked for its length on the calling thread

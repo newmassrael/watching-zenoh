@@ -65,7 +65,7 @@ const TURNS: usize = 64;
 
 /// The most holds one put may cost its sender: what it costs in every form the legs build this file
 /// in. A change that takes a hold off the path lowers it; one that adds a hold is red here.
-const MOST_PER_PUT: usize = 16;
+const MOST_PER_PUT: usize = 14;
 
 /// Whose holds let go of on this thread are counted.
 #[derive(Clone, Copy, PartialEq)]
@@ -381,7 +381,7 @@ mod get {
     /// The most holds one get may cost the two sessions: what it costs in every form the legs
     /// build this file in. A change that takes a hold off the path lowers it; one that adds a
     /// hold is red here.
-    pub(super) const MOST_PER_GET: usize = 67;
+    pub(super) const MOST_PER_GET: usize = 61;
 
     /// The key the queryable answers on and the get asks.
     const KEY: &CStr = c"demo/get/holds";
