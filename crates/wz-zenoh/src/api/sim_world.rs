@@ -50,7 +50,7 @@ use zenoh_result::ZResult;
 
 use crate::api::config::Config;
 use crate::config::{AppLinkKind, AppPort, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend};
-use crate::config::{InboundRefusal, ProgramTime, ProgramTransport, TimeBase};
+use crate::config::{InboundRefusal, ProgramTime, ProgramTransport, TimeBase, TimeBaseStorage};
 use crate::session::{DrivenRun, DrivenSession, DrivenTurn, Session, SessionDriver};
 
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
@@ -204,7 +204,13 @@ impl World {
                 carried_at_ns: EPOCH_NS,
                 ..State::default()
             }),
-            time_base: TimeBase::new(WorldTime(Arc::clone(&now_ns))),
+            // A world's time base is read by its sessions to their end, so its storage is the
+            // world's and outlives it.
+            time_base: TimeBase::new(
+                Box::leak(Box::new(TimeBaseStorage::new())),
+                WorldTime(Arc::clone(&now_ns)),
+            )
+            .expect("a storage of its own"),
             now_ns,
         })
     }

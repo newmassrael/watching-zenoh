@@ -64,7 +64,15 @@ fn time_base_over(time: &'static AtomicU64) -> wz_capi_c_owned_time_base_t {
     let mut time_base: wz_capi_c_owned_time_base_t = unsafe { std::mem::zeroed() };
     // SAFETY: as above; the read's context is never freed and is safe to read from any thread.
     assert_eq!(
-        unsafe { wz_capi_c_time_base_new(&mut time_base, &calls) },
+        unsafe {
+            wz_capi_c_time_base_new(
+                &mut time_base,
+                Box::leak(Box::new(
+                    wz_capi_c::time_base::wz_capi_c_time_base_storage_t::new(),
+                )),
+                &calls,
+            )
+        },
         Z_OK
     );
     time_base

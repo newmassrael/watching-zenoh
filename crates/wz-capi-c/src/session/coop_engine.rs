@@ -7698,7 +7698,16 @@ mod tests {
                 now_ns: Some(program_now),
                 drop: None,
             };
-            assert_eq!(wz_capi_c_time_base_new(&mut time_base, &calls), Z_OK);
+            assert_eq!(
+                wz_capi_c_time_base_new(
+                    &mut time_base,
+                    Box::leak(Box::new(
+                        crate::time_base::wz_capi_c_time_base_storage_t::new()
+                    )),
+                    &calls
+                ),
+                Z_OK
+            );
             let mut cfg = config_stating(&peer_entries());
             assert_eq!(
                 wz_capi_c_config_time_base(

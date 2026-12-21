@@ -348,7 +348,11 @@ impl FarEnd {
             drop: None,
         };
         assert_eq!(
-            zext_time_base_new(&mut time_base, &clock),
+            zext_time_base_new(
+                &mut time_base,
+                Box::leak(Box::new(zext_time_base_storage_t::new())),
+                &clock
+            ),
             Z_OK,
             "time_base_new"
         );

@@ -7047,7 +7047,13 @@ impl TimeBasePair {
             drop: None,
         };
         assert_eq!(
-            zext_time_base_new(&mut *time_base, &calls),
+            zext_time_base_new(
+                &mut *time_base,
+                Box::leak(Box::new(
+                    wz_capi_pico::time_base::zext_time_base_storage_t::new()
+                )),
+                &calls
+            ),
             Z_OK,
             "the program's time base is made"
         );

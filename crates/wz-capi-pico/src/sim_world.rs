@@ -588,7 +588,16 @@ impl World {
             handle: core::ptr::null_mut(),
         }));
         // SAFETY: a place of the world's own, and the calls, which the time base copies.
-        assert_eq!(unsafe { zext_time_base_new(time_base, &calls) }, Z_OK);
+        assert_eq!(
+            unsafe {
+                zext_time_base_new(
+                    time_base,
+                    Box::leak(Box::new(crate::time_base::zext_time_base_storage_t::new())),
+                    &calls,
+                )
+            },
+            Z_OK
+        );
         time.time_base.store(time_base, Ordering::SeqCst);
         Arc::new(Self {
             network,

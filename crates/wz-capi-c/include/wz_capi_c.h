@@ -1830,10 +1830,26 @@ typedef struct wz_capi_c_owned_time_base_t { void *_handle; } wz_capi_c_owned_ti
 typedef struct wz_capi_c_loaned_time_base_t { void *_handle; } wz_capi_c_loaned_time_base_t;
 typedef struct wz_capi_c_moved_time_base_t { wz_capi_c_owned_time_base_t _this; } wz_capi_c_moved_time_base_t;
 
-/* A time base over the calls in time_base, which are copied. this_
- * holds a gravestone on every error. Z_OK; Z_ENULL for a NULL this_ or
- * time_base, or a NULL now_ns. */
+/* Where a time base lies: storage of the program's, which it gives
+ * wz_capi_c_time_base_new. It is all zero when first given (a static, or
+ * WZ_CAPI_C_TIME_BASE_STORAGE_INIT), and the program never frees it nor uses
+ * it for anything else while it runs: a session may read the time base after
+ * its last reference went, and reads it then as past every deadline. Once
+ * the time base's drop(context) ran, the program may give the storage to
+ * wz_capi_c_time_base_new again. The same size on every target; the handle
+ * is the time base's address, so moving the handle moves no time base. */
+#define WZ_CAPI_C_TIME_BASE_STORAGE_SIZE 120
+typedef struct wz_capi_c_time_base_storage_t {
+  uint64_t _opaque[WZ_CAPI_C_TIME_BASE_STORAGE_SIZE / 8];
+} wz_capi_c_time_base_storage_t;
+#define WZ_CAPI_C_TIME_BASE_STORAGE_INIT {{0}}
+
+/* A time base over the calls in time_base, which are copied, lying in
+ * storage. this_ holds a gravestone on every error. Z_OK; Z_ENULL for a
+ * NULL this_, storage or time_base, or a NULL now_ns; Z_EINVAL for a
+ * storage whose time base a reference still holds. */
 z_result_t wz_capi_c_time_base_new(wz_capi_c_owned_time_base_t *this_,
+                                   wz_capi_c_time_base_storage_t *storage,
                                    const wz_capi_c_time_base_t *time_base);
 
 /* The session opened from config times its deadlines by time_base; a

@@ -2160,7 +2160,16 @@ mod time_base {
                         now_ns: Some(now_ns),
                         drop: None,
                     };
-                    assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+                    assert_eq!(
+                        zext_time_base_new(
+                            &mut time_base,
+                            Box::leak(Box::new(
+                                wz_capi_pico::time_base::zext_time_base_storage_t::new()
+                            )),
+                            &calls
+                        ),
+                        Z_OK
+                    );
                     let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling.0);
                     assert_eq!(
                         zext_config_set_time_base(

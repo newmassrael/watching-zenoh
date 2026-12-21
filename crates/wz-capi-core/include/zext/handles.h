@@ -446,6 +446,19 @@ typedef struct zext_time_base_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_time_base_t;
 
+/* Where a time base lies: storage of the program's, which it gives
+ * zext_time_base_new (zext/node.h). It is all zero when first given (a
+ * static, or ZEXT_TIME_BASE_STORAGE_INIT), and the program never frees it nor
+ * uses it for anything else while it runs: a session may read the time base
+ * after its last reference went. Once the time base's drop(context) ran, the
+ * program may give the storage to zext_time_base_new again. Its bytes are
+ * the library's to write. The same size on every target. */
+#define ZEXT_TIME_BASE_STORAGE_SIZE 120
+typedef struct zext_time_base_storage_t {
+  uint64_t _opaque[ZEXT_TIME_BASE_STORAGE_SIZE / 8];
+} zext_time_base_storage_t;
+#define ZEXT_TIME_BASE_STORAGE_INIT {{0}}
+
 /* The handle of a time base the library holds, made by zext_time_base_new
  * (zext/node.h) from a zext_time_base_t: owned by the program until its
  * drop, lent to the functions that read its time. */

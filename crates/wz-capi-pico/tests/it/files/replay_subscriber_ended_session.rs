@@ -134,7 +134,16 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             now_ns: Some(now_ns),
             drop: None,
         };
-        assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+        assert_eq!(
+            zext_time_base_new(
+                &mut time_base,
+                Box::leak(Box::new(
+                    wz_capi_pico::time_base::zext_time_base_storage_t::new()
+                )),
+                &calls
+            ),
+            Z_OK
+        );
 
         let mut transport: zext_owned_transport_t = core::mem::zeroed();
         let links = zext_transport_t {
