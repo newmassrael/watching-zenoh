@@ -815,6 +815,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/pages.rs` | S9 | |
 | `crates/wz-host-sync/src/raw.rs` | S9 | |
 | `crates/wz-host-sync/src/std_thread.rs` | S9 | |
+| `crates/wz-host-sync/src/takes.rs` | excluded: test | The call each release of a hold of the host's lock makes, which a test that counts the holds an operation costs names; compiled only with the `count-takes` feature, which a test build turns on and no library a program links carries (`lib.rs`). |
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
