@@ -2,9 +2,9 @@
 
 Status: in progress, 2026-12-21.
 
-Design D1, read on `2ba62534de` and ruled go on 2026-12-02; built one step at a time, each step's
-readings in section 8.1. Sections 1 to 7 are the design as it was written before any code; what is
-built and what is left is section 8.9. It answers the owner's standing order of 2026-12-02 (design the most long-term correct,
+Design D1, ruled go on 2026-12-02 and built one step at a time, each step's readings in section 8.1.
+Sections 1 to 7 are the design as written before any code; what is built and what is left is
+section 8.9, and the receive's later readings are 8.11 to 8.13. It answers the owner's standing order of 2026-12-02 (design the most long-term correct,
 textbook structure ignoring cost, then build it) for the receive and delivery path, the largest
 single gap of the whole-image breakdown
 (`claudedocs/size-whole-image-breakdown-2026-12-02.md`, cited below as "the breakdown"). It amends
@@ -550,10 +550,9 @@ the count of host frames of 1 KiB or more.
 
 ### 8.2 D1.5c c3: one timer structure per session, the look on events
 
-Fixed 2026-12-02 before any code of the step, on c2 (`224cb696fc`). The step deletes the per-face
-dues a pass scans and the look a pass makes to learn whether a face is quiet. It lands as two
-commits, each measured against its parent by the criteria below: c3a the timer structure (the
-per-face dues move into it, the scans go), c3b the look on events (the quiet judgment goes).
+The step deletes the per-face dues a pass scans and the look a pass makes to learn whether a face
+is quiet, in two commits: c3a the timer structure (the per-face dues move into it, the scans go),
+c3b the look on events (the quiet judgment goes).
 
 **The structure.** `SessionTimers` in `wz-session-core`, beside `transport_timers`: one column of
 entries per face row and one entry of the session's own, each a word on the session's clock, and
@@ -591,22 +590,10 @@ not inside a face's look.
 **Kept.** The walk's interface to the reassembly (`face_read::walk` over
 `reassembly_dispatch`) is not changed: its bounds sites are D8.3's.
 
-**Acceptance, each of c3a and c3b against its parent on every row but size, c3 as a whole against
-c2 on size** (c2 as its size was brought under c1's: the walk that tells whether a face is awake is
-one out-of-line body, and the reader's kept set is written where it stays). Size is read once c3b
-lands (coordinator, 2026-12-03, on the owner's rule of 11-29 that a structural replacement is judged
-where it is complete): c3a's timer structure costs about 250 B of its own in the api case (the walk
-of the rows' dues beside the scan it replaces, the two bounds' first writes, an arm's lowering in
-place of a store, the bound a lent due word carries), which the deletions of c3b pay; and what a
-build of c3a alone reads beyond that, 100 to 250 B either way, is the placement of bodies c3a does
-not change (`pump`, `pump_turn`, `drive_link`), which moves with any edit of them.
-
-| axis | reading | criterion |
-|---|---|---|
-| size | loaded bytes of `pico-api-coop-nostd` and `pico-client-coop-nostd` | c3 at or under c2's |
-| receive Ir | W/P of tcp 8 B, mcast 8 B, 4000 B, read in one run beside c2, with W split into its wakes: the reader's wakes per message, `pump`'s cost per wake (its self and its callees but `dispatch_datagram`) and `dispatch_datagram` per message | no cell worse than c2's, read on the split: per wake and per message |
-| clock per message | `a_message_reads_no_clock`: a counting clock across a burst of messages on a steady face | 0 readings a message, pinned by the test |
-| behaviour | every test of the crate in each form c2 was checked in | all pass |
+**Acceptance.** Each of c3a and c3b against its parent on receive Ir, c3 as a whole against c2 on
+size (a structural replacement is judged where it is complete: c3a's timer structure costs about
+250 B in the api case, which c3b's deletions pay); its reading is 8.1's row. A message reads no
+clock (`a_message_reads_no_clock`).
 
 Why the split. At 10,000 messages a second a wake of the reader under callgrind lasts about as long
 as the gap between two messages, so how many messages a wake finds varies from run to run, and W
@@ -615,10 +602,8 @@ wakes a message on tcp 8 B, and zenoh-pico, unchanged, 0.905 and 0.996. W per me
 while the cost per wake fell (1,307.7 to 1,282.6). So a cell is judged by its cost per wake and its
 work per message, W/P read beside them.
 
-Tests the step adds, each red where named: `a_message_reads_no_clock` (a step reads the clock);
-`a_due_armed_from_another_thread_ends_the_wait` (an arm that lowers no `next` or wakes no reader);
-`a_quiet_face_is_not_looked_at_until_its_life_entry_comes` (c3b: a look made by a pass); the
-tests that count `NotQuiet` terms restated as events (c3b).
+Its tests: `a_message_reads_no_clock`, `a_due_armed_from_another_thread_ends_the_wait`,
+`a_quiet_face_is_not_looked_at_until_its_life_entry_comes`.
 
 ### 8.3 Bytes left to the acceptance, and the steps that give them
 
@@ -712,35 +697,13 @@ nothing beside it.
 
 ### 8.5 D1.9's boundaries with D4 and S11
 
-Fixed 2026-12-03 before any code of D1.9, read off D4's note (`docs/design/d4-declarations-once.md`
-sections 3.3, 4.1, 7 and 10, at its branch's `bba8940932`) and S11's
-(`docs/size/steps/s11-value-records.md`, the D1 and D4 rows of its boundaries and its step S11.4).
-Neither had landed on main when this was written.
-
-- **An Interest's answer: WHAT is D4's, WHERE it is written is D1.9's.** Which declarations
-  answer an Interest, in which order, with which ids and in which dialect, and its `DeclareFinal`,
-  are D4's `transfer` (a linked peer's Interest, D4.5, under `interest-answer`) and
-  `replay::answer_member` (a group member's CURRENT Interest, D4.3c). D1's Interest arm hands the
-  received Interest to that body and nothing more (D4 section 10). What D1.9 changes is the stage
-  between them and the wire: today the answer is held as owed rows and written by a pass after the
-  step (`drain_declare_replies`, the staged `send_declare_final_reply`, `flush_pending_replies`);
-  after D1.9 the body D4 owns writes through the face's send place inside the arm, and the stage's
-  rows and drains go. The arm tries the place: one another send holds leaves the answer owed from
-  its start, and the holder tells the reader as it lets go. Landed in either order, the second keeps the first's half: D4 first leaves
-  D1.9 one answer body to call from the arm, D1.9 first leaves D4 an arm that calls today's answer
-  with no stage behind it.
-- **A query's reply: WHERE is D1.9's, the SURFACE is S11.4's.** D1.9 writes a queryable's reply to
-  the face's wire inside the reply call (zenoh-pico's `_z_send_reply`); S11.4 turns `ReplyOut`'s
-  reply shapes into `send(ReplyParts)` and `send_err(ErrParts)`. Both rewrite `ReplyOut`'s one
-  implementor (`QueryResponder`), each its own half: where S11.4 is on main when D1.9's code begins,
-  D1.9 writes through `send` and `send_err` alone; where it is not, D1.9 writes through today's
-  shapes and S11.4 puts that one write-through body under `send`.
-- **A query's Final** is sent when the last holder of the query lets it go (D1.9). S11.5q makes the
-  held query a record (`SharedQuery`); the drop that sends the Final stays the holder's, so the
-  record carries no Final of its own.
-- **Not shared.** D4's fan-out of the session's own declarations and its transfer at a face's
-  coming up are not received records and do not pass the dispatch; S11's records of a sample and a
-  reply are what the arms hand the callbacks, read by D1's bodies as they find them.
+D1.9 closed with no code (8.8), so the split fixed here before it holds as the code stands: which
+declarations answer an Interest, in which order and dialect, is D4's body (`replay::answer_link`,
+`replay::answer_member`), and D1's Interest arm hands the Interest to it and writes nothing of its
+own; a queryable's reply is written inside the reply call, through the reply surface S11.4 owns
+(`docs/size/steps/s11-value-records.md`); a query's Final leaves with the drop of its last holder,
+so the held query's record (S11.5q) carries no Final of its own. D4's fan-out of the session's own
+declarations does not pass the dispatch.
 
 ### 8.6 D1.12 as built
 
@@ -845,8 +808,7 @@ the door's process-wide table (`ffi::callback_table`, a table of one entry in a 
   `CALLBACK_THREADS` now bounds alone.
 
 **Expected bytes** (estimates before the code, on the 12-02 ruler): api (`pico-api-coop-nostd`,
-`threads`) -1.0 to -2.5 KB, client (`pico-client-coop-nostd`) -0.3 to -0.8 KB; read by the
-coordinator once the step lands.
+`threads`) -1.0 to -2.5 KB, client (`pico-client-coop-nostd`) -0.3 to -0.8 KB.
 
 ### 8.8 D1.9 as found
 
@@ -869,9 +831,9 @@ what the row asks, so the step closes with no code.
   the slot observer's drains are reached from `wz-runtime-tokio` and session-core's own tests
   alone: they go with the tokio engine's path, P5's, not with this lane.
 
-### 8.9 What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+### 8.9 What is left
 
-Read by the source at that commit, not by a build; the cells are the register's
+Read on main `66025eb6bf` (2026-12-10) by the source, not by a build; the cells are the register's
 (`docs/size/README.md`, read at `f4a5cf0e13`).
 
 | step | on main | evidence |
@@ -930,11 +892,8 @@ What the read-turn cell holds instead are single bodies larger than zenoh-pico's
 api image, 1,258, 1,979, none of its own and 319 in the client's. That is the step `left-read` of
 `docs/size/steps/step-choice.md` 3.
 
-Left of D1: nothing. The order the two steps had: S1-4 first, which changed the waits D1-L2's pass
-calls. The
-read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P7
-(`docs/design/sessions-remainder.md` 4b): D1-L2 does not write them, and is read again on the tree
-rem-P7 leaves.
+Left of D1: nothing. The read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P7
+(`docs/design/sessions-remainder.md` 4b).
 
 ### 8.10 The read task stands: a hand-out counts no delivery in or out
 

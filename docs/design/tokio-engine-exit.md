@@ -152,7 +152,7 @@ yet are built by step T0, before any engine code moves.
 |---|---|---|---|---|
 | 1 | the QoS extension | `transport-qos`, `session-extqos` (`wz-runtime-tokio/Cargo.toml:835`, `:841`), named by `wz-capi-c` (`:451`) and `wz-zenoh` (`:162`) | `wz-runtime-coop/Cargo.toml:363` | `wz-capi-coop` names it nowhere; the negotiation and the priorities on a face row |
 | 2 | TLS | rustls (`src/lib.rs:2078`, `wz-runtime-tokio/Cargo.toml:1023`) and the certificate door (`tls-identity-make`, `:1030`; `wz-capi-c/Cargo.toml:252`) | Mbed TLS (`wz-capi-coop/Cargo.toml:633`, `wz-capi-pico/Cargo.toml:1414`) | zenoh-c's TLS keys on the cooperative channel, and the certificate door |
-| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:58-70`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:625-640`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build |
+| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:58-70`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:657-696`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build |
 | 4 | the multicast group | `multicast_glue.rs` (7,141 lines, `lib.rs:1658`), `multicast-transport` (`wz-capi-core/Cargo.toml:258`) | `group` (`wz-capi-coop/Cargo.toml:587`), `group-host` (`:599`), `multicast-declarations` (`:621`) | U5-4 and U5-6 (`docs/design/u456-advanced-group-kinds.md:467`, `:469`) |
 | 5 | the admin space of a router and of the Rust API (`@/<zid>/...`, read and write) | `lib.rs:750`, `adminspace-core` (`wz-runtime-tokio/Cargo.toml:278`), `adminspace-write` (`:559`), named by `wz-zenoh` (`:172` list) and `wz-rest` | pico's admin space (`wz-capi-pico/Cargo.toml:801`) and the MCU's (`wz-session-mcu`'s `adminspace-core`, `adminspace-fixed`), both over the neutral `wz-admin` | the router's rows; the write half is taken (`wz-capi-coop`'s `admin_space::config`, which zenoh-c's cooperative open declares) |
 | 6 | the advanced subscriber's Rust door | `src/advanced_subscriber.rs` (5,570 lines, `lib.rs:2428`) | `advanced` (`wz-capi-coop/Cargo.toml:245`), with `wz-ext-pubsub`'s engine host | the host bound to the core, U1 P2 (`docs/design/u1-one-session-core.md:538`) |
@@ -516,17 +516,15 @@ What the cooperative sessions run refuses, by key path before anything opens (`B
 
 ### 3.2 The first step to start now
 
-T0. It changes no engine code and closes no lane, and it is the precondition of "fix the acceptance
-before any code". T1a (the configuration reader and the open plan) can start beside it, on a
-separate branch: no in-flight lane edits `zenoh_config.rs` or `open_plan.rs`, and T3, T4 and T7 all
-need the plan's cooperative factory.
+T0 came first: it changed no engine code and is the precondition of "fix the acceptance before any
+code". T1a (the configuration reader and the open plan) ran beside it, since T3, T4 and T7 all need
+the plan's cooperative factory.
 
 ### 3.3 T4e, multilink on the cooperative engine
 
 Upstream's multilink is two things. The first is an extension of each link's handshake (`0x4`).
-The second is the transport that holds several links to one peer. The two are reached in three
-steps, e1 then e2 in two halves, and e2's halves wait on the session core's owner, which another
-lane moves.
+The second is the transport that holds several links to one peer. Both are on the cooperative
+engine: e1 the extension, e2 the transport.
 
 **What upstream does (1.10.2).**
 
@@ -554,13 +552,12 @@ lane moves.
   was the last (`io/zenoh-transport/src/unicast/universal/transport.rs` @
   `pub(crate) async fn del_link(`, then `if is_last {`).
 
-**e1 (`4e47151973`).** The extension, and no transport of several links. A session whose
+**e1, the extension.** A session whose
 `CoopConfig::max_links` is above one makes its key at the open (`wz_runtime_coop::peer_links`), and
 each link it dials or takes runs the session core's `MultiLinkDispatch` over `wz-auth`'s method,
 so the peer's key is learned and latched (`SessionLinkActions::multilink_pubkey`). A link whose peer
 offers none runs without it. The open plan carries the document's count (`OpenPlan::max_links`), and
-a build without `transport-multilink` refuses a count above one by name. A second link to a held
-peer is what it was before: its own face, or, with `link-admission`, refused with `MaxLinks`.
+a build without `transport-multilink` refuses a count above one by name.
 
 **The ultimate form: the face row owns the session core, a link's cell holds its actions and its
 `LinkState` alone.** Today each link's cell holds three things: its actions, its `LinkState` and
@@ -574,63 +571,22 @@ row, which outlives each of its links. A link's cell keeps its actions and its `
 actions reach the row's core. With one link per face this changes no behaviour: the row is written
 where the cell was, and dropped where the face goes.
 
-**The seats of e2.**
+**e2a, the kernel in the face's row.** The core that moves is the session core's link kernel
+(`wz_session_core::session_actions::SessionCore`), not `wz-capi-coop`'s engine `Core`.
 
-- The face row holds the core and up to `max_links` link places. Each place is what a face's one
-  link has today: its cell, its pump and its gate. The engine's face record names its links as a
-  set where it names one now (`wz-runtime-coop/src/faces.rs` @
-  `fn link(&self) -> &Link<Self::Wire, Self::Dial>;`), the first being the one the face came up on.
-- The decision is the link admission's, where the session already decides a second link to a held
-  node (`wz-session-core/src/link_admission.rs`, `LinkAdmission::reserve` and `confirm`). With the
-  extension negotiated on both links, the admission compares the new link's configuration with the
-  face's: the zid, the role, the sequence-number width and the first number, QoS and the lean
-  transport, the authenticated id, the patch, the region, and the multilink key
-  (`SessionLinkActions::authorize_link`, which mints the witness `add_link` takes). A
-  difference closes the new link with `INVALID`. A taken link past the count, or past one for a
-  face without the extension, closes with `MAX_LINKS`. A dialled link is not counted. Without the
-  extension negotiated, the decision is the zid rule's (`judge_second_link_by`), as today.
-- A link that joins is bound to the row's core (`SessionLinkActions::joined`), its `LinkState` in
-  the core's link set (`register_first_link`, `add_link`). Its receive admits against the core's
-  sequence numbers, and the face's entities, interests and replay are the face's, not the link's:
-  no declaration is replayed and no face is told for a link that joins.
-- A send picks its link from the set by reliability and priority (`TxRoute::select_link`). A lost
-  link leaves the set (`del_link`), and the face departs only with its last link.
-- The set's lock is `std::sync::Mutex` today (`session_actions.rs` @ `pub type LinkSet<R> =`),
-  chosen for the tokio runtime. On the cooperative engine it is a lock of the session's kind, and
-  the row of D6's table that names `select_link` (`docs/design/d6-one-lock.md` 4.3.2,
-  `declared_reliability`, `priority_range`) is read again when e2c brings the set into a build of
-  `wz-capi-coop`, as that table asks.
-
-**The order, each a branch and a commit, each with its tests.**
-
-| step | what | tests | waits on |
-|---|---|---|---|
-| e2a | the session core into the face row; a link's cell its actions and its `LinkState` | none new: one link per face changes no behaviour, and the engine's suites pin it | D3-8's trait steps, in on `7f4d7144cd` |
-| e2b | a face's link places; the admission's join, `INVALID` and `MAX_LINKS`; a joined link bound to the row's core | a second link with the same key joins and carries puts; a key that differs closes with `INVALID`; a taken link past the count closes with `MAX_LINKS`, as does a second taken link to a face without the extension; a dialled link past the count joins | e2a |
-| e2c | a send's link picked from the set; a lost link leaves it; the face departs with its last link | the puts of a face go on after one of its two links is lost, and the face departs when the second goes; a send pinned to a priority goes on the link whose band holds it | e2b |
-
-**e2a's seats, read on main `7f4d7144cd`.**
-
-- The core e2a moves is the session core's link kernel
-  (`wz_session_core::session_actions::SessionCore`), which a link's making writes beside its
-  `LinkState` (`HalvesMaking::write(link, core)`), not `wz-capi-coop`'s engine `Core`. So e2a
-  does not wait on U1 S3b (`Core` and `CoreLock` one value), which stays D3-8's.
 - `wz-runtime-coop`: `ActionsCell` holds the actions and the `LinkState`; `RowSession` holds
   the cell and, beside it, the kernel, and `PumpPlace::session` is the one place in the owner's row
   both are written in. A making refused after the write drops the session whole, the cell first
   (`RowWritten`).
 - `wz-capi-coop`: the face's row (`DirectFace`) holds one room for the session (`RowRoom`); the
-  parts of the link drop it whole (`PlacedActions`), as the cell that held the kernel was dropped.
-  A build whose faces join drops the two halves apart (`RowSession::drop_cell`,
-  `RowSession::drop_kernel`). One place, not two pointers: a build without joins carries one
-  pointer and one drop, as before the kernel moved out of the cell.
-- Two halves, not one value: e2b's join drops the kernel a joining link's handshake ran on while the
+  parts of the link drop it whole (`PlacedActions`). A build whose faces join drops the two halves
+  apart (`RowSession::drop_cell`, `RowSession::drop_kernel`). One place, not two pointers: a build
+  without joins carries one pointer and one drop.
+- Two halves, not one value: a join drops the kernel a joining link's handshake ran on while the
   link's cell lives, its actions bound to the face's kernel (`SessionLinkActions::joined`), and
-  e2c keeps the face's kernel past the link the face came up on.
-- No branch alive changes `transport/state.rs` or `engine/direct.rs`. D4 changes the session
-  core's send place, which e2c's `select_link` reads: e2c is written on D4's result.
+  the face's kernel outlives the link the face came up on.
 
-**e2b and e2c's seats, read on main `7f4d7144cd`.** A face's row is a link place already: each
+**e2b and e2c, the join and the carriage.** A face's row is a link place already: each
 row holds one link's cell, pump, send place (`DirectFace::site`) and gate, and a link taken off a
 port is placed in a free row before its peer is known. So the face's set of links is a set of rows:
 the face's own row, which holds its place in the face table, its tables and the kernel, and the rows
@@ -674,9 +630,6 @@ of the links that joined it. No link moves between rows, which its pinned cell a
   sends, and its life reads no end. When the last joined row goes, the face's link is read ended
   and the face departs as any face does. A face whose own link the session asks to end closes the
   joined links with it.
-- **e2b and e2c land together.** Between them, a face whose first link is lost would close its
-  joined links rather than go on over them. They are two commits on one branch: e2b the decision
-  and the join, e2c the carriage over the joined links and the departure with the last.
 - **A send pinned to a priority** goes on the link whose band holds it where an endpoint states a
   band (`?prio=`): `a_send_at_a_priority_rides_the_link_whose_band_holds_it`
   (`crates/wz-capi-coop/src/tests/multilink_join.rs:336`).
@@ -685,14 +638,7 @@ of the links that joined it. No link moves between rows, which its pinned cell a
   it joined (`CoopEngine::hold_joined_in_router`; S4 of
   `docs/design/coop-multilink-face-locks.md`).
 
-**What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
-cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
-`CoreLock` become one, `docs/design/u1-one-session-core.md` section 5, S3) rewrites the same seats:
-who owns the face's row and the session's core. On main `7f4d7144cd` its trait steps are in, and
-the core e2a moves is the link kernel, not the engine's `Core` (above), so e2a is written on that
-tree and is the move of the kernel into the row alone.
-
-**State: e2a, e2b and e2c are in.** The decision is `DirectIo::join_held_face`
+**Where it is.** The decision is `DirectIo::join_held_face`
 (`crates/wz-capi-coop/src/engine/direct.rs:5046`), the carriage over the joined links
 `DirectFace::carry_over` (`:3922`), held by `kernel_holds` (`:3851`); the router build joins as well
 (S4 of `docs/design/coop-multilink-face-locks.md`). The
@@ -713,8 +659,7 @@ without it (`crates/wz-open-plan/src/open_plan.rs:871`). Tests:
 `a_downsampling_rule_thins_a_burst_on_both_paths`
 (`crates/wz-capi-c/tests/it/files/interceptors.rs:359`, `:425`),
 `a_put_the_overwrite_rules_govern_is_heard_on_the_band_they_give_both_ways`
-(`crates/wz-capi-coop/src/tests/traffic_rules.rs:416`). What follows is the design they were
-written to.
+(`crates/wz-capi-coop/src/tests/traffic_rules.rs:416`). What follows is where the chains sit and why.
 
 **What upstream does (1.10.2).**
 
@@ -745,42 +690,7 @@ judges a received record through the session core's one receive walk
 (`wz-session-core/src/driver_loop.rs` @ `pub enum Admission {`). The router keeps the
 per-(face, keyexpr) cache (`wz-runtime-tokio/src/router_forward.rs` @ `ingress_keyexpr_cache:`).
 
-**Where the per-face state sits on the cooperative engine.**
-
-- The chains are the session's: one per flow in the session's core, installed by the open from the
-  plan and replaced whole, with its version, by a later statement. They hold no face.
-- What is a face's goes in a column of the face's place in the core's face table
-  (`wz-session-core/src/face_table.rs` @ `pub struct FacePlace<R, T, Rec = ()> {`), not in a
-  link's cell: the per-(face, keyexpr) cache slots with the version they were made under, and each
-  rule state upstream keeps per face (a downsampling rule's last instant, a low-pass verdict cache).
-  A face of several links (T4e, e2) then shares them, as upstream's transport does, and they go with
-  the face's place and not with one of its links.
-- The face's subject is read from what the face already holds: the zid and the authenticated name
-  from its row's peer, the link's subject through `LinkTx::with_subject`, the aliases from the
-  row's mapping. Nothing is copied into the column.
-- Ingress: the one receive walk asks `EventSink::admit` of `DirectSink`, which knows the place it
-  walks, and `Admission::DeliverWith` carries a QoS overwrite into the dispatch. A group member's
-  record is judged by the group's link subject, as the tokio session's group arm judges it
-  (`wz-runtime-tokio/src/session/mod.rs` @ `fn acl_judges_group<R: SessionRuntime>(`).
-- Egress: each face's leg (`CoopEngine::leg_of`, `LinkLeg`) asks the egress chain before it writes,
-  under the take that decided the put, so a refused face is not written and a QoS overwrite sets the
-  leg's band. A reply and a declaration go through the same ask on their face.
-
-**Why the code waits on D3-8g.** D3-8g decides whether the engine's face record and its facts
-become columns of the core's face place (`d3-one-call-path.md` 11.11, the paragraph after the
-table; `u1-one-session-core.md` 5.13). The columns above are written into that place, so writing
-them before the place's owner is settled writes them twice. Nothing above waits on e2.
-
-**The steps, each a branch and a commit, each with its tests.**
-
-| step | what | tests | waits on |
-|---|---|---|---|
-| g1 | `wz-capi-coop` feature `interceptors` (over `wz-router-core/access-acl`); the chains in the core from the plan; `CoopBuild::CARRIES.interceptors` from the feature; the ingress ACL on `DirectSink::admit` | a denied key from a peer is not delivered and an allowed one is; a rule naming another peer leaves this face ungoverned; a build without the feature still refuses the document by `Security` | D3-8g |
-| g2 | the egress ACL on each face's leg, a group's and a reply's included | a put to a denied face is not written to it and reaches the others; a reply to a denied get is not sent | g1 |
-| g3 | downsampling, low-pass and the QoS overwrite, their per-face state in the face place's column; the cache slots versioned | two faces under one downsampling rule are each limited on their own; a replaced policy is answered by the new chain on the next message | g2 |
-
-**g3, as g1 and g2 left the code.** g1 and g2 did not sit where the table above puts them,
-and g3 starts from where they did sit.
+**Where the chains sit.**
 
 - g1 holds one ingress chain for the session, built at the open from the policy and asked by
   `DirectSink::admit` with the face read per record (`ingress::chain_of`). g2 gives each link
@@ -854,20 +764,6 @@ a caller retries asks on each try. g3 makes the verdict the caller's: the first 
 back with `Probed::NoRoom` and a later offer of the same message passes it in instead of asking.
 `probe_push_qos` with `spent_push_qos` already asks once.
 
-**Tests of g3.**
-
-- Two faces under one 1 Hz downsampling rule: two puts inside the interval reach each face once,
-  each face limited on its own (egress); two puts inside the interval from each of two faces are
-  each delivered once (ingress).
-- A downsampling rule that names a link protocol the face's link is not of leaves the face
-  unlimited.
-- A low-pass rule refuses a put above its size limit, on the way in and on the way out, and passes
-  one at the limit.
-- An egress QoS overwrite to `RealTime` puts the message on that conduit of a QoS link; an ingress
-  overwrite delivers the sample with the overwritten priority.
-- One message offered on three passes under a rule of one message a second is sent once.
-- A build without each kind's feature still refuses its key by `Security`.
-
 **Read at g3.**
 
 - Upstream ends a pending current Interest at once when its egress refuses it
@@ -895,14 +791,8 @@ the open plan read, and a cooperative session asks and presents the config's RSA
 
 `wz-capi-c` names three of zenoh-c's switches here: `transport_quic`, `transport_quic_datagram` and
 `transport_multilink`. None selects the tokio engine any more: each is in the ratchet's `forward`,
-carried by whichever engine the build selects. They left in three steps, in this order:
-
-1. the link of QUIC datagrams alone on the cooperative engine (q1 below);
-2. D3-8, which lets a second link to a held peer join its transport (3.3, e2), after which
-   `transport_multilink` moved to `forward`;
-3. the wiring of `transport_quic` and `transport_quic_datagram` in `wz-capi-c` (q2 below), on
-   the cooperative `tls/` link's plan, which reads the certificate material
-   (`CoopBuild::CARRIES.tls`, the plan's `tls`).
+carried by whichever engine the build selects: the link of QUIC datagrams (q1), the join of a
+second link (3.3, e2), and the wiring in `wz-capi-c` on the `tls/` link's plan (q2).
 
 A cooperative session's `quic/` links share one UDP socket between a listener and the
 connections it took. A call over one of them drives the whole endpoint, so it can take another
@@ -939,16 +829,9 @@ a reader whichever task drove the connection.
 - **The TLS is the streamed link's.** It is the same `transport/link/tls` block and the same
   configurator.
 
-**What wz has.**
+**What the datagram link builds on.** The streamed `quic/` link (`wz-link-quic`, quinn-proto;
+`wz-runtime-coop`'s `quic_link`) and the datagram companion of its `mixed_rel`:
 
-- **The tokio engine** carries the datagram link (`wz-runtime-tokio`'s
-  `transport-link-quic-datagram`). It reads `quic/...?rel=0` and wz's own `quic-datagram/` as it,
-  through the session core's `Proto::QuicDatagram` (`wz-session-core/src/locator.rs` @
-  `fn reliability_adjusted_proto(`).
-- **The cooperative engine** carries the streamed `quic/` link (`wz-link-quic`, quinn-proto;
-  `wz-runtime-coop`'s `quic_link`; `wz-capi-coop`'s `quic`), with the datagram companion of
-  `mixed_rel` (`8d17f7f5e5`). Its reader refuses `rel=0` as a link it does not carry
-  (`wz-runtime-coop/src/locator_text.rs` @ `Some(Ok(0)) => return Err(DialRefused::Unsupported),`).
 - **What the companion already gives the datagram link.** A frame sent apart is sent whole on a
   datagram, with no length before it (`StreamSocket::send_apart`). A datagram read is handed to
   the link as a frame behind the length it came without (`wz-link-quic`'s `Cursor::Datagram`).
@@ -1284,16 +1167,6 @@ T8 is done when each row below holds on the build T8 lands. A row names what jud
 | 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`, which holds the wz router), run by `zenoh_routed` and `zenoh_routed_peers` | the T8 lane | done: `two_clients_through_a_router_exchange_as_through_an_upstream_router` and `two_peers_through_a_router_exchange_as_through_an_upstream_router` pass with the wz router of `wz-zenoh`'s `engine-coop` build, whose router faces are read on the pool of owners (`crates/wz-capi-coop/src/engine/owners.rs`; `CoopEngine::ownable` keeps back only a face the router gates) |
 | 2 | every cell of the router swap is won by the cooperative router (decision 5) | the router swap of `deploy/engine_swap_perf.json`, all its cells from one run of `bx --checks router-engines --source coop=<commit>` (arm U the router node of c2bb188628, the last commit with the tokio engine, arm W that of the commit judged, one machine, the arms alternating; `deploy/router-engines.json`), filled by `scripts/lib/engine_swap_perf_gate.py --fill`; when the exit closes, the set, its actions `router-arm-tokio` and `router-arm-coop`, `deploy/router-engines.json` and the engine form of `scripts/host-bench/ap_matrix.py` are deleted with it | the coordinator's reading; then the T8 lane, a design of its cause for each cell the reading loses | open: every cell of the router swap is unfilled until that reading is taken |
 
-Debts of where the TLS and QUIC links read their material, left unassigned:
-
-| what | where it stands | needs |
-|---|---|---|
-| when `wz-capi-c` reads its TLS and QUIC files | `wz-capi-c` reads every file at the open (`CoopBuild` carries no `tls_at_link`), so a missing root refuses the open where zenoh-c, built on upstream zenoh, reads it at the link and fails only that dial (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`); moving it changes what the library answers, so `tls-material-at-link` states no `zenoh-c` original default | the owner's approval |
-| a `tls/` or `quic/` listener whose chain or key does not parse, under mutual TLS with no roots stated | the open names the missing roots ("Missing root certificates while mTLS is enabled."), as `coop_engine/links.rs`'s `listen_half_refused` judges what is stated before any PEM is parsed; upstream parses the chain and the key first and names the PEM (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `zerror!("Error processing server key: {err}.")`) | the listener's half parsed in upstream's order before the roots are judged |
-| a roots certificate that parses and is no usable anchor | the open says rustls's words of it after "Error processing trust anchor:" (`RootCertStore::add`); upstream says webpki's (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `zerror!("Error processing trust anchor: {err}.")`) | the anchor read as upstream reads it in `wz-tls-rustls` |
-| a root file that holds no certificate, for a dial | ruled: the zenoh preset follows upstream, whose dial trusts the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`), and so does the zenoh-c preset, whose TLS link is upstream's; the refusal is the default-off `tls-empty-roots-refused` policy, on in the zenoh-pico preset, whose Mbed TLS makes nothing of such a file (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`); a listener under mutual TLS refuses such roots under either value, as upstream's does | nothing |
-| a dial's half that does not parse, read at the link | the dial is left unmade and each secure dial is refused with no words of why; upstream's dial fails in its client config's words (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`), which its connect logs | the dial's refusal kept with its words where the connect reports it |
-
 ### 3.10 T4r, the socket keys of an endpoint and of a link kind on the cooperative engine
 
 A capability of T4, the row 21 of 1.2 and the row 22 of 3.8. An endpoint's `#config` part states how the
@@ -1301,8 +1174,7 @@ socket of its link is made, and a document states the same keys once for every l
 (`transport/link/tcp`, `transport/link/tls`). They are keys of the zenoh preset, read by upstream's
 own links, and only the tokio runtime acts on them, so the tokio engine cannot leave while a session
 that states one opens here alone. This section is the design of the first of them, the two buffers
-of a stream socket, and the table of the rest. Everything below is read from the code and from
-upstream at the pinned version; nothing of it was run.
+of a stream socket (built, r1 to r4), and the table of the rest.
 
 **What upstream does (1.10.2).**
 
@@ -1326,7 +1198,7 @@ upstream at the pinned version; nothing of it was run.
   (`io/zenoh-transport/src/unicast/manager.rs` @ `// Overwrite config with current endpoint parameters`,
   in `add_listener_unicast` and in `open_transport_unicast_inner`).
 
-**What wz has.**
+**What wz had before T4r.**
 
 - **One parser, in the session core.** `LinkSocketOptions` holds the eight keys as one value
   (`wz-session-core/src/locator.rs` @ `pub struct LinkSocketOptions {`). It is the heap profile's: two of
@@ -1580,9 +1452,8 @@ The steps the exit waits on:
 - **D10.** The 84 cells are already on the cooperative engine. A step moves them only through a body
   of the session core shared with pico: T3's port operations and T4's capabilities behind features.
   Each such step reads the D10 cells of the families it touches.
-- **No engine-against-engine table exists today.** `perf_matrix.py` builds a tokio shape (`:2214-2217`),
-  but every committed table is W over zenoh-pico (`deploy/pico_perf_ceiling*.json`). T0 adds the table
-  A5 reads.
+- **The engine-against-engine table is T0's** (`deploy/engine_swap_perf.json`, read by A5); the
+  tables before it were W over zenoh-pico (`deploy/pico_perf_ceiling*.json`).
 
 ### 5.2 Windows
 
@@ -1683,8 +1554,8 @@ to it.
 
 ## 7. What this note does not claim
 
-- Nothing was built, run or measured by this lane. The counts are `grep` and `wc` at `10b9076680`, and
-  they count comments and tests with code: a doc comment that names `tokio::` counts as a line naming
+- The counts of section 1 are `grep` and `wc` at `10b9076680`, and they count comments and
+  tests with code: a doc comment that names `tokio::` counts as a line naming
   tokio.
 - The size ranges are estimates from one measured pair and two committed notes (3.1). The router's is
   the widest, because the router tables' share of `capic-router-node` has not been read; T0 reads it.
