@@ -8,8 +8,8 @@
 //! the same clock ([`TimedLinks::within_call`]).
 //!
 //! A clock on the program's time base reads it through a reference that holds nothing
-//! ([`crate::time_base::TimeBaseClock`]): the session's hold of the time base is the room its word
-//! is watched from, which its engine lets go of after every other part of its state. So the clock
+//! ([`crate::time_base::TimeBaseClock`]): the session's hold of the time base is the watch of its
+//! word, which its engine lets go of after every other part of its state. So the clock
 //! and every copy of it must go where the word goes, and nowhere else: the clock is made here, kept
 //! here, handed to the links that [`MakeLinks`] makes and to the engine with the word, and read back
 //! by nothing outside the engine, whose scouting starts on it (`scout::scouted::start_on_session_clock`).
@@ -163,10 +163,9 @@ where
     SessionClock<H>: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    /// [`Self::assemble`] on the session's `clocked` time: the word's room set aside before a link
-    /// is made, the links made of their parts as the assembly's argument itself, and the config
-    /// given the word. The one way a session of any C ABI is assembled. The answer is the
-    /// engine's, with a heap that refuses the word's room answered as [`OpenError::HeapRefused`].
+    /// [`Self::assemble`] on the session's `clocked` time: the links made of their parts as the
+    /// assembly's argument itself, and the config given the word. The one way a session of any C
+    /// ABI is assembled; the answer is the engine's own.
     // Inlined into its one caller per ABI: a body of its own would only hand its arguments on, a
     // copy of the open's input among them.
     #[inline(always)]
@@ -190,9 +189,8 @@ where
         #[cfg(feature = "time-base")]
         let mut input = input;
         #[cfg(feature = "time-base")]
-        match crate::time_base::clock_moves(time_base) {
-            Ok(moves) => input.config.clock_moves = moves,
-            Err(_) => return Err(OpenError::HeapRefused),
+        {
+            input.config.clock_moves = crate::time_base::clock_moves(time_base);
         }
         #[cfg(not(feature = "time-base"))]
         let _ = time_base;

@@ -1349,9 +1349,7 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
                 .drawing::<host::Entropy>()
                 .waited_by_owner();
                 #[cfg(feature = "time-base")]
-                let app = match wz_capi_coop::time_base::link_clock(time_base)
-                    .map_err(|_| NotOpened::Engine(OpenError::HeapRefused))?
-                {
+                let app = match wz_capi_coop::time_base::link_clock(time_base) {
                     Some(clock) => app.counted_on(clock),
                     None => app,
                 };

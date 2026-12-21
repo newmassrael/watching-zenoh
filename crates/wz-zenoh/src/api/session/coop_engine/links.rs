@@ -296,9 +296,7 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<super::SessionClock> for Made<
             #[cfg(feature = "time-base")]
             let app = match wz_capi_coop::time_base::link_clock(
                 self.time_base.map(crate::api::time_base::TimeBase::hold),
-            )
-            .map_err(|_| zerror!("the heap refused the room of the session's time base"))?
-            {
+            ) {
                 Some(clock) => app.counted_on(clock),
                 None => app,
             };

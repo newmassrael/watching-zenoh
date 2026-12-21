@@ -2,7 +2,7 @@
 
 A cooperative session on a program's time base reads its clock through a reference that holds
 nothing (`TimeBaseClock`, `crates/wz-capi-coop/src/time_base.rs`): what keeps the time base alive
-is the session's word, the room its engine is woken from (`clock_moves`), which the engine lets go
+is the session's word, the watch its engine is woken from (`clock_moves`), which the engine lets go
 of after every other part of its state. So the clock is sound only where every copy of it lives
 inside the engine that holds the word. Each C ABI made that clock itself, with its own
 `unsafe { TimeBaseClock::of(..) }`, its own word, and its own links over the clock, and its own
@@ -23,8 +23,7 @@ safety argument for why no copy escaped. This replacement makes the three one.
   clock, and the ABI's maker. `TimedLinks::clocked` makes the clock by the one
   `TimeBaseClock::of` (`clock_of`) and the parts over it, answering the maker's refusal; its
   `Clocked` borrows the time base, which holds the clock until the assembly.
-- `Session::assemble_timed(clocked, ..)`: sets aside the word's room (a heap that refuses it
-  answers `OpenError::HeapRefused` before a link is made), makes the links of their parts as
+- `Session::assemble_timed(clocked, ..)`: makes the links of their parts as
   `Session::assemble`'s argument itself, never a value of the open's frame handed on (the shape
   the pico ABI's open lands its links in), and gives the config the word. Its answer is
   `Session::assemble`'s own, so a build without `time-base` assembles as it did before the
