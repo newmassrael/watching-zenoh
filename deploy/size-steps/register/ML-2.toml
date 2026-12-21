@@ -1,7 +1,9 @@
 title = "program step locks 2: the time told takes the sleepers lock once"
 design = "docs/design/program-step-locks.md"
 section = "4.2"
-status = "not-started"
+status = "branch"
+branch = "mt-put-locks-1221"
+change = "If6a3f148390772c6f3d70b53222cc80f990b0add"
 families = ["platform"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "mt-put-locks-1221"
