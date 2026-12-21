@@ -288,9 +288,12 @@ fn main() {
 
     // Whether a send place counts what the loss of a batch loses of the messages it was handed
     // (`send_place::BatchLoss`): told its link as lost (`link-loss-count`), and, of a group's batch
-    // given up for want of room, charged as the transport's drops (`transport-stats`).
+    // given up for want of room, charged as the transport's drops (`transport-stats`), which a
+    // build that sends to no group gives up none of.
     println!("cargo:rustc-check-cfg=cfg(wz_place_loss)");
-    if on("CARGO_FEATURE_LINK_LOSS_COUNT") || on("CARGO_FEATURE_TRANSPORT_STATS") {
+    if on("CARGO_FEATURE_LINK_LOSS_COUNT")
+        || (on("CARGO_FEATURE_TRANSPORT_STATS") && on("CARGO_FEATURE_SESSION_MULTICAST"))
+    {
         println!("cargo:rustc-cfg=wz_place_loss");
     }
 

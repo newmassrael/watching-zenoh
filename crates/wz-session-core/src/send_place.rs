@@ -83,12 +83,25 @@ pub enum PlaceOffer {
     Closed,
 }
 
+/// Whether a place of the build may give up a datagram its link let go for want of room
+/// ([`PlaceOffer::NoRoom`]): a group's send place does (`TxRoute::gives_up_room`), which a build
+/// that sends to no group has none of.
+const ROOM_LET_GO: bool = cfg!(feature = "session-multicast");
+
 impl PlaceOffer {
     /// Whether the place gave the datagram up for want of room, which the push that sent it
     /// answers congested (`PlaceState::pushed`).
     #[inline(always)]
     const fn given_up(self) -> bool {
-        matches!(self, Self::Full | Self::NoRoom)
+        matches!(self, Self::Full) || self.let_go_for_room()
+    }
+
+    /// Whether the place gave up a datagram its link let go for want of room ([`Self::NoRoom`]):
+    /// only a group's route gives one up (`TxRoute::gives_up_room`), so in a build that sends to
+    /// no group this is the constant `false`.
+    #[inline(always)]
+    const fn let_go_for_room(self) -> bool {
+        ROOM_LET_GO && matches!(self, Self::NoRoom)
     }
 }
 
@@ -906,7 +919,7 @@ trait PlaceIo {
     fn gave_up(&self, bytes: usize);
     #[cfg(feature = "link-loss-count")]
     fn lost_messages(&self, messages: LostMessages, priority: Priority, reliable: bool);
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(feature = "transport-stats", wz_place_loss))]
     fn dropped_for_room(&self, messages: u32);
     /// The wire's `PlaceWire::TELLS_LOSS`.
     fn tells_loss(&self) -> bool;
@@ -1054,7 +1067,7 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
         self.wire.lost_messages(messages, priority, reliable);
     }
 
-    #[cfg(feature = "transport-stats")]
+    #[cfg(all(feature = "transport-stats", wz_place_loss))]
     fn dropped_for_room(&self, messages: u32) {
         self.wire.dropped_for_room(messages);
     }
@@ -1667,7 +1680,7 @@ impl PlaceState {
         #[cfg(not(feature = "link-loss-count"))]
         let _ = lane;
         #[cfg(feature = "transport-stats")]
-        if offered == PlaceOffer::NoRoom {
+        if offered.let_go_for_room() {
             io.dropped_for_room(all);
         }
     }
@@ -1859,7 +1872,7 @@ impl PlaceState {
             return self.send_batch(io, may_wait, false);
         }
         self.settle(io, offered);
-        offered.given_up()
+        offered.let_go_for_room()
     }
 
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
@@ -2065,7 +2078,8 @@ impl PlaceState {
         offered: PlaceOffer,
         len: usize,
     ) -> bool {
-        let given_up = offered.given_up();
+        // A frame handed whole is never one the link had no room to begin.
+        let given_up = offered.let_go_for_room();
         #[cfg(wz_place_loss)]
         {
             self.loss.opened();
@@ -2952,6 +2966,24 @@ mod tests {
     #[cfg(feature = "transport-fragmentation")]
     use crate::wire_const::T_MID_FRAGMENT;
     use crate::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+
+    /// A datagram the link had no room to begin is given up in every build; one its link let go for
+    /// want of room only where a group's route can give it up, so a build that sends to no group
+    /// reads none as given up. Turned red by a give-up of a datagram let go that such a build
+    /// compiles, or by one a group's build loses.
+    #[test]
+    fn only_a_build_that_sends_to_a_group_gives_up_a_datagram_let_go_for_room() {
+        let groups = cfg!(feature = "session-multicast");
+        assert!(PlaceOffer::Full.given_up() && !PlaceOffer::Full.let_go_for_room());
+        assert_eq!(PlaceOffer::NoRoom.given_up(), groups);
+        assert_eq!(PlaceOffer::NoRoom.let_go_for_room(), groups);
+        for offered in [PlaceOffer::Sent, PlaceOffer::Failed, PlaceOffer::Closed] {
+            assert!(
+                !offered.given_up() && !offered.let_go_for_room(),
+                "{offered:?}"
+            );
+        }
+    }
 
     /// The group's socket: what it took, in order, how many more it takes before it is full, and
     /// what the host's waits did. Each wait frees `frees` datagrams of room.

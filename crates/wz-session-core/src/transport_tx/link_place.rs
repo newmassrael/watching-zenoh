@@ -79,7 +79,7 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
         match outcome {
             Some(crate::link::LinkSendOutcome::Sent) => PlaceOffer::Sent,
             Some(crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoRoom))
-                if self.route.gives_up_room =>
+                if self.route.gives_up_room().holds() =>
             {
                 PlaceOffer::NoRoom
             }
