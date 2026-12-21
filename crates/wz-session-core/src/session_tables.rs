@@ -4873,10 +4873,8 @@ fn admit_key<P: Storage>(
 }
 
 /// What a row of the one table of entities keeps of its ask beside its key, its links and its
-/// callback, as the ask stated it: the origins a subscriber hears or a queryable answers, whether a
-/// queryable answers for its whole key, whether a liveliness subscriber asked for the tokens alive
-/// or a queryable answers for a history cache. The ask is made with it and the row keeps it as it
-/// was moved in; a change rewrites its facts in place (`row_fact`).
+/// callback: the origins a subscriber hears or a queryable answers, whether a queryable answers for
+/// its whole key, whether a liveliness subscriber asked for the tokens alive.
 #[derive(Debug)]
 struct RowFacts {
     origin: RowFact<Locality>,
