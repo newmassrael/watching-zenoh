@@ -1,4 +1,6 @@
-# F8: one read turn for a face, its link's life one machine
+# One read turn for a face, its link's life one machine
+
+Status: in progress, 2026-12-17.
 
 Lane `l3-readturn-1215`. Fact F8 of `l3-sessions-1215.md` section 2: a face's read and its link's
 life, api 5,828 (L3) / 23,964 (engine) against the reference's read-turn 0 / 3 and peers 2,633 /
