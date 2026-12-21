@@ -103,7 +103,7 @@ pub struct zext_session_memory_row_t {
 /// the session, then those of the machines of the process under the rows its runtime lends them.
 fn each_row(handle: &PicoSessionHandle, each: &mut dyn FnMut(MemoryRow)) {
     handle.drive.engine_ref().memory_rows(each);
-    process_rows(&wz_session_core::process_limits::snapshot::held(), each);
+    process_rows(&wz_session_core::process_limits::held_rows(), each);
 }
 
 /// What the doors read of a session.

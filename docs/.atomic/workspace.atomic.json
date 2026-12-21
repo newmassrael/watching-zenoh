@@ -8834,6 +8834,51 @@
       "carry_forward_bullets": [
         "Structural replacement session-holds, step SL-2 (register row SL-2); the no-thread forms' flag type is the next step."
       ]
+    },
+    "Round 6762": {
+      "decision_summary": "A wait keeps its session's entries under a bound of no time, so a receiving step reads only what arrived, as zenoh-pico's read does.",
+      "changes_bullets": [
+        "direct.rs: a wait's entries put anew are marked by a bound none keeps (u32 NOT_KEPT), and idle is clipped below it; a listen test holds the entries under a bound of no time."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: 2248 passed, 14 known failures, 1 load-dependent count (an owned round trip, green 20 of 20 alone, owned by the deterministic-test lane); land-forms 2 of 2; size nostd 0, pdef +48, api +16, ship +16 B; RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix receive-step-1 (register row receive-step-1); bytes minimised from +96/+100 to +48/+16."
+      ]
+    },
+    "Round 6763": {
+      "decision_summary": "The process's runtime settings move into the config document, and RL is filed as rows of its own (RL-2, RL-6, RL-8, RL-9).",
+      "changes_bullets": [
+        "owners PROCESS settings read from the config document; process-runtime's static data is deleted; reloc-free.md and register rows RL-2, RL-8, RL-9 filed."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: 2249 passed, 14 known failures, 0 new; land-forms 4 of 4; size nostd -32, pdef -80, api -112, ship -1,980 B; RAM -64/-64/-64, ship 2,273 to 169 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement reloc-free, step PROCESS 64 (diet: every image smaller, RAM smaller); rows RL-2, RL-8, RL-9 open for one-owner."
+      ]
+    },
+    "Round 6764": {
+      "decision_summary": "A latent compile error in the C binding is repaid: the session trait import covers every caller.",
+      "changes_bullets": [
+        "wz-capi-c publisher.rs imports SessionApi under switch-doors too, so the lib build with switch-doors and zenoh-c-no-unstable-api compiles."
+      ],
+      "verification_bullets": [
+        "cargo check and clippy -D warnings of wz-capi-c --all-features rc 0; land-forms 1 of 1; static gates 15 and wz-verify 4 rc 0; import scope only, no image bytes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix; no residue. No CI leg builds that form as a lib; found by a lane clippy."
+      ]
     }
   },
   "inventory_entries": {
