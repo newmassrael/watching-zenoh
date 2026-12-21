@@ -1,5 +1,7 @@
 # The runtime admin space on the cooperative engine
 
+Status: reference, 2026-12-08.
+
 The cooperative engine answers the runtime admin space with upstream's keys and the same
 characters in each reply, as zenoh 1.10.2 answers it. Its queryable is on `@/<zid>/<whatami>/**`
 (`zenoh/src/net/runtime/adminspace.rs` @

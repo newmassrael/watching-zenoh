@@ -1,5 +1,7 @@
 # The NICs a cooperative link sits on
 
+Status: in progress, 2026-12-14.
+
 What a link reports of itself to a connectivity plane (`BoxedLinkDriver::link_subject`,
 `crates/wz-session-core/src/link.rs`) carries the names of the NICs its local address sits on
 (`LinkSubject::interfaces`). An access rule, a downsampling rule and a low-pass rule narrowed by

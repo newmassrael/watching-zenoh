@@ -1,5 +1,7 @@
 # The last link rows and the callback offload on the cooperative engine
 
+Status: design, 2026-12-08.
+
 Four rows of `wz-capi-c` still select the tokio engine (`deploy/tokio_exit_ratchet.json`,
 `activate`): `transport_serial`, `transport_vsock`, `transport_unixpipe` and
 `rx-callback-offload` (`docs/design/tokio-engine-exit.md`, T4: "the Unix-socket and vsock links,
