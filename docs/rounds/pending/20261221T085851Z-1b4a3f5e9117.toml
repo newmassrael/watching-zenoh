@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link reads its lease and keep-alives off a word, and a send reads its lease only where it may wait: no facts lock on a put.
+'''
+changes = '''
+PushDeadline reads its bound only where it waits; lease_terms reads the answered_pace word, written in the same hold at the three places that change the answered node.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 2b81fceb08; forms 2/2 rc 0; size +16, +0, -16, -32 B (nostd, pdef, api, ship), RAM 0; the facts_lock test counts 3 holds before and 0 after.
+'''
+carry = '''
+Defect fix: removes the 5 locks per put the blocking-wait bound added.
+'''
