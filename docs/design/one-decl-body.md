@@ -137,7 +137,8 @@ filter's in the filters'. No column of one is kept in another or in an answer.
 | 1, the doors | `PlainPublisher::declare` 733, `declare_publisher_into` 0 / 287, `declare_querier_into` 0 / 1,063, `door::declare_entity` 612 / 0, `door_entity` 117, `Session::declare_entity` 183 / 204, `Session::declare_filtered` 391 / 384; `PublisherHandle`, `PlainPublisher`, `QuerierHandle`, `Filtered`, `DeclareRequest`, `FilteredRequest`, `EntityOrder`, `DeclaredFiltered`, `RowOrder` | 2,036 / 2,788 |
 | 2, the declaration, as it was planned | `SessionTables::declare` 3,284 / 3,427, `name_key` 233, `declare_own` 228 / 231, `DeclareOrder::new` 277, `admit_key` 572, `admit_listener` 883 / 1,280, `number_and_hold` 45, `give_back` 40 / 43, `keyexpr_row_by_id` 115; `KeyStated`, `DeclareOrder`, `Step`, `Made`, `KeyTold`, `RowFacts`, `FilterAsk`, `OwnDeclaration` | 5,677 / 6,223 |
 | 2, what it deleted | `admit_listener` 883, `DeclareOrder::new` 277, `name_key` 227, `tell_keys` 186, `number_and_hold` 45, `give_back` 40; `DeclareOrder`, `Step`, `KeyTold`, `KeyedRow`, `Declaring`, `EntityPlace`, `SubscriberPlace`, `KeyAdmitted` | 1,658 on nostd |
-| 3, the undeclaration | `undeclare_entity_as` 99, `release_keyexpr` of the engine 201 / 224, `let_go_of_keyexpr` 86 / 89, `tell_gone` 318 / 658, `tell_key_gone` 48 / 83; `RowGone`, `KeyexprGone`, `Undone` | 752 / 1,153 |
+| 3, the undeclaration, as it was planned | `undeclare_entity_as` 99, `release_keyexpr` of the engine 201 / 224, `let_go_of_keyexpr` 86 / 89, `tell_gone` 318 / 658, `tell_key_gone` 48 / 83; `RowGone`, `KeyexprGone`, `Undone` | 752 / 1,153 |
+| 3, what it deleted | `tell_gone` 318 / 658, `release_keyexpr` of the engine 201 / 224 and of the tables 202 / 202, `RawSlots::remove` 116 / 116, `undo_named` 101 / 110, `wire_form` 68 / 68, `Core::pin` 51 / 51, `join_entity` 0 / 47; the engine's `RowGone` | 1,057 / 1,476 |
 | 4, the telling | the walk of `at_once::tell_rows` at a declaration: the row just written is told from where it stands; the replay keeps the walk | instructions alone |
 
 ### 5.1 Step 1, measured
@@ -223,6 +224,45 @@ zenoh-pico writes the two rows apart and is small: `_z_register_subscription` 57
 key and the id are made before them, and no room is the failure of the one allocation they share. wz
 decides a bound and takes a slot, which is why one body for both is smaller here and would not be there.
 
+### 5.4 Step 3, measured
+
+An undeclaration found its row three times: `join_entity` to join its calls, `SessionTables::undeclare`
+again to take it off, and its key's row by `release_keyexpr`. zenoh-pico finds the row once by its id
+and takes it off the list it walks. `SessionTables::undeclare` now takes one entry of the row, checks
+the word's generation on it, joins the row's calls there (`RowGone::joined`), and takes one entry of
+the key's row, which names the retraction and gives the hold back (`give_back_hold`). The engine's
+`undo` is the one body that tells a row's going; `tell_gone` and `undo_named` were it twice.
+`an_undeclaration_finds_its_row_once_and_its_key_once` counts two looks for every kind, and one for
+a word of another generation, which is refused.
+
+3a19477866 against main 081f9042d0, which holds step 2b (`scripts/size-verdict.sh`):
+
+| image | step 3 | RAM |
+|---|---:|---:|
+| nostd | -20 | 0 |
+| pdef | +88 | 0 |
+| api | -68 | 0 |
+| ship | +80 | 0 |
+
+By body, nostd / api: `SessionTables::undeclare` +544 / +620 and the engine's `undo` +154 / +612 took
+the bodies of section 5's row; `give_back_hold` +145 / +145, `wire_form_under` +111 / +111 and
+`let_go_of_keyexpr` +81 / +81 are the key's one entry, read where the row is. pdef grows by the
+engine's `undo` (+570 against `tell_gone` -602 and `undo_named` -105) and `declare_row` (+140): its
+tables are `OnUse`, whose entry is wider.
+
+**What step 1 left.** `declare_publisher_part` grew by 461 on api with step 1: `door::declare_by` was
+compiled into it, into `door::declare` and into the advanced subscriber's parts. Step 3 keeps
+`declare_by` out of line where an advanced publisher declares by it, and the publisher's ask is one
+body (`publisher_ask`), its word made by each door. On api: the part -80, `publisher_asks` -81,
+`declare_advanced_in` -155, `detect_publishers_on` -43, `publisher_ask` +86, `declare_by` +24: -249
+of the 461. zenoh-pico declares the advanced publisher's own publisher and its heartbeat's by
+`z_declare_publisher` (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+`_Z_RETURN_IF_ERR(z_declare_publisher(zs, &pub->_val._publisher, keyexpr, &opt.publisher_options));`),
+so it has no part. wz's parts take the set of the publisher's own row of the closed key set, whatever
+their own rows name, which `an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_own_row`
+holds; the publisher's door reads the row of the key it is handed. So the part goes only with a
+decision on that rule.
+
 ## 6. Targets
 
 Each target is an estimate, not a measurement. The bodies of section 1 but the key expression's
@@ -294,9 +334,9 @@ A find reads a row by its handle (`find_row`); a step is one `next_row` of a wal
 | declaration | `tell_groups_declared` and `declared_as` from it: the entity's row, to tell it | 2 | 0 | no |
 | declaration | `at_once::tell_rows` (2 calls): every table's rows, to find the one to tell | 0 | 12 | no, the row is in hand |
 | declaration | `door::declare`: the row's word made, read back, its key lent | 1 | 0 | no, the row lends as it is written |
-| undeclaration | `join_entity`: the row, to join its calls | 1 | 0 | yes, the one find |
-| undeclaration | `SessionTables::undeclare`: the row again, then its declaration's | 2 | 0 | no |
-| undeclaration | `release_keyexpr`: the key's row | 1 | 0 | yes, the key's one find |
+| undeclaration | `join_entity`: the row, to join its calls | 1 | 0 | gone, step 3: joined on the row's one entry |
+| undeclaration | `SessionTables::undeclare`: the row again, then its declaration's | 2 | 0 | one each, step 3 |
+| undeclaration | `release_keyexpr`: the key's row | 1 | 0 | gone, step 3: the key's one entry gives the hold back |
 | both | `publish_verdicts_at`: the filters' rows | 0 | 2 | yes, where a verdict may move |
 | sum | | 14 | 17 | declaration 1, undeclaration 2 |
 
@@ -317,9 +357,9 @@ key, for every kind, and nothing by a handle; `a_declaration_finds_the_declarati
 counts it. A key declared for the first time also asks whether the id it takes is free, the second row
 of the table. An entity announced on a declaration its caller holds still finds that one by its handle.
 
-The finds of the engine's telling and of the door are step 4's, and the undeclaration's are step 3's,
+The finds of the engine's telling and of the door are step 4's. The undeclaration's are step 3's,
 whose test counts them: the program's handle keeps the row's word, and the undeclaration's one find
-turns it into the row.
+turns it into the row; one more finds the key's row, which names the retraction and is given back.
 
 ## 8. Capabilities
 
@@ -334,5 +374,5 @@ Each step lands as it is ready, with every test green. Step 2 is held by
 `a_refused_declaration_spends_no_id_and_keeps_no_key`,
 `a_refused_id_retires_a_revived_declaration_again` and
 `a_refusal_fails_a_declaration_whole_in_a_clients_session_alone`; step 1 by the doors' declaration
-tests of `wz-capi-pico`; step 3 by the undeclaration tests of `session_tables::tests` and
-`engine`.
+tests of `wz-capi-pico`; step 3 by `an_undeclaration_finds_its_row_once_and_its_key_once`,
+`an_undeclaration_joins_a_row_whose_call_runs` and the undeclaration tests of `engine`.

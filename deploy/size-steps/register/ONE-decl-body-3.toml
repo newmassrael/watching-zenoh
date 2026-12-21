@@ -1,0 +1,14 @@
+title = "an undeclaration finds its row once and its key once, and is told by one body"
+design = "docs/design/one-decl-body.md"
+section = "5.4"
+status = "branch"
+branch = "decl-undeclare-1221"
+change = "If092fb9527b3f7311962a1a0c96939e4120668ed"
+families = ["declare"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# Step 3 of ONE-decl-body. Measured at 3a19477866 over 081f9042d0. RAM +0 in all four.
+# Of declare_publisher_part's 461 on api from step 1, 249 is paid here.
+deletes = ["CoopSession::tell_gone", "Session::undo_named", "Session::release_keyexpr", "session_tables::release_keyexpr", "SessionTables::join_entity"]
+measured = ["nostd=-20", "pdef=+88", "api=-68", "ship=+80"]
+after = ["ONE-decl-body-2b"]

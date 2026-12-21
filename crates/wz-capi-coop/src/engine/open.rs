@@ -96,8 +96,16 @@ pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource +
 /// texts of its endpoints, the session's policy where the lend reads it, what the groups' rows are
 /// made of beside their endpoints, and the runtime's tables over the session's clock.
 pub(in crate::engine) struct LendAsks<'a, C> {
-    /// The config the session opens with.
+    /// The config the session opens with, read where the build carries what reads it.
+    #[cfg(any(
+        feature = "app-transport",
+        feature = "link-settings",
+        feature = "lookup-walk",
+        feature = "queryable"
+    ))]
     pub(in crate::engine) config: &'a CoopConfig,
+    /// The session limits the tables are held to.
+    pub(in crate::engine) limits: &'a SessionLimits,
     /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
     /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
@@ -381,7 +389,7 @@ impl<'h> OpenFrom<'h> {
     /// where it lies and never handed back by value.
     fn plan<'p>(
         &self,
-        #[cfg(any(feature = "runtime-plan", test))] config: &CoopConfig,
+        #[cfg(any(feature = "runtime-plan", test))] limits: &SessionLimits,
         #[cfg(any(feature = "runtime-plan", test))] laid_out: &'p mut core::mem::MaybeUninit<
             RegionPlan,
         >,
@@ -397,7 +405,7 @@ impl<'h> OpenFrom<'h> {
                 let mut open = OpenPlan::blank();
                 #[cfg(not(feature = "runtime-plan"))]
                 let mut open = ArenaPlan::vacant();
-                lay_out_open(&mut open, holds, shape, resolve_limits(config))?;
+                lay_out_open(&mut open, holds, shape, limits)?;
                 Ok(&*laid_out.write(open))
             }
         }
@@ -474,12 +482,12 @@ unsafe fn state_parts<
     ))] Rec: registry::RowParts,
     Abi: EngineCallbacks,
 >(
+    #[cfg(feature = "queryable")] config: &CoopConfig,
     #[cfg(any(
-        feature = "queryable",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    config: &CoopConfig,
+    limits: &SessionLimits,
     #[cfg(any(
         feature = "queryable",
         feature = "remote-declaration-watch",
@@ -510,7 +518,6 @@ unsafe fn state_parts<
         feature = "declarations-synced-event"
     ))]
     let decl_watches = {
-        let limits = resolve_limits(config);
         let rows = DeclWatches::<Abi::DeclWatch>::rows(limits).map_err(ArenaRefused::Lend)?;
         // SAFETY: the caller's contract, for the watches' field: the watches are held by their
         // owner in the session's state, and reached by the engine and the observers by handles

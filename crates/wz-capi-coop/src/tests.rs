@@ -2802,7 +2802,6 @@ fn client_config() -> Stated {
         groups: 0,
         clock_moves: None,
         node_clock: None,
-        limits: rejoined_after(u32::MAX as usize),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_final: crate::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
@@ -2912,7 +2911,7 @@ fn open_under(
     router: &Router,
     limits: wz_session_core::limits::SessionLimits,
 ) -> EngineHold<Engine> {
-    open_with(config(router).with(|config| CoopConfig { limits, ..config }))
+    open_with(config(router).under(limits))
 }
 
 /// Step `engine` until `done`, for at most five seconds.
@@ -7680,17 +7679,6 @@ fn the_opens_refusals_of_memory_are_the_values_its_steps_answered() {
     for refused in [over, heap_refused(40), ArenaRefused::TooLarge] {
         assert_eq!(OpenError::from(refused), OpenError::Arena(refused));
     }
-}
-
-/// The limits an open holds its tables to are read where the config holds them: every reader
-/// of them is handed the config's own, and no copy is made to read them. Turned red by a
-/// resolver that hands back limits of its own.
-#[test]
-fn the_open_reads_its_limits_where_the_config_holds_them() {
-    use crate::engine::resolve_limits;
-
-    let config = client_config();
-    assert!(core::ptr::eq(resolve_limits(&config), &config.limits));
 }
 
 /// A drawn zid is the source's sixteen bytes up to the last non-zero one, and sixteen zero bytes

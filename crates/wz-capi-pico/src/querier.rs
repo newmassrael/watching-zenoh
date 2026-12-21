@@ -397,11 +397,11 @@ pub(crate) static QUERIER_FACTS: crate::door::EntityFacts = crate::door::EntityF
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: crate::refusal::Door::WriteFilter,
-    ask: crate::door::AskOf::Filter(querier_asks),
+    ask: crate::door::AskOf::Filter {
+        ask: querier_asks,
+        encoding: crate::option_fields::field_at!(z_querier_options_t, encoding: *mut c_void),
+    },
 };
-
-// The declaration takes the options' moved encoding where it leads them (`crate::door::moved_encoding`).
-const _: () = assert!(core::mem::offset_of!(z_querier_options_t, encoding) == 0);
 
 /// What a querier's options ask of its session: the shape its gets ask with and its encoding
 /// (`Z_EINVAL` for a packed id the word cannot hold), on a write filter that counts queryables, the
@@ -420,10 +420,10 @@ unsafe fn querier_asks<'k>(
     // pico dereferences `options` only when non-null and otherwise takes the
     // defaults, so a null `options` is a valid default querier — which is
     // exactly what `z_get_lat.c` passes.
-    // SAFETY: the caller's: `options` is null or valid querier options.
-    let options = unsafe { options.cast::<z_querier_options_t>().as_ref() };
+    let options = options.cast::<z_querier_options_t>();
     let mut asked = QueryAsk::PLAIN;
-    match options {
+    // SAFETY: the caller's: `options` is null or valid querier options.
+    match unsafe { options.as_ref() } {
         Some(options) => crate::get::state_query!(&mut asked, options),
         None => crate::get::state_defaults(&mut asked),
     }
@@ -431,7 +431,8 @@ unsafe fn querier_asks<'k>(
         .ok_or(Z_EINVAL)?;
     #[cfg(feature = "congestion-control-check")]
     crate::qos::congestion_admitted(
-        options.map(|options| options.congestion_control),
+        // SAFETY: the caller's.
+        unsafe { options.as_ref() }.map(|options| options.congestion_control),
         &handle.ext.policy,
     )?;
     Ok(crate::write_filter::filter_ask(

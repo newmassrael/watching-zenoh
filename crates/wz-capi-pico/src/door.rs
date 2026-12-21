@@ -94,9 +94,15 @@ pub(crate) type FilterOf = for<'k> unsafe fn(
 pub(crate) enum AskOf {
     /// The moved closure, or nothing for a token: the kind's order.
     Listener(OrderOf),
-    /// What every write or get of the entity is sent with, its options' moved encoding first: the
-    /// kind's ask. Its handle keeps the loan of its key ([`FilterHandle`]).
-    Filter(FilterOf),
+    /// What every write or get of the entity is sent with: the kind's ask, and where its options
+    /// hold their moved encoding, which the door takes before anything else. Its handle keeps the
+    /// loan of its key ([`FilterHandle`]).
+    Filter {
+        /// The kind's ask.
+        ask: FilterOf,
+        /// The offset of the options' moved encoding ([`crate::option_fields::field_at`]).
+        encoding: usize,
+    },
 }
 
 /// What a kind whose handle is its row of the session's tables differs by: every such kind is
@@ -407,13 +413,13 @@ unsafe fn declare_with(
 /// `None` for NULL options and for none.
 ///
 /// # Safety
-/// `options` is null or valid options of a kind whose first field is its moved encoding.
-unsafe fn moved_encoding(options: *const c_void) -> Option<OwnedEncoding> {
+/// `options` is null or valid options of a kind whose moved encoding lies at `at`.
+unsafe fn moved_encoding(options: *const c_void, at: usize) -> Option<OwnedEncoding> {
     if options.is_null() {
         return None;
     }
-    // SAFETY: the caller's.
-    unsafe { crate::encoding::take_moved_encoding(options.cast::<*mut c_void>().read()) }
+    // SAFETY: the caller's: the field at `at` is the options' moved encoding.
+    unsafe { crate::encoding::take_moved_encoding(crate::option_fields::field(options, at)) }
 }
 
 /// The declaration of a door of a kind whose handle is its row: a filter's moved encoding taken
@@ -442,10 +448,9 @@ unsafe fn declare_entity(
 ) -> Result<(), ZResult> {
     let (encoding, on_closed) = match facts.ask {
         AskOf::Listener(_) => (None, crate::session::OnClosed::Refuse),
-        // SAFETY: the caller's: a filter's options lead with their moved encoding (the assertion
-        // beside each kind's facts).
-        AskOf::Filter(_) => (
-            unsafe { moved_encoding(options) },
+        // SAFETY: the caller's: a filter's options hold their moved encoding where its facts say.
+        AskOf::Filter { encoding: at, .. } => (
+            unsafe { moved_encoding(options, at) },
             crate::session::OnClosed::Declare,
         ),
     };
@@ -493,7 +498,7 @@ unsafe fn declare_entity(
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's, for the facts' kind.
-        AskOf::Filter(ask_of) => unsafe {
+        AskOf::Filter { ask: ask_of, .. } => unsafe {
             ask_of(
                 options,
                 encoding.as_ref().map(OwnedEncoding::view),
@@ -529,7 +534,7 @@ unsafe fn declare_entity(
             // (`TypeFacts::of_entity` holds every entity kind's block to it).
             unsafe { out.cast::<EntityHandle>().write(handle) };
         }
-        AskOf::Filter(_) => {
+        AskOf::Filter { .. } => {
             let filter = WriteFilter::declared(engine, declared);
             #[cfg(feature = "publisher-metadata")]
             if let Err(code) =
@@ -562,6 +567,8 @@ unsafe fn declare_entity(
 /// door, a callback left in its order's place, and so does a declaration that knows no role of a
 /// kind whose retraction reads one; a set the engine cannot honour answers `ZEXT_ERR_UNSUPPORTED`
 /// (`refusal::refusal_code`).
+// Out of line where an advanced publisher's parts declare by it beside the doors.
+#[cfg_attr(feature = "advanced", inline(never))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn declare_by(
     facts: &EntityFacts,

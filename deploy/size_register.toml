@@ -582,6 +582,10 @@ path = "docs/size/steps/handshake-sieve.md"
 about = "The handshake sieve: a cell zenoh-pico counts no body for"
 
 [[document]]
+path = "docs/size/steps/host-data.md"
+about = "the shared library's data class by symbol, the tables of addresses by RL's items with zenoh-pico's form, and the Windows port's index of held sockets"
+
+[[document]]
 path = "docs/size/steps/heap-native.md"
 about = "Migration lane heap-native: the storage policy is the storage shape"
 

@@ -10746,12 +10746,13 @@ layer_c1ak_cargo_test_transport_stats() {
         --features transport-stats,codec-push,codec-request --lib payload_size_tests --quiet
     # A publication sent from its parts is counted as its owned Push. The all-features leg cannot
     # hold the session half: its tx-lend-only sends no owned Push to compare with. The cooperative
-    # engine's registry of its links shares the leg: its form turns on what the session half needs
-    # but the trace, and no other leg compiles its tests.
-    _runci_leg publications-from-parts -- _runci_guarded_test "C1ak counted from its parts + the coop registry" cargo test -p wz-session-core -p wz-capi-coop \
-        --features wz-session-core/action-trace,wz-capi-coop/push,wz-capi-coop/transport-stats,wz-capi-coop/admin-space \
-        --lib --quiet -- counted_publications:: \
-        a_publication_written_from_its_parts_is_the_owned_builders_bytes tests::stats_registry::
+    # engine's registry of its links is a leg of its own, one test binary each, and no other leg
+    # compiles its tests.
+    _runci_leg publications-from-parts -- _runci_guarded_test "C1ak counted from its parts" cargo test -p wz-session-core \
+        --features action-trace,transport-stats,codec-push,session-unicast \
+        --lib --quiet -- counted_publications:: a_publication_written_from_its_parts_is_the_owned_builders_bytes
+    _runci_leg coop-stats-registry -- _runci_guarded_test "C1ak the coop registry" cargo test -p wz-capi-coop \
+        --features push,transport-stats,admin-space --lib --quiet -- tests::stats_registry::
     wz_test_args wz-runtime-tokio transport_stats_e2e
     _runci_leg transport-stats-e2e -- _runci_guarded_test "C1ak transport_stats_e2e" cargo test -p wz-runtime-tokio --features transport-stats "${WZ_TEST_ARGS[@]}" --quiet
     # R2844 — the NODE registry: its lifecycle (open, closed, retired after the
@@ -14773,7 +14774,7 @@ layer_c1nh_no_heap_after_open() {
         -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" \
         env "${coop_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
-        the_builds_bound_carries_a_whole_batch_of_either_kind
+        the_builds_bound_carries_a_whole_batch_a_group_hands_in
     # The library without `std` brings its own allocator and panic handler, so no Rust test links
     # it: a C program built against it counts what each of its two processes allocates from the
     # open on, in a reading of its own, which the gate reads with the test's; once in the

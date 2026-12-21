@@ -14588,9 +14588,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "shared-key-ids")]
             reads_key_ids: false,
             #[cfg(feature = "shared-key-ids")]
-            limits: resolve_limits(&state.engine.config),
+            limits: &state.engine.limits,
             #[cfg(feature = "keyexpr-declare-on-interest")]
-            key_interests: key_interests_kept(&state.engine.policy, &state.engine.config),
+            key_interests: key_interests_kept(&state.engine.policy, &state.engine.limits),
             #[cfg(feature = "interceptors")]
             traffic_policy: state.engine.config.link_traffic_policy(),
             #[cfg(feature = "transport-stats")]

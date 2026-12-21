@@ -270,7 +270,8 @@ from typing import Iterator
 # `tomllib` is stdlib from 3.11 and the floor is 3.10: the floor's TOML reader is a sibling, and a
 # merge driver is run as `python3 scripts/lib/derived_merge.py`, so its directory is put first.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from git_tree import FIXTURE_COMMIT_ENV, Fixture, clean_env, git, glob_regex, links_beside  # noqa: E402
+from git_tree import (FIXTURE_COMMIT_ENV, Fixture, clean_env, env_alternates, git, glob_regex,  # noqa: E402
+                      links_beside, object_dirs_env)
 import pinning_layout  # noqa: E402  (a workspace that holds wz under its root, laid out in a tree)
 from wz_config import (BX_PLATFORM, KCONFIG_HOOK_TOOL, KCONFIG_TOOL, read_decl_toml, tool_entry,  # noqa: E402
                        tool_prefix, venv_sites)
@@ -1009,9 +1010,22 @@ class GitHost:
         pairs = [entry.split("\n", 1) for entry in listed.split("\0") if "\n" in entry]
         return [(key[len("merge."):-len(".driver")], command) for key, command in pairs]
 
+    def _keep_objects(self, entry: pathlib.Path) -> None:
+        """Every object a git this driver runs writes from here on (the merged tree it asks for)
+        written in `entry`, and read there before the objects it read so far: no ref names them,
+        and the next merge's entry takes them away with this one."""
+        objects = entry / "objects"
+        if self.env.get("GIT_OBJECT_DIRECTORY") == str(objects):
+            return
+        reads = [self._git("rev-parse", "--path-format=absolute", "--git-path", "objects").strip(),
+                 *env_alternates(self.env)]
+        objects.mkdir(parents=True, exist_ok=True)
+        self.env = {**self.env, **object_dirs_env(objects, reads)}
+
     def merged_tree(self, commit: str) -> tuple[str, list[str]]:
         entry = self._kept_entry(commit)
         self.__dict__["_entry"] = entry
+        self._keep_objects(entry)
         held = _read_json(entry / "merged.json")
         if held is not None:
             return held["tree"], held["unmerged"]
@@ -2833,6 +2847,14 @@ wz_package.write_fixtures()
         # merged tree's generator, or runs it once for each fixture.
         expect("the fixtures merge as the merged tree's wz_package.py writes them, with one run of it",
                status == 0 and left == [] and again == "" and ran == ["wz_package"], (status, left, again, ran))
+        kept = [json.loads(p.read_text(encoding="utf-8"))["tree"] for p in (fx.root / ".git" / KEPT).glob("*/merged.json")]
+        own = [subprocess.run(["git", "-C", str(fx.root), "cat-file", "-e", t], env=clean_env(), capture_output=True,
+                              check=False).returncode == 0 for t in kept]
+        beside = [(p.parent / "objects" / t[:2] / t[2:]).is_file()
+                  for t, p in zip(kept, (fx.root / ".git" / KEPT).glob("*/merged.json"))]
+        # Red if the merged tree the driver asks git for lands in the repository's object store.
+        expect("the merged tree a driver asks for is kept with its entry, not in the repository's objects",
+               len(kept) == 1 and own == [False] and beside == [True], (kept, own, beside))
         other = branches("sd", "sc", kconfig=True)
         # The driver as a clone registers it, each start of it in a nested merge told of in a file.
         nested = pathlib.Path(held, "nested")

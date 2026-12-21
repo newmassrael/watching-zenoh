@@ -29,6 +29,8 @@ What `dll_check` judges (names, imports) is Layer C1pd's and is not read here.
 
 ## What it prints
 
+- `IMAGE <path>`: the DLL measured, which the verdict's driver keeps beside the receipt
+  (size_image.py, "The build"); no line of the receipt;
 - `PSEC <name> <size> <flags>`: each section of the DLL, its bytes in memory and its
   characteristics in hex;
 - `SYM <size> <kind> <name>`: each piece of code, constants or data of the linker's map, by the
@@ -201,6 +203,7 @@ def build(named: tuple[str, str]) -> int:
     except (Unbuilt, package.Refusal, OSError) as err:
         print(f"ship-image: {err}", file=sys.stderr)
         return 1
+    print(f"IMAGE {dll.resolve()}")
     for name, size, flags in sections:
         print(f"PSEC {name} {size} {flags:08x}")
     for line in symbol_lines(link_map, sum(size for name, size, _ in sections if name == ".text"), demangled):

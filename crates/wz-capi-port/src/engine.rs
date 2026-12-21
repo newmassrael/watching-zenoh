@@ -1169,11 +1169,26 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// condition under which a peer-mode session sends Interests at all.
     fn has_router_peer(&self) -> bool;
 
-    /// Hold a declaration of `keyexpr`, declaring it if no one holds it yet: the hold, which
-    /// names its mapping id and its row. Refused when the session has no id left to give
-    /// ([`Refusal::NoEntityId`]), no row or key room left, or is closed; and with
-    /// [`Refusal::NotBuilt`] by an engine that names every key whole and holds no declaration.
+    /// Hold a declaration of `keyexpr`, declaring it if no one holds it yet: the hold, a hold of
+    /// this session's tables, which names its mapping id and its row. Refused when the session has
+    /// no id left to give ([`Refusal::NoEntityId`]), no row or key room left, or is closed; and
+    /// with [`Refusal::NotBuilt`] by an engine that names every key whole and holds no
+    /// declaration.
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Refusal>;
+
+    /// [`Self::acquire_keyexpr`], and the mapping id the hold names, read while the session stands
+    /// for the call: what a caller that keeps the id apart from the hold reads, with no read of the
+    /// hold's row of its own.
+    fn acquire_keyexpr_id(
+        &self,
+        keyexpr: &str,
+    ) -> Result<(KeyHold, wz_session_core::wire_id::ExprId), Refusal> {
+        let hold = self.acquire_keyexpr(keyexpr)?;
+        // SAFETY: the hold is of this session's tables (`Self::acquire_keyexpr`), and the session
+        // stands for the call, borrowed by it.
+        let id = unsafe { hold.mapping_id() };
+        Ok((hold, id))
+    }
 
     /// Where the C ABI's objects keep their keys when the session keeps a key arena: each text
     /// once, in a block every holder counts, shared with any key of the same text the arena keeps.
