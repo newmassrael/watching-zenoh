@@ -11,8 +11,8 @@
 //! `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), so a message costs one wait and one
 //! read, and the threads are each session's seat and the pool's owners, never sessions times CPUs
 //! (docs/design/coop-fanin-cost.md, 4.4). Each session's seat waits on what no owner owns: the
-//! ports, the faces whose links are not up yet or whose owner gave them back, the groups and the
-//! session's own entry and timers.
+//! ports, the links that read a port's own socket (`udp/`, `quic/`), the faces whose links are not
+//! up yet or whose owner gave them back, the groups and the session's own entry and timers.
 //!
 //! The pool is as wide as the CPUs the process may run on, at most [`MOST_OWNERS`], or as the
 //! process's runtime variable names the workers of upstream's receive runtime, read at the first
@@ -40,6 +40,8 @@
 //! it leaves owed (a get's end, a matching verdict, a lost link's tokens, a periodic job) are
 //! noted in the session's record ([`Owners::owe`]) and made by an owner in a turn of the session
 //! ([`OwnerPool::owe`]), so a callback that blocks there holds up no accept of the seat's.
+//! The samples and queries of a link that reads a port's own socket are the exception: the seat
+//! steps it, and its callbacks with it.
 //!
 //! A callback that knows it is about to wait marks its owner blocked ([`OwnerPool::block_here`])
 //! for as long as it holds the mark: the owner's other faces are taken at once, with no time for

@@ -570,11 +570,12 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// Whether a datagram waits for the next receive: one held ahead, one the socket took off the
-    /// stack already, or one a receive posted completed with.
+    /// stack already or the program queued, which a link whose pool is dry does not read, or one
+    /// a receive posted completed with.
     pub(super) fn datagram_held(&self) -> bool {
         let socket = self.datagram_socket();
         self.rx.behind.get() == Behind::Whole
-            || socket.holds_datagram()
+            || (socket.holds_datagram() && !self.starved())
             || (socket.completes_into_buffer() && socket.posted_read() == PostedRead::Done)
     }
 

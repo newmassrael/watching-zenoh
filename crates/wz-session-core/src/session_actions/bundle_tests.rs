@@ -1051,6 +1051,7 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
             Reliability::Reliable,
             crate::qos::Priority::Data,
             crate::transport_tx::Handover::Queued,
+            crate::transport_tx::RouteGroup::default(),
         );
     };
     emit();
@@ -8020,6 +8021,82 @@ mod facts_lock {
         }
     }
 
+    /// A link reads the lease and the keep-alives it paces its KeepAlive by, and bounds the wait
+    /// of a message that may not be dropped by, with no hold of a lock, whether it answers a node
+    /// by its statement or not, as zenoh-pico's transport reads its one lease: such a message
+    /// reads them at every send. CONTROL: what they read is the node's once its InitSyn names it,
+    /// and the session's again once a reopen lets the node go. Turned red by a read of the
+    /// facts' answered node (`with_facts`) in `own_lease_ms` or `keepalive_interval_ms`.
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "session-unicast-accept",
+        feature = "codec-init-body"
+    ))]
+    #[test]
+    fn a_link_reads_its_lease_and_keep_alives_with_no_lock() {
+        use crate::inbound::{ControlFacts, InitFacts};
+        use crate::link_settings::{LinkSettings, LinkStatements};
+        use crate::session_init_params::KeepAliveConf;
+        use crate::session_zid::SessionZid;
+        const NODE: [u8; 4] = [0xB0, 0xB1, 0xB2, 0xB3];
+        let node = LinkSettings::default()
+            .with_lease_ms(Some(4_000))
+            .with_keep_alive(Some(2));
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        let session = super::params();
+        let (actions, _link) = bundle();
+        actions.answer_nodes_with(statements.node_answers().expect("the heap has room"));
+        let read = || {
+            let mut paced = (0, 0, 0);
+            let holds = holds_in(|| {
+                paced = (
+                    actions.adopted_lease_ms(),
+                    actions.keepalive_interval_ms(),
+                    actions.lease_left_us(),
+                );
+            });
+            (holds, paced)
+        };
+        let ours = |lease_ms: u64, keep_alive: KeepAliveConf| {
+            let interval_ms = keep_alive.interval_ms(lease_ms, lease_ms);
+            (
+                lease_ms,
+                interval_ms,
+                crate::lease::lease_left_us(lease_ms, interval_ms),
+            )
+        };
+        let sessions = ours(session.lease_ms, session.keep_alive);
+        assert_eq!(read(), (0, sessions), "the session's, no node named");
+        actions.admit_init(&ControlFacts::Init(InitFacts {
+            is_ack: false,
+            version: wz_codecs::wire_const::PROTOCOL_VERSION,
+            whatami: 1,
+            zid: Some(SessionZid::from_array(NODE)),
+            s: None,
+            cookie: None,
+        }));
+        assert_eq!(
+            actions.answered_node(),
+            Some(node),
+            "CONTROL: the node answered"
+        );
+        let nodes = ours(
+            4_000,
+            KeepAliveConf {
+                per_lease: 2,
+                ..session.keep_alive
+            },
+        );
+        assert_ne!(nodes, sessions, "CONTROL: the node's pace is another");
+        assert_eq!(read(), (0, nodes), "the node's");
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen(actions.kernel_peer());
+            assert_eq!(read(), (0, sessions), "the session's again after a reopen");
+        }
+    }
+
     /// A link taken on a listener answers the node its InitSyn names by the statement made for
     /// that node: the node's batch bounds the caps the InitAck answers, its lease is the one the
     /// link adopts at most, its keep-alives divide that lease, and its origin and crossing are
@@ -8174,7 +8251,7 @@ mod facts_lock {
     /// KeepAlive is due, and a message that may not be dropped then keeps that KeepAlive behind
     /// its whole wait for room (`wait_before_close`): the two together stay inside the lease the
     /// peer may hold a dialled link for, the smaller of its own and the one the peer's OpenAck
-    /// advertised (`SessionLinkActions::paced_lease_ms`), at the session's default times and
+    /// advertised (`SessionLinkActions::paced_lease_of`), at the session's default times and
     /// where the peer's is the shorter, under either `link-lease` rule. CONTROL: the session's wait
     /// is longer than what each lease leaves past two intervals. Turned red by a wait bounded by
     /// the session's parameters alone, or by a lease as a whole.
@@ -8214,7 +8291,7 @@ mod facts_lock {
     /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
     /// The CONTROL is the lease the link holds its peer for under `peers`: the longer one.
     /// Turned red by a keepalive that divides the lease held for the peer
-    /// (`SessionLinkActions::paced_lease_ms` reading `adopted_lease_ms` alone).
+    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone).
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {
@@ -10466,6 +10543,7 @@ mod link_stamps {
                 class,
                 priority,
                 crate::transport_tx::Handover::Queued,
+                crate::transport_tx::RouteGroup::default(),
             );
             actions.link.tx.transmitted.spoke()
         };
@@ -12264,11 +12342,13 @@ mod group_tx_tests {
     use crate::tx_deadline::PushOutcome;
 
     /// A group's send socket that keeps each datagram it is handed, or, once its writer is gone,
-    /// refuses each as a driver with no writer does, and counts the fences it is asked for.
+    /// refuses each as a driver with no writer does, or, while it is full, lets each go as a socket
+    /// with no room for it does, and counts the fences it is asked for.
     #[derive(Default)]
     struct Socket {
         sent: std::sync::Mutex<Vec<Vec<u8>>>,
         gone: AtomicBool,
+        full: AtomicBool,
         fences: AtomicUsize,
     }
 
@@ -12282,6 +12362,9 @@ mod group_tx_tests {
         fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
             if self.gone.load(Ordering::SeqCst) {
                 return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+            }
+            if self.full.load(Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
             }
             self.sent
                 .lock()
@@ -12618,6 +12701,42 @@ mod group_tx_tests {
         assert!(socket.sent().is_empty());
     }
 
+    /// A message whose datagram the group's socket had no room for is answered congested, as
+    /// zenoh-pico's group send answers the write its socket refused
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`): its number is spent,
+    /// the gate stays open for the next message, which leaves on the number after it, and the
+    /// message is its sender's to count, not one the link lost. Turned red by a send that answers
+    /// the socket's refusal for room as pushed, or by a place that counts the answered message
+    /// lost as well.
+    #[test]
+    fn a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number() {
+        let (group, socket) = group();
+        socket.full.store(true, Ordering::SeqCst);
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Congested)));
+        #[cfg(feature = "link-loss-count")]
+        {
+            let route = group.route();
+            assert_eq!(
+                route.own.lost_frames(),
+                1,
+                "the socket did not write the frame"
+            );
+            assert_eq!(
+                route.own.messages_lost_this_life(),
+                0,
+                "the message is its sender's to count"
+            );
+        }
+        socket.full.store(false, Ordering::SeqCst);
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            socket.sent(),
+            [vec![0x25, 0x08, 0xAA, 0xBB]],
+            "a reliable Frame of the number after the refused one's"
+        );
+    }
+
     /// A message its body refuses is answered refused, as the group's send place answered it:
     /// nothing leaves and no number is taken, so the next message leaves as the group's first.
     /// Turned red by a send that answers the place's refusal as another outcome (an error of the
@@ -12755,6 +12874,67 @@ mod group_tx_tests {
             "one frame of SN 7 holding both"
         );
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 8);
+    }
+
+    /// The frame a batch window held, given up at the flush for want of room, is each of its
+    /// messages dropped once: their senders were answered as they wrote, so the place charges
+    /// them, and the socket's refusal of the frame is not charged beside them. Turned red by the
+    /// frame charged as one drop or as none, or by its messages not counted lost on the link.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_window_frame_given_up_for_room_at_its_flush_drops_each_message_once() {
+        let (group, socket) = group();
+        group.batch_start();
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        socket.full.store(true, Ordering::SeqCst);
+        group.batch_flush();
+        assert!(socket.sent().is_empty(), "CONTROL: the socket took nothing");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            group.stats().report().tx.n_dropped,
+            2,
+            "each message of the frame, once"
+        );
+        #[cfg(feature = "link-loss-count")]
+        {
+            let route = group.route();
+            assert_eq!(route.own.lost_frames(), 1);
+            assert_eq!(route.own.messages_lost_this_life(), 2);
+        }
+    }
+
+    /// A message that does not fit the frame a window holds sends that frame first. Given up there
+    /// for want of room, the frame's one message is dropped once, charged by the place, and the
+    /// message behind it, never written, is answered congested, its sender's to count. Turned red
+    /// by the frame sent ahead charged as nothing, or by the message behind it charged as well.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_frame_sent_ahead_and_given_up_for_room_drops_its_message_once() {
+        // Past what the open frame has left of its budget, within a frame of its own.
+        const LONG: [u8; 1_021] = [0x5a; 1_021];
+        let long = |out: &mut crate::tx_buf::Layout<'_>| {
+            out.bytes(&LONG);
+            Ok::<(), CodecError>(())
+        };
+        let (group, socket) = group();
+        group.batch_start();
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        socket.full.store(true, Ordering::SeqCst);
+        let put = Outbound {
+            size: LONG.len(),
+            ..PUT
+        };
+        assert!(matches!(group.send(put, &long), Ok(PushOutcome::Congested)));
+        assert!(socket.sent().is_empty(), "CONTROL: the socket took nothing");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            group.stats().report().tx.n_dropped,
+            1,
+            "the message of the frame sent ahead, once"
+        );
+        #[cfg(feature = "link-loss-count")]
+        assert_eq!(group.route().own.messages_lost_this_life(), 1);
     }
 
     /// A JOIN reads each channel past the frames handed over, and the link is told that what it
@@ -13504,6 +13684,86 @@ mod room_ask {
         link.untaken.store(false, Ordering::SeqCst);
         assert_eq!(put(), Some(Ok(())));
         assert!(link.sent().len() > 1, "CONTROL");
+    }
+
+    /// A group's message whose frame its link let go for want of room is answered congested,
+    /// waiting or sent at once, whatever the expiry policy, on a session whose sends end in their
+    /// call: the place gives the frame up as one its link had no room for, which a group drops and
+    /// never closes for, and the message is its sender's to count, once, not one the link lost.
+    /// Its room is asked with a wait, as every send of such a session asks it. CONTROL: the frame
+    /// was handed over, and the next message leaves on the number after it. Turned red by a
+    /// group's message answered pushed, by a close ordered for it, by the message counted lost on
+    /// the link as well, by its frame counted dropped beside the message, by a group's send counted
+    /// as a unicast one, or by one sent at once that asks with no wait.
+    #[cfg(feature = "session-multicast")]
+    #[test]
+    fn a_groups_message_its_link_let_go_for_room_is_congested_and_closes_nothing() {
+        use crate::transport_tx::{Conduit, Outbound, OutboundMessage};
+        use crate::tx_deadline::PushOutcome;
+        let outbound = Outbound {
+            conduit: Conduit {
+                priority: Priority::DEFAULT,
+                reliable: true,
+                #[cfg(feature = "transport-batching")]
+                held: false,
+            },
+            qos: crate::sample::QosLevel::from_parts(
+                Priority::DEFAULT,
+                crate::qos::CongestionControl::Block,
+                false,
+            ),
+            size: crate::transport_tx::size_hint(|| 2),
+        };
+        let body = |out: &mut crate::tx_buf::Layout<'_>| {
+            out.bytes(&[0xAA, 0xBB]);
+            Ok::<(), sce_forge_runtime::codec::CodecError>(())
+        };
+        let message =
+            OutboundMessage::new(outbound, crate::stats::NetworkStatsClass::unread(), &body);
+        for keeps in [true, false] {
+            for at_once in [false, true] {
+                let (link, actions) = untaken(keeps);
+                assert_eq!(
+                    actions.send_message(&message, at_once),
+                    PushOutcome::Congested,
+                    "keeps: {keeps}, at once: {at_once}"
+                );
+                assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+                // Asked as every send of the session asks, with a wait, sent at once or not, as
+                // zenoh-pico's group send waits in its socket's write
+                // (`vendor/zenoh-pico/src/link/link.c` @
+                // `size_t wb = link->_write_f(link, bs.start, n, socket);`).
+                let asked = link.asked();
+                assert!(
+                    !asked.is_empty() && asked.iter().all(|wait| *wait > 0),
+                    "asked with a wait (keeps: {keeps}, at once: {at_once}): {asked:?}"
+                );
+                assert!(
+                    !actions.congestion_close_ordered(),
+                    "no close (keeps: {keeps}, at once: {at_once})"
+                );
+                #[cfg(feature = "link-loss-count")]
+                assert_eq!(
+                    actions.link_messages_lost_at(0),
+                    Some(0),
+                    "the message is its sender's to count (keeps: {keeps}, at once: {at_once})"
+                );
+                // Counted once, as the drop of a message that found no room; one sent at once is
+                // its sender's to count.
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(
+                    actions.stats_report().tx.n_dropped,
+                    usize::from(!at_once),
+                    "keeps: {keeps}, at once: {at_once}"
+                );
+                link.untaken.store(false, Ordering::SeqCst);
+                assert_eq!(actions.send_message(&message, at_once), PushOutcome::Pushed);
+                let sent = link.sent();
+                assert_eq!(sent.len(), 1, "the message behind it left");
+                // The second byte of a frame is its SN while it is below 128.
+                assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+            }
+        }
     }
 
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one
@@ -17106,7 +17366,13 @@ mod sent_whole_lend {
         let link = Lender::new(64, true);
         let mut lend = LinkLend::new();
         let (answer, handed) = send(&link, &mut lend, 8, four);
-        assert_eq!(answer, WholeFrame::Handed { sent: true, len: 4 });
+        assert_eq!(
+            answer,
+            WholeFrame::Handed {
+                offered: crate::send_place::PlaceOffer::Sent,
+                len: 4
+            }
+        );
         assert_eq!(handed, Some(8), "the slot held to the ask");
         assert_eq!(link.sent(), [alloc::vec![1, 2, 3, 4]]);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 0);

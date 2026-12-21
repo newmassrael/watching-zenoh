@@ -8608,6 +8608,81 @@
       "carry_forward_bullets": [
         "Structural replacement rx-per-message, steps 4, 5a and 5b; register rows rx-per-message-4, -5a and -5b."
       ]
+    },
+    "Round 6747": {
+      "decision_summary": "A driven session's empty step takes no lock and walks no row: a resting face has no dial, and a port no longer asks when ready.",
+      "changes_bullets": [
+        "Port::asked_when_ready goes; face_entries reads a resting face as one with no dial, so a wait no longer re-enters the session entry under its lock; engine tests open app links the way the products do."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2235 passed, 14 known, 0 new, at df7e2b0544; forms 30/30 rc 0; size +0, +0, +0, +0 B, RAM 0; at_rest tests count 0 takes, 0 face passes, 0 session turns over 8 empty steps."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement step-at-rest, steps 1 and 2 (register rows rest-1, rest-2)."
+      ]
+    },
+    "Round 6748": {
+      "decision_summary": "The multi-thread engine's step and chain-buffer defects and its lock check are fixed.",
+      "changes_bullets": [
+        "A step is due at once while a link's queue holds input; a face waiting for a chain buffer hears one came back; a kept chain is cut only for a message its link takes; the lockset check counts every lock a thread holds."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2239 passed, 14 known, 0 new, at ac66627862; 30 unit(s): 30 pass, 0 fail, 0 not measured, 0 skipped; size nostd +16, pdef +80, api +48, ship +48 B, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fixes, judged on correctness; the bytes are the defect fixes' own."
+      ]
+    },
+    "Round 6749": {
+      "decision_summary": "A link reads its lease and keep-alives off a word, and a send reads its lease only where it may wait: no facts lock on a put.",
+      "changes_bullets": [
+        "PushDeadline reads its bound only where it waits; lease_terms reads the answered_pace word, written in the same hold at the three places that change the answered node."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 2b81fceb08; forms 2/2 rc 0; size +16, +0, -16, -32 B (nostd, pdef, api, ship), RAM 0; the facts_lock test counts 3 holds before and 0 after."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix: removes the 5 locks per put the blocking-wait bound added."
+      ]
+    },
+    "Round 6750": {
+      "decision_summary": "A group send that finds no room waits in place, says NoRoom or gives up as its route asks, and a build without groups compiles none of it.",
+      "changes_bullets": [
+        "OfGroup is read before the stage rebinds; a route keeps one RouteGroup byte only where a send reads it; told answers Took {Sent, Lost, GivenUp only with multicast}."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2232 passed, 14 known, 0 new real (a_face_given_back stalled and passed alone; its owner is fixing the flake), at b4142c5b77; 10 unit(s): 10 pass, 0 fail, 0 not measured, 0 skipped; size +0, +416, +416, +272 B (nostd, pdef, api, ship), RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix judged on correctness; the bytes are the group branch's own and none reach a build without groups."
+      ]
+    },
+    "Round 6751": {
+      "decision_summary": "The test of a face given back while a send holds its link finds the send under way only at a step that took input, so a late owner step cannot fail it.",
+      "changes_bullets": [
+        "find_send_under_way fires only where taken != 0; test-only code and doc comments change, no sleeps or time bounds."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 6722f8a65b; 1 unit(s): 1 pass, 0 fail, 0 not measured, 0 skipped; tests::listen_host:: 66 passed in one process."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Repays a flake seen twice in full runs; flake count goes to zero."
+      ]
     }
   },
   "inventory_entries": {

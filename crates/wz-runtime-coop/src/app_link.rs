@@ -1156,6 +1156,14 @@ impl Held {
         );
     }
 
+    /// Whether a read of the link answers now: the program queued input the link has not read, or
+    /// ended it, which the read after the last of that input reports. Keeps no waker, so a wait's
+    /// stands.
+    fn holds_input(&self) -> bool {
+        self.transport
+            .with(|table| table.poll_readable(self.handle, None))
+    }
+
     /// Wait up to `timeout_ms` for `awaited`: whether it came.
     fn wait_for(&self, timeout_ms: u64, awaited: Awaited) -> bool {
         until(
@@ -1585,6 +1593,10 @@ impl StreamSocket for AppStreamSocket {
         self.held.transport.release(self.held.handle);
     }
 
+    fn holds_unread(&self) -> bool {
+        self.held.holds_input()
+    }
+
     // A host parks the owner's thread until the program's calls wake it; an image has no thread to
     // park, and its link waits in its loop.
     #[cfg(any(unix, windows))]
@@ -1803,6 +1815,10 @@ impl DatagramSocket for AppDatagramSocket {
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
         self.take(buf)
+    }
+
+    fn holds_datagram(&self) -> bool {
+        self.held.holds_input()
     }
 
     #[cfg(any(unix, windows))]
