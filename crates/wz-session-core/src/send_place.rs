@@ -1806,8 +1806,7 @@ impl PlaceState {
         }
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         if KEEPS {
-            if let Some(answer) = self.resume_chain(io, sns, lane, (deadline, ride.reserved), body)
-            {
+            if let Some(answer) = self.resume_chain(io, sns, lane, ride, &mut deadline, body) {
                 return answer;
             }
         }
@@ -2310,35 +2309,58 @@ impl PlaceState {
     /// congested, as a sender behind a chain is answered by the link that holds its fragments, and
     /// is the caller's to send again. Two other senders cut the kept chain with its stop fragment
     /// and are sent: a blocking one whose wait was spent (`PushDeadline::waited_out`), which
-    /// waited longer than the keeper may; and one that holds the room it sends in (`reserved`),
-    /// whose room was promised and is not to be refused, where upstream's sender would wait for
-    /// the stage lock the chain's pusher holds: no such wait is made under the place, so the
-    /// chain gives way, and its sender, finding nothing kept, sends its message whole again, which
-    /// loses nothing upstream's wait would not. Neither cuts a chain that goes to its end
-    /// (`PushDeadline::to_the_end`): its other links were sent the message on the promise that this
-    /// one takes it whole, and no room is promised behind it (`Self::room_is_owed`). `None` where no
-    /// chain is kept.
+    /// waited longer than the keeper may; and one that holds the room it sends in (`ride`'s
+    /// `reserved`), whose room was promised and is not to be refused, where upstream's sender
+    /// would wait for the stage lock the chain's pusher holds: no such wait is made under the
+    /// place, so the chain gives way, and its sender, finding nothing kept, sends its message
+    /// whole again, which loses nothing upstream's wait would not. Neither cuts a chain that goes
+    /// to its end (`PushDeadline::to_the_end`): its other links were sent the message on the
+    /// promise that this one takes it whole, and no room is promised behind it
+    /// (`Self::room_is_owed`). A message that would cut the chain and holds no promise of room
+    /// cuts it only where its link has the room of its frame within `deadline`, which the ask
+    /// spends; one it has none for is answered as the link answers and leaves the chain kept, so
+    /// a sender that comes back with the cut message after it goes on from where it was cut.
+    /// `None` where no chain is kept, or once the message has cut it.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     fn resume_chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
         sns: &mut S,
         lane: Lane,
-        (deadline, reserved): (PushDeadline, bool),
+        ride: PlaceRide,
+        deadline: &mut PushDeadline,
         body: &dyn WireWrite,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
-            return Some(self.chain_from::<true, _, _>(io, sns, lane, deadline, body, kept.plan));
+            return Some(self.chain_from::<true, _, _>(io, sns, lane, *deadline, body, kept.plan));
         }
         #[cfg(wz_chain_to_end)]
         if !its_sender && kept.to_end {
             return Some(Ok(PushOutcome::Congested));
         }
-        if !its_sender && !deadline.waited_out() && !reserved {
+        if !its_sender && !deadline.waited_out() && !ride.reserved {
             return Some(Ok(PushOutcome::Congested));
+        }
+        // A cut made for a message the link then refuses would leave the chain's fragments on the
+        // wire for nothing, and its sender back with the cut message would begin it again behind
+        // them: a peer that marks no chain's start joins the two.
+        if !ride.reserved {
+            if !self.room(io, deadline) {
+                return Some(Ok(PushOutcome::Congested));
+            }
+            let kind = if ride.in_window {
+                BatchKind::Batch
+            } else {
+                BatchKind::Frame
+            };
+            let claimed = self.claim(io, lane, kind, RoomAsk::Within(deadline));
+            if let Err(answer) = claim_answer(claimed, io) {
+                return Some(answer);
+            }
+            self.release(io);
         }
         self.kept = None;
         self.cut_chain(io, sns, kept.lane, kept.plan.next_sn(), false);

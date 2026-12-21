@@ -946,8 +946,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// from that fragment then, as upstream's queue waits for each fragment's batch, rather than
     /// being sent again from its first: a chain past the link's bound is sent whole once over the
     /// steps it takes. The program is the one sender that comes back, so one name serves all of
-    /// its sends: any other message of its lets the cut chain go, and no send of the session waits
-    /// on a put the program gave up.
+    /// its sends: any other message of its that its link takes lets the cut chain go, and no send
+    /// of the session waits on a put the program gave up; one its link has no room for either is
+    /// refused and leaves the cut chain to go on.
     pub(super) fn program_sender(&self) -> Option<u64> {
         self.program_drives().then_some(PROGRAM_SENDER)
     }

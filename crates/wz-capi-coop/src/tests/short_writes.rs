@@ -1652,11 +1652,11 @@ fn a_stream_that_ends_inside_a_batch_hands_none_of_it_on() {
 /// stream takes bytes again and the session is stepped, in the order they were first made: the
 /// peer hears every put once, each whole and in order, and its session stands. A session its
 /// program drives waits for no room, so a put is refused at the fragment its link has no room
-/// for, and the same put made again goes on from there; a put made between the two lets that
-/// chain go. CONTROL: a put of the burst is refused. Turned red by a chain let go of with
-/// fragments of it on the wire and nothing to tell the peer, behind which the chain made again
-/// from its first fragment is rejoined to what the peer staged of the first, so the peer reads a
-/// message past the put's own length.
+/// for, and the same put made again goes on from there; a put made between the two that its link
+/// has no room for either is refused and leaves that chain to go on. CONTROL: a put of the burst is
+/// refused. Turned red by a put made again that goes on from another fragment than the one it was
+/// refused at, which the peer joins to what it staged of the chain into a message past the put's
+/// own length.
 #[cfg(feature = "app-transport")]
 #[test]
 fn chains_refused_on_a_full_stream_are_heard_whole_once_put_again_after_steps() {
