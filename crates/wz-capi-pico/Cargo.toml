@@ -2583,6 +2583,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "link-end-names",
     "policy-selection",
 ] }
+# Each release of a hold of the host's lock told to the test (`wz-host-sync`'s `count-takes`): the
+# holds one put or one get costs the sessions, which `tests/it/files/lock_holds.rs` counts.
+wz-host-sync = { path = "../wz-host-sync", features = ["count-takes"] }
 # The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate
 # keys inline, as the stock examples do: the test encodes the PEM of the fixture's certificate.
 base64 = "0.22"
