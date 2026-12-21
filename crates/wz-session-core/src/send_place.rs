@@ -1839,8 +1839,7 @@ impl PlaceState {
         }
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         if KEEPS {
-            if let Some(answer) = self.resume_chain(io, sns, lane, (deadline, ride.reserved), body)
-            {
+            if let Some(answer) = self.resume_chain(io, sns, lane, ride, &mut deadline, body) {
                 return answer;
             }
         }
@@ -2360,35 +2359,58 @@ impl PlaceState {
     /// congested, as a sender behind a chain is answered by the link that holds its fragments, and
     /// is the caller's to send again. Two other senders cut the kept chain with its stop fragment
     /// and are sent: a blocking one whose wait was spent (`PushDeadline::waited_out`), which
-    /// waited longer than the keeper may; and one that holds the room it sends in (`reserved`),
-    /// whose room was promised and is not to be refused, where upstream's sender would wait for
-    /// the stage lock the chain's pusher holds: no such wait is made under the place, so the
-    /// chain gives way, and its sender, finding nothing kept, sends its message whole again, which
-    /// loses nothing upstream's wait would not. Neither cuts a chain that goes to its end
-    /// (`PushDeadline::to_the_end`): its other links were sent the message on the promise that this
-    /// one takes it whole, and no room is promised behind it (`Self::room_is_owed`). `None` where no
-    /// chain is kept.
+    /// waited longer than the keeper may; and one that holds the room it sends in (`ride`'s
+    /// `reserved`), whose room was promised and is not to be refused, where upstream's sender
+    /// would wait for the stage lock the chain's pusher holds: no such wait is made under the
+    /// place, so the chain gives way, and its sender, finding nothing kept, sends its message
+    /// whole again, which loses nothing upstream's wait would not. Neither cuts a chain that goes
+    /// to its end (`PushDeadline::to_the_end`): its other links were sent the message on the
+    /// promise that this one takes it whole, and no room is promised behind it
+    /// (`Self::room_is_owed`). A message that would cut the chain and holds no promise of room
+    /// cuts it only where its link has the room of its frame within `deadline`, which the ask
+    /// spends; one it has none for is answered as the link answers and leaves the chain kept, so
+    /// a sender that comes back with the cut message after it goes on from where it was cut.
+    /// `None` where no chain is kept, or once the message has cut it.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
     fn resume_chain<I: Io + ?Sized, S: TxNumbers + ?Sized>(
         &mut self,
         io: &mut I,
         sns: &mut S,
         lane: Lane,
-        (deadline, reserved): (PushDeadline, bool),
+        ride: PlaceRide,
+        deadline: &mut PushDeadline,
         body: &dyn WireWrite,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         let kept = self.kept?;
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
-            return Some(self.chain_from::<true, _, _>(io, sns, lane, deadline, body, kept.plan));
+            return Some(self.chain_from::<true, _, _>(io, sns, lane, *deadline, body, kept.plan));
         }
         #[cfg(wz_chain_to_end)]
         if !its_sender && kept.to_end {
             return Some(Ok(PushOutcome::Congested));
         }
-        if !its_sender && !deadline.waited_out() && !reserved {
+        if !its_sender && !deadline.waited_out() && !ride.reserved {
             return Some(Ok(PushOutcome::Congested));
+        }
+        // A cut made for a message the link then refuses would leave the chain's fragments on the
+        // wire for nothing, and its sender back with the cut message would begin it again behind
+        // them: a peer that marks no chain's start joins the two.
+        if !ride.reserved {
+            if !self.room(io, deadline) {
+                return Some(Ok(PushOutcome::Congested));
+            }
+            let kind = if ride.in_window {
+                BatchKind::Batch
+            } else {
+                BatchKind::Frame
+            };
+            let claimed = self.claim(io, lane, kind, RoomAsk::Within(deadline));
+            if let Err(answer) = claim_answer(claimed, io) {
+                return Some(answer);
+            }
+            self.release(io);
         }
         self.kept = None;
         self.cut_chain(io, sns, kept.lane, kept.plan.next_sn(), false);
@@ -4733,6 +4755,117 @@ mod tests {
                 .is_some_and(|last| last.ends_with(&OTHER[OTHER.len() - 4..])),
             "the other message's bytes end it"
         );
+    }
+
+    /// The sender of a kept chain back with another message its link has no room for either, as a
+    /// program that makes several puts between two steps of its session is, is refused with the
+    /// chain still kept and nothing written; back with the cut message once the link has room, it
+    /// goes on from the fragment that found none, and the other message follows. The wire is what
+    /// two unbroken sends leave, and a reader that joins a channel's fragments until one says no
+    /// more follow, reading no marker, takes each message whole and once. CONTROL: the other
+    /// message with room lets the chain go
+    /// (`a_kept_chains_sender_back_with_another_message_sends_it_as_its_own_chain`). Turned red by
+    /// a chain let go of for a message that is not sent (`resume_chain`): its fragments on the
+    /// wire are followed by the chain made again from its first, which such a reader joins to them.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    #[test]
+    fn a_kept_chain_stays_behind_another_message_of_its_sender_with_no_room() {
+        const OTHER: &[u8] = b"ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihg";
+        let conf = waits(0);
+        let program = || PushDeadline::probe(false, &conf).of_sender(7);
+        let socket = Socket::with_room(64);
+        let mut place = place(24, false);
+        keep_a_chain(&mut place, &socket, &conf);
+        socket.rooms.borrow_mut().push_back(LinkRoom::Congested);
+        assert_eq!(
+            push_by(&mut place, &socket, message(true, false), OTHER, program()),
+            Ok(PushOutcome::Congested),
+            "the other message is refused for want of room"
+        );
+        assert!(
+            place.keeps_chain_for(7),
+            "the chain is still kept for its sender"
+        );
+        assert_eq!(
+            socket.seen().len(),
+            1,
+            "nothing written behind the kept chain"
+        );
+        assert_eq!(
+            push_by(&mut place, &socket, message(true, false), LONG, program()),
+            Ok(PushOutcome::Pushed),
+            "its sender goes on with it"
+        );
+        assert_eq!(
+            push_by(&mut place, &socket, message(true, false), OTHER, program()),
+            Ok(PushOutcome::Pushed),
+            "the other message after it"
+        );
+
+        let unbroken = Socket::with_room(64);
+        let mut reference = self::place(24, false);
+        for bytes in [LONG, OTHER] {
+            assert_eq!(
+                push_by(
+                    &mut reference,
+                    &unbroken,
+                    message(true, false),
+                    bytes,
+                    PushDeadline::new(false, &conf)
+                ),
+                Ok(PushOutcome::Pushed),
+                "CONTROL: an unbroken send"
+            );
+        }
+        assert_eq!(
+            socket.seen(),
+            unbroken.seen(),
+            "the wire two unbroken sends leave"
+        );
+        assert_eq!(
+            joined_without_markers(&socket.seen()),
+            [LONG.to_vec(), OTHER.to_vec()]
+        );
+    }
+
+    /// The messages a reader that reads no marker of a fragment takes from `datagrams`, frames and
+    /// fragments numbered in one byte whose extensions are markers alone: a frame's body as one
+    /// message, and a channel's fragments joined until one says no more follow, as a peer that
+    /// knows no chain's start joins them.
+    #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
+    fn joined_without_markers(datagrams: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_UNIT, EXT_FLAG_Z};
+        use crate::wire_const::{FLAG_T_FRAGMENT_M, FLAG_T_FRAGMENT_R, FLAG_T_Z};
+
+        let mut staged: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+        let mut messages = Vec::new();
+        for datagram in datagrams {
+            let header = datagram[0];
+            // Past the header and its number.
+            let mut at = 2;
+            if header & FLAG_T_Z != 0 {
+                loop {
+                    let ext = datagram[at];
+                    at += 1;
+                    assert_eq!(ext & EXT_ENC_MASK, EXT_ENC_UNIT, "a marker: {datagram:?}");
+                    if ext & EXT_FLAG_Z == 0 {
+                        break;
+                    }
+                }
+            }
+            let body = &datagram[at..];
+            if header & 0x1f == T_MID_FRAGMENT {
+                let chain = &mut staged[usize::from(header & FLAG_T_FRAGMENT_R != 0)];
+                chain.extend_from_slice(body);
+                if header & FLAG_T_FRAGMENT_M == 0 {
+                    messages.push(core::mem::take(chain));
+                }
+            } else {
+                assert_eq!(header & 0x1f, T_MID_FRAME, "a frame: {datagram:?}");
+                messages.push(body.to_vec());
+            }
+        }
+        messages
     }
 
     /// Without fragmentation a message past the whole batch is refused, nothing of it leaves and
