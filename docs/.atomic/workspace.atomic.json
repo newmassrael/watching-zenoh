@@ -8993,6 +8993,51 @@
       "carry_forward_bullets": [
         "Structural replacement link-choice, step LC-2 (2 of 5). Next: spike4 failure-apart form (-7 more), LC-1 limits on the link, LC-4 with ONE-put, LC-5."
       ]
+    },
+    "Round 6772": {
+      "decision_summary": "OP-5 lands: the session holds its time base in place and the links count their waits on a copy of the session time, so no shared clock object, no link clock trait object and no boxed epoch source are made at open.",
+      "changes_bullets": [
+        "coop keeps the session TimeBaseWatch in place; links read clock_now_ns from the session time base; node-time epoch is an enum; deleted: TimeBaseLinkClock, TimeBaseMoves, link_clock, clock_moves, Arc<dyn LinkClock> SharedClock, dyn ClockMoves, Box<dyn EpochSource> and their drop paths; OP-7 folded into OP-5."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: 2247 passed, 14 known failures, 0 new; land-forms 30 of 30; size 0 on nostd, pdef, api, ship; RAM 0; capability_cost_gate --symbols pico-peer-all (time-base and app-transport on): .text 2,097,830 to 2,096,118 (-1,712)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Heap at open is remeasured by the measurement session once this lands (expected 0 allocations for the clock)."
+      ]
+    },
+    "Round 6773": {
+      "decision_summary": "det-par lands: each world team turns only its own pool owners, so a close no longer hangs on another team; the deterministic layer reads an owned team seat as its read task and holds the tests wall clock lines by a ratchet.",
+      "changes_bullets": [
+        "coop owners turn per team pool; session clock read under the pool own lock; tests: listen split, sim world teams, host guard module, two-callback meeting without its own bound; a world team pool expects the build to hold its width; gate deterministic_test_layer counts each lib test module clock lines against wall-clock-lines.tsv (1340 lines in 168 modules)."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib on the merge with main: 2252 passed, 14 known failures, 0 new; clippy wz-capi-coop --all-features --lib --tests 0; land-forms 7 of 7; size 0 on nostd, pdef, api, ship; RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Deterministic tests lane: step 6 moves the remaining wall clock tests outside owners.rs; the clock-count test of the read step joins the move list."
+      ]
+    },
+    "Round 6774": {
+      "decision_summary": "SCE pin moves from 46a07cb7954 to dc6069b804: the C11 and C CBOR runtime gains null, an empty case and a byte string that may be absent; regenerating wz from its sources changes no file.",
+      "changes_bullets": [
+        "vendor/sce pointer only; scripts/regen-codegen.sh over the new pin leaves out/ unchanged."
+      ],
+      "verification_bullets": [
+        "regen-codegen: 0 files changed; size 0 on nostd, pdef, api, ship; RAM 0; wz-capi-coop --all-features --lib: 2249 passed, 14 known failures, 0 new."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SCE is told the pin moved once this lands."
+      ]
     }
   },
   "inventory_entries": {
