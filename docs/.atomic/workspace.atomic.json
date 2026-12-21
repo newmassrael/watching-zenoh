@@ -8804,6 +8804,21 @@
       "carry_forward_bullets": [
         "Structural replacement put-get locks, steps ML-4b, ML-5a, ML-6 and session-holds SL-1 (register rows ML-4b, ML-5a, ML-6, SL-1; ML-5 withdrawn)."
       ]
+    },
+    "Round 6760": {
+      "decision_summary": "A Windows socket is found in the run of its session's port, and the process-wide 2,048 B handle index is deleted.",
+      "changes_bullets": [
+        "posted.rs: BUCKETS, CHAINS, chain_of, the chain walk, index, unindex and Slot::next_held are deleted; one RUNS head links the runs; Port::found reads its own run; a released slot writes the invalid handle."
+      ],
+      "verification_bullets": [
+        "Windows x64 cargo test -p wz-runtime-posix: 108 passed (default), 120 passed (owner-ports), the three posted tests named; land-forms 1 of 1; size nostd, pdef, api 0; ship -1,872 B (.data -2,040), RAM 2,273 to 233 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement host-data, step WSI-1 1 of 1 (register row WSI-1)."
+      ]
     }
   },
   "inventory_entries": {
