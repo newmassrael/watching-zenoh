@@ -1,9 +1,12 @@
-# An advanced publisher's history in program bytes, its overflow, and a session's history clock
+# zext history in program memory
 
-Status: design note and implementation, 2026-12-02, on the base `545d27117b`; the subscriber's
-lent hold-back (§4.4) implemented 2026-12-03, on the base `6edc2edbfb`. The doors below are
-additions to `zext.h` (the pico ABI's extension namespace), in the names and shapes of the zext
-conventions (`docs/design/zext-conventions.md`).
+Status: reference, 2026-12-03.
+
+An advanced publisher's history and an advanced subscriber's hold-back in bytes the program lends,
+their overflow, a session's history clock, and the time read with no session. The doors are
+additions to `zext.h` (the zenoh-pico ABI's extension namespace), in the names and shapes of the
+zext conventions (`docs/design/zext-conventions.md`); their declarations are `zext/memory.h` and
+`zext/node.h`.
 
 ## 1. What was missing
 
@@ -35,70 +38,16 @@ replay cache lies in program bytes but keeps E2E frames. The fix is not a third 
 one record ring the advanced cache already uses lie in bytes the program lends one cache alone, with an
 overflow policy, and to read one session's history stamps from a clock the program sets for it.
 
-## 3. The doors (for review)
+## 3. The doors
 
 All are in `zext/memory.h`, section "an advanced publisher's history", in a library built with the
-`advanced` capability. The publisher door is declared where the drop-in header has
-`Z_FEATURE_ADVANCED_PUBLICATION`, the subscriber door where it has
-`Z_FEATURE_ADVANCED_SUBSCRIPTION`.
-
-```c
-typedef uint8_t zext_history_overflow_t;
-#define ZEXT_HISTORY_EVICT_OLDEST ((zext_history_overflow_t)0)
-#define ZEXT_HISTORY_REFUSE_NEW ((zext_history_overflow_t)1)
-#define ZEXT_HISTORY_STORAGE_ALIGN ((size_t)8)
-
-typedef void zext_history_release_fn(void *bytes, void *context);
-
-typedef struct zext_history_storage_t {
-  void *bytes;
-  size_t len;
-  zext_history_release_fn *release;
-  void *release_context;
-  zext_history_overflow_t overflow;
-  uint8_t reserved[7];
-} zext_history_storage_t;
-
-typedef struct zext_advanced_publisher_options_t {
-  size_t struct_size;
-  zext_history_storage_t storage;
-} zext_advanced_publisher_options_t;
-
-typedef struct zext_advanced_subscriber_options_t {
-  size_t struct_size;
-  zext_history_storage_t storage;
-} zext_advanced_subscriber_options_t;
-
-z_result_t zext_history_storage_size(size_t samples, size_t sample_bytes,
-                                     size_t *out);
-
-void zext_advanced_publisher_options_default(
-    zext_advanced_publisher_options_t *options);
-
-z_result_t zext_declare_advanced_publisher(
-    const z_loaned_session_t *session, ze_owned_advanced_publisher_t *publisher,
-    const z_loaned_keyexpr_t *keyexpr,
-    const ze_advanced_publisher_options_t *options,
-    const zext_advanced_publisher_options_t *ext);
-
-z_result_t zext_advanced_subscriber_storage_size(size_t samples,
-                                                 size_t sample_bytes,
-                                                 size_t *out);
-
-void zext_advanced_subscriber_options_default(
-    zext_advanced_subscriber_options_t *options);
-
-z_result_t zext_declare_advanced_subscriber(
-    const z_loaned_session_t *session,
-    ze_owned_advanced_subscriber_t *subscriber,
-    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
-    ze_advanced_subscriber_options_t *options,
-    const zext_advanced_subscriber_options_t *ext);
-
-z_result_t zext_session_set_history_clock(const z_loaned_session_t *session,
-                                          zext_clock_read_fn *read,
-                                          void *context);
-```
+`advanced` capability: `zext_history_storage_size`, `zext_advanced_publisher_options_default` and
+`zext_declare_advanced_publisher` where the drop-in header has `Z_FEATURE_ADVANCED_PUBLICATION`;
+`zext_advanced_subscriber_storage_size`, `zext_advanced_subscriber_options_default` and
+`zext_declare_advanced_subscriber` where it has `Z_FEATURE_ADVANCED_SUBSCRIPTION`; and
+`zext_session_set_history_clock`. The overflow is `zext_history_overflow_t`
+(`ZEXT_HISTORY_EVICT_OLDEST`, `ZEXT_HISTORY_REFUSE_NEW`), the lent bytes the bundle
+`zext_history_storage_t` (`bytes`, `len`, `release`, `release_context`, `overflow`).
 
 The options follow the sized-struct rule (`crates/wz-capi-pico/src/sized_in.rs`): a later
 field is added at their end, read as zero by an older program. The storage is a bundle of them

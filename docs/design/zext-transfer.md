@@ -1,8 +1,10 @@
-# zext transfer: a message larger than one frame, protected per segment
+# zext transfer of messages larger than one frame
 
-Status: design, with the cores landed beside it (the receiver's reassembly, the
-sender's composition) and the decisions of section 11 taken.
-Follows `docs/design/zext-conventions.md`; a rule is named by its id there.
+Status: reference, 2026-12-22.
+
+A message larger than one frame, cut into segments each protected on its own,
+and joined again at the receiver (`zext/transfer.h`). Follows
+`docs/design/zext-conventions.md`; a rule is named by its id there.
 
 ## 1. Purpose
 
@@ -33,7 +35,7 @@ Each side is a capability of its own, `transfer-sender` and `transfer-receiver`,
 off by default, as `e2e-sender` and `e2e-receiver` are: a node that only
 receives links no sender (section 7).
 
-### Why not zenoh's own fragmentation
+### 1.1 Why not zenoh's own fragmentation
 
 zenoh fragments a message larger than a batch at the transport and joins it
 again at the next hop, into a buffer of the transport
@@ -189,7 +191,7 @@ keying) and the frame.
 3. The reassembly of the verdict's stream takes the segment
    (`Reassembler::receive`).
 
-### 5.2 The reassembly machine (step 1, `transfer_reassembly.rs`)
+### 5.2 The reassembly machine (`transfer_reassembly.rs`)
 
 States per stream: Idle, Receiving(transfer), Complete(transfer, message held).
 Beside the state, the PREVIOUS number: that of the transfer before the current
@@ -297,10 +299,10 @@ lock and must not call its own receiver.
 ## 7. Capabilities and their declaration
 
 Two capabilities, as the protection's two sides are (decision 1):
-`transfer-sender` (`ZEXT_CAP_TRANSFER_SENDER`, 105) implying `unstable-api`
-and `e2e-sender`, and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`, 106)
-implying `unstable-api` and `e2e-receiver`. The ids are the next free ones at
-this design's base and are checked again when the branch merges. Both are off
+`transfer-sender` (`ZEXT_CAP_TRANSFER_SENDER`) implying `unstable-api`
+and `e2e-sender`, and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`)
+implying `unstable-api` and `e2e-receiver`; their ids are the register's
+(`docs/abi/capi-pico/register.toml`). Both are off
 by default and of the pico ABI only (the zenoh-c ABI has no unstable surface,
 as for `e2e-supervision`). Neither needs `segment-sender`: the transfer sender
 composes the segment sender's core, not its door.
@@ -374,7 +376,7 @@ lists; and the C++ overloads. `zext.h` includes `zext/transfer.h` after
 
 ## 9. Test plan
 
-Unit, `crates/wz-app-frame/src/transfer_reassembly.rs` (step 1, landed): the
+Unit, `crates/wz-app-frame/src/transfer_reassembly.rs`: the
 storage size and its refusals; storage shorter than the shape refused and
 bytes past the shape never written; in order; a whole, an exact multiple and
 the longest message; out of order with the flag and the gap; every order of
@@ -406,7 +408,7 @@ stream past the shape, the moved protection dropped on a refusal, the phase
 family answering `ZEXT_TRANSFER_NO_RECEIVER`, the closure told once per
 completed or ended transfer.
 
-Loopback, `crates/wz-capi-pico/tests/it/files/transfer_doors.rs` (step 3): the
+Loopback, `crates/wz-capi-pico/tests/it/files/transfer_doors.rs`: the
 sender's split into a visitor feeding the receiver in process, the visitor
 dropping one segment, swapping two and repeating one, the receipts asserted
 per segment; then over a session's publisher and subscriber (a put to a
@@ -419,16 +421,6 @@ a sequence of (stream, time step, frame bytes) into a receiver over fixed
 storage with a canary past it; held: no panic, the canary untouched, a message
 only on `closing` or `whole` and equal to a model built on the heap from the
 same accepted segments, counts never moving backwards.
-
-## 10. Steps
-
-1. The reassembly core (`transfer_reassembly.rs`), pure and with no
-   allocation, with its unit tests. Landed with this document.
-2. The decisions of section 11; the segment profile's offset unit and `last`
-   field, the segment sender's `split_into`, the protection's `frames_left`,
-   and the sender's core (`transfer_sender.rs`).
-3. The doors, `zext/transfer.h`, the four places of `zext/handles.h`, the
-   capabilities (section 7), the loopback test and the fuzz target of both sides.
 
 ## 11. Decisions and open items
 

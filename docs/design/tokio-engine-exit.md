@@ -394,7 +394,7 @@ engine.
   - Receive runs in parallel across faces by `concurrent-reads`.
   - A table write is made under the session's lock.
   - A face's frames are written under that face's own send lock, from a plan made under the session's
-    lock, with no writer task. This is the lock order of `docs/design/u1-one-session-core.md:188-197`.
+    lock, with no writer task. This is the lock order of `docs/design/u1-one-session-core.md:189-198`.
 - **Its default:** the intermediate becomes the router preset's default only if it wins every
   measured cell from the tokio router (A5, decision 5); otherwise the default waits for T8.
 
@@ -1400,10 +1400,10 @@ that name two files are refused.
 
 | lane, row | the work left there | closes at |
 |---|---|---|
-| U1 S1h (`docs/design/u1-one-session-core.md:1619-1715`) | tokio's face pump onto `walk` | T6 and T7: not to be built |
+| U1 S1h (`docs/design/u1-one-session-core.md:1628-1725`) | tokio's face pump onto `walk` | T6 and T7: not to be built |
 | U1 S3t (`:542`) | tokio's `FacePump` onto the walk | T6 and T7: not to be built |
 | U1 T1, residual (`:543`) | the observer engines answer tokens from the entity table | T6 and T7 for the tokio observer; the lwip observer is not this note's |
-| U5-1, left (`docs/design/u456-advanced-group-kinds.md:464`) | the tokio engine's member snapshot (`wz-capi-core/src/faces/multicast.rs`) | T6 |
+| U5-1, left (`docs/design/u456-advanced-group-kinds.md:465`) | the tokio engine's member snapshot (`wz-capi-core/src/faces/multicast.rs`) | T6 |
 | U5-2, left (`:465`) | `GroupKeyexprAnswers`, kept for the tokio engine alone | T6 |
 | U5-3, left (`:466`) | `retraction_key` in `wz-capi-core/src/faces/multicast.rs` | T6 |
 | U5-4, left (`:467`) | `wz-host-net`'s `multicast` and `link_interfaces::unicast_addresses_of_multicast_interfaces`, read by the tokio runtime's group sockets (`wz-runtime-tokio/src/lib.rs:3835`, `:3918`) and by wz-capi-c's scouting stand-in (`wz-capi-c/tests/it/scout_stand_in.rs:20`) | T9: the stand-in moves first to the socket the cooperative host joins a group with (`wz-runtime-posix/src/multicast.rs` @ `pub fn lay_link<S: MulticastSocket>(`), then the module goes with the tokio runtime |
@@ -1438,7 +1438,7 @@ The steps the exit waits on:
 - **Round trip.** The per-face drive costs 38.0 to 38.6 us against the pool's 34.6 to 35.0 (`:84-95`).
   The note gives most of the difference to the hand-off to a writer task. The cooperative engine
   writes from the caller's thread under the face's send lock, with no writer task
-  (`u1-one-session-core.md:188-193`). That is expected to remove the hand-off; it is not measured.
+  (`u1-one-session-core.md:189-194`). That is expected to remove the hand-off; it is not measured.
 - **The router's fan-out.**
   - The tokio router routes a frame under one table read and writes no face's frames on the routing
     thread (`docs/router-fanout-cost.md` rows 1, 2 and 4).

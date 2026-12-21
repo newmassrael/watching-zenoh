@@ -368,7 +368,7 @@ estimate, not set against MP11 alone. Order: D4a, D4c, D4d, then D5.
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1120-1127`) |
+| E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1126-1132`) |
 | E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | closed, 2026-12-13: the cooperative engine links no loop of `driver_loop` or `session_drive` (`run_session` 0 B, read at `31b7dd7981`); what is left of an executor is 89 B of empty rows |
 
 Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `driver_loop`, `session_drive`, `faces`): no two bodies of the tasks job do one job. `TransportState::open_group`'s 1,392 B are `state.rs` lines inlined into the group's open, a multicast job's work the line rule files under tasks.

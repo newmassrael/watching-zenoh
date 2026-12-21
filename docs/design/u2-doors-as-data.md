@@ -1,15 +1,14 @@
-# Doors as data: one body per door family over a table of its types (lane U2)
+# Doors as data: one body per door family over a table of its types
 
-Status: design, 2026-11-30, on `aaba9523d4` (int-1129b with the receive walk, rx-share, the MCU stack,
-U1 T1 and tokio); its code steps sit on int-1130a once that branch is merged in (entity-machine E4/E5, U1
-K1b, driver F3/F4, U3, codec ADR 0171). Step U2 of the byte plan for `pico-api-coop-nostd` (the twin) under
-zenoh-pico's 280,287 B, estimated there at -35,000 B of the doors area, after U1. It applies
-`docs/c-abi-architecture.md` P7 (the C ABI a façade), P10 (one table of result codes per preset), P5 (shared
-logic a non-generic core with thin typed wrappers) and P9 (the area's ratchet), and `twin-budget.md` 3.7
-("a door validates its arguments once, maps the handle to a row, calls one body of the session core and maps
-the result through its preset's one table of codes"). Nothing here was built or measured by this lane; every
-figure is the size ledger's explain of the twin at `0fe9d340b8` (the receive-walk tip on int-1129b, which
-this lane's base contains) or an estimate named as one.
+Status: reference, 2026-12-07.
+
+Step U2 of the byte plan for `pico-api-coop-nostd` (the twin) under zenoh-pico's 280,287 B, estimated
+there at -35,000 B of the doors area. It applies `docs/c-abi-architecture.md` P7 (the C ABI a façade),
+P10 (one table of result codes per preset), P5 (shared logic a non-generic core with thin typed
+wrappers) and P9 (the area's ratchet), and `twin-budget.md` 3.7 ("a door validates its arguments once,
+maps the handle to a row, calls one body of the session core and maps the result through its preset's
+one table of codes"). Every figure of section 1 is the size ledger's explain of the twin at
+`0fe9d340b8`, or an estimate named as one; the state of every step is section 4.0.
 
 ## 1. Readings
 
@@ -122,11 +121,7 @@ by every thread with no lock).
 | | the port's bodies in doors | | deleted with the port trait | U1 P1 | -3,000 to -3,800 |
 
 Sum of the ranges: -26,800 to -36,900 of the doors area, about the plan's -35,000; the advanced doors are not
-in it (advanced-as-kind D and U4 price them). The order is R1 now (the generator and its proof); D1 once
-int-1130a is merged, because E5's request is the core call and only its receiver changes when U1 P1 lands
-(`u1-one-session-core.md` 3.5: "named as the port's are now so the doors' diff is the receiver alone"); A1
-was read and needs no step (4.3); K1 waits on nothing (4.4); then W1, G1, D2 behind U1's P1 and K steps; S1, S2 and X1 are U1's own
-deletions read in this area.
+in it (advanced-as-kind D and U4 price them).
 
 ### 4.0 State of the steps
 
@@ -144,7 +139,7 @@ open when none are, withdrawn when it was closed without being built. Paths are 
 | G1 | done | `cd25909bbc`, `cdac12a031`, `2f24c4e479` | `get.rs` @ `pub(crate) struct GetFacts`, one take `GetMoved::of`, one shape reader `GetShape::of`, one body for every get door (4.5) | nothing |
 | A1 | withdrawn | none | closed by measurement (4.3): no accessor is larger than the row that would replace it | nothing |
 | K1 | done (K1a); K1b withdrawn | `e7d893b682` | the owned key is its six words, no box (7.1) | nothing; K1b is closed, not taken (7.1) |
-| O1 | done | `a5728f58db`, and this lane's level change | every `*_options_default` door hands the one writer a row (`option_defaults.rs` @ `pub(crate) unsafe fn write_defaults`, `pub(crate) struct Defaults`); a session write's levels are one row of offsets that its read and its default both take (`pubsub.rs` @ `const PUT_LEVELS: LevelFacts`, `const DELETE_LEVELS: LevelFacts`, laid by `LevelFacts::defaults`), so a default and a read of a level cannot name its field apart. The other fields a write's default sets are zero (a null pointer, `false`), which names no field | nothing |
+| O1 | done | `a5728f58db` and the level change | every `*_options_default` door hands the one writer a row (`option_defaults.rs` @ `pub(crate) unsafe fn write_defaults`, `pub(crate) struct Defaults`); a session write's levels are one row of offsets that its read and its default both take (`pubsub.rs` @ `const PUT_LEVELS: LevelFacts`, `const DELETE_LEVELS: LevelFacts`, laid by `LevelFacts::defaults`), so a default and a read of a level cannot name its field apart. The other fields a write's default sets are zero (a null pointer, `false`), which names no field | nothing |
 | S1, S2 | done, by their owners | S1: `ac51facda9` and the commits of `u1-r1-region-open.md` 3.1; S2: `6f6faedabc`, `d73bcbc6cc` | the open is a region in every build that fixes its shape (U1 R1); the scout's window is the session core's (`crates/wz-session-core/src/scouting_host/window.rs` @ `pub struct ScoutWindow`), a scout and an open's lookup run on the one window (B12) | nothing of this note's: neither was a family |
 | X1 | done | `0cab4c23a0` | no `ffi::callback_table`: a thread in a callback is marked with no table to fill, and no callback is refused | nothing |
 | the port's bodies in doors | withdrawn | none | U1 P1 was closed with no bytes (`u1-one-session-core.md` 5.8): the doors reach the engine as its own type, and the contract they name stays (`SessionApi`, `d3-one-call-path.md`) | nothing |
@@ -436,7 +431,6 @@ Estimate: the row's -1,500 to -2,500 priced a place and its fill for each kind, 
 model took before this reading (`42b837ad9e`, `3c959b6f6c`, `a0f689cb88`). D2a and D2b are about 0
 on the images: D2a's door is in a build only with `switch-doors` or `publication-options`, both off
 in the pico preset, and D2b moves two refusals and a read into one body. Neither may grow an image.
-Nothing here was built or measured by this lane.
 
 Tests, each with the change that turns it red:
 - D2a: `door::tests::a_kind_that_writes_its_handle_is_handed_its_doors_node`: a body that hands its
@@ -477,24 +471,17 @@ symbol), its parameters' C types and its return type; no struct changes layout; 
 | totality lints (P6) | the crate's `deny` list | the bodies index nothing and do no unchecked arithmetic |
 | cbindgen | not used for this library: the pico header is wz's own clean-room statement, checked against upstream's by the gate above; cbindgen appears only as zenoh-c's own header in `wz-capi-c`'s oracle | nothing |
 
-## 7. Steps
+## 7. The tests of each step
 
-Each step deletes the bodies it replaces in its own commit and adds the tests named here.
+Each step deleted the bodies it replaced in its own commit and added the tests named here.
 
-| step | commit | test, and the line whose change turns it red |
-|---|---|---|
-| U2-0 | this note | |
-| R1 | `refactor(capi-pico)`: the entity retire doors as rows of one body | `abi::tests::a_retire_row_lets_its_handle_go_once_and_answers_what_it_found` (a generated row that calls anything but `obj_drop` with its own type's facts, frees twice, leaves the padding, or answers another code reds it; the test was written as `..._answers_ok` and took this name when an undeclaration came to answer what it found) and `abi::tests::a_retire_row_answers_its_gravestones_code_and_its_releases_code`; `abi::tests::every_retired_entity_names_its_release` (an entity type whose facts go back to `None` reds it: its undeclaration would answer `Z_OK` and retract nothing); the existing `obj_drop_frees_once_and_leaves_the_block_null`, `connectivity::tests::an_undeclared_null_listener_is_a_success` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
-| D1 | `refactor(capi-pico)`: the entity kinds of the declare family as facts | `door::tests`: one body over two facts rows declares each with its own `OwnPrefix` and announce rule (a body that reads either from the wrong row reds it); the declare round trips |
-| A1 | none: closed by measurement (4.3) | |
-| K1a | `refactor(capi-pico)`: the owned key is its six words | `keyexpr::tests`: a declared key, its clone and a join each read back their text, name the declaration on the wire and give the declaration back with the last of them (a word read from the wrong place, a hold not taken or given back twice reds it); a key copied after its declaration went goes whole; `process_pool::tests` with no pool of kind 13; the doors' round trips |
-| K1b | `refactor(session-core)`: a declaration found by its text's block | `session_tables::tests`: a key declared twice holds one row, one declared on another set holds its own, and one whose row was retracted is declared apart (a find by text that no longer compares the block reds it) |
-| W1, G1 | landed: 4.5 | 4.5 |
-| D2 | partly: 4.0; its form on this tree and its two steps left, D2a and D2b: 4.6 | 4.6 |
-| O1 | partly: 4.0 | written with the step |
-
-What to measure for R1: the twin's doors area and the client's (the client has the subscriber, publisher
-and their undeclares), the exports named in 4.1 and `obj_drop`, the image's `.rodata`.
+| step | test, and the line whose change turns it red |
+|---|---|
+| R1 | `abi::tests::a_retire_row_lets_its_handle_go_once_and_answers_what_it_found` (a generated row that calls anything but `obj_drop` with its own type's facts, frees twice, leaves the padding, or answers another code reds it) and `abi::tests::a_retire_row_answers_its_gravestones_code_and_its_releases_code`; `abi::tests::every_retired_entity_names_its_release` (an entity type whose facts go back to `None` reds it: its undeclaration would answer `Z_OK` and retract nothing); the existing `obj_drop_frees_once_and_leaves_the_block_null`, `connectivity::tests::an_undeclared_null_listener_is_a_success` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
+| D1 | `door::tests`: one body over two facts rows declares each with its own `OwnPrefix` and announce rule (a body that reads either from the wrong row reds it); the declare round trips |
+| K1a | `keyexpr::tests`: a declared key, its clone and a join each read back their text, name the declaration on the wire and give the declaration back with the last of them (a word read from the wrong place, a hold not taken or given back twice reds it); a key copied after its declaration went goes whole; `process_pool::tests` with no pool of kind 13; the doors' round trips |
+| W1, G1 | 4.5 |
+| D2 | 4.6 |
 
 ### 7.1 K1, read by measurement
 
@@ -542,24 +529,9 @@ any other block. The one thing that would go wrong with two blocks is a find by 
 K1b's own find: a declaration whose text lies in the other block would be missed and declared apart
 under a new id. This is a further reason not to take K1b. It is not a fault of the current code.
 
-## 8. Interlocks
+## 8. What this note does not claim
 
-| lane, step | seam | how U2 takes it |
-|---|---|---|
-| U1 P1 (the core's inherent methods) | the core call of every family body | the family bodies call the request methods by the port's names now; P1 changes the receiver alone |
-| doors-g, P1's handle model (a C owned handle is the session row's slot handle, no second place per entity) | how a family maps the handle to the row; `TypeFacts.drop`; D1's place fill | the families read word 0 of the owned block as the handle and a zero block as null, which the slot handle keeps; once every entity's release is one call over its slot handle, the retire rows' releases are one function and D1 writes the handle the declaration answers in place of a filled place. D1 is written on doors-g's handle model, not beside it |
-| U1 K1, K3, R1 | the place a declaration fills, a row's fields, the open | D2 and A1's row fields wait on them; S1 is R1's deletion read in this area |
-| entity-machine E3, E5 | `DeclareRequest`, `EntityOrder`, one store | D1 builds on E5; the token joins D1's table with E3's one store |
-| doors-l4 (`door::DeclareRow`) | the declare rows | D1 keeps the row and replaces its kind function by facts |
-| twin-doors-data (`ValueFacts`) | the connectivity values | already a family of this form |
-| advanced-as-kind (D, U4) | the advanced doors | not U2's; the two advanced undeclares are R1 rows because their bodies already are the family's |
-| U3, codec ADR 0171, driver F3/F4 | none in the doors | |
-
-## 9. What this note does not claim
-
-- No figure here was built or measured by this lane: section 1's are the explain of `0fe9d340b8`, the
-  steps' are estimates from the bodies named, each to be read on the main session's explain at its SHA.
-- That R1 moves the doors area much: its value is the generator and the order of the drop, a few hundred
-  bytes; the family's bytes are D1 onward, and most of them wait on U1.
-- That the sum reaches the plan's -35,000 without U1: W1, G1, D2, S1, S2 and X1 are written on U1's
-  structure.
+- Section 1's figures are the explain of `0fe9d340b8`; the steps' figures in section 4 are estimates
+  from the bodies named, not readings of the landed steps.
+- That R1 moved the doors area much: its value is the generator and the order of the drop, a few
+  hundred bytes; the family's bytes are D1 onward.
