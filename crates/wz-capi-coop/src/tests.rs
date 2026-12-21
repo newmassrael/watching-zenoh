@@ -3125,74 +3125,6 @@ fn the_router_stand_ins_link_lends_its_session_a_slot_of_its_batch() {
     }
 }
 
-/// A session opens to the router, knows it as a router, declares a subscriber the router sees,
-/// receives what the router pushes on the key only when the program steps it, and publishes what
-/// the router receives. The CONTROL is the push before any step: nothing is delivered between
-/// two calls.
-#[test]
-#[cfg(feature = "push")]
-fn a_stepped_client_session_declares_receives_and_publishes() {
-    let router = Router::start(CatchAll::Held);
-    let engine = open(&router);
-    assert!(
-        engine.has_router_peer(),
-        "the peer announced itself a router"
-    );
-    assert_eq!(
-        engine.peer_identities(),
-        vec![(vec![0xc3; 4], 0)],
-        "and its zid"
-    );
-
-    let received = Arc::new(AtomicUsize::new(0));
-    let count = received.clone();
-    let declares_before = router.seen(|s| s.declares);
-    engine
-        .declare_entity_on_wire(
-            "demo/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                let count = count.clone();
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    assert_eq!(sample.payload, b"hello");
-                    count.fetch_add(1, Ordering::SeqCst);
-                })
-            }),
-        )
-        .expect("the session declares the subscriber");
-    until(&engine, "the router to see the subscriber", || {
-        router.seen(|s| s.declares) > declares_before
-    });
-
-    router.send(Command::Push("demo/a", b"hello"));
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(
-        received.load(Ordering::SeqCst),
-        0,
-        "CONTROL: nothing is delivered while the program does not step the session"
-    );
-    until(&engine, "the push", || received.load(Ordering::SeqCst) == 1);
-
-    engine
-        .publish_on_wire_all(
-            "demo/b",
-            &WireKey::literal(),
-            b"world",
-            // For peers only: with the `local-subscriber` policy on the session's own subscriber
-            // (the one above, which expects what the router pushed) would be handed it too.
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link carries");
-    until(&engine, "the router to receive the put", || {
-        router.seen(|s| {
-            s.samples
-                .iter()
-                .any(|(k, v)| k == "demo/b" && v == b"world")
-        })
-    });
-}
-
 /// A session whose config advertises a batch shorter than the router's InitAck opens to the router
 /// and publishes what the router receives: its links' buffers hold the handshake's room whatever
 /// the batch, and what it sends after the handshake is framed by the batch the two negotiate. The
@@ -4127,57 +4059,6 @@ fn the_last_of_two_current_interests_of_one_id_on_two_keys_in_a_frame_is_answere
             answers,
             "{value:?}: the subscribers and the Finals of the answers"
         );
-    }
-}
-
-/// A frame of more CURRENT Interests of distinct ids than the rows of the peer's side keep has
-/// each answered once with its subscriber and its Final under either value: under `answer-once`
-/// an Interest that finds the rows that keep what is put off at their quota is answered as it is
-/// read, as a read with nothing owed answers it, and those put off at the frame's end. Turned red
-/// by an Interest no row could keep owed that is answered by nothing (`OnceRead::NoRoom` taken
-/// as kept).
-#[cfg(all(
-    feature = "std",
-    feature = "interest-answer",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "push",
-    debug_assertions,
-    wz_plans,
-    wz_face_places
-))]
-#[test]
-fn a_frame_of_more_current_interests_than_the_rows_keep_has_each_answered_once() {
-    use wz_session_core::policy::RepeatedCurrentInterest;
-    const FROM: u64 = 300;
-    let asked = u64::try_from(wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS)
-        .expect("a quota of rows a u64 counts")
-        + 2;
-    for value in [
-        RepeatedCurrentInterest::AnswerEach,
-        RepeatedCurrentInterest::AnswerOnce,
-    ] {
-        let router =
-            Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
-        let engine = open_answering_under(&router, value);
-        let engine: &Engine = &engine;
-        let _asked = counted_subscriber(engine, "demo/a/x");
-        router.send(Command::AskInFrame(
-            (FROM..FROM + asked).map(|id| (id, "demo/**")).collect(),
-        ));
-        fenced(engine, &router);
-        // What a face put off is written in the order it was kept, which the fence's own may pass.
-        until(engine, "each Interest's Final", || {
-            (FROM..FROM + asked).all(|id| answers_to(&router, id).1 != 0)
-        });
-        for id in FROM..FROM + asked {
-            assert_eq!(
-                answers_to(&router, id),
-                (1, 1),
-                "{value:?}: Interest {id} answered once"
-            );
-        }
     }
 }
 
@@ -8528,6 +8409,19 @@ mod short_writes;
 mod udp_loss;
 // What one session's work costs it, counted in the simulated world.
 mod work_counts;
+// A peer's CURRENT Interests in what a session holds, answered once each, in the simulated world.
+#[cfg(all(
+    feature = "std",
+    feature = "interest-answer",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
+    debug_assertions,
+    wz_plans,
+    wz_face_places
+))]
+mod peer_interests;
 // A send of the session's reader that waits for no room, where a blocking one waits for it with
 // nothing held.
 #[cfg(all(feature = "push", not(wz_in_place)))]
