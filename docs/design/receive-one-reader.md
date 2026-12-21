@@ -1,8 +1,10 @@
-# Receive and delivery: one reader, one dispatch, direct delivery (design D1)
+# Receive and delivery: one reader, one dispatch, direct delivery
 
-Status: design, 2026-12-02, on `2ba62534de` (origin/main); ruled go the same day, and built one step
-at a time, each step's readings in section 8.1. Sections 1 to 7 are the design as it was written
-before any code; what is built and what is left is section 8.9. It answers the owner's standing order of 2026-12-02 (design the most long-term correct,
+Status: in progress, 2026-12-21.
+
+Design D1, read on `2ba62534de` and ruled go on 2026-12-02; built one step at a time, each step's
+readings in section 8.1. Sections 1 to 7 are the design as it was written before any code; what is
+built and what is left is section 8.9. It answers the owner's standing order of 2026-12-02 (design the most long-term correct,
 textbook structure ignoring cost, then build it) for the receive and delivery path, the largest
 single gap of the whole-image breakdown
 (`claudedocs/size-whole-image-breakdown-2026-12-02.md`, cited below as "the breakdown"). It amends
@@ -381,7 +383,7 @@ it, and is read in the one-message cell and the batched one.
 The one switch is a capability row of `deploy/wz-config.toml` (`CONFIG_WZ_CAP_CONCURRENT_READS`),
 `n` in `configs/zenoh-pico_defconfig` as
 `CONFIG_WZ_CAP_FACE_SEND_PLACES` is today, `y` in the wz profiles
-that state a wz contract (`configs/profiles/host-peer-ext.conf`, the release's). Not in
+that state a wz contract (`configs/profiles/host-peer-ext.conf`). Not in
 `host-peer.conf`: that profile is the zenoh-pico preset's like-for-like twin
 (`scripts/lib/pico_windows_package.py` @ `LIKE_PROFILE = "host-peer"`), built as
 `pico-api-coop-nostd`, and keeps every wz behaviour off. The switch joins `RELEASE_BEHAVIOURS` there,
@@ -470,7 +472,7 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | stack bound | the stack rows of `deploy/resource_budget.json` (Layer Qzk's bound and chain for each MCU image) and the host's 1 KiB frame count of each case | no bound raised; no new frame of 1 KiB or more in either case |
 | MCU footprint | `deploy/session_slot_bytes.json` (mcu-admin-node, zephyr-admin-node) and the no-allocator gate's text of the MCU images | at or under M0 |
 | zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` pattern absent from the pico preset's images and present in the case built from `host-peer-ext`; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
-| behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with `concurrent-reads` OFF and ON; zenoh-pico's API tests and examples on the release library (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
+| behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with `concurrent-reads` OFF and ON; zenoh-pico's API tests and examples on the library of `host-peer-ext-admin` (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
 
 ### 7.1 The job's bodies, fixed at D1.0
 
@@ -995,7 +997,7 @@ asks none of the last four: nothing is kept while one of them has a say
 (`docs/design/one-message-paths.md`). What is left a message is the read's turn around the Push,
 and most of that is the leader's protocol run by a session that has no follower.
 
-**Read.** Callgrind of one 8 B Push a frame over TCP, the read thread, the release profile
+**Read.** Callgrind of one 8 B Push a frame over TCP, the read thread, the profile
 `host-peer-ext-admin`, instructions a message. The rows are the run of 2026-12-14 with `push-runs` on;
 the parts of a row are read by caller and by line from a run of the day before without it, whose
 `lead_read` row is 1,450. That the measured session's policy is off is read from the preset's
@@ -1104,7 +1106,7 @@ read again before it: it is worth doing only if the walk's lines still say so.
 - K3: each debt, made from another thread between two messages, is served by the next turn.
 
 **Order and acceptance.** K1, K2, K3, each its own landing. The three images of the size ledger do not
-carry `concurrent-reads`, so K1 moves none of them; the release library's own bytes are reported. K1
+carry `concurrent-reads`, so K1 moves none of them; the `host-peer-ext-admin` library's own bytes are reported. K1
 is accepted where one Push a frame is received in no more than 3,450 instructions, measured as above.
 
 ### 8.12 The receive's bodies on main, and the next one to delete
