@@ -131,6 +131,11 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     };
     #[cfg(all(feature = "push", wz_send_lock))]
     if legs.spent.has(at) {
+        // Told apart from the close the abort leads to, which ends the link as this side's own.
+        wz_session_core::diag_warn!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "a change of the declarations met face {at}'s link with its wait spent: the link ends"
+        );
         core.engine.transport.links.abort_link(&core.faces, at);
         return Sent::Refused;
     }
@@ -142,6 +147,10 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
     };
     let took = super::super::send_through(&wire, legs.tx, &asked);
     if asked.no_room.get() {
+        wz_session_core::diag_warn!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "a change of the declarations found no room on face {at}'s link: the link ends"
+        );
         core.engine.transport.links.abort_link(&core.faces, at);
         return Sent::Refused;
     }

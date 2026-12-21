@@ -28,7 +28,7 @@ use super::FilterFacts;
 use super::{
     DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
     KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback,
-    OwnDeclaration, Plane, Retraction, RowCallbacks, RowFacts, SessionTables, TakenRow,
+    OwnDeclaration, Plane, Retraction, RowCallbacks, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -605,18 +605,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let written = match entity {
             RowAsk::Listener(place) => match place.take() {
                 None => Err(RefusedAt::Entity(Unnamed::NotBuilt)),
-                Some(ask) => {
-                    let facts = RowFacts {
-                        links,
-                        // A subscriber an aggregate includes is told to no peer.
-                        #[cfg(feature = "declaration-aggregation")]
-                        untold: ask.facts.untold
-                            || (ask.facts.kind == ListenerKind::Samples
-                                && side.stands_on(key, Some(ask.facts.origin))),
-                        ..ask.facts
-                    };
-                    self.write_listener(key, form, &facts, make(ask.callback), left)
-                        .map(|declared| declared.entity_in(DeclaredTable::of_listener(facts.kind)))
+                #[cfg_attr(not(feature = "declaration-aggregation"), allow(unused_mut))]
+                Some(mut ask) => {
+                    // A subscriber an aggregate includes is told to no peer.
+                    #[cfg(feature = "declaration-aggregation")]
+                    if !ask.facts.untold.get()
+                        && ask.kind == ListenerKind::Samples
+                        && side.stands_on(key, Some(ask.origin()))
+                    {
+                        ask.make_untold();
+                    }
+                    let into = DeclaredTable::of_listener(ask.kind);
+                    self.write_listener(key, form, (ask.facts, links), make(ask.callback), left)
+                        .map(|declared| declared.entity_in(into))
                         .map_err(table)
                 }
             },
