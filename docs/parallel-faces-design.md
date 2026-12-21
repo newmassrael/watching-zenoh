@@ -1,7 +1,9 @@
-# Parallel faces: one thread per link for the C ABI node
+# One thread per face for the C ABI node
 
-Status: built (stages 1 and 2, with the model revised in stage 2b), measured. Owner decision: cost
-ignored, the long-term correct shape.
+Status: reference, 2026-12-22.
+
+Why the C ABI node drives each face on a thread of its own, the contract per ABI, and what it
+costs; the mechanism is `crates/wz-capi-core/src/drive.rs`.
 
 ## 1. Why
 

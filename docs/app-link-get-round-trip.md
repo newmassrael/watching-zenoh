@@ -1,5 +1,7 @@
 # A get over the program's transport on the cooperative engine
 
+Status: reference, 2026-12-22.
+
 Layer S's count of the allocations of gets between two open sessions
 (`crates/wz-capi-pico/tests/allocation_faults.rs`,
 `gets_between_open_sessions_are_counted_for_their_allocations`) took 42 to 50 s on the cooperative

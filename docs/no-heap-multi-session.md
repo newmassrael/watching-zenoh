@@ -1,6 +1,9 @@
 # One image, several sessions, no allocator
 
-Design note: what is built, decided and still open; the reason for each decision is next to it.
+Status: in progress, 2026-12-22.
+
+What is built, decided and still open for several sessions in one image that links no
+allocator; the reason for each decision is next to it.
 
 ## 1. The question
 

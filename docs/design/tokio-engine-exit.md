@@ -152,7 +152,7 @@ yet are built by step T0, before any engine code moves.
 |---|---|---|---|---|
 | 1 | the QoS extension | `transport-qos`, `session-extqos` (`wz-runtime-tokio/Cargo.toml:835`, `:841`), named by `wz-capi-c` (`:451`) and `wz-zenoh` (`:162`) | `wz-runtime-coop/Cargo.toml:363` | `wz-capi-coop` names it nowhere; the negotiation and the priorities on a face row |
 | 2 | TLS | rustls (`src/lib.rs:2078`, `wz-runtime-tokio/Cargo.toml:1023`) and the certificate door (`tls-identity-make`, `:1030`; `wz-capi-c/Cargo.toml:252`) | Mbed TLS (`wz-capi-coop/Cargo.toml:633`, `wz-capi-pico/Cargo.toml:1414`) | zenoh-c's TLS keys on the cooperative channel, and the certificate door |
-| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:58-70`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:625-640`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build |
+| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:60-72`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:625-640`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build |
 | 4 | the multicast group | `multicast_glue.rs` (7,141 lines, `lib.rs:1658`), `multicast-transport` (`wz-capi-core/Cargo.toml:258`) | `group` (`wz-capi-coop/Cargo.toml:587`), `group-host` (`:599`), `multicast-declarations` (`:621`) | U5-4 and U5-6 (`docs/design/u456-advanced-group-kinds.md:467`, `:469`) |
 | 5 | the admin space of a router and of the Rust API (`@/<zid>/...`, read and write) | `lib.rs:750`, `adminspace-core` (`wz-runtime-tokio/Cargo.toml:278`), `adminspace-write` (`:559`), named by `wz-zenoh` (`:172` list) and `wz-rest` | pico's admin space (`wz-capi-pico/Cargo.toml:801`) and the MCU's (`wz-session-mcu`'s `adminspace-core`, `adminspace-fixed`), both over the neutral `wz-admin` | the router's rows; the write half is taken (`wz-capi-coop`'s `admin_space::config`, which zenoh-c's cooperative open declares) |
 | 6 | the advanced subscriber's Rust door | `src/advanced_subscriber.rs` (5,570 lines, `lib.rs:2428`) | `advanced` (`wz-capi-coop/Cargo.toml:245`), with `wz-ext-pubsub`'s engine host | the host bound to the core, U1 P2 (`docs/design/u1-one-session-core.md:538`) |
@@ -170,7 +170,7 @@ yet are built by step T0, before any engine code moves.
 - `FaceDrive` as an engine's choice (`src/drive.rs:537`). Its two forms become driver forms: E2's B
   with one reader for pico, and with `concurrent-reads` for zenoh-c.
 - The runtime pool (`wz-runtime-tokio/src/lib.rs:1528`) and `WZ_CAPI_WORKER_THREADS`
-  (`docs/parallel-faces-design.md:56`).
+  (`docs/parallel-faces-design.md:58`).
 - `wz-session-core`'s `fixed-by-engine-tokio`, the policies that engine runs one way. It is named by
   pico's `engine-tokio` (`wz-capi-pico/Cargo.toml:179`).
 - `wz-session-core`'s `scout_static`, the static-locator synthesis under `scouting-static`, which only
@@ -1659,7 +1659,7 @@ to it.
    configuration's runtime thread setting, the core count by default. A face's callbacks stay in order
    on its one thread.
    - Consequence: a blocked callback holds the faces of its own partition, where the tokio engine's
-     per-face drive held its own face only (`docs/parallel-faces-design.md:58-70`). The contract test
+     per-face drive held its own face only (`docs/parallel-faces-design.md:60-72`). The contract test
      (`crates/wz-capi-c/tests/it/files/parallel_faces_roundtrip.rs`, whose two peers' first callbacks
      wait for each other) holds on the cooperative build only when those peers are in two partitions;
      T4 restates the test to the partitioned contract in the commit that builds the pool.

@@ -1,5 +1,7 @@
 # The completeness scoreboard
 
+Status: reference, 2026-12-22.
+
 The owner's decision of 2026-11-21: wz's architecture is to be more complete than zenoh-pico's,
 and than a deployment's own pico-compatible build, judged by four criteria and held by a gate in
 ratchet form. A figure may not get worse, each shortfall is a registered debt, and a criterion
@@ -13,7 +15,7 @@ records the decision.
     python3 scripts/lib/completeness_gate.py --check      # the figures against the table
     python3 scripts/lib/completeness_gate.py --selftest   # the gate against its fixtures
 
-## The four criteria
+## 1. The four criteria
 
 | | Criterion | Figures | Read from |
 |---|---|---|---|
@@ -109,7 +111,7 @@ the functions it calls. A contract with one dead gate is unenforced; `--check` n
 The list is `CONTRACTS` in the gate: a contract, or a gate of one, is added there, with its row
 here.
 
-## The ratchet
+## 2. The ratchet
 
 Each row of `deploy/completeness_ratchet.json` has a `state`:
 
@@ -124,12 +126,12 @@ a better one passes and prints the row to commit, with the new value and date; a
 reaches its target asks for the row to be locked. A figure with no row, or a row the gate does not
 read, fails: the table and the gate move in the same commit.
 
-## The board
+## 3. The board
 
 The figures, their states and the date each was read are the rows of
 `deploy/completeness_ratchet.json`; `--report` prints them as one board.
 
-## What the board does not claim
+## 4. What the board does not claim
 
 That a lane passed: (a) reads what a lane's guard requires and (d) that a gate is wired; each
 lane's own run is its verdict. That the contract list is complete: it is the list the owner named,

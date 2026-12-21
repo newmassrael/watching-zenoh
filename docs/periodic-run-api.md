@@ -1,4 +1,6 @@
-# The periodic run API of the pico C ABI
+# The periodic run API of the zenoh-pico C ABI
+
+Status: reference, 2026-12-22.
 
 A host program that runs its own scheduler (a cyclic task of a fixed period, an event loop,
 a real-time executor) drives a session of the pico C ABI from that scheduler: it sends what
@@ -10,7 +12,7 @@ and stepped by the program, on a time base the program moves one period per cycl
 `crates/wz-capi-pico/examples/c/periodic_step.c`. The same order is written as a comment section
 of `crates/wz-capi-core/include/zext/session.h` ("the periodic run API").
 
-## The two arms are two builds
+## 1. The two arms are two builds
 
 zenoh-pico has a multi-threaded arm and a single-threaded one, chosen when the library is
 built (`Z_FEATURE_MULTI_THREAD`), and the program is compiled against the header of the arm
@@ -28,7 +30,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
   `zp_spin_once` (or the older `zp_read`, `zp_send_keep_alive` and `zp_send_join`), and the
   work happens in those calls.
 
-## The call order
+## 2. The call order
 
 1. **Open.** `z_open`. In the multi-threaded arm the read task starts with the session unless
    the open options say otherwise; `zp_read_task_is_running` says whether it runs.
@@ -63,7 +65,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 5. **End.** `zp_batch_stop` sends what the window still holds and closes it; undeclare;
    `zp_stop_read_task` if the program wants the read task stopped before the close; `z_close`.
 
-## What each call answers
+## 3. What each call answers
 
 | Call | Answer |
 |---|---|
@@ -82,7 +84,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 | the batch calls on a NULL session | `_Z_ERR_SESSION_CLOSED` |
 | the batch calls on a session with no transport | `_Z_ERR_TRANSPORT_NOT_AVAILABLE` |
 
-## What a program with its own scheduler should know
+## 4. What a program with its own scheduler should know
 
 - **Callbacks run only inside the program's own calls in the single-threaded arm**, as
   zenoh-pico promises: the cooperative engine runs every session of the C library, on every
@@ -116,7 +118,7 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
   the single-threaded arm the lease is kept only while the program steps the session more often than its keep-alive
   interval, as in zenoh-pico's single-threaded arm.
 
-## The Windows platform layer under it
+## 5. The Windows platform layer under it
 
 The program's timer, lock, thread and event wait are zenoh-pico's own platform exports, which
 the wz library provides on Windows with the bytes and the answers of zenoh-pico's Windows
@@ -145,7 +147,7 @@ to no program, and the census of the drop-in counts only the public plane
 (`crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs`). A program that needs
 a recursive lock or a broadcast wake builds it on the public mutex and condition variable.
 
-## Not here yet
+## 6. Not here yet
 
 Examples of the replay cache and of the message catalog belong to the work that adds those
 capabilities, and land with it.

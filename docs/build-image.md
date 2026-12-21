@@ -7,7 +7,7 @@ the Rust toolchain `rust-toolchain.toml` pins and the C toolchains, build system
 build and lint with. A commit names the image by digest, so the same commit builds with the same
 programs on every machine: a build host of the fleet, a slot of `bx --checks ci`, and a hosted job.
 
-## Why an image
+## 1. Why an image
 
 The same commit read different bytes in different places. Layer C1cs (`capability_cost_gate.py`,
 `size` and `nm` of the C ABI binaries) measured offsets that differed by about a kilobyte between
@@ -28,7 +28,7 @@ Provisioning a machine by hand cannot do what the image does. A machine's packag
 upgrade, two machines are never upgraded at the same moment, and a hosted runner's image is rolled
 out by its provider. A digest does not move.
 
-## What it holds
+## 2. What it holds
 
 The build variant (below) holds build tools only (`scripts/image/build/packages.list` and
 `scripts/image/build/Containerfile`):
@@ -54,7 +54,7 @@ program of `LANE_COMMANDS`). A package a lane names is in the image or left out 
 reason (`NOT_IN_IMAGE`); a package of the image is named by a lane or has a reason of its own
 (`IMAGE_ONLY`); a reason that outlived its subject fails.
 
-## Reproducible
+## 3. Reproducible
 
 Two builds of the same inputs give the same OCI index digest, on any machine. The record store's
 reconciler builds it again before it accepts an image, so this is a condition of the image being
@@ -80,7 +80,7 @@ differ, naming the blobs that do; `--variant <name>` builds another variant than
 Stage 1 is `linux/amd64` only. An index with an `arm64` manifest beside it is the same lock line
 with a different digest; rustup-init and the lint binaries then need a digest per architecture.
 
-## The lock
+## 4. The lock
 
 `scripts/image/image.lock` is the lock bx RFC 0034 (4.1.1) reads, in the format that RFC states,
 one line a variant:
@@ -125,7 +125,7 @@ and says so. That is the state until the first image is built and the record sto
 Layer C0 fails a line whose recipe column is not its variant's recipe: a change to a variant's input
 writes that variant's new line in the same commit.
 
-## Where it is used
+## 5. Where it is used
 
 **Hosted CI.** The `image` job of `ci.yml` reads the lock (`image_lock.py --container`) and outputs a
 `container:` value: `<repository>@<digest>`, where the repository is the hosted copy the record
@@ -155,7 +155,7 @@ both places at once, and the plan line of every other unit is what it was.
 5. Last, the lanes with oracles (E, Z, the Zephyr lanes, the dissection adjudicators): each needs
    its oracle as a tool the unit can reach from inside the image, or stays on the machine.
 
-## Homes and the account
+## 6. Homes and the account
 
 - `RUSTUP_HOME=/opt/rustup` is fixed and the image's: whatever `HOME` a run has (the hosted
   container's, bx's `/tmp/home`), rustup finds the same toolchain. `RUSTUP_TOOLCHAIN` is not set; the
@@ -169,7 +169,7 @@ both places at once, and the plan line of every other unit is what it was.
 - The default account is uid 1001, the hosted runner's, so a hosted job in the image writes the
   workspace the runner checked out. bx runs a unit under its own account and home.
 
-## Changing the image
+## 7. Changing the image
 
 1. Change the recipe: `scripts/image/`, `rust-toolchain.toml`, or a lint pin in `nightly.yml`.
 2. Build each variant whose recipe moved with the script on a build machine:
@@ -186,7 +186,7 @@ both places at once, and the plan line of every other unit is what it was.
 5. The record store's reconciler checks the image against the lock line, signs it with the fleet's
    key, moves it under `images/`, and copies it byte for byte to the hosted registry.
 
-## Not done in stage 1
+## 8. Not done in stage 1
 
 - The record store's OIDC token service and its copy to the hosted registry belong to bx. Until they
   serve this repository the push step names no target (`vars.WZ_IMAGE_INCOMING` is empty) and says

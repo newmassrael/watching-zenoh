@@ -1,5 +1,7 @@
 # Dial paths of the cooperative engine
 
+Status: reference, 2026-12-22.
+
 Every dial the cooperative engine (`wz-capi-coop`'s `CoopEngine`) makes, for the dial role's
 face and for a face attached later, goes through one call: `Core::begin_dial`
 (`crates/wz-capi-coop/src/engine.rs:1698`, called at `:1892` and `:3220`), which asks the links
@@ -33,7 +35,7 @@ No other link kind is dialled: `LinkProto` is `udp`, `tcp` and `tls` alone
 Joining a multicast group (`open_group`) and taking connections off a listener are not dials and
 are not covered here.
 
-## `tcp/` over host sockets
+## 1. `tcp/` over host sockets
 
 `IpLinks::begin_initiator` (`crates/wz-runtime-coop/src/ip_stack.rs:543`) claims the link's buffers,
 begins the connect (`StreamDial::dial_started`: `PosixTcpSocket::connect_started`,
@@ -42,7 +44,7 @@ begins the connect (`StreamDial::dial_started`: `PosixTcpSocket::connect_started
 (`ip_stack.rs:625`) whose `poll` asks `StreamSocket::connected` (`stream.rs:349`): writability with
 a zero timeout, then `SO_ERROR`. Witnessed by `crates/wz-capi-coop/src/tests/dial_in_flight.rs`.
 
-## `tls/`: connect, then the handshake one step per ask
+## 2. `tls/`: connect, then the handshake one step per ask
 
 The waiting `TlsDial::dial` (`crates/wz-tls-mbedtls/src/stream.rs:564`) runs a blocking connect
 and then the whole handshake, waiting up to `HandshakeBudget::DEFAULT` (100 waits of 100 ms, ten
@@ -86,7 +88,7 @@ waiting dial) and `a_begun_dial_meets_the_listener_on_one_thread_and_no_roots_re
 `crates/wz-capi-coop/tests/tls_provider.rs` (both ends stepped on one thread). The engine-level
 `crates/wz-tls-mbedtls/tests/engine_tls.rs` opens every `tls/` session through this path.
 
-## The program's transport (`AppLinks`)
+## 3. The program's transport (`AppLinks`)
 
 `open_initiator`'s `open_link` (`crates/wz-runtime-coop/src/app_link.rs:357`) asks the program
 for the link and then waits until the program reports it up: parked on a condition variable for up
@@ -103,7 +105,7 @@ replaces `with_open_bound` for a dial; `OPEN_WAIT_MS` and the open bound still a
 and a group join. Tests: `a_begun_dial_waits_for_no_open_and_is_made_once_the_program_reports_it_up`
 and `a_begun_dial_the_program_closes_is_refused_and_one_given_up_is_closed` in `app_link.rs`.
 
-## lwIP
+## 4. lwIP
 
 `LwipLinks` (`crates/wz-session-lwip/src/links.rs:182`) dials `udp/` alone: a bind, no wait, and
 `tcp/`/`tls/` are refused as unsupported before anything is opened. lwIP's TCP is reached through
@@ -118,7 +120,7 @@ node's own loop, not this engine) still uses the waiting dial. Tests:
 `a_begun_dial_polls_lwip_once_for_each_ask_and_never_waits` and
 `a_begun_dial_to_a_port_nobody_listens_on_is_refused_by_a_later_ask` in `stream.rs`.
 
-## Zephyr `tcp/`: still blocking
+## 5. Zephyr `tcp/`: still blocking
 
 `ZephyrIpLinks` (`crates/wz-runtime-zephyr/src/links.rs`, the links of the pico C ABI's Zephyr host,
 `crates/wz-capi-pico/src/coop_host.rs:155`) dials `tcp/` with `ZephyrTcpDial`, which has no
@@ -147,7 +149,7 @@ v4.4.0-6201-gdaad7c59b8e):
 Until then a Zephyr image's `tcp/` dial holds the session for the connect; the redial wait is
 counted from the end of that connect, so the session is free between dials.
 
-## The trait's default (`Dialled`)
+## 6. The trait's default (`Dialled`)
 
 The default `begin_initiator` is used by `LwipLinks`, `ZephyrLinks` and
 `MemoryLinks`, whose opens bind a socket or a queue and do not wait, and by `ZephyrIpLinks` for

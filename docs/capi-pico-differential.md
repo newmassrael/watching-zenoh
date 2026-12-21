@@ -48,7 +48,7 @@ What exists, and why each missed them:
 | `scripts/lib/pico_upstream_programs.py` (control, `:163-191`) and Layer Z | zenoh-pico's own tests and examples on wz | upstream's example inputs only |
 | `scripts/lib/pico_windows_fuzz.py:4-35` | a peer's bytes fuzzed into the release DLL | crash only, no oracle, the wire and not the API |
 | `conformance/differential` (`Cargo.toml:4-12`) | the Rust family crates against upstream's | Rust, not the C ABI |
-| Layer Cmut (`.github/workflows/mutation.yml:4-14`) | kill rate of a crate's own suite (`docs/mutation-testing.md:109-112`) | measures the crate's tests, not a differential; the pico scope is three files (`deploy/mutation_ratchet.json:72`) |
+| Layer Cmut (`.github/workflows/mutation.yml:4-14`) | kill rate of a crate's own suite (`docs/mutation-testing.md:111-114`) | measures the crate's tests, not a differential; the pico scope is three files (`deploy/mutation_ratchet.json:72`) |
 
 The pieces are there: a compile-once, link-twice runner (`compile_pico_source`,
 `crates/wz-integration-tests/src/lib.rs:2081`), a probe generated from the preprocessed header
@@ -425,7 +425,7 @@ differential kills.
   inside the crate; the `zext_*` doors are outside, having no zenoh-pico counterpart.
 - **Oracle**: the landing cell set and the corpus of 7.2, run against the mutated library, which
   the runner builds from the tree it runs in (never a fixture of another tree). This differs from a
-  Cmut scope, whose oracle is the crate's own suite (`mutation-testing.md:109-112`), so the scope
+  Cmut scope, whose oracle is the crate's own suite (`mutation-testing.md:111-114`), so the scope
   carries `"oracle": "capi-pico-differential"` and the gate reads the kind.
 - **What must die**: every mutant that replaces the body of an inventory function with a value of
   its type, all of them, at once: one that lives means the rows exercise nothing that function
