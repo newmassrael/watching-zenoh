@@ -1,15 +1,15 @@
 # The size boundary and the per-job ratchets
 
+Status: reference, 2026-12-14.
+
 The size ledger (`scripts/lib/size_ledger_gate.py`, rows in `deploy/size_ledger.json`, Layer C1cs)
 compares the pico C ABI's library and zenoh-pico (pin `6a881c21dad1`) built as the same build, by
-area. Two of its rules are changed here, by the owner's choices: wz's no-heap cells stay counted
-and the boundary becomes symmetric (zenoh-pico's allocator is counted too), and each case gains a
-ratchet per job, so a lane that deletes in one job and rewrites in another of the same area cannot
-land at net zero.
-
-Figures are read from the explain reports of `def2719abe` (`crates/target/size-ledger/explain-*.json`
-of a build of that commit), every body's bytes by the owner of the line that holds them, summed over
-every area.
+area. Two of its rules are stated here, by the owner's choices: wz's no-heap cells stay counted
+and the boundary is symmetric (zenoh-pico's allocator is counted too), and each case has a ratchet
+per job, so a lane that deletes in one job and rewrites in another of the same area cannot land at
+net zero. `deploy/size_ledger.json` owns the rows, the jobs and their ceilings; the figures below
+are of the explain reports of `def2719abe`, every body's bytes by the owner of the line that holds
+them, summed over every area.
 
 ## 1. The asymmetry
 
@@ -24,8 +24,7 @@ inside its count: the arena's counted spans (`wz_runtime_coop::kept`), the links
 (`wz_runtime_coop::link_cells`), the byte tables links borrow (`wz_session_core::byte_cells`),
 the process pools (`wz_capi_pico::process_pool`) and the slot an object is placed in
 (`wz_capi_pico::object_slot`). They read 11,131 B in `pico-api-coop-nostd` and 5,663 B in
-`pico-client-coop-nostd`, today split between the driver (6,619 and 3,414) and the doors (4,512
-and 2,249), against nothing on zenoh-pico's side.
+`pico-client-coop-nostd`, against nothing on zenoh-pico's side.
 
 ## 2. The rule
 
@@ -42,9 +41,9 @@ Two ways were open:
   what the linker pulls;
 - (b) read the allocator's object sizes from the C library archive the toolchain ships.
 
-(a) is taken. The figure wanted is what a deployed image carries, and:
+(a) is taken. The figure wanted is what a no-std image carries, and:
 
-- a deployed no-std image links a small embedded C library's allocator (newlib-nano's and
+- a no-std image links a small embedded C library's allocator (newlib-nano's and
   picolibc's nano allocator are the one family the embedded toolchains ship), never a host's
   general-purpose one. Read on this host, (b) measures the host C library's allocator, a
   multi-arena allocator no such image carries, whose size moves with the distribution. Read from a
@@ -107,28 +106,13 @@ The `heap` area's wz owner rules are the five owners of section 1. Not moved, on
 
 ## 3. The transition
 
-Moving the five owners changes what the existing area rows read, so for one transition the gate
+A move of owner rules changes what the existing area rows read, so for one transition the gate
 reads both boundaries. The ledger's `transition` names the area that was added, the area each moved
 wz owner rule held before, and the zenoh-pico owner rule that was counted nowhere before. Each run
 prints each area and the total under the boundary before beside the new ones. Grading is the new
-rows' only, and no existing row can turn red by the move: wz loses bytes in the areas the cells
-leave and gains them only in `heap`, and zenoh-pico gains bytes only in `heap`. An existing row
-whose area lost the cells reads under its ratchet and prints the tighter row.
-
-The `heap` row of every case starts unfilled (`ratio_at_most` null), as every new area does, and is
-set from `--measure`'s output, never by hand. The case texts of `deploy/pico_host_ceiling.json` do
-not move. The `transition` key is removed in the commit after the `heap` rows are filled and a
-hosted run has read both boundaries.
-
-| case | area | wz before | wz after | moved to heap |
-|---|---|---:|---:|---:|
-| pico-api-coop-nostd | driver | 82,183 | 75,564 | 6,619 |
-| pico-api-coop-nostd | doors | 124,330 | 119,818 | 4,512 |
-| pico-client-coop-nostd | driver | 22,030 | 18,616 | 3,414 |
-| pico-client-coop-nostd | doors | 34,785 | 32,536 | 2,249 |
-
-The zenoh-pico side of `heap` is not known before a run builds the allocator: about 1,500 to 4,000 B
-was the closure analysis's range for an allocator of this class, not a measurement.
+rows' only, and no existing row can turn red by the move. A new area's row starts unfilled
+(`ratio_at_most` null) and is set from `--measure`'s output, never by hand; the `transition` key
+goes in the commit after its rows are filled and a hosted run has read both boundaries.
 
 ### 3.1 A boundary that moves
 
@@ -205,31 +189,8 @@ and not graded; `--measure` prints the ceilings its reading sets.
 
 ### 4.4 The ceilings
 
-Read from the `def2719abe` explain reports (wz bytes are the ceilings; zenoh-pico's are reported
-beside them by owner alone, before the allocator is counted and before the rows of section 4.5 move
-its link, transport and scout doors; those move about 4,200 B of its doors to connectivity and about
-930 B to scouting).
-
-| job | api wz | api zenoh-pico | client wz | client zenoh-pico |
-|---|---:|---:|---:|---:|
-| session | 167,726 | 54,576 | 43,728 | 27,795 |
-| tasks | 28,087 | 10,534 | 10,690 | 4,104 |
-| unicast | 22,898 | 17,268 | 13,843 | 12,082 |
-| multicast | 55,681 | 10,598 | 561 | 85 |
-| links | 16,573 | 6,712 | 8,813 | 6,559 |
-| codec | 63,994 | 36,890 | 32,328 | 35,569 |
-| doors | 53,586 | 31,798 | 26,341 | 19,034 |
-| advanced | 38,504 | 29,361 | 56 | 2,369 |
-| connectivity | 6,958 | 5,584 | 0 | 0 |
-| scouting | 8,983 | 2,361 | 0 | 7 |
-| keyexpr | 11,551 | 14,439 | 9,786 | 13,490 |
-| text | 20,022 | 10,041 | 5,180 | 9,380 |
-| system | 25,954 | 4,403 | 5,599 | 3,008 |
-| collections | 42,680 | 45,722 | 14,374 | 37,018 |
-| heap | 11,131 | 0 | 5,663 | 0 |
-| machines | 8,358 | 0 | 5,163 | 0 |
-| other | 0 | 0 | 0 | 0 |
-| total | 582,686 | 280,287 | 182,125 | 170,500 |
+The ceilings are `jobs.ceilings` of `deploy/size_ledger.json`, first read from the `def2719abe`
+explain reports and lowered by each landing that reads fewer bytes.
 
 ### 4.5 The edge parity design's step E0, folded in
 
@@ -273,15 +234,12 @@ only moves down, and ceilings per family of the doors job. They are one mechanis
 - **Taken, as targets.** The design's family ceilings (query and get 5,000, pubsub 4,100, payload
   values 9,850 with 9,250 its low end, key expressions 1,750, ownership 3,700, session 2,250,
   liveliness 1,000, connectivity lines 800, advanced lines 2,400, other 948; 31,798 together) are
-  what the steps aim at, below today's bytes (query and get read about 13,400). As ceilings they
-  would fail the tree they were read from, so they are the twin's `targets`, printed beside each
-  family and never graded. A target is zenoh-pico's bytes, so a rule that moves zenoh-pico's
-  bytes moves the target with them: its open of a session, 2,269 B on the twin, took the session
-  family's target to 4,519 (34,067 together), the doors job's to 42,302 and the session job's to
-  52,722; the 467 B the advanced family no longer takes went to pubsub (152), payload values (138)
-  and ownership (177), which moved those targets to 4,252, 9,988 and 3,877 and advanced lines' to
-  1,933. The families' ceilings are today's readings, which no explain report
-  holds per family: they start unfilled and are set from `--measure`, as the `heap` rows are.
+  what the steps aim at, below the bytes they were read against. As ceilings they would fail the
+  tree they were read from, so they are the twin's `targets` (`deploy/size_ledger.json`, which
+  holds their current values), printed beside each family and never graded. A target is
+  zenoh-pico's bytes, so a rule that moves zenoh-pico's bytes moves the target with them. The
+  families' ceilings are readings, which no explain report holds per family: they start unfilled
+  and are set from `--measure`, as the `heap` rows are.
 - **Not taken.** A lock's take and release at each call site (section 1.2's fourth row): zenoh-pico
   charges the call to every caller, wz's in-line take is `wz_host_sync`'s lines in `system`. No
   owner or name rule can move those bytes, since they are lines of the lock's file inlined into
