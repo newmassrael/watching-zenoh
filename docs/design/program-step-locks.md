@@ -256,26 +256,26 @@ cost to be read before it is built: the word takes the 4 bytes of `holds`, `keep
 so no row grows by it; the free list's index is 2 bytes a row, which the row's padding takes or the
 row grows by.
 
-### 8.2 ML-6: the time told wakes a watch only where a waiter is parked on it
+### 8.2 ML-6: the watches walked in the section a word wakes in
 
-`zext_time_base_advanced` takes the list of watches and waits (`TimeBase::wake`, `take_due`) at
-every advance, once a pass of the program: 2 holds a get, 1 a put, in this count; 6 a get in the
-comparison harness's (section 8.3), where a pump thread of the harness's tells the time as well.
-zenoh-pico reads the time with no lock. Read in the form: every session on a time base links a
-watch for as long as it stands (`TimeBaseLinkClock::watch_moves`,
-`crates/wz-capi-coop/src/time_base.rs`, from the links' `count_on`), so a list that holds a watch
-is the form's every advance, and a word that says only whether a watch is linked saves nothing.
-What the watch is for is a waiter parked on the session's wake with a wait counted on the program's
-time (`Deadline::left`, `Gate::wait_past`): a session stepped with a timeout of 0 parks none, and
-its wake already takes no lock with no waiter counted (`Gate::wake`).
+`zext_time_base_advanced` took the lock of the time base's waits and watches (`TimeBase::wake`,
+`take_due`) at every advance, once a pass of the program: 2 holds a get, 1 a put, in this count; 6
+a get in the comparison harness's (section 8.3), where a pump thread of the harness's tells the time
+as well. zenoh-pico reads the time with no lock. Every session on a time base links a watch for as
+long as it stands (`TimeBaseLinkClock::watch_moves`, `crates/wz-capi-coop/src/time_base.rs`), so
+a word that skips the lock only where no watch is linked saves nothing in the form; and every word
+already enters the time base's section (`WakeSection`, a word since ML-2), one thread at a time,
+which a watch's drop passes through so no thread wakes a clone of its waker after the drop.
 
-The structure: the time base counts the waiters parked on its watches beside a count of its
-advances, the two read in `Gate`'s order (a waiter raises the parked count and reads the advances
-again; an advance raises its count and reads the parked); a clock tells its time base as a waiter of
-its watch parks and leaves (`LinkClock`); and an advance takes the list only where a waiter is
-parked or a wait of the time base's own is due, which a word of the earliest deadline tells.
-Deletes: `TimeBase::wake`'s hold where neither stands. Target: a get 2 to 0, a put 1 to 0. Cost:
-two words a time base, in its pool's storage.
+The structure: the list of watches is read and written inside that section, and no longer under
+the lock, which keeps the waits alone; the count of the waits linked and the count of the words
+begun are one atomic word, raised by a word and by a wait's link in one modification order, so a
+wait linked after a word began reads the time that word tells, and a word begun after a wait was
+linked counts it and takes the lock to wake it. A word on a time base with no wait linked, as the
+cooperative engine's is (its waits are watches), takes no lock. Deletes: `TimeBase::wake`'s hold
+where no wait is linked, `Sleepers::link_watch` under the lock and `WakeSection::pass`. Measured
+(`lock_holds`, forms D, A and B): a put 12 to 11, a get 55 to 53 (52 in A). Cost: the time base
+moves its list of watches and its words out of the lock's value; no field is added.
 
 ### 8.3 The comparison harness's count
 
