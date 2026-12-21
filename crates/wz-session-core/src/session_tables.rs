@@ -1267,11 +1267,15 @@ impl<Key: KeyBacking> KeyDeclarationRow<Key> {
 /// table reads of a declaration, its key and stage of the row ([`KeyDeclarationRow`], which it
 /// derefs to), its id, links and holders of the head. `Len` is the integer its key's length is
 /// kept in ([`Storage::KeyLen`]).
+///
+/// One pointer, the head's, by which the row is read back at its fixed place in the slot
+/// ([`RowCell::row_by_head`](crate::slot_map::RowCell::row_by_head)), so a lookup that answers
+/// one with its handle answers in two words.
 pub struct KeyexprRow<'a, Key, Len = caps::KeyLen> {
-    row: &'a KeyDeclarationRow<Key>,
     /// By the pointer of the row's slot, which reaches the whole slot: what a holder keeps
     /// ([`Self::held_at`]) and reads the row back by ([`SessionTables::row_held`]).
     head: core::ptr::NonNull<KeyexprHead<Len>>,
+    row: core::marker::PhantomData<&'a KeyDeclarationRow<Key>>,
 }
 
 impl<Key, Len> Clone for KeyexprRow<'_, Key, Len> {
@@ -1282,30 +1286,46 @@ impl<Key, Len> Clone for KeyexprRow<'_, Key, Len> {
 
 impl<Key, Len> Copy for KeyexprRow<'_, Key, Len> {}
 
+impl<'a, Key, Len> KeyexprRow<'a, Key, Len> {
+    /// The row.
+    pub fn row(&self) -> &'a KeyDeclarationRow<Key> {
+        // SAFETY: the head of a live row's slot, handed by a face of its table by a pointer that
+        // reaches the whole slot (`Self::of`), whose borrow keeps the row standing and unchanged
+        // but for its stage's cell for `'a`.
+        unsafe {
+            crate::slot_map::RowCell::<KeyexprHead<Len>, KeyDeclarationRow<Key>>::row_by_head(
+                self.head,
+            )
+            .unwrap_unchecked()
+        }
+    }
+}
+
 impl<Key, Len> core::ops::Deref for KeyexprRow<'_, Key, Len> {
     type Target = KeyDeclarationRow<Key>;
 
     fn deref(&self) -> &KeyDeclarationRow<Key> {
-        self.row
+        self.row()
     }
 }
 
 impl<'a, Key, Len: crate::bounded::KeyLength> KeyexprRow<'a, Key, Len> {
-    /// The row `row` and the head `head` its slot keeps, as a table's face handed them
-    /// ([`SlotsRef::get_headed`]).
+    /// The live row a table's face handed with the head `head` its slot keeps
+    /// ([`SlotsRef::get_headed`]), read back by the head.
     fn of(
-        (handle, row, head): (
+        (handle, _, head): (
             KeyexprHandle,
             &'a KeyDeclarationRow<Key>,
             core::ptr::NonNull<KeyexprHead<Len>>,
         ),
     ) -> (KeyexprHandle, Self) {
-        (handle, Self { row, head })
-    }
-
-    /// The row.
-    pub fn row(&self) -> &'a KeyDeclarationRow<Key> {
-        self.row
+        (
+            handle,
+            Self {
+                head,
+                row: core::marker::PhantomData,
+            },
+        )
     }
 
     /// The row's slot by its address, as a holder keeps it: the facts it reads there, in a pointer
@@ -1346,7 +1366,7 @@ impl<'a, Key, Len: crate::bounded::KeyLength> KeyexprRow<'a, Key, Len> {
 impl<'a, Key: KeyBacking, Len> KeyexprRow<'a, Key, Len> {
     /// The key, for as long as the row is read.
     pub fn key(&self) -> &'a str {
-        self.row.key()
+        self.row().key()
     }
 }
 
@@ -4859,9 +4879,9 @@ impl<Key, Len: crate::bounded::KeyLength>
 {
     /// The declaration the entry found, read with its head ([`KeyexprRow`]).
     pub fn declared(&self) -> Option<KeyexprRow<'_, Key, Len>> {
-        Some(KeyexprRow {
-            row: self.get()?,
+        self.get().map(|_| KeyexprRow {
             head: self.head(),
+            row: core::marker::PhantomData,
         })
     }
 }
