@@ -2170,16 +2170,16 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     keeps_the_table_contract(&mut map);
 }
 
+/// The slot map columns of four `u32` rows a policy keeps.
+type U32Columns<P> = <P as crate::bounded::Storage>::SlotColumns<RowCell<(), u32>, 4>;
+
 /// The lent and the region policies keep one slot map column, the spans of its two columns from
 /// its set's handle: naming one policy's for the other compiles only so. A table of either lent no
 /// rows finds no row. Turned red (it stops compiling)
 /// by a policy that gets a column of its own again, or by a table that reads rows it was not lent.
 #[test]
 fn a_lent_and_a_region_slot_map_are_one_type() {
-    let one: <Lent as crate::bounded::Storage>::SlotColumns<RowCell<(), u32>, 4> =
-        <<Region as crate::bounded::Storage>::SlotColumns<RowCell<(), u32>, 4> as SlotColumns<
-            RowCell<(), u32>,
-        >>::empty();
+    let one: U32Columns<Lent> = <U32Columns<Region> as SlotColumns<RowCell<(), u32>>>::empty();
     assert_eq!(one.slots(), 0);
     let mut fixed = Map::<4>::new();
     let elsewhere = fixed.insert(1).unwrap();
@@ -2399,11 +2399,7 @@ const SPAN_COLUMNS_BYTES: usize = {
 /// columns (`SpanCols`), which would go on answering from the block the table was first lent.
 #[test]
 fn a_lent_slot_map_holds_offsets_not_a_pointer() {
-    let _one_type: fn(
-        <Lent as crate::bounded::Storage>::SlotColumns<RowCell<(), u32>, 4>,
-    )
-        -> <Region as crate::bounded::Storage>::SlotColumns<RowCell<(), u32>, 4> =
-        |columns| columns;
+    let _one_type: fn(U32Columns<Lent>) -> U32Columns<Region> = |columns| columns;
 
     let mut own = placed::<u32, 4>();
     let mut other = placed::<u32, 4>();
@@ -2446,10 +2442,7 @@ fn a_lent_slot_map_holds_offsets_not_a_pointer() {
 /// `a_lent_slot_map_holds_offsets_not_a_pointer`'s to say: a span is as large as a pointer.
 #[test]
 fn a_lent_slot_maps_columns_are_their_spans_and_a_count() {
-    assert_eq!(
-        core::mem::size_of::<<Lent as crate::bounded::Storage>::SlotColumns<RowCell<(), u32>, 4>>(),
-        SPAN_COLUMNS_BYTES
-    );
+    assert_eq!(core::mem::size_of::<U32Columns<Lent>>(), SPAN_COLUMNS_BYTES);
 }
 
 /// A lookup of a table whose rows lie apart finds its row through the one body every such table
