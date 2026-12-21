@@ -30,6 +30,12 @@ assembly macro, a `#[link]` and `core::arch` or `std::arch`; a member named `*-s
 A module of that kind the lane must read anyway (the host's lock, whose futex the interpreter has)
 is a unit written in `scripts/lib/verify_plan.py`, which this file reads as covering what it runs.
 
+A module whose `cfg`s hold only in a build that sets a model checker's own `cfg` (`loom`,
+`MODEL_CFGS`) is left out by rule (`model`): that build makes the module's atomics the model's,
+and the interpreter's build sets none of those names, so no build of the lane compiles the module.
+The rule reads the `cfg`s, not a list of modules: one that holds without the name too
+(`any(loom, feature = "x")`) is judged as every other.
+
 ## What a unit runs
 
 The tests of a module are each of its test-only modules (`<module>::<name>::`), and each `#[test]`
@@ -227,6 +233,8 @@ TRUE_VALUES = {"target_os": {"linux"}, "target_family": {"unix"}, "target_arch":
                "target_vendor": {"unknown"}, "panic": {"unwind"}}
 #: The keys whose every value holds on the lane's host.
 ANY_VALUE = frozenset({"target_has_atomic"})
+#: The names a model checker's build sets, which the interpreter's never does.
+MODEL_CFGS = frozenset({"loom"})
 
 # A predicate: ("all", [..]), ("any", [..]), ("not", p), ("feature", name), ("test",), ("is", bool),
 # ("unset", what) for a name this reads as unset.
@@ -413,6 +421,7 @@ class Module:
     cfgs: tuple[Pred, ...]
     unsafe: bool = False
     ffi: str | None = None  # the first sign of the rule's `ffi` its code holds
+    model: str | None = None  # the model checker's `cfg` the module is built under alone
     tests: list[Test] = field(default_factory=list)
 
 
@@ -436,6 +445,31 @@ def _attr_cfg(inner: list[str]) -> Pred | None:
 def _attr_path(inner: list[str]) -> str | None:
     if len(inner) == 3 and inner[0] == "path" and inner[1] == "=" and is_string(inner[2]):
         return inner[2][1:]
+    return None
+
+
+def _set(pred: Pred, name: str) -> Pred:
+    """The predicate with the unset name `name` read as set."""
+    kind = pred[0]
+    if kind in ("all", "any"):
+        return (kind, [_set(p, name) for p in pred[1]])
+    if kind == "not":
+        return ("not", _set(pred[1], name))
+    return ("is", True) if pred == ("unset", name) else pred
+
+
+def _model_only(cfgs: tuple[Pred, ...]) -> str | None:
+    """The name of `MODEL_CFGS` the `cfg`s need set to hold at all, whatever the features (in a
+    test build or not); None where they hold without one, or hold with none."""
+    whole: Pred = ("all", list(cfgs))
+    try:
+        if clauses(whole) or clauses(whole, test=False):
+            return None
+        for name in sorted(MODEL_CFGS):
+            if clauses(_set(whole, name)):
+                return name
+    except ValueError:
+        return None
     return None
 
 
@@ -466,7 +500,7 @@ class _Walk:
             self.unread.append(f"{path}: declared and not found")
             return
         self.seen.add(path)
-        module = owner if test else Module(self.member.name, path, modpath, cfgs)
+        module = owner if test else Module(self.member.name, path, modpath, cfgs, model=_model_only(cfgs))
         # A source with no unsafe code and no module below it says nothing this reads: most of a
         # library, passed over without its tokens.
         if not _MOD_HINT.search(text) and (test or not _UNSAFE_HINT.search(text)):
@@ -710,7 +744,7 @@ def assess(inv: Inventory, written: list[Written]) -> tuple[list[Made], list[tup
     groups: dict[tuple[str, frozenset[str]], list[Test]] = {}
     unread: list[tuple[Module, str]] = []
     for module in inv.modules:
-        if not module.unsafe or module.ffi is not None:
+        if not module.unsafe or module.ffi is not None or module.model is not None:
             continue
         member = by_name[module.crate]
         if not module.tests:
@@ -788,8 +822,9 @@ def check(root: Path, ceiling: int = UNREAD_CEILING, written: list[Written] | No
     made, unread = assess(inv, written_units() if written is None else written)
     unsafe = [m for m in inv.modules if m.unsafe]
     ffi = [m for m in unsafe if m.ffi is not None]
+    model = [m for m in unsafe if m.ffi is None and m.model is not None]
     said = [f"miri-inventory: {len(inv.members)} librar(ies), {len(inv.modules)} module(s), {len(unsafe)} of "
-            f"unsafe code, {len(ffi)} left out by rule (ffi); {len(made)} unit(s) made, "
+            f"unsafe code, {len(ffi)} left out by rule (ffi), {len(model)} (model); {len(made)} unit(s) made, "
             f"{sum(len(u.filters) for u in made)} filter(s); {len(unread)} unread"]
     if inv.unread:
         said.append(f"miri-inventory FAIL: {len(inv.unread)} source(s) not read, so no module of them is judged:")
@@ -831,6 +866,7 @@ _FIXTURE = {
         "mod nostd;\nmod untested;\nmod safe;\nmod written;\n#[cfg(wz_custom)]\nmod custom;\n"
         "#[cfg(any(test, feature = \"extra\"))]\nmod support;\n#[cfg(windows)]\nmod elsewhere;\n"
         "#[cfg(not(feature = \"extra\"))]\nmod apart;\n#[cfg(feature = \"extra\")]\nmod more;\n"
+        "#[cfg(all(test, loom))]\nmod modelled;\n"
         "pub fn f() { unsafe {} }\n#[cfg(test)]\nmod tests;\n"),
     "crates/a/src/tests.rs": "#[test]\nfn root_case() {}\n",
     "crates/a/src/plain.rs": (
@@ -850,6 +886,7 @@ _FIXTURE = {
     "crates/a/src/elsewhere.rs": "pub fn e() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
     "crates/a/src/apart.rs": "pub fn a() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
     "crates/a/src/more.rs": "pub fn m() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+    "crates/a/src/modelled.rs": "pub fn l() { unsafe {} }\n#[test]\nfn t() {}\n",
     "crates/b-sys/Cargo.toml": '[package]\nname = "b-sys"\n',
     "crates/b-sys/src/lib.rs": "pub fn b() { unsafe {} }\n",
     "crates/c/Cargo.toml": '[package]\nname = "c"\n',
@@ -894,18 +931,29 @@ def selftest() -> int:
     assert not _requires_test((("is", False),))
     cases += 1
 
+    # Red if a module only a model checker's build compiles is judged as one the lane can build, or
+    # one that holds without the model's name, or under another unset name, is left out for it.
+    assert _model_only((("all", [("test",), ("unset", "loom")]),)) == "loom"
+    assert _model_only((("unset", "loom"), ("feature", "a"))) == "loom"
+    assert _model_only((("any", [("unset", "loom"), ("feature", "a")]),)) is None
+    assert _model_only((("all", [("test",), ("not", ("unset", "loom"))]),)) is None
+    assert _model_only((("unset", "wz_custom"),)) is None and _model_only(()) is None
+    cases += 1
+
     # Red if a module is misread: each of the fixture's modules is what its name says.
     inv = inventory(read(_FIXTURE))
     assert [m.name for m in inv.members] == ["wz-a", "b-sys"], inv.members
     assert inv.members[0].default == {"default", "std"}, inv.members[0].default
     assert not inv.unread, inv.unread
     mods = {"::".join(m.path) or "(root)": m for m in inv.modules if m.crate == "wz-a"}
-    assert sorted(mods) == ["(root)", "apart", "custom", "elsewhere", "ffi", "gated", "more", "nostd", "plain",
-                            "safe", "support", "untested", "written"], sorted(mods)
+    assert sorted(mods) == ["(root)", "apart", "custom", "elsewhere", "ffi", "gated", "modelled", "more", "nostd",
+                            "plain", "safe", "support", "untested", "written"], sorted(mods)
     assert [n for n, m in mods.items() if m.unsafe] == ["(root)", "plain", "ffi", "gated", "nostd", "untested",
                                                         "written", "custom", "support", "elsewhere", "apart",
-                                                        "more"], mods
+                                                        "more", "modelled"], mods
     assert mods["ffi"].ffi == "libc::" and mods["plain"].ffi is None and mods["gated"].ffi is None, mods
+    assert [n for n, m in mods.items() if m.model is not None] == ["modelled"], mods
+    assert mods["modelled"].model == "loom" and [t.filter for t in mods["modelled"].tests] == ["modelled::t"]
     assert [m.ffi for m in inv.modules if m.crate == "b-sys"] == ["a member named *-sys"]
     assert [t.filter for t in mods["(root)"].tests] == ["tests::root_case"], mods["(root)"].tests
     assert [(t.filter, t.form) for t in mods["gated"].tests] == [("gated::tests::", frozenset({"gated"}))], \
