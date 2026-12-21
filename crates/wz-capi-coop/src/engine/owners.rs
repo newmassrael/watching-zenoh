@@ -51,6 +51,7 @@ use crate::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Atomi
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::mem::MaybeUninit;
 use core::num::NonZeroUsize;
 use core::time::Duration;
 
@@ -436,13 +437,81 @@ struct Owed {
     by: Option<usize>,
 }
 
-/// What the pool's lock holds.
+/// What the pool's lock holds, made by its first lock ([`Held`]).
 struct State {
     slots: [Slot; MOST_OWNERS],
     register: Vec<Option<Registered>>,
     /// The sessions whose calls are owed, each in the order it was owed, once at most while none
     /// has taken it.
     owed: Vec<Owed>,
+}
+
+/// The pool's [`State`] behind its lock, made by the first lock of the pool
+/// ([`OwnerPool::lock`]): until then all zero bytes, so a pool's initial value is, and the
+/// process's lies in `.bss`, no byte of the file and none copied at load. A `State` made at once
+/// is not: an empty `Vec` holds the address its elements align to.
+struct Held {
+    made: bool,
+    state: MaybeUninit<State>,
+}
+
+impl Held {
+    const fn new() -> Self {
+        Self {
+            made: false,
+            state: MaybeUninit::uninit(),
+        }
+    }
+
+    /// The state made where it was not.
+    fn make(&mut self) {
+        if !self.made {
+            self.state.write(State {
+                slots: [const { Slot::new() }; MOST_OWNERS],
+                register: Vec::new(),
+                owed: Vec::new(),
+            });
+            self.made = true;
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if self.made {
+            // SAFETY: made (`Self::make`), and dropped once, here.
+            unsafe { self.state.assume_init_drop() };
+        }
+    }
+}
+
+/// The pool's lock held, its state made ([`OwnerPool::lock`]).
+struct Locked(os::MutexGuard<'static, Held>);
+
+impl core::ops::Deref for Locked {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        // SAFETY: made as the lock was taken (`OwnerPool::lock`), and never unmade while the pool
+        // lives.
+        unsafe { self.0.state.assume_init_ref() }
+    }
+}
+
+impl core::ops::DerefMut for Locked {
+    fn deref_mut(&mut self) -> &mut State {
+        // SAFETY: as for `Deref`.
+        unsafe { self.0.state.assume_init_mut() }
+    }
+}
+
+/// What the process's runtime variable was read as ([`OwnerPool::configure`]): `Unread` a zero
+/// byte, so the pool's initial value holds no other.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum EnvironmentRead {
+    Unread = 0,
+    Read(Result<(), RuntimeVariableRefused>) = 1,
 }
 
 /// A face as an owner keeps it, with the session's run it is of.
@@ -564,7 +633,7 @@ impl Drop for Entry {
 /// The owners of faces of the sessions that give theirs to it ([`PROCESS`] in a program; a test
 /// may give a session one of its own).
 pub(crate) struct OwnerPool {
-    state: os::StaticMutex<State>,
+    state: os::StaticMutex<Held>,
     /// Told when a session's run lets go of faces, which a stop waits on.
     changed: os::StaticCondvar,
     /// Each owner's set, made with its first thread and kept for the process, so a wake reaches it
@@ -598,7 +667,7 @@ pub(crate) struct OwnerPool {
     /// nanoseconds (`Self::set_read_spin`), `0` for one that sleeps at once.
     read_spin_ns: AtomicU64,
     /// What the variable was read as, once for the pool: `None` until it is read.
-    environment: os::StaticMutex<Option<Result<(), RuntimeVariableRefused>>>,
+    environment: os::StaticMutex<EnvironmentRead>,
     /// Whether the pool's threads are refused, as a host out of threads refuses them.
     #[cfg(test)]
     refuse_threads: AtomicBool,
@@ -631,11 +700,7 @@ impl OwnerPool {
     /// No owner and no face.
     pub(crate) const fn new() -> Self {
         Self {
-            state: os::StaticMutex::new(State {
-                slots: [const { Slot::new() }; MOST_OWNERS],
-                register: Vec::new(),
-                owed: Vec::new(),
-            }),
+            state: os::StaticMutex::new(Held::new()),
             changed: os::StaticCondvar::new(),
             sets: [const { AtomicPtr::new(core::ptr::null_mut()) }; MOST_OWNERS],
             live: [const { AtomicBool::new(false) }; MOST_OWNERS],
@@ -651,7 +716,7 @@ impl OwnerPool {
             made: [const { AtomicBool::new(false) }; MOST_OWNERS],
             configured: AtomicUsize::new(0),
             read_spin_ns: AtomicU64::new(0),
-            environment: os::StaticMutex::new(None),
+            environment: os::StaticMutex::new(EnvironmentRead::Unread),
             #[cfg(test)]
             refuse_threads: AtomicBool::new(false),
         }
@@ -712,7 +777,7 @@ impl OwnerPool {
         {
             // Under the pool's lock, so a give either chose the owner before, and `sync` reads its
             // face, or sees it gone and chooses another.
-            let _state = self.state.get().lock();
+            let _state = self.lock();
             if let Some(live) = self.live.get(me) {
                 live.store(false, Ordering::Release);
             }
@@ -774,12 +839,22 @@ impl OwnerPool {
         read: impl FnOnce() -> Result<Option<NonZeroUsize>, RuntimeVariableRefused>,
     ) -> Result<(), RuntimeVariableRefused> {
         let mut environment = self.environment.get().lock();
-        *environment.get_or_insert_with(|| {
-            read().map(|count| {
-                self.configured
-                    .store(count.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
-            })
-        })
+        if let EnvironmentRead::Read(read) = *environment {
+            return read;
+        }
+        let read = read().map(|count| {
+            self.configured
+                .store(count.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+        });
+        *environment = EnvironmentRead::Read(read);
+        read
+    }
+
+    /// The pool's lock, its state made where this is the first.
+    fn lock(&'static self) -> Locked {
+        let mut held = self.state.get().lock();
+        held.make();
+        Locked(held)
     }
 
     /// [`Self::configure`] from the process's environment, which the first open of the process
@@ -803,7 +878,7 @@ impl OwnerPool {
     // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
     #[cfg(all(test, feature = "listen", feature = "query", feature = "queryable"))]
     pub(crate) fn holding(&'static self, session: usize) -> usize {
-        let state = self.state.get().lock();
+        let state = self.lock();
         (0..MOST_OWNERS)
             .filter(|&member| holds_of(&state, member, |reg| reg.session == session))
             .count()
@@ -880,7 +955,7 @@ impl OwnerPool {
         let free = (0..MOST_OWNERS)
             .any(|member| member != me && self.alive(member) && !self.in_turn(member));
         if !free && self.active() < self.width() {
-            let mut state = self.state.get().lock();
+            let mut state = self.lock();
             if self.active() < self.width() {
                 let _ = self.spawn(&mut state, made);
             }
@@ -921,7 +996,7 @@ impl OwnerPool {
             reach,
             made,
         } = of;
-        let mut state = self.state.get().lock();
+        let mut state = self.lock();
         let free = (0..MOST_OWNERS)
             .find(|&member| self.alive(member) && !self.blocked(member) && !self.in_turn(member));
         let member = match free {
@@ -961,7 +1036,7 @@ impl OwnerPool {
     /// The first session owed (`Self::owe`) that no owner took, taken by the owner `me`, with
     /// its hold.
     fn take_owed(&'static self, me: usize) -> Option<(usize, Arc<dyn PooledSession>)> {
-        let mut state = self.state.get().lock();
+        let mut state = self.lock();
         let owed = state.owed.iter_mut().find(|owed| owed.by.is_none())?;
         owed.by = Some(me);
         Some((owed.session, owed.reach.clone()))
@@ -971,7 +1046,7 @@ impl OwnerPool {
     /// out, returned so its hold of the session is let go of with no lock held, and a stop that
     /// waits for them told.
     fn owed_made(&'static self, me: usize, session: usize) -> Option<Owed> {
-        let mut state = self.state.get().lock();
+        let mut state = self.lock();
         let at = state
             .owed
             .iter()
@@ -1000,7 +1075,7 @@ impl OwnerPool {
     /// End the waits of every owner holding a face of `session`: what ends their turns (its close,
     /// its links' end) is read by each once its wait ends.
     pub(crate) fn wake_session(&'static self, session: usize) {
-        let state = self.state.get().lock();
+        let state = self.lock();
         for member in 0..MOST_OWNERS {
             if holds_of(&state, member, |reg| reg.session == session) {
                 self.wake(member);
@@ -1052,7 +1127,7 @@ impl OwnerPool {
             reach,
             made,
         } = of;
-        let mut state = self.state.get().lock();
+        let mut state = self.lock();
         let Some(member) = self.choose(&mut state, made) else {
             return false;
         };
@@ -1319,7 +1394,7 @@ impl OwnerPool {
     /// first turn owed at once, and a face moved or let go of by another thread is left out, with
     /// no let-go of its own (the thread that moved it let go of it).
     fn sync(&'static self, me: usize, entries: &mut Vec<Entry>) {
-        let state = self.state.get().lock();
+        let state = self.lock();
         let Some(slot) = state.slots.get(me) else {
             return;
         };
@@ -1385,7 +1460,7 @@ impl OwnerPool {
         let mut any = false;
         let mut left = 0usize;
         {
-            let mut state = self.state.get().lock();
+            let mut state = self.lock();
             let State { slots, .. } = &mut *state;
             let owners = entry.reach.owners();
             if let Some(slot) = slots.get_mut(me) {
@@ -1413,7 +1488,7 @@ impl OwnerPool {
             return;
         }
         let unheld = {
-            let mut state = self.state.get().lock();
+            let mut state = self.lock();
             let unheld = let_go_of(&mut state.register, entry.place, left);
             self.changed.get().notify_all();
             unheld
@@ -1443,7 +1518,7 @@ impl OwnerPool {
         let Some(entry) = entries.first() else {
             return;
         };
-        let mut state = self.state.get().lock();
+        let mut state = self.lock();
         if self.active() < self.width() {
             let _ = self.spawn(&mut state, &|| entry.reach.ready_set());
         }
@@ -1474,7 +1549,7 @@ impl OwnerPool {
             return false;
         };
         let mut took = false;
-        let mut state = self.state.get().lock();
+        let mut state = self.lock();
         let State {
             slots, register, ..
         } = &mut *state;
@@ -1522,7 +1597,7 @@ impl OwnerPool {
     /// running holds none (it waits for the stuck turns), or where `gone` says it cannot run:
     /// its thread let go of, so the host has it back once it returns. Whether it ended.
     fn end(&'static self, me: usize, gone: bool) -> bool {
-        let mut state = self.state.get().lock();
+        let mut state = self.lock();
         let owned = state.slots.iter().any(|slot| !slot.faces.is_empty());
         let other_idle = (0..MOST_OWNERS)
             .any(|member| member != me && self.alive(member) && held(&state, member) == 0);
@@ -1552,7 +1627,7 @@ impl OwnerPool {
     #[cfg(feature = "held-close")]
     pub(crate) fn holds_session(&'static self, session: usize) -> bool {
         let of = |reg: &Registered| reg.session == session;
-        let state = self.state.get().lock();
+        let state = self.lock();
         for member in (0..MOST_OWNERS).filter(|&member| holds_of(&state, member, of)) {
             self.tell(member);
         }
@@ -1590,7 +1665,7 @@ impl OwnerPool {
         });
         let mut back = LentSet::new();
         let mut unheld = Vec::new();
-        let mut state = self.state.get().lock();
+        let mut state = self.lock();
         if let Some(me) = me {
             let State {
                 slots, register, ..
@@ -1650,7 +1725,7 @@ impl OwnerPool {
             }
             #[cfg(not(feature = "task-deadlines"))]
             {
-                state = self.changed.get().wait(state);
+                state = Locked(self.changed.get().wait(state.0));
             }
             #[cfg(feature = "task-deadlines")]
             {
@@ -1658,7 +1733,7 @@ impl OwnerPool {
                     ended = false;
                     break;
                 }
-                state = super::wait_by(self.changed.get(), state, by);
+                state = Locked(super::wait_by(self.changed.get(), state.0, by));
             }
         }
         drop(state);
@@ -1769,6 +1844,36 @@ mod tests {
             assert!(Instant::now() < stalled, "STALL: {what}");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// A pool of zero bytes is a pool no one used: its state made empty by its first lock, and its
+    /// runtime variable read by its first configuration, once. So the process's pool, whose initial
+    /// value is that, lies in `.bss`. Turned red by a state or a reading of the variable that zero
+    /// bytes do not hold as not yet made.
+    #[test]
+    fn a_pool_of_zero_bytes_is_one_no_one_used() {
+        // SAFETY: each field of a pool is valid all zero: its locks and atomics, a state not yet
+        // made and a variable not yet read.
+        let zero = unsafe { core::mem::MaybeUninit::<OwnerPool>::zeroed().assume_init() };
+        let pool: &'static OwnerPool = Box::leak(Box::new(zero));
+        {
+            let state = pool.lock();
+            assert!(state
+                .slots
+                .iter()
+                .all(|slot| slot.thread.is_none() && slot.faces.is_empty()));
+            assert!(state.register.is_empty() && state.owed.is_empty());
+        }
+        let reads = AtomicUsize::new(0);
+        for _ in 0..2 {
+            let read = pool.configure(|| {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(NonZeroUsize::new(3))
+            });
+            assert_eq!(read, Ok(()));
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1, "the variable is read once");
+        assert_eq!(pool.configured.load(Ordering::Relaxed), 3);
     }
 
     /// A pool of the test's own, as wide as `width`.
@@ -2461,7 +2566,7 @@ mod tests {
         }
         pool.turns[0].store(1, Ordering::Release);
         {
-            let mut state = pool.state.get().lock();
+            let mut state = pool.lock();
             state.register.push(Some(Registered {
                 session: other.at(),
                 run: RUN,
@@ -2489,7 +2594,7 @@ mod tests {
         );
         assert_eq!(other.owners.owner_of(0), Some(1), "the face moved");
         assert_eq!(
-            pool.state.get().lock().slots[1].faces.len(),
+            pool.lock().slots[1].faces.len(),
             1,
             "the taker's share holds it"
         );
@@ -2667,12 +2772,7 @@ mod tests {
         );
         assert_eq!(pool.owners_now(), 2);
         assert!(
-            pool.state
-                .get()
-                .lock()
-                .slots
-                .iter()
-                .all(|slot| slot.thread.is_none()),
+            pool.lock().slots.iter().all(|slot| slot.thread.is_none()),
             "no owner is a thread of the pool's"
         );
         for fake in &fakes {
