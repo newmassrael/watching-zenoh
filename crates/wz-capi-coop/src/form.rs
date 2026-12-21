@@ -279,8 +279,19 @@ pub(crate) fn lock_ranked<'a, T: 'a>(
 }
 
 /// The value of `lock`, a lock of `rank`, held until the guard drops; `None`, without waiting,
-/// while another holds it.
-#[cfg(any(wz_leaders, test))]
+/// while another holds it. Compiled with a face's try of its read slot and the tests of the locks.
+#[cfg(any(
+    wz_leaders,
+    all(
+        test,
+        feature = "std",
+        any(
+            all(feature = "group", feature = "app-transport"),
+            all(feature = "listen", feature = "reassembly-router"),
+            all(feature = "threads", debug_assertions)
+        )
+    )
+))]
 #[inline]
 pub(crate) fn try_lock_ranked<'a, T: 'a>(
     lock: &'a StateLock<T>,
