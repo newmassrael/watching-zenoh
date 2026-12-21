@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A wait keeps its session's entries under a bound of no time, so a receiving step reads only what arrived, as zenoh-pico's read does.
+'''
+changes = '''
+direct.rs: a wait's entries put anew are marked by a bound none keeps (u32 NOT_KEPT), and idle is clipped below it; a listen test holds the entries under a bound of no time.
+'''
+verification = '''
+wz-capi-coop --all-features --lib: 2248 passed, 14 known failures, 1 load-dependent count (an owned round trip, green 20 of 20 alone, owned by the deterministic-test lane); land-forms 2 of 2; size nostd 0, pdef +48, api +16, ship +16 B; RAM 0.
+'''
+carry = '''
+Defect fix receive-step-1 (register row receive-step-1); bytes minimised from +96/+100 to +48/+16.
+'''
