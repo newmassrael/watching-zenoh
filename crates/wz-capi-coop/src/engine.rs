@@ -889,9 +889,6 @@ pub struct CoopConfig {
     /// `None` for a session whose ABI stamps nothing. Always `None` in a build without
     /// `node-clock`, whose [`NodeClockAsk`] has no value.
     pub node_clock: Option<NodeClockAsk>,
-    /// The session limits the ABI resolved for the session, which its tables are held to:
-    /// `SessionLimits::defaults()` for an ABI that states none.
-    pub limits: SessionLimits,
     /// What the process's runtime lends the machines the session's links make
     /// (`wz_session_core::process_limits`): the snapshot the process holds, taken by the open of
     /// an ABI that holds one, and `ProcessRows::BUILD` for an ABI that states none.
@@ -2462,23 +2459,15 @@ pub(crate) fn admit_config(
     Ok(())
 }
 
-/// The session limits a session `Session::open` opens from `config` holds its tables to: the
-/// snapshot the ABI resolved and states in the config ([`CoopConfig::limits`]), as it is, read
-/// where the config holds it: only a value that owns limits of its own (a link's parameters, a
-/// group's) takes a copy.
-pub(crate) fn resolve_limits(config: &CoopConfig) -> &SessionLimits {
-    &config.limits
-}
-
 /// How many of its peer's Interests in key expressions each link of a session under `policy`
 /// keeps (`LinkKeys::on_interest`): its `MAX_INBOUND_KEY_INTERESTS` under the `south-on-interest`
 /// value of `key-declaration-demand`, `None` under `every-link`, which keeps none.
 #[cfg(feature = "keyexpr-declare-on-interest")]
-pub(crate) fn key_interests_kept(policy: &SessionPolicy, config: &CoopConfig) -> Option<usize> {
+pub(crate) fn key_interests_kept(policy: &SessionPolicy, limits: &SessionLimits) -> Option<usize> {
     (policy.key_declaration_demand()
         == wz_session_core::policy::KeyDeclarationDemand::SouthOnInterest)
         .then(|| {
-            resolve_limits(config)
+            limits
                 .max_inbound_key_interests()
                 .most()
                 .unwrap_or(usize::MAX)
@@ -7778,6 +7767,10 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// The config the session opened with, which counts its endpoints: their texts are the
     /// session's rows (`endpoints`).
     config: CoopConfig,
+    /// The session limits the ABI resolved for the session, which its tables are held to, read
+    /// here: only a value that owns limits of its own (a link's parameters, a group's) takes a
+    /// copy.
+    limits: SessionLimits,
     /// How long a group lost once joined waits to be joined again, read of the config's
     /// `multicast-reopen-interval-ms` once at the open, as the unicast redial is
     /// (`CoopConfig::redial_ms`): each join reads it here, not the limits.
@@ -13605,6 +13598,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: wz_session_core::link_restriction::FaceLink,
     ) -> bool {
         let at = held.at();
+        let limits = &self.engine.limits;
         // SAFETY: `make_place` writes the place whole, the row's set columns by the sets' maker.
         unsafe {
             self.faces.take(at, kind, |row, sets| {
@@ -13615,7 +13609,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     slot,
                     // The face is made in the row by whoever took the place, which holds it then.
                     false,
-                    |set| sets.make_set(at, set),
+                    |set| sets.make_set(at, set, limits),
                 );
             })
         }
@@ -14173,7 +14167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             policy: self.policy,
             // The snapshot the registry's tables were held to: the open decides it from the
             // config alone.
-            limits: *resolve_limits(&self.config),
+            limits: self.limits,
             cookie_signing_key,
             #[cfg(feature = "region-name")]
             region: self.config.region.clone(),
@@ -14615,6 +14609,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let OpenStorage { memory, plan } = storage;
         let OpenInput {
             config,
+            limits,
             endpoints,
             #[cfg(feature = "link-settings")]
             link_settings,
@@ -14658,7 +14653,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .configure_from_environment()
             .map_err(OpenError::RuntimeVariable)?;
         #[cfg(feature = "fragment-pacing")]
-        admit_fragment_pacing::<L>(&policy, resolve_limits(&config))?;
+        admit_fragment_pacing::<L>(&policy, limits)?;
         // Every refusal of the config that costs nothing, asked before anything is taken.
         admit_config(
             &config,
@@ -14671,7 +14666,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &link_settings,
         )?;
         #[cfg(feature = "key-wire-forms")]
-        let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
+        let key_forms = key_ids.admit(&policy, limits)?;
         #[cfg(not(feature = "key-wire-forms"))]
         key_ids.admit(&policy)?;
         // Made after every refusal that costs nothing, where the open may still refuse the heap's
@@ -14680,7 +14675,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let paths = path_tasks::PathTasks::of(
             &link_settings,
             #[cfg(feature = "link-dispatch")]
-            resolve_limits(&config),
+            limits,
         )
         .ok_or(OpenError::HeapRefused)?;
         #[cfg(any(
@@ -14892,7 +14887,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &from,
             memory,
             open::LendAsks {
+                #[cfg(any(
+                    feature = "app-transport",
+                    feature = "link-settings",
+                    feature = "lookup-walk",
+                    feature = "queryable"
+                ))]
                 config: &config,
+                limits,
                 texts: &endpoints,
                 #[cfg(feature = "reassembly-router")]
                 policy: &policy,
@@ -15087,7 +15089,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         wz_session_core::link_restriction::FaceLink::UNNAMED,
                         // The dial role's face is held from the open on: no link yet.
                         true,
-                        |row| sets.make_set(0, row),
+                        |row| sets.make_set(0, row, limits),
                     );
                 };
             // The place is the dial role's row's locked part, which its row holds from the open
@@ -15184,8 +15186,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).key_ids).write(());
             addr_of_mut!((*at).local_requests).write(());
             left_empty(addr_of_mut!((*at).matching));
-            addr_of_mut!((*at).replay_pacing)
-                .write(ReplayPacing::of_snapshot(&policy, resolve_limits(&config)));
+            addr_of_mut!((*at).replay_pacing).write(ReplayPacing::of_snapshot(&policy, limits));
             #[cfg(not(feature = "queryable"))]
             addr_of_mut!((*at).plane).write(());
             #[cfg(all(
@@ -15225,10 +15226,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "link-loss-detail")]
             left_empty(addr_of_mut!((*at).engine.declared_links_lost));
             #[cfg(feature = "group")]
-            addr_of_mut!((*at).engine.group_redial_ms).write(NonZeroU64::new(
-                config.limits.multicast_reopen_interval_ms() as u64,
-            ));
+            addr_of_mut!((*at).engine.group_redial_ms)
+                .write(NonZeroU64::new(limits.multicast_reopen_interval_ms() as u64));
             addr_of_mut!((*at).engine.config).write(config);
+            addr_of_mut!((*at).engine.limits).write(*limits);
             #[cfg(feature = "routing-namespace")]
             addr_of_mut!((*at).engine.namespace).write(namespace);
             #[cfg(feature = "router")]
@@ -15379,6 +15380,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             links_let_go: _,
                         session_time: _,
                         config: _,
+                        limits: _,
                         #[cfg(feature = "group")]
                             group_redial_ms: _,
                         #[cfg(feature = "routing-namespace")]
@@ -15617,14 +15619,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let wire_dialect = core.engine.config.wire_dialect;
         #[cfg(feature = "query")]
         let query_form = wz_session_core::policy::QueryForm::of(&core.engine.policy);
-        let longest_key = resolve_limits(&core.engine.config).max_keyexpr_bytes();
+        let longest_key = core.engine.limits.max_keyexpr_bytes();
         // The slots the session's value names, at most the room's, which holds the build's; a
         // value of no bound takes every slot the room holds (`PlanRoom::init_at`).
         #[cfg(wz_plans)]
-        let plan_slots = resolve_limits(&core.engine.config)
-            .plan_slots()
-            .most()
-            .unwrap_or(usize::MAX);
+        let plan_slots = core.engine.limits.plan_slots().most().unwrap_or(usize::MAX);
         // The program's word that its clock moved on wakes the session's wake through the time
         // base's watch, armed once the session's state stands whole: no refusal of the open after
         // it lets the wake go while the time base holds a clone of its waker.
@@ -20794,7 +20793,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (generation, raised) = (answer.generation, &answer.raised);
         let fits = |core: &EngineState<L, C, Abi>| {
             let (payload, attachment) = parts.bounded_lengths();
-            let most = core.engine.config.limits.max_reply_payload_bytes();
+            let most = core.engine.limits.max_reply_payload_bytes();
             if !most.admits(payload) || !most.admits(attachment) {
                 return Err(ReplyError::PayloadTooLarge);
             }
@@ -23013,7 +23012,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ),
             (
                 "longest_key",
-                self.longest_key == resolve_limits(&state.config).max_keyexpr_bytes(),
+                self.longest_key == state.limits.max_keyexpr_bytes(),
             ),
         ]
         .into_iter();

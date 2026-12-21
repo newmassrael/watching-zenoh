@@ -1433,10 +1433,10 @@ mod under_way {
     ) -> Held {
         let config = crate::tests::group_stack::member_config(1, crate::tests::group_stack::GROUP)
             .with(|config| CoopConfig {
-                limits: crate::tests::rejoined_after(1_000),
                 persistence,
                 ..config
             })
+            .under(crate::tests::rejoined_after(1_000))
             .listen(listen);
         match open_with(sim, transport, config) {
             Ok(engine) => engine,
@@ -1966,12 +1966,12 @@ mod under_way {
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([Join::Up, Join::Refused, Join::Up]);
-        let config =
-            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
+        let config = crate::tests::group_stack::member_config(1, group_at)
+            .with(|config| CoopConfig {
                 redial_ms: None,
-                limits: crate::tests::rejoined_after(1_000),
                 ..config
-            });
+            })
+            .under(crate::tests::rejoined_after(1_000));
         let engine = match open_with(&sim, &transport, config) {
             Ok(engine) => engine,
             Err(refused) => panic!("the group's join refused the open: {refused:?}"),
@@ -2046,12 +2046,12 @@ mod under_way {
                 closed.borrow_mut().push(link);
             }
         });
-        let config =
-            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
-                limits: crate::tests::rejoined_after(1_000),
+        let config = crate::tests::group_stack::member_config(1, group_at)
+            .with(|config| CoopConfig {
                 persistence: retried,
                 ..config
-            });
+            })
+            .under(crate::tests::rejoined_after(1_000));
         let engine = open_begun(&sim, &transport, config).expect("the open begins the join");
         assert!(!engine.has_transport(), "a join whose link did not open");
         sim.advance_ms(100);
@@ -2117,12 +2117,12 @@ mod under_way {
                 closed.borrow_mut().push(link);
             }
         });
-        let config =
-            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
-                limits: crate::tests::rejoined_after(1_000),
+        let config = crate::tests::group_stack::member_config(1, group_at)
+            .with(|config| CoopConfig {
                 persistence: retried,
                 ..config
-            });
+            })
+            .under(crate::tests::rejoined_after(1_000));
         match open_with(&sim, &transport, config) {
             Err(OpenError::Group(why)) => {
                 assert_eq!(why.endpoint, crate::EndpointAt::Group(0), "{why}");

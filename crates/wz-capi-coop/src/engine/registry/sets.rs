@@ -60,8 +60,6 @@ pub(in crate::engine) struct SetSource {
     /// The rows of each set's peer tables.
     #[cfg(wz_on_use)]
     peer: PeerRows,
-    /// The session limits a set's tables are held to.
-    limits: SessionLimits,
     /// Whether the dial role's face has a peer: `false` for a session that dials nothing.
     #[cfg(wz_on_use)]
     dial: bool,
@@ -75,8 +73,7 @@ impl SetSource {
     /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
     /// first the dial role's: every place, of `header` bytes, lent from `arena` as one run now and
     /// written by none of this; each set's keys kept in `keys`, whose directory names the session's
-    /// pools what its peer writes lies in, held to `limits`. Refused when the arena has not the
-    /// run, which one reserved by the plan that counts the places
+    /// pools what its peer writes lies in. Refused when the arena has not the run, which one reserved by the plan that counts the places
     /// (`ArenaPlan::lay_face_rows`) always has. The tests' form; an open lends the places as its
     /// plan laid them out ([`Self::laid`]).
     #[cfg(all(test, wz_face_spans))]
@@ -84,7 +81,6 @@ impl SetSource {
         arena: &mut Arena,
         keys: KeySpace,
         peers: &FacePeers,
-        limits: SessionLimits,
         header: usize,
     ) -> Result<Self, LendRefused> {
         let stride = Arena::span(header);
@@ -95,7 +91,6 @@ impl SetSource {
             stride: stride.unwrap_or(0),
             count,
             keys,
-            limits,
             #[cfg(test)]
             places: count,
         })
@@ -106,21 +101,13 @@ impl SetSource {
     /// place of `header` bytes for each of the plan's `count` sets (`ArenaPlan::face_sets`):
     /// every place is lent, none refused.
     #[cfg(wz_face_spans)]
-    pub(super) fn laid(
-        laid: &Laid,
-        at: At,
-        keys: KeySpace,
-        count: usize,
-        limits: SessionLimits,
-        header: usize,
-    ) -> Self {
+    pub(super) fn laid(laid: &Laid, at: At, keys: KeySpace, count: usize, header: usize) -> Self {
         let stride = Arena::span(header).unwrap_or(0);
         Self {
             first: laid.span(at, stride.saturating_mul(count)),
             stride,
             count,
             keys,
-            limits,
             #[cfg(test)]
             places: count,
         }
@@ -134,14 +121,12 @@ impl SetSource {
 
     /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
     /// first the dial role's: each table of a set counted from `peers`' rows of its peer's tables
-    /// and taking its memory at its first row, every key counted against `keys`, held to
-    /// `limits`. Takes nothing.
+    /// and taking its memory at its first row, every key counted against `keys`. Takes nothing.
     #[cfg(wz_on_use)]
-    pub(super) fn counted(keys: BudgetKeys, peers: &FacePeers, limits: SessionLimits) -> Self {
+    pub(super) fn counted(keys: BudgetKeys, peers: &FacePeers) -> Self {
         Self {
             keys,
             peer: peers.rows,
-            limits,
             dial: peers.dial,
             #[cfg(all(test, feature = "std"))]
             places: peers.sets(),
@@ -149,11 +134,11 @@ impl SetSource {
     }
 
     /// What builds the sets of the region's places: each set's keys kept in `keys`, the region's
-    /// key arena's space, held to `limits`. Takes nothing: a set of the region holds no rows of
+    /// key arena's space. Takes nothing: a set of the region holds no rows of
     /// its own beside its row.
     #[cfg(not(any(wz_face_spans, wz_on_use)))]
-    pub(super) fn region(keys: KeySpace, limits: SessionLimits) -> Self {
-        Self { keys, limits }
+    pub(super) fn region(keys: KeySpace) -> Self {
+        Self { keys }
     }
 
     /// How many places the session's faces take.
@@ -178,12 +163,17 @@ impl SetSource {
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
     /// the row of the face that takes place `at`: tables counted and taking their memory at their
-    /// first row, held to the session's limits, every key counted against the session's key
+    /// first row, held to the session's `limits`, every key counted against the session's key
     /// budget; tables counted to no row for a face with no peer. The record that holds the row
     /// writes the face's number and life into it.
     #[cfg(wz_on_use)]
     #[inline(never)]
-    pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
+    pub(super) fn build(
+        &mut self,
+        at: usize,
+        place: &mut MaybeUninit<RowHold>,
+        limits: &SessionLimits,
+    ) {
         let peer = if self.peered(at) {
             self.peer
         } else {
@@ -192,23 +182,23 @@ impl SetSource {
         // SAFETY: a `RowHold` of this form is its row, so this is the place of a row, reached by
         // nothing else, whose set columns `count_set_at` writes whole.
         unsafe {
-            FaceRow::count_set_at(
-                RowHold::row_at(place.as_mut_ptr()),
-                self.keys,
-                peer,
-                &self.limits,
-            );
+            FaceRow::count_set_at(RowHold::row_at(place.as_mut_ptr()), self.keys, peer, limits);
         }
     }
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
     /// the row of the face that takes place `at`: its peer's tables written over zero bytes, held
-    /// to the session's limits and handed the session's key arena, whose directory names the
+    /// to the session's `limits` and handed the session's key arena, whose directory names the
     /// session's pools where the arena lent them. The record that holds the row writes the face's
     /// number and life into it.
     #[cfg(not(wz_on_use))]
     #[inline(never)]
-    pub(super) fn build(&mut self, _at: usize, place: &mut MaybeUninit<RowHold>) {
+    pub(super) fn build(
+        &mut self,
+        _at: usize,
+        place: &mut MaybeUninit<RowHold>,
+        limits: &SessionLimits,
+    ) {
         // SAFETY: a `RowHold` is its row, so this is the place of a row, reached by
         // nothing else. Its peer's tables are written zero and its other set columns by
         // `write_set_over_zero`, whose peer's tables are those bytes (`ZeroEmpty`); the row's
@@ -217,7 +207,7 @@ impl SetSource {
         unsafe {
             let row = RowHold::row_at(place.as_mut_ptr());
             core::ptr::write_bytes(core::ptr::addr_of_mut!((*row).peer), 0, 1);
-            FaceRow::write_set_over_zero(row, &self.limits);
+            FaceRow::write_set_over_zero(row, limits);
             FaceRow::peer_at(row).keep_keys_in(LentKeys::from(self.keys));
         }
     }

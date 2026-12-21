@@ -98,7 +98,6 @@ fn base_config() -> CoopConfig {
         groups: 0,
         clock_moves: None,
         node_clock: None,
-        limits: wz_session_core::limits::SessionLimits::defaults(),
         process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_final: wz_capi_coop::InitialFinal::NO_LINK,
         reply_keys: Default::default(),
@@ -141,7 +140,12 @@ fn open(
             .drawing(),
         PosixClock,
         PosixEntropy,
-        OpenInput::of(config, endpoints, listen),
+        OpenInput::of(
+            config,
+            &wz_session_core::limits::SessionLimits::defaults(),
+            endpoints,
+            listen,
+        ),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {

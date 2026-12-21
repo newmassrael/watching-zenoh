@@ -27,7 +27,6 @@ use wz_session_core::sink::SampleRef;
 use super::entity_tables::lowered;
 use super::sim::{each_seed, IpEngine, Sim};
 use super::CatchAll;
-use crate::CoopConfig;
 
 /// Counts its own drop.
 struct Dropped(Arc<AtomicUsize>);
@@ -365,7 +364,7 @@ fn a_refused_subscribers_callback_is_dropped_once_with_the_refusal() {
         let sim = Sim::new(seed);
         let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(1)));
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| CoopConfig { limits, ..config }));
+        let engine = sim.open_ip(sim.config().under(limits));
         let held = Counts::default();
         declare(&engine, "demo/drop/a", held.subscriber_sink()).expect("a row is free");
         let refused = Counts::default();
@@ -391,7 +390,7 @@ fn a_matching_listeners_sink_is_let_go_of_on_each_end() {
         let sim = Sim::new(seed);
         let limits = lowered(|l| l.select_max_matching_listeners(Quota::at_most(1)));
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| CoopConfig { limits, ..config }));
+        let engine = sim.open_ip(sim.config().under(limits));
         let listen = |sink: MatchingSink| {
             engine.declare_matching_listener(FilterPlane::Subscribers, "demo/drop/m", sink, false)
         };
@@ -441,7 +440,7 @@ fn a_liveliness_subscribers_callback_is_dropped_once_on_each_end() {
 
         let limits = lowered(|l| l.select_max_liveliness_subscriptions(Quota::at_most(1)));
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| CoopConfig { limits, ..config }));
+        let engine = sim.open_ip(sim.config().under(limits));
         let sink = |counts: &Counts| {
             let guard = Dropped(counts.callbacks_dropped.clone());
             LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
@@ -493,7 +492,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
 
         let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
         let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| CoopConfig { limits, ..config }));
+        let engine = sim.open_ip(sim.config().under(limits));
         let sink = |counts: &Counts| -> QueryableSink {
             let guard = Dropped(counts.callbacks_dropped.clone());
             QueryableSink::shared(
