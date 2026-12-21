@@ -5432,10 +5432,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// input and its session's state, and, with `listen`, the node it reached, once. The read is
     /// the facts' one teller (`SiteFacts`): it holds the slot. A link whose send half another
     /// holder has leaves the face waiting for that holder (`FaceSite::read_wrote`). `took`:
-    /// whether the step took a unit of the link's input, a step that took none leaving none to
-    /// read at once (`ReadFacts::after_step`). Whether the step moved the link's session as the
-    /// facts told it before: established it, ended it or staged its Close, each an event of the
-    /// face's life.
+    /// whether the step took a unit of the link's input, a step that read it and took none leaving
+    /// none to read at once (`ReadFacts::after_step`), and one that read none of it, its time
+    /// served alone, saying nothing of what the link holds. Whether the step moved the link's
+    /// session as the facts told it before: established it, ended it or staged its Close, each an
+    /// event of the face's life.
     /// Nothing while no pump is written. `owes`: the link owes answers it had no room for
     /// (`Session::face_owes`), so it is waited on for its room as well as its input. `stopped`:
     /// its read stops for room (`Session::reads_stop_for_room`), the input it holds left unread,
@@ -12929,7 +12930,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return (u32::MAX, None);
             };
             (
-                holds_input || held.0.groups_hold_input(NONE_LENT),
+                holds_input || held.0.groups_hold_input(self.unread_rows(NONE_LENT)),
                 links.saturating_add(super::groups_up(&held.0.faces)),
                 0,
             )
@@ -13097,14 +13098,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             })
     }
 
-    /// Whether a face the read may turn holds input its link already took from its stack, as the
-    /// face's read last told it (`DirectFace::tell_facts`), read with nothing of the session
-    /// held, a face whose row is `lent` to another read's step passed over: what a program reads
-    /// to know a step has work (`Self::holds_input`). A read's wait reads the same in the walk
-    /// that gathers its faces' half (`Self::seat_wait`). A test may have every read find it so
-    /// (`Takes::input_held`).
+    /// Whether a face has input its next step reads, as the face's read last told it
+    /// (`DirectFace::tell_facts`), read with nothing of the session held: the one answer a step's
+    /// report is due by (`Self::holds_input`), and what a read's wait reads in the walk that
+    /// gathers its faces' half (`Self::seat_wait`). A face whose row is `lent` to another read's
+    /// step is passed over, and so is one the router does not read now, whose input waits for the
+    /// router to let it go. A test may have every read find it so (`Takes::input_held`).
     #[inline(always)]
     fn faces_hold_input(&self, lent: impl RowsLent) -> bool {
+        let lent = self.unread_rows(lent);
         #[cfg(test)]
         if self.takes.input_held.load(Ordering::Relaxed) {
             return true;
@@ -13123,10 +13125,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the session holds input its next read takes at once, with no wait: input a face's
-    /// link took from its stack and has not read through, or input its links hold that the
-    /// session's own wait counts as there (`TransportState::holds_input`). What a program that
-    /// steps the session reads to know a step now has work, and a simulated world whether the
-    /// session rests. Input still in the links' stack is the stack's to tell.
+    /// link took from its stack and has not read through, what the program queued on a link of
+    /// its own transport and no step read, or input its links hold that the session's own wait
+    /// counts as there (`TransportState::holds_input`). What a program that steps the session
+    /// reads to know a step now has work, and a simulated world whether the session rests. Input
+    /// still in the system's sockets is the system's to tell.
     pub fn holds_input(&self) -> bool {
         self.faces_hold_input(NONE_LENT) || self.groups_hold_input()
     }
@@ -13147,13 +13150,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Whether a group took a datagram its next step reads (`Groups::groups_hold_input`): none in
-    /// a build without groups.
+    /// `lent` with the rows the engine's router does not read now, whose input waits for the
+    /// router to let it go: what a look at the input the faces and groups hold passes over.
+    #[cfg(feature = "router")]
+    #[inline(always)]
+    fn unread_rows<R: RowsLent>(&self, lent: R) -> super::router_role::GatedRows<'_, R, L, C, Abi> {
+        self.gated_rows(lent)
+    }
+
+    /// `lent` itself: no router holds back a face's read.
+    #[cfg(not(feature = "router"))]
+    #[inline(always)]
+    fn unread_rows<R: RowsLent>(&self, lent: R) -> R {
+        lent
+    }
+
+    /// Whether a group took a datagram its next step reads (`Groups::groups_hold_input`), one the
+    /// router does not read now passed over: none in a build without groups.
     fn groups_hold_input(&self) -> bool {
         #[cfg(feature = "group")]
         {
             self.live()
-                .is_some_and(|held| held.0.groups_hold_input(NONE_LENT))
+                .is_some_and(|held| held.0.groups_hold_input(self.unread_rows(NONE_LENT)))
         }
         #[cfg(not(feature = "group"))]
         {
@@ -13403,6 +13421,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             (true, _, ReadInput::Due) | (false, true, _) => ThroughInput::Serve,
             (true, _, _) => return false,
         };
+        // A step that reads none of the link's input says nothing of what the link holds.
+        let reads = matches!(input, ThroughInput::Walk(_));
         // The Requests kept while the link owed go before any its input holds, once it owes none.
         #[cfg(wz_owes_answers)]
         if !owes && debts.keeps_requests() {
@@ -13566,7 +13586,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             read,
             #[cfg(wz_runtime_link_owes)]
             mark,
-            taken != 0,
+            taken != 0 || !reads,
             owes,
             stopped,
         );

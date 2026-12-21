@@ -290,9 +290,11 @@ pub trait SessionDatagramLink: LinkReadiness {
         None
     }
 
-    /// Whether the link holds input it has already taken from its stack: a whole batch read
-    /// together with the one before it, a datagram read while the loop waited. The next step
-    /// reads it, and a wait on the stack would not see it (`input_wait`, the heap profile's).
+    /// Whether the link holds input the next step reads without a wait: a whole batch read
+    /// together with the one before it, a datagram read while the loop waited, which a wait on
+    /// the stack would not see (`input_wait`, the heap profile's), or what the program queued on
+    /// a link of its own transport, which no system tells the program of. A link that cannot read
+    /// it until another gives a buffer back holds none (`waits_for_buffer`).
     fn holds_input(&self) -> bool {
         false
     }

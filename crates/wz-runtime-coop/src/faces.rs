@@ -440,7 +440,8 @@ pub trait FaceWire: FaceSession {
         self.finished()
     }
 
-    /// Whether the link holds input it has already taken from its stack.
+    /// Whether the link holds input its next step reads without a wait
+    /// ([`SessionDatagramLink::holds_input`]).
     fn holds_input(&self) -> bool;
 
     /// Whether the link owes its stack the rest of a frame it was handed.
@@ -526,7 +527,7 @@ pub trait FaceWire: FaceSession {
 /// the order the wait takes them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WireLook {
-    /// The link holds input it has already taken from its stack: the read waits for nothing.
+    /// The link holds input its next step reads: the read waits for nothing.
     HoldsInput,
     /// Its stack holds input it cannot read until another link gives a receive buffer back.
     WaitsForBuffer,
@@ -1366,7 +1367,7 @@ fn told_owes<P: WireParts>(parts: &P) -> Option<bool> {
 pub struct ReadFacts {
     /// Whether the link's handshake has completed ([`FaceSession::established`]).
     pub established: bool,
-    /// Whether the link holds input it has already taken from its stack
+    /// Whether the link holds input its next step reads without a wait
     /// ([`FaceWire::holds_input`]).
     pub holds_input: bool,
     /// Whether the link's stack holds input it cannot read until another link gives a receive
@@ -1432,10 +1433,10 @@ impl ReadFacts {
         CloseReason::of_word(self.close_word)
     }
 
-    /// The facts as a step of the link that took `took` (a unit of its input, or none) leaves
-    /// them: a step that took nothing leaves no input to read at once, whatever the link says it
-    /// holds, so the next read waits on the link instead of reading at once for nothing again, as
-    /// zenoh-pico's read waits on its socket after a read that brought nothing
+    /// The facts as a step that read the link's input and took `took` (a unit of it, or none)
+    /// leaves them: a step that took nothing leaves no input to read at once, whatever the link
+    /// says it holds, so the next read waits on the link instead of reading at once for nothing
+    /// again, as zenoh-pico's read waits on its socket after a read that brought nothing
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `return _z_socket_wait_readable(&iter, Z_CONFIG_SOCKET_TIMEOUT);`).
     #[must_use]
