@@ -1,11 +1,13 @@
-# rx-per-message: one received Push, from the socket to the callback, against zenoh-pico
+# One received Push against zenoh-pico
 
-Kind: structural replacement `rx-per-message`, step 0 (this note; no code); its steps are RX-1 (step 1),
+Status: in progress, 2026-12-21.
+
+One received Push, from the socket to the callback. Kind: structural replacement `rx-per-message`, step 0 (this note; no code); its steps are RX-1 (step 1),
 RX-4 (step 2), RX-5'a (step 3), RX-5'b (step 4), RX-3, RX-5 and RX-6, RX-2 withdrawn (section 4.2). Lane: `decl` (worktree
 `decl-lost-w`). Register row: `deploy/size-steps/register/rx-per-message.toml`.
 
 The multi-threaded pico C library loses most of its CPU per message on the receive side. This note
-reads one received Push line by line in zenoh-pico and in wz, in the form the library ships, marks
+reads one received Push line by line in zenoh-pico and in wz, in the library's default form, marks
 each piece of work only wz does, and names the bodies each step deletes and the step count each case
 reaches. No count of instructions is claimed here: every figure is marked R (read off the code) or
 E (estimated), and the per-function Ir reading that judges the steps comes from the measurement
@@ -41,7 +43,7 @@ The tables keep delivery plans in this form: `OnUse` names `PlanPresence = KeyPl
 (`crates/wz-session-core/src/bounded.rs:1401`), so a key the sender declared by its id carries the
 plan of the rows it reaches (section 3, W9).
 
-The measurement's twin, the multi-threaded release profile, adds `session-step`, `config-drive`,
+The measurement's twin, the multi-threaded profile `host-peer-ext-admin`, adds `session-step`, `config-drive`,
 `link-tasks`, `link-dispatch`, `task-attributes`, `task-deadlines`, `push-runs` and
 `concurrent-reads` to these. Its line reading shows `engine/push/repeats.rs` inlined in
 `DirectSink::walk_lent`: there every Push of a key after the first on its link is handed as a
