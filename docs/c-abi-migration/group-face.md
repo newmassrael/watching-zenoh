@@ -3,7 +3,7 @@
 Status: design, 2026-11-30, lane grp-face-1130, written on `aaba9523d4` from the lane branches
 named in section 4. Plan row A (the group a face of the one session, L3) and U5 (the group to its
 end state) of the byte plan for `pico-api-coop-nostd` (the twin) under zenoh-pico's 280,287 B. It
-extends `twin-sessions.md` (MC1 to MC8), `group-rows.md` (R1 to R4), `mcast-tx1.md` (F7, the
+extends `twin-sessions.md` (MC1 to MC8), the group rows lane (R1 to R4), `mcast-tx1.md` (F7, the
 group's send through the links' writer) and `transport-l2.md` (TR1 to TR6), and applies
 `docs/c-abi-architecture.md` P1 (one fact, one owner), P2 (sans-I/O core), P3 (region memory),
 P5 (static composition), P7 (one session lock at the facade) and 8.8 (the read of a group). Nothing

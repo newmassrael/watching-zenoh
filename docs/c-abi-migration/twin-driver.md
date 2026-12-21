@@ -1,16 +1,14 @@
-# The API twin's peer and multi-thread features, body by body (twin-driver)
+# The API twin's `peer` and `multi-thread` features, body by body
 
-Status: a reading and a design, 2026-11-28, on integration m `cd4e64b41a`, with steps W1, W2,
-W3, W5, R3b-1, R3b-2, S1, W4a, R3b-1z and W4g landed beside it, R3b-2 narrowed by R3b-2n and S1 repaired
-by S1r after main's measure (section 6), W4's count priced and not written (section 8.3), and the
-structure's steps read by line and designed (section 8).
-Nothing here was built, run or measured by this lane: every current
-figure is a reading named in section 1 or 8, every expected figure an estimate that says its basis. It
-extends `docs/size/readings/twin-areas.md` (which read the twin's driver area by job on an older tree),
-`docs/size/steps/peer-proportion.md`, `docs/size/steps/peer-rows.md` and `arch-l0-driver.md`, and changes none of them. The
-lane's subject, as the main session scoped it: what `peer` and `multi-thread` add to the API twin
-(`pico-api-coop-nostd`), every area of both; `multicast-transport` and `advanced` are other
-lanes' (the group as a face of the one session, and the advanced plane).
+Status: reference, 2026-12-22.
+
+What `peer` and `multi-thread` add to the API twin (`pico-api-coop-nostd`), every area of both, read
+by job against zenoh-pico (sections 1 to 4), the steps that took the shape out (section 5: all
+landed but W4, priced and not written) and the structure's next steps read by line (section 8: M4,
+P3, the accept). Every current figure is a reading named in section 1 or 8, every expected figure an
+estimate that says its basis. It extends `docs/size/readings/twin-areas.md`,
+`docs/size/steps/peer-proportion.md`, `docs/size/steps/peer-rows.md` and `arch-l0-driver.md`;
+`multicast-transport` and `advanced` are other notes'.
 
 ## 1. Readings
 
@@ -94,176 +92,17 @@ W5 and S1 (section 8.1), and its groups' legs the group's; M6 is the work zenoh-
 
 ## 6. Steps as landed
 
-| step | commit | what it did | what its tests hold |
-|---|---|---|---|
-| W1 | `e4c75fa416` | `CoopEngine::read_faces` (`crates/wz-capi-coop/src/engine/direct.rs`) takes its reader as a parameter (`task`), not as a const generic, and `held_elsewhere` with it; `#[cfg_attr(feature = "threads", inline(never))]` makes it one body where the read task (`read_on_task`) and a program's read (`read_direct`, the step's and `zp_read`'s) both call it. A build without `threads` has one caller and the attribute is off there, so its walk is inlined as before | no branch is new: the two branches the reader decides are held as they were. `tests::direct_receive::a_read_from_a_callback_reads_nothing` and `a_read_from_a_callback_of_the_sessions_own_put_reads_nothing` (a program's read, inside a callback and from the session's own put, reads nothing, as before); `tests::step::a_session_without_its_read_task_round_trips_by_its_steps_alone` and `a_step_is_refused_while_the_read_task_runs` (a program's step); `tests::listen_host::the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound` (the read task's quiet read after a turn: red if `read_on_task` passed `false`, as no quiet read would be entered); `tests::a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_return` |
-| W2 | `283e3babb3` | `CoopEngine::wait_until_let_go` (`crates/wz-capi-coop/src/engine.rs`) takes its table probe as `&dyn Fn(&CoopTables) -> bool` and no `settled` probe (every caller passed `self.releases().settled()`, now read in the loop); it is inlined whole, one delivery where every call runs on the caller's thread (the probe then read by nothing, so a build without `threads` links no probe), and its loop is `wait_for_let_go`, one body out of line for the subscriber's, the liveliness subscriber's, the queryable's and the get's release | no branch is new. `tests::local::an_undeclare_on_another_thread_waits_for_the_running_call` (red if the loop returned while the probe still finds the row); `tests::closure_drops::a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it` and `a_liveliness_subscriber_undeclared_while_a_token_owes_it_a_call_is_let_go_of_after_it` (each kind's probe); `tests::local_query::a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_get_returns` (the delivering thread returns at once) |
-| W5 | `61ca2909e2` | `CoopEngine::decide_put` (`crates/wz-capi-coop/src/engine.rs`) is `#[cfg_attr(wz_face_places, inline(never))]` and `#[cfg_attr(not(wz_face_places), inline(always))]`: one body where each face's leg is sent apart, called by a face's leg (`put_leg`), the take of its own (`decide_alone`) and the groups' two legs (`publish_to_groups_on`, `put_plain_groups_leg`); a build without `wz_face_places` (the client, the zenoh-pico preset's peer) inlines it whole as before | no branch is new, and no test tells a body called from one inlined: these hold the decision's behaviour across the change, and the explain report holds its size. `tests::plain_put`'s `a_put_looks_its_write_filters_row_up_once` (one lookup of the filter's row a put), `a_bare_put_reads_the_send_epoch_once`, `a_put_with_options_asks_its_filter_under_its_own_take`, `the_puts_of_a_publisher_at_one_send_epoch_are_written_from_its_plan`; `tests::group`'s `a_bare_put_through_its_filter_reaches_the_group_the_plain_way` and `a_put_on_an_empty_key_is_refused_on_the_groups_leg` (the groups' legs' decisions) |
-| W3 | `6a8fe6d321` | `CoopEngine::wait_for_slots` (`crates/wz-capi-coop/src/engine.rs`) takes what it sends again as data, `Again` (`#[cfg(feature = "listen")]`): `Fan { put, tx }`, the fan-out from the face it stopped at under the session, and `Alone { leg, alone, place }` (`not(wz_round)`), one face's leg over the wire its held place holds; one loop serves both: the wait with nothing held, the session taken (a fan-out marked as the session's holder, as before), the clock read and the links' owed writes made, the send again (a leg alone with the session let go of, and the session taken again for the clock and the links' waits), the links' waits read for the next pass. `wait_alone` is gone, and `send_leg_alone` reads a leg's first wait (the clock and the links' waits under a take of the session) before it hands the leg to the loop, which is where `wait_alone`'s first pass read it. The order of takes, marks, waits and sends is each kind's as before | no branch is new: each arm is the body of the loop it replaces. `tests::tx_pool::a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_does_not` (`threads`, `listen`, `tx-probe`: a blocking put by options, sent alone, finds no slot, waits, counted by `Takes::slot_waits_begun` and `slot_wakes`, and is delivered after; red if the `Alone` arm returned before its send again, or sent again with no wait while a link holds the slot) and `a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot` (`threads` off: the `Fan` arm) |
+Main measured W1 to S1 on `eed3b96b49` against `7dad16d25`: the twin 658,075 to 643,859 B
+(-14,216), the put's reading 0.82 to 0.79, and `pico-client-coop-nostd` +220, which was R3b-2's
+`give_back` linked into the client; R3b-2n gives each set back only in the lent form of a build that
+adds faces, taking those bytes back, and S1r repaired the two reds that measure found. R3b-1z and
+W4g landed after it. The commits hold each step's code and tests.
 
-| R3b-1 | `a546b0deb1` | `RawRows` (`crates/wz-session-core/src/row_pool.rs`) keeps a pooled table's first row as its index plus one, `NO_ROW` (zero) while it holds none; `first_row` and `set_first_row` are the one translation, and `NIL`, the chain's and the free list's end, wraps to and from `NO_ROW` through it, so `append`, `start`, `find_id` and `detach` read the chain as before. `BARE` and `DENSE` stay apart from every such word (a row's index plus one is at most `MAX_POOL_ROWS`, below `BARE`). The chain's links and the free list keep `NIL` | `row_pool::tests::an_empty_pooled_head_is_zero_bytes` (new: attached and after its last row goes back a pooled head is `(0, 0)`; with rows its first is `1` for row 0, red under the old word; a head of zero bytes takes rows of the pool and none of an own span); every other `row_pool` test (the walks, detach, split off, the other form read as none) holds the chain's behaviour |
-| R3b-2 | `bf13a6e981` | `registry::let_go` (`crates/wz-capi-coop/src/engine/registry.rs`), the one body of the registry's drop, drops the application's tables as before and then, where the arena holds the sets' rows (`not(wz_on_use)`), gives each set back (`FaceTables::give_back`: its gets cleared, `forget_peer`) and leaves the sets undropped, so no drop glue of a set is compiled; on use it drops them, as each table keeps its allocation | `registry::tests::a_registry_let_go_gives_back_every_row_its_faces_held` (new, `listen` or `group`: three faces' declarations hold three rows of the shared pools and their keys; after `let_go` the pools hold none and the key arena none; red if a set were left holding its rows); `a_dropped_registry_gives_back_the_keys_of_its_faces` (the drop as a whole) |
-| S1 | `2cce8bcc1c` | `CoopEngine::put_on_links` (`crates/wz-capi-coop/src/engine.rs`) sends a put's faces through `put_on_faces` where each face's leg is sent apart (`wz_face_places`). One take of the session, asked at its own place `DECIDING` (`crates/wz-capi-coop/src/engine/direct.rs`: no face's and no group's, so a droppable put behind any send, a groups' among them, tries the session again and is dropped on no face there), answers the put (`decide_put`), names its leg (`leg_of`, or the plan's key, which `WriteFilterRow::planned_put` now names on the sender's own text, `crates/wz-session-core/src/session_tables.rs`, so the leg outlives the take; `PlannedPut::key_on` is gone), keeps the plan of a first bare put, and numbers itself and marks each face it finds up (`mark_faces_up`: `DirectFaces::next_put` and the face table's column `DirectFace::up_at_take`, zeroed where a face's place is given a link). The session is let go of and `on_face_legs` sends each face whose column holds the take's number or a later one its leg alone (`send_leg_alone`; a droppable put's place tried by `try_leg`, a blocking one's waited for; the column read again with the place held). The groups' leg stays its own (`on_groups_leg`), and a session none of whose faces may be up takes nothing for them (`DirectFaces::any_awake`). `put_leg`, `publish_alone`, `alone_run`, `send_on_links`, `fan_out_leg`, `fan_out_in`, `publish_through`, `publish_on`, `Again::Fan` and `FaceTx::wait_for_room` are compiled only where the faces share one send place or the dial role's is the only one; that form's `on_faces` and `on_publish_legs`, and `FaceTx::reaches` and `holds`, are gone where each face keeps its own. A blocking put no longer waits for its link's room before its send: the send waits itself with the face's place held and nothing of the session, as a planned plain put sent alone already did | `tests::listen::a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone` (new; `threads`, a debug build, not `host-sys`, `wz_face_places`: a listener with two clients, one face's place held by the test's thread under `NoFaceWait`; a droppable put takes the session once, answers `Err(HeldConduit)`, and the free face's client hears it once and the held one's none; a blocking put after it takes the session once and both hear it; red if a put takes the session for each face, a droppable leg waits for the held place, or a leg reaches the held face); `tests::plain_put::a_plain_put_through_a_write_filter_marks_its_send_on_each_face` (restated: no face's send marked where each face's leg is sent alone, one elsewhere); `session_tables::tests::a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone` (the plan's key lies on the text the sender gave: red if named on the row's). Held as they were: `tests::plain_put`'s take counts (one take a put on a session of one face), `tests::group`'s (one take a put of a member whose dial role rests), `tests::direct_receive::a_publish_hands_each_face_a_leg_of_its_own` and `tests::one_thread`'s leg counts (through the seams, now a take's marks and `on_face_legs`), `tests::congestion::stalled_link` (a droppable put inside a blocking one's wait for room), `tests::tx_pool` (a blocking put sent alone waits for a slot) |
-| W4a | `4b30c1b9e9` | `full_for_untold` (`crates/wz-capi-coop/src/engine/told.rs`) takes the count of the departures untold as a closure and asks it only of a table past `max_faces`, so `Core::full_for_untold`'s walk of the faces is made at the accept of a full table alone; the rule stays the one function | `engine::told::tests::a_table_with_room_counts_no_untold_departure` (new: a table with room asks no count, a full one asks it once; red if the rule counted before it read the table full); `a_table_is_full_for_its_untold_departures_only_when_they_fill_it` (the rule, as before) |
-| R3b-2n | `4267cd7046` | `registry::let_go` (`crates/wz-capi-coop/src/engine/registry.rs`) gives each set back only in the lent form of a build that adds faces (`all(wz_lent, any(feature = "listen", feature = "group"))`), where `give_back` is linked anyway as the body that empties a face's set as the face goes (`Registry::let_go` of a face, `remove_accepted_faces`); elsewhere it drops the sets, as before R3b-2. Main's measure of `eed3b96b49` read `pico-client-coop-nostd` +220 B; read in the code: in a build of the dial role's face alone `remove_accepted_faces` zips the sets past the dial role's with `HeldPlaces::past_dial_mut`, an empty `[FaceId; 0]` there, so its loop and its `give_back` are compiled out, and R3b-2 linked `give_back` (`gets.clear`, `PeerTables::forget_peer`, which also makes each table and stage ready for a next face) for the let-go alone, in place of the one set's drop glue | no branch is new: each arm is one the forms took before (`bf13a6e981`'s give-back where faces come and go, the drop elsewhere). `registry::tests::a_registry_let_go_gives_back_every_row_its_faces_held` (`listen` or `group`: the give-back arm, as before); `a_dropped_registry_gives_back_the_keys_of_its_faces` (every lent build: the give-back arm with `listen` or `group`, the drop arm with `runtime-plan` alone; red in either if a set's keys stayed in the key arena), its comment now naming both arms |
-| S1r | `63237e2b43`, `fbd1ce38da` | the two reds main read on `eed3b96b49`. `DirectFaces::next_put` (`crates/wz-capi-coop/src/engine/direct.rs`) numbers a take by `saturating_add(1)`: `clippy::arithmetic_side_effects`, denied outside tests, refused the plain add; at the word's end the number stays at its last, above the zero of a link placed after a take, where a wrap would read zero and send that link a put it was not up for. `asked_tests` (`crates/wz-capi-coop/src/engine.rs`) read `Asked::stops` in a test built in every form, while `stops` is built only where a leg after the first asks it (`any(not(wz_face_places), feature = "group")`): a build with `face-send-places` and `listen` and no `group` (`--no-default-features --features std,listen,face-send-places`, and the non-default tests gate's `std,key-matching-listener,face-send-places,listen,query,queryable`) failed with E0599. The stops asserts are now one test under that cfg | `asked_tests::the_first_leg_answers_the_put` (every form: the first leg's answer stands, a later one changes nothing); `a_put_answered_unsent_stops_the_legs_after_it` (where `stops` is built: a put no leg answered and a sent put stop nothing, a held-back or not-plain one stops every later leg; red if a sent put stopped the legs after it or an unsent one did not). `next_put` is held by S1's tests as before (`tests::listen::a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone`); no test reaches 2^64 takes |
-| R3b-1z | `05d0223ef8` | `ZeroTables` (`crates/wz-session-core/src/bounded.rs`) names a policy each of whose tables a peer writes is `ZeroEmpty`: its ids tables and pooled sequences, its key handle, its epoch and its room to compose in; `Region` and `Lent` are such policies (`PooledRows`, whose zero head is R3b-1's `NO_ROW`, `PooledIdMap` and `ComposeRow` now say `ZeroEmpty`). The peer's side, its remote subscribers, queryables and tokens and `PeerTables` say `ZeroEmpty` for every `ZeroTables` policy, where they said it of `Region` alone. `push_unpeered` (`crates/wz-capi-coop/src/engine/registry.rs`), where every lent set is made, writes its row zero and makes the set by `FaceTables::rowless_over_zero`, now built wherever the tables are not taken on use, so `PeerTables::init_in` and the tables' `Default`s are not linked by the lent open; `rowless_in` stays the on-use form's. A table of a shared pool made over zero bytes and handed no space reads a pool as its own where `Self::new`'s reads none: the one such set is the dial role's in a session that dials nothing, whose peer never writes | `peer_tables::lent_tests::lent_peer_tables_of_zero_bytes_are_the_tables_init_in_writes` (new: tables of the lent policy made from zeroed bytes and lent their rows take the bytes `init_in`'s take, stage one reply and one `Final` and refuse the next, and, with the declarations, hold a subscriber in a row of the session's pool and match it; red if a zero head took no row of its pool, the compose row read as lent, or a bound stayed at zero); `registry::tests::a_lent_set_over_zero_bytes_holds_its_empty_peer_to_the_sessions_limits` (new, `wz_lent`: red if `rowless_over_zero` left the peer at the zero quota, admitting no alias); `a_session_that_dials_nothing_keeps_its_one_set_for_the_face_that_comes` (the unpeered set of no rows, held as before) and `a_registry_let_go_gives_back_every_row_its_faces_held` (sets made over zero bytes take and give back pool rows) |
-| W4g | `0ff8ef0bf2` | `ReservedRows::reach` (`crates/wz-runtime-coop/src/faces.rs`) joins the free places before the place an accept or an attach reaches to the walk by one `push` of `TablePlace::free` each, while the walk is not past that place, where it resized the vector: the room for every place is reserved by `with_dial` and `reach` refuses a place past it first, so no push allocates, as no resize did | no branch is new. `faces::tests::a_table_of_many_faces_walks_its_places_up_to_the_last_face_held` (a face put at place 4 makes the walk five places long, the reserved room unchanged, the last place put; red if the loop stopped one place short, `<` for `<=`, as the put at 4 would find no place, or if a push grew the room); `a_table_of_many_faces_keeps_each_face_at_its_place` |
+## 7. Verification
 
-Expected on main's measure against `cd4e64b41a`: W1 the twin's sessions area -1,000 to -1,500 and
-driver -150 to -300 (`zext_session_step` down to its door's own part, about 500 of 2,288, the
-walk one body); W2 the twin's sessions area -300 to -600. Neither moves `pico-client-coop-nostd`
-(no `threads`: one reader, and the release wait one delivery, as before) nor its receive Ir. W5:
-the twin -2,000 to -2,500 (`decide_put` one body of about 950 where four copies held 3,493);
-W3 -500 to -800 (`wait_alone`'s loop machinery). Neither moves `pico-client-coop-nostd`, which
-builds neither `listen` nor `wz_face_places`, nor its receive Ir. A step that does not shrink
-the twin is reverted, and this section says why.
-
-R3b-1 is the representation the zero set needs and shrinks nothing itself: about 0 (+0 to +30 B
-where shared pools are linked). R3b-2: the twin -400 to -700 (`drop_from` 779 of `registry::let_go`'s
-1,019 is the sets' drop glue, against a loop of one `give_back` call); the zenoh-pico preset's
-peer the same kind of bytes; the client, whose `give_back` was not linked before (it removes no
-face), trades its one set's drop glue for `give_back`'s body, the same releases: -100 to +100, the
-case main reads first. Neither moves a receive.
-
-S1: the twin -3,000 to -4,000 (section 8.1: a face's leg past its decision, about 3,050, `publish_alone` 1,369, `alone_run`, `send_on_links`, `fan_out_in` and the `Fan` arm of `wait_for_slots`, against `put_on_faces`, one body of about 1,500 with `mark_faces_up` and the column's two reads). `pico-client-coop-nostd` and the zenoh-pico preset's peer build no `wz_face_places` and keep `put_leg`; their one change is the plan's key named on the put's own text, the same instructions: 0 B. W4a: about 0 B in the twin (the count's walk moves behind the fullness test), 0 B in the client, which builds no `listen`. Neither moves a receive.
-
-Main's measure of `eed3b96b49` against main `7dad16d25`: the twin 658,075 to 643,859 B
-(-14,216), the put's reading 0.82 to 0.79; `pico-client-coop-nostd` 182,670 to 182,890 (+220),
-which R3b-2n reads as R3b-2's `give_back` linked into the client (row above), outside the -100 to
-+100 R3b-2 expected for it. Expected of R3b-2n: the client -220 B against `eed3b96b49`, back to
-main's let-go; the rest of the lane builds nothing new into it (W1's reader a constant there, W2's
-wait one delivery, W5's decision inlined as before, W3 and S1 behind `listen` and
-`wz_face_places` but for the plan's key, named on the put's text with the same instructions, and
-R3b-1's pools not linked there), so 0 B against main. The twin and the zenoh-pico preset's peer
-build `listen`, the give-back arm: unchanged. S1r: 0 B (a saturating add where a plain one stood,
-in the twin alone; a test's cfg). Neither moves a receive.
-
-R3b-1z: the twin -450 to -550 (`PeerTables::init_in`, 539 B on `cd4e64b41a`, out with the
-`Default`s it inlines, for one `memset` call of the set's bytes in `push_unpeered`;
-`rowless_over_zero` is `rowless_in` less its call of `init_in`). `pico-client-coop-nostd`
-(`os-host,link-udp`: neither `runtime-plan`, `listen` nor `group`) is the region's form, whose
-one set was made over the region's zero bytes already (`placed`): 0 B. The zenoh-pico preset's
-peer as the twin. No receive moves; a lent open writes each set's bytes zero once where it wrote
-each table's empty fields.
-
-W4g: the twin -400 to -650 (`resize_with` 360 and `extend_trusted` 353 inlined in
-`accept_links` on `cd4e64b41a`, out, for a loop of a load, a compare, the push's capacity test and
-two stores; `RawVec::grow_one` of the place's type, which `with_dial`'s push may link already,
-in at most). `pico-client-coop-nostd`: 0 B (its table is `OneRow`, no `reach`). The zenoh-pico
-preset's peer as the twin. No receive moves.
-
-## 7. Verification (the main session's)
-
-This lane built and ran nothing. For W1 and W2:
-
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,query,queryable,liveliness,local-subscriber,local-queryable`
-  (the default features carry `threads`: both readers, and the release waited for on other
-  threads); the tests named in section 6 among them;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std`
-  (one reader, the release one delivery);
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
-  and the same with `--no-default-features --features std` (`task` is read only under
-  `threads`, passed on to `held_elsewhere` in every build);
-- the explain report of `pico-api-coop-nostd`: `zext_session_step` and the read task's
-  `run_body` (one walk between them), `read_faces` as a body of its own, and the three
-  `wait_until_let_go` copies gone for one `wait_for_let_go`; and `pico-client-coop-nostd`
-  unchanged.
-
-For W5 and W3:
-
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
-  (the defaults carry `threads` and `face-send-places`: `wz_face_places`, one
-  decision body, both arms of the wait); `tests::plain_put`, `tests::group` and `tests::tx_pool`
-  among them;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen`
-  (no `threads`: the decision inlined, the `Fan` arm alone reached, `tx_pool`'s one-thread test),
-  with the open question above of whether a set without the defaults builds the crate;
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
-  and the same with `--no-default-features --features std,listen` and with
-  `--no-default-features --features std` (no `listen`: no `Again` and no loop);
-- the explain report of `pico-api-coop-nostd`: `decide_put` one body, gone from
-  `put_on_links::{closure#1}`, `decide_alone`, `publish_to_groups_on` and
-  `put_plain_groups_leg`; `wait_alone` gone from `send_leg_alone`; `pico-client-coop-nostd`
-  unchanged.
-
-For R3b-1 and R3b-2:
-
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib row_pool`
-  (`an_empty_pooled_head_is_zero_bytes` among them);
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
-  (`a_registry_let_go_gives_back_every_row_its_faces_held`,
-  `a_dropped_registry_gives_back_the_keys_of_its_faces`), and the crate's whole `--lib` run
-  with the same features, whose sessions drop their registries at each close;
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`;
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
-  and the crate's on-use set (`tables-on-use`), where `let_go` drops the sets;
-- the explain report: `registry::let_go` without `drop_from` in the twin and the peer preset,
-  and the client's case.
-
-For S1 and W4a:
-
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,app-transport,query,queryable,liveliness,local-subscriber,local-queryable`
-  (the defaults carry `threads`, `tx-held-wait` and `face-send-places`:
-  `wz_face_places`, `put_on_faces`); `tests::listen`, `tests::plain_put`, `tests::group`,
-  `tests::direct_receive`, `tests::congestion` and `tests::tx_pool` among them;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,connectivity engine::told`
-  (W4a's two tests; `told` is a module of `connectivity`, its rule of `listen`);
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone`;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,listen`
-  (the faces share one send place: `put_leg` and the `Fan` arm), with the open question above;
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`;
-  the same with `--features listen,query,queryable` (no `group`: `Asked::stops` not built), with
-  `--features group` (no `listen`: no `Then`, no probe), with `--no-default-features --features std,listen,face-send-places`
-  (each face's place, one thread), with `--no-default-features --features std,listen` and with
-  `--no-default-features --features std` (the dial role's face alone);
-  `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`;
-- the explain report of `pico-api-coop-nostd`: `put_on_links::{closure#1}`, `publish_alone`,
-  `send_on_links` and `fan_out_in` gone, `put_on_faces` one body; `pico-client-coop-nostd`
-  unchanged.
-
-For R3b-2n and S1r:
-
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
-  (the give-back arm: `a_registry_let_go_gives_back_every_row_its_faces_held`,
-  `a_dropped_registry_gives_back_the_keys_of_its_faces`);
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features runtime-plan registry::tests`
-  (the lent form of the dial role's face alone: the drop arm, `a_dropped_registry_gives_back_the_keys_of_its_faces`;
-  the non-default tests gate's `engine::decl_watch::` leg builds a superset of these features);
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --no-default-features --features std,key-matching-listener,face-send-places,listen,query,queryable asked_tests`
-  (where E0599 was: `the_first_leg_answers_the_put` alone) and
-  `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib asked_tests` (the defaults
-  build no `wz_face_places`, taking no face past the dial role's: both tests);
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`
-  (`next_put`), the same with `--no-default-features --features std,listen,face-send-places`,
-  with `--features runtime-plan` and with `--no-default-features --features std`;
-- the explain report of `pico-client-coop-nostd`: no `give_back` or `forget_peer` in
-  `registry::let_go`, the case at main's bytes; the twin's `registry::let_go` as at `eed3b96b49`.
-
-For R3b-1z:
-
-- `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib peer_tables::lent_tests`
-  and the same with `--features peer-row-pools,codec-declare,declare-subscriber` (the shared
-  pools and the declaration: `lent_peer_tables_of_zero_bytes_are_the_tables_init_in_writes`
-  whole); `cargo test --manifest-path crates/Cargo.toml -p wz-session-core --lib row_pool`;
-- `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable registry::tests`
-  (`a_lent_set_over_zero_bytes_holds_its_empty_peer_to_the_sessions_limits` among them), the same
-  with `--features runtime-plan` (the dial role's face alone, lent), and the crate's whole `--lib`
-  run with the first features (every lent open makes its sets this way);
-- `cargo clippy --manifest-path crates/Cargo.toml -p wz-session-core --all-targets -- -D warnings`
-  and with `--features peer-row-pools`; `cargo clippy --manifest-path crates/Cargo.toml -p wz-capi-coop --features listen,group,query,queryable,liveliness,local-subscriber,local-queryable --all-targets -- -D warnings`,
-  with `--features runtime-plan`, with `--features tables-on-use` (`rowless_in` alone) and with
-  `--no-default-features --features std` (the region form: `rowless_over_zero` as before);
-- the explain report of `pico-api-coop-nostd` and `pico-client-coop-nostd`: no
-  `PeerTables::init_in`, `push_unpeered` calling `memset` and `rowless_over_zero`.
-
-For W4g:
-
-- `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib faces::tests` (the two
-  tests in section 6 among them), and `cargo clippy --manifest-path crates/Cargo.toml -p wz-runtime-coop --all-targets -- -D warnings`
-  with the crate's default features and with `--features listen`;
-- the explain report of `pico-api-coop-nostd`: no `resize_with` or `extend_trusted` over
-  `TablePlace` in `accept_links`.
+Each step is judged by main's `size_ledger_gate.py --per-feature` and `--explain` of the twin
+against the base, `pico-client-coop-nostd` not up and its receive Ir unchanged; a step that does
+not shrink the twin is reverted.
 
 ## 8. The structure first: the legs, the sets and the accept, read by line
 

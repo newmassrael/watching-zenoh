@@ -3,8 +3,8 @@
 Status: in progress, 2026-11-30.
 
 Step B7 of `twin-budget.md` section 4 under the owner's ruling of its section 3.0: advanced is an
-extension on the one session's rows, with no host of its own. It follows `twin-advanced.md` (AS1
-to AS8, the steps that thinned the host in place) and replaces the host where that note trimmed
+extension on the one session's rows, with no host of its own. It follows the advanced lane's AS1
+to AS8 (the steps that thinned the host in place) and replaces the host where that lane trimmed
 it: the advanced publisher and subscriber become kinds of the session's entity rows, and their
 doors the plain pub/sub doors with an option block. This note holds the reading against
 zenoh-pico (sections 1 to 3), the target and what it deletes (sections 4 to 7) and the steps as
@@ -154,8 +154,8 @@ As section 3.0 of `twin-budget.md` writes it, for advanced:
 - **Shared state holds data only**: the block is data; what a call needs (the engine, the key) is
   passed down from the row, never copied into the block.
 
-When the L3 entity tables land (`docs/c-abi-migration/kinds-cost.md` on the client-transport
-lane: K1 `SessionTables::release_drained_row`, a declaration as `DeclaredRow` of a
+When the L3 entity tables land (`docs/c-abi-migration/entity-machine.md`; K1
+`SessionTables::release_drained_row` is landed, a declaration as `DeclaredRow` of a
 `DeclaredTable`), the advanced kinds become variants of that table's row kind and their blocks
 its columns; this note writes its rows on the doors' and the port's existing entity rows
 (`PlainPublisher`, `PlainQueryable`, `EntityRow`) and edits none of that lane's files.
@@ -218,7 +218,7 @@ does not settle.
 |---|---:|---|---|
 | the session core's get family the step turns on (`engine-host`: selector parameters, timeout, target, consolidation, reply source info) | part of the 23,305 not named for advanced (section 1) | zenoh-pico's advanced needs `Z_FEATURE_QUERY`, and its query step counts that code; whether the twin's per-feature base for `advanced` holds `query` decides whether this belongs to the step at all | main's per-feature reading with `query` in the base of `advanced` (section 8, item 2); counted in the step, it is an attribution row for the owner (`twin-budget.md` section 7), not a body this lane can delete |
 | the `_time` grammar (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877, `parse_duration_with` 361) | 4,874 | the number itself is already read by the C library's `strtod` on a unix host (`time_number`), as zenoh-pico reads it; what is left is the grammar that refuses a selector zenoh-pico's reader takes as far as it parses | a behaviour row under D-API-1 (`twin-budget.md` section 2.4), cost 4,874 |
-| a miss listener that may retract itself in its own call (`twin-advanced.md` section 1) | 1,846 over zenoh-pico's 742 | the call is counted so the retraction waits for it; zenoh-pico's intmap has no such wait | a behaviour row under D-API-1, cost at most 1,846 |
+| a miss listener that may retract itself in its own call (`crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs`) | 1,846 over zenoh-pico's 742 | the call is counted so the retraction waits for it; zenoh-pico's intmap has no such wait | a behaviour row under D-API-1, cost at most 1,846 |
 
 With both behaviour rows kept, the finished replacement is at or under +40,468 (33,748 + 4,874 +
 1,846); the step's own target, everything else, is +33,748.
@@ -231,7 +231,7 @@ With both behaviour rows kept, the finished replacement is at or under +40,468 (
 - The `_time` grammar over the wall clock (4,874 B in sessions): zenoh-pico's `strtod` is outside
   its count (`twin-budget.md` section 2.4).
 - The miss listeners' calls counted so a listener may retract itself in its own call
-  (`twin-advanced.md` section 1): a behaviour zenoh-pico's intmap lacks; kept.
+  (`crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs`): a behaviour zenoh-pico's intmap lacks; kept.
 
 ## 7. P1 in detail: the pico door's advanced publisher
 

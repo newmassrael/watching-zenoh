@@ -1,13 +1,20 @@
-# Lane port-bind: a listener binds port 0 and its dialler is told where it bound
+# Test listeners bound to port 0
 
-The hook's whole-crate leg of `wz-capi-c` (`--features clock-source,event-ring,supervision,
-resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload`,
+Status: in progress, 2026-12-22.
+
+How a test's listener binds port 0 and its dialler is told where it bound, so that no port number
+exists before the bind (P1 landed for the `interceptors` files of `wz-capi-c`; section 4 is the
+open order for the other users of `free_port`). The fact of where a listener bound is
+`wz-capi-core`'s (section 2).
+
+The reason: the hook's whole-crate leg of `wz-capi-c` (`--features
+clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload`,
 183 tests at once) went red in
 `files::interceptors::a_low_pass_filter_drops_a_payload_past_its_limit_on_both_paths`: the
 listener's `z_open` answered `Z_ENETWORK` (-4) at "the listener opens with its policy". The same
 build passes the file alone (6 of 6). The listener was stated at a number `free_port()` had
 handed out a moment before. Tests are deterministic and are not retried, so the cause is read and
-the structure that admits it is removed. The branch is `port-bind-1128`, from `2d82d62e56`.
+the structure that admits it is removed.
 
 ## 1. The reading: what can hold a picked number
 
@@ -51,8 +58,8 @@ this through `SessionInfo::locators`.
   library, not a C door. zenoh-c 1.10.2 has no door for a session's locators (its header lists
   locators only for a hello and a link), and upstream Rust's `SessionInfo::locators` is
   unstable. A C door (`wz_capi_c_info_locators`) would be an exported symbol with the ABI pin
-  (`scripts/lib/capi_c_abi_pin.py`), the header and the size budget behind it: a product
-  decision, not taken here. The function exports nothing, so the cdylib's dynamic symbol table
+  (`scripts/lib/capi_c_abi_pin.py`), the header and the size budget behind it: a decision
+  about the exported surface, not taken here. The function exports nothing, so the cdylib's dynamic symbol table
   and the zenoh-pico preset's libraries are unchanged; the receive path is not touched.
 - `crates/wz-capi-c/tests/it/listening.rs` is the test side: `LOOPBACK_ANY_PORT` is the
   listener's `listen/endpoints`, and `dial_endpoints(&listener)` the dialler's
@@ -66,13 +73,10 @@ this through `SessionInfo::locators`.
 | Step | Commit | What it did | What its tests hold |
 |---|---|---|---|
 | P1 | `1a4f450289` | `info_locators`; the four `interceptors*` files bind `tcp/127.0.0.1:0` and dial the locator their listener lists | `session::locator_tests`: a peer stated at port 0 lists one `tcp/127.0.0.1:<port>` with a port that is not 0, a client told only that locator opens, and the client, which listens on nothing, lists none; a null loan and a gravestone list `None`. The 21 tests of `files::interceptors*` hold what they held, with no number chosen before a bind |
-| P2 | this commit | this note | none |
 
 ## 4. The other users of `free_port`, and their order
 
-Read by text on `2d82d62e56` (calls counted with the mentions in comments): 115 files besides the
-four above, 344 occurrences. A file moves in a step of its own, with its tests, and lands in the
-table above. Each falls in one class, decided when its step reads it:
+A file moves in a step of its own, with its tests, and lands in the table above. Each falls in one class, decided when its step reads it:
 
 - A, listener first: an in-process listener opened before its dialler. It binds port 0 and the
   dialler reads where it bound (the helper above in `wz-capi-c`; `info_locators` in its unit
@@ -93,142 +97,9 @@ The order: the whole-crate leg that went red first, so the rest of `wz-capi-c`'s
 (A or E), then its unit tests (A), then `wz-capi-pico` (B), the engine-holding tests (C), and the
 child programs (D) last, because each needs its program to report its locator.
 
-### 4.1 `wz-capi-c`, integration tests (A or E)
-
-| File | Occurrences |
-|---|---|
-| `crates/wz-capi-c/tests/it/files/locality_roundtrip.rs` | 9 |
-| `crates/wz-capi-c/tests/it/files/put_cost.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/switch_doors.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/gossip_introduces.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/link_kinds_roundtrip.rs` | 3 |
-| `crates/wz-capi-c/tests/it/files/local_delivery_thread.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/node_advanced.rs` | 4 |
-| `crates/wz-capi-c/tests/it/files/node_group.rs` | 3 |
-| `crates/wz-capi-c/tests/it/files/scouting_autoconnect.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/connect_retry_open.rs` | 12 |
-| `crates/wz-capi-c/tests/it/files/scouting_open.rs` | 9 |
-| `crates/wz-capi-c/tests/it/files/accept_bounds.rs` | 3 |
-| `crates/wz-capi-c/tests/it/files/liveliness_get_own_tokens.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/transport_events_roundtrip.rs` | 4 |
-| `crates/wz-capi-c/tests/it/files/time_base_open.rs` | 2 |
-| `crates/wz-capi-c/tests/it/files/source_info_roundtrip.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/listener_auth.rs` | 11 |
-| `crates/wz-capi-c/tests/it/files/session_roles.rs` | 34 |
-| `crates/wz-capi-c/tests/it/files/parallel_faces_roundtrip.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/timestamp_roundtrip.rs` | 2 |
-| `crates/wz-capi-c/tests/it/files/listen_set.rs` | 15 |
-| `crates/wz-capi-c/tests/it/files/group_roundtrip.rs` | 3 |
-| `crates/wz-capi-c/tests/it/files/fragmentation_roundtrip.rs` | 5 |
-| `crates/wz-capi-c/tests/it/files/peer_put_routing.rs` | 3 |
-| `crates/wz-capi-c/tests/it/files/segment_sender_roundtrip.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/node_connectivity.rs` | 2 |
-
-### 4.2 `wz-capi-c`, unit tests (A)
-
-| File | Occurrences |
-|---|---|
-| `crates/wz-capi-c/src/publisher.rs` | 1 |
-| `crates/wz-capi-c/src/switch_doors.rs` | 1 |
-| `crates/wz-capi-c/src/session.rs` | 2 |
-
-### 4.3 `wz-capi-pico` (B, or E)
-
-| File | Occurrences |
-|---|---|
-| `crates/wz-capi-pico/tests/open_heap.rs` | 1 |
-| `crates/wz-capi-pico/tests/clock_source_stamps.rs` | 1 |
-| `crates/wz-capi-pico/tests/snapshot_admin_space.rs` | 1 |
-| `crates/wz-capi-pico/tests/snapshot_doors.rs` | 1 |
-| `crates/wz-capi-pico/tests/tls_handshake_drop_event.rs` | 2 |
-| `crates/wz-capi-pico/tests/object_pool_doors.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/teardown_drain.rs` | 3 |
-| `crates/wz-capi-pico/tests/it/files/segment_sender_doors.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/reply_err_options_roundtrip.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/open_refuses_a_refused_clock.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/matching_listener_release.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/get_roundtrip.rs` | 8 |
-| `crates/wz-capi-pico/tests/it/files/replay_cache_doors.rs` | 5 |
-| `crates/wz-capi-pico/tests/it/files/local_delivery.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/session_check.rs` | 4 |
-| `crates/wz-capi-pico/tests/it/files/key_ids.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/coop_threads_share_a_session.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/advanced_subscriber_faces.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/noncanon_keys_refused.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/ws_link_roundtrip.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/fragmentation_roundtrip.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/client_only_dials_a_listener.rs` | 12 |
-| `crates/wz-capi-pico/tests/it/files/blocking_callback_keeps_session.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/queryable_roundtrip.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/accept_timeout.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/remote_only_queryable.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/publisher_declared_options_roundtrip.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/liveliness_face_death.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/listener_multipeer.rs` | 6 |
-| `crates/wz-capi-pico/tests/it/files/matching_listener_refused.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/get_to_peer_door.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/listen_and_connect.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/remote_only_local_delivery.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/admin_space_roundtrip.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/pubsub_roundtrip.rs` | 6 |
-| `crates/wz-capi-pico/tests/it/files/time_base_accept.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/matching_multiface.rs` | 5 |
-| `crates/wz-capi-pico/tests/it/files/mutual_dial.rs` | 4 |
-| `crates/wz-capi-pico/tests/it/files/closed_session_declarations.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/connectivity_events.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/decl_watch_doors.rs` | 3 |
-| `crates/wz-capi-pico/tests/it/files/payload_release.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/batch_size_per_session.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/connect_group_roundtrip.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/open_scouts_for_a_locator.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/open_in_turn.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/session_memory_door.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/reply_options_roundtrip.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/put_source_info_roundtrip.rs` | 2 |
-| `crates/wz-capi-pico/tests/it/files/session_step_door.rs` | 1 |
-| `crates/wz-capi-pico/tests/it/files/querier_declared_encoding_roundtrip.rs` | 1 |
-| `crates/wz-capi-pico/tests/no_heap_after_open.rs` | 1 |
-| `crates/wz-capi-pico/tests/observation_links.rs` | 1 |
-| `crates/wz-capi-pico/src/time_base.rs` | 1 |
-
-### 4.4 Tests that hold the engine (C, or E)
-
-| File | Occurrences |
-|---|---|
-| `crates/wz-runtime-tokio/tests/it/files/static_scout_open.rs` | 3 |
-| `crates/wz-zenoh/src/api/scouting.rs` | 2 |
-| `crates/wz-capi-core/src/drive.rs` | 2 |
-| `crates/wz-capi-core/src/drive/router_node/engine/port_tests.rs` | 3 |
-| `crates/wz-capi-coop/src/tests.rs` | 2 |
-
-### 4.5 Child programs (D, or E)
-
-| File | Occurrences |
-|---|---|
-| `crates/wz-capi-c/tests/it/files/listener_auth_zenohd_interop.rs` | 5 |
-| `crates/wz-capi-c/tests/it/files/router_node_zenohd_interop.rs` | 19 |
-| `crates/wz-capi-c/tests/it/files/redial_zenohd_interop.rs` | 1 |
-| `crates/wz-capi-c/tests/it/files/config_verdict_zenohd_interop.rs` | 2 |
-| `crates/wz-capi-c/tests/it/files/router_node_zenoh_ext_group_interop.rs` | 6 |
-| `crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs` | 1 |
-| `crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs` | 2 |
-| `crates/wz-integration-tests/tests/it/files/pico_initial_interest_twice_and_diff.rs` | 1 |
-| `crates/wz-integration-tests/tests/it/files/wz_fixed_memory_tls_zenohd_interop.rs` | 2 |
-| `crates/wz-integration-tests/tests/it/files/pico_read_task_twice_and_diff.rs` | 1 |
-| `crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs` | 16 |
-| `crates/wz-integration-tests/tests/it/files/wz_declared_publisher_zenohd_interop.rs` | 3 |
-| `crates/wz-integration-tests/tests/it/files/wz_declared_commander_zenohd_target_matrix.rs` | 1 |
-| `crates/wz-integration-tests/tests/it/files/wz_declared_commander_zenohd_interop.rs` | 2 |
-| `crates/wz-integration-tests/tests/it/files/wz_declared_node_zenohd_interop.rs` | 1 |
-| `crates/wz-ap-demo/tests/it/files/node_clock_bound_binary.rs` | 1 |
-| `crates/wz-ap-demo/tests/it/files/sessions_file_binary.rs` | 1 |
-| `crates/wz-ap-demo/tests/it/files/peer_start_window_binary.rs` | 5 |
-| `crates/wz-ap-demo/tests/it/files/client_connect_phase_binary.rs` | 1 |
-| `crates/wz-integration-tests/tests/it/files/pico_dials_a_wz_listener.rs` | 1 |
-| `crates/wz-ap-demo/tests/it/files/peer_start_window_binary_from_a_config_file.rs` | 1 |
-| `crates/wz-integration-tests/tests/it/files/pico_listen_and_connect_twice_and_diff.rs` | 2 |
-| `crates/wz-integration-tests/tests/it/files/pico_connectivity_diff.rs` | 1 |
-| `crates/wz-integration-tests/src/lib.rs` | 1 |
-| `crates/wz-integration-tests/tests/it/files/wz_declared_querier_zenohd_interop.rs` | 2 |
+The files of each class are read from the tree when the step that moves them starts
+(`rg -c 'free_port\(' crates`), not kept here: `wz-capi-c`'s `tests/it/files` (A or E) and its
+unit tests (A); `wz-capi-pico`'s `tests` and `tests/it/files` (B, or E); the tests that hold the
+engine in `wz-capi-core`, `wz-capi-coop`, `wz-zenoh` and `wz-runtime-tokio` (C, or E); the
+zenohd, zenoh-pico, zenoh-c and `wz-ap-demo` interop files of `wz-capi-c`, `wz-integration-tests`
+and `wz-ap-demo` (D, or E).

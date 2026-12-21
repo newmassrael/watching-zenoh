@@ -1,15 +1,19 @@
-# Windows lane (win-p99): the round trip's tail against zenoh-pico's
+# Windows round-trip tail against zenoh-pico
 
-Status: attribution measured on pc3-win (Windows 11 x64, Intel Core Ultra 7 155H, timer resolution 1 ms
-set by another process, power plan Balanced), 2026-11-28. Branch `win-p99-1128` holds the bench's
-change (section 2), the put sent with the session let go of (section 4.2) and the fix of the spin its
-first form made (section 4.3). Under disturbance W's tail is still longer than P's (section 4.4): it is
-ping's main thread descheduled by the disturbance twice as often, with no wait of wz in it (section 4.5).
-Every figure below is a reading of this lane, and says which.
+Status: reference, 2026-12-22.
+
+What the tcp and multicast round-trip tail rows of the Windows performance ceilings say, measured on
+pc3-win (Windows 11 x64, Intel Core Ultra 7 155H, timer resolution 1 ms set by another process,
+power plan Balanced) on 2026-11-28: the two modes of a busy host and the 0.2% foreign-use limit
+derived from them (section 2), the session lock held across the socket send and the put sent
+without it (sections 4.1 to 4.3), and the disturbed tail, which is the thread descheduled inside the
+kernel's loopback send with no wait of wz in it (sections 4.4 to 4.6). The ceilings are
+`deploy/pico_perf_ceiling_windows.json`; every figure below names the reading it is.
 
 ## 1. What the ceilings say
 
-`deploy/pico_perf_ceiling_windows.json` holds, for each row, `ratio_at_most`: the upper end of the
+`deploy/pico_perf_ceiling_windows.json` held, for each row, before the re-fill of section 6,
+`ratio_at_most`: the upper end of the
 bootstrap 95% interval of W over P over the medians of three repetitions (`perf_matrix.py`,
 `fill_row`: `ceil3(reading.hi)`), from run `windows-20261127T074002` of package 41988298bc. The
 tcp p99 rows of 2.42 to 2.96 are those upper ends, not ratios: the point ratios of that run are
@@ -64,10 +68,6 @@ highest W readings of those runs); the busy run's cells shared 0.2 to 1.1%.
 
 `perf_probe -H FILE` writes each counted round trip as `<start_ns> <rtt_ns>`, in the order made,
 so a tail is read as a histogram and in time.
-
-Not built or run here: `perf_matrix.py selftest` (the lane may not run the gate scripts; the
-selftest has a new expectation for `limit_said`); the changed `perf_matrix.ps1` ran on pc3-win for
-the runs of this section.
 
 ## 3. Rows that a quiet host does not move
 
@@ -341,9 +341,6 @@ when ping's main thread took its quantum ends, the kernel frames resolved throug
 
 ## 6. Re-measuring every Windows row
 
-A full run (`perf_matrix.ps1 -Mode run`, 3 repetitions, tcp, udp and multicast, both batchings,
-both workloads, three sizes) of package 99c88e8372 under the 0.2% limit was started on pc3-win with
-this lane's runner (`C:\wzperf\win-p99\work-base\runs`, log `C:\wzperf\win-p99\full.log`), on a
-plan whose package fields and limit were set by hand. Its rows are not read here: the table is
-re-filled from a run whose plan `windows-plan` of this tree writes, judged by
-`python3 scripts/host-bench/perf_matrix.py --gate <run>/perf.json --without-external` on Linux.
+The Windows rows were re-filled from the 0.2% run of package 99c88e8372, written by the
+`windows-plan` of the tree and judged by `scripts/host-bench/perf_matrix.py --gate`; the rows and
+their ceilings are read in `docs/size/readings/closure.md`.

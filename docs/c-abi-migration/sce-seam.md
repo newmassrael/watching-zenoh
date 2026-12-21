@@ -1,4 +1,6 @@
-# The SCE seam of the C ABI (section 5 step 7)
+# The SCE seam of the C ABI
+
+Status: in progress, 2026-12-22.
 
 This note designs the C ABI side of the seam between hand-written code and the code SCE
 generates from wz's documents: what the cooperative engine and the zenoh-pico preset's doors call
@@ -8,13 +10,9 @@ lands, and the steps with the measures that judge them. It extends
 `docs/zenoh-logic-as-sce-kinds.md` (section 5, the target structure); it changes neither's
 decisions.
 
-Read on the tree `b5a09705b1`, at the SCE pin `66e9b2b953`. SCE's own main was read at
-`16949f61f62` (64 commits past the pin) and its branches where named, and read again at
-`37b0fa4c05e`, the revision the pin moves to next (branch `sce-pin-1128`): the 30 commits
-between the two are ADR 0155's (cold codecs as field tables, section 1.1), and none of the
-three branches this note names (`adr0111-amend`, `adr0111-pool`, `map-lent`) is an ancestor
-of `37b0fa4c05e`, nor is ADR 0154 on that main, so what this note says of them is still read off
-branches.
+Its SCE facts were read at the SCE pin `66e9b2b953` and at SCE main `37b0fa4c05e` (2026-11-28);
+the three SCE branches it names (`adr0111-amend`, `adr0111-pool`, `map-lent`) and ADR 0154 were not
+on SCE main then, so what it says of them is read off branches. S0 and S1 are landed (section 9).
 
 ## 1. The owning track
 
@@ -61,9 +59,9 @@ slower).
   Section 4 does.
 - **The C build of the preset.** Layer Bc compiles each unit alone; no lane links a C11 core
   into a library, and no statechart of `sources/` runs on a target (none has a scenario). The
-  zenoh-pico preset's release library is Rust, and every generated part of it is the Rust
+  zenoh-pico preset's library is Rust, and every generated part of it is the Rust
   emission (section 3).
-- **The cost of the generated parts in the release library.** The census counts source lines;
+- **The cost of the generated parts in the library.** The census counts source lines;
   the size ledger counts bytes by area, and puts generated code in the area of the module that
   includes it (`out/<crate>/x.rs` to the including module; `sce_rust_runtime` to transport,
   `sce_forge_runtime` to codec, `sce_portable_bytes` to language, `deploy/size_ledger.json`).
@@ -223,7 +221,7 @@ does, and an exhausted table answers a refusal at the ask that needed it.
 ### 4.7 One description, two bindings
 
 The seam is stated once, as the documents' interfaces: link rows, event schemas, the ask inputs
-and outputs. SCE emits it for Rust and for C11. The release library is one language: the Rust
+and outputs. SCE emits it for Rust and for C11. The preset's library is one language: the Rust
 façade calls the Rust emission directly, inlined under fat LTO (P5), and no call crosses
 `extern "C"` inside the library. The C11 emission of the same documents is judged against it by
 running the same scenario traces through both (census section 5 item 5): first as a lane beside the
@@ -283,7 +281,7 @@ landing (section 1.1's rule).
 | S0 | nothing | this note: the seam's register (section 3) and its target (section 4) | none | landed |
 | S1 | nothing | the size ledger's explain report splits each area's wz bytes by who wrote their source (generated: a file under `out/`; SCE runtime: a file under `vendor/sce/`; hand-written: any other file; no source line), per area and for the library; the baseline recorded for the ledger's four cases | the report itself; the area totals do not move | the baseline is in `docs/size/win-budget/size.md` beside the area readings |
 | S2 | nothing (a `sce-static` datamodel; section 8 says what is to be proven first) | the decisions the binding makes with kinds SCE has, first the link's walk: the endpoint row, the dial's stage, the timeouts and the choice among the classified events move from `link_life.rs` into `unicast_link.scxml`; the host gives the input, the machine decides (section 8) | sessions area (`link_life` and the generated `unicast_link` are both `wz_session_core`'s; S1's split: generated up, hand-written down by more); the open and close row of `ir-send-query.md`; the `link_life` and `dial_in_flight` tests; a model of the walk in `docs/formal/` | `link_life.rs` raises one event per input, holds no number of the walk, and reads of the machine its state and its published row |
-| T | runtime totality in SCE | P6 for `sce-rust-runtime`, `sce-forge-runtime`, `sce-portable-bytes` on the release path: no panic reachable from input, measured as the panic sites the release library links from them; the codec's per-file panic locations (architecture section 3, L1) | the size gate's forbidden symbols; the language area | no panic path from an SCE runtime in `pico-client-coop-nostd` |
+| T | runtime totality in SCE | P6 for `sce-rust-runtime`, `sce-forge-runtime`, `sce-portable-bytes` on the preset's library path: no panic reachable from input, measured as the panic sites the library links from them; the codec's per-file panic locations (architecture section 3, L1) | the size gate's forbidden symbols; the language area | no panic path from an SCE runtime in `pico-client-coop-nostd` |
 | S3 | ADR 0111 steps 2 and 3 (lent pool, transmit side) | the transmit book (`link_storage.rs`, W4) becomes the generated pool over the region (`Pool::over`, headroom, `SlotIndex`); the session machine opens, appends and arms batches with their outcomes; the driver takes armed slots | Ir per put (`ir-send-query.md`); transport area; batches per burst (the batching cells); allocations after open 0 | no hand-written batch or lend book on the send path |
 | S4 | ADR 0111 steps 4 and 5 (a machine imports a link; the receive coupling), and the generated decode of one pass (`ir-receive.md` section 7) | the in-place receive becomes `pump_into`: a batch split into typed messages, the rx slot lent to events and outputs, the refusal record; the decode-error decisions (close, drop, ignore) move into the session machine | Ir per received message by stage (`ir-receive.md`; record decode at most 350); transport and codec areas | `rx-in-place`'s hand-written walk is gone |
 | S5 | ADR 0111 amendment (asked link open, explicit host ends) and step 7 (drive and ask) | the dial plan into the document (one invoke, one locator); the engine's session lock, its read task's turn and its deferred callbacks become the drive; doors become asks; `z_close` an ask answered later; every `Drop` end of section 1.2 an `ended` input | p99 cells (`docs/c-abi-migration/win-p99.md`); Ir per put from a callback (R3069 order test); the stack bound under `SCE_MAX_ASK_DEPTH`; `PicoApiService.tla` refinement; the proof of ADR 0084's inbox that SCE's formal work runs | no `Arc` count or `Drop` order decides a protocol end |
@@ -300,7 +298,7 @@ made one set. A step that lands before its architecture step has nothing to move
   measurement host:** a document edit is landed with its regenerated `out/**` and the S1 split
   around it. Section 8 designs it; whether a `sce-static` machine builds into the no-allocator
   image is its first measure (section 8.7).
-- **A C build of the preset.** Whether the zenoh-pico preset is to ship also as an image built from
+- **A C build of the preset.** Whether the zenoh-pico preset is to be built also as an image from
   the C11 emission with a C driver (no Rust toolchain) is the owner's choice; this note's seam
   allows it (section 4.7) and does not require it.
 - **Which machine holds a session's tables** (one session machine with the entity maps, or a
@@ -486,12 +484,12 @@ Which way the sessions area goes is not estimated here: the host loses the walk 
 classification, the generated machine gains its guards, assignments and a typed payload. The
 ledger decides, by the rule of section 1.1.
 
-## 9. Record of landed steps
+## 9. Landed steps
 
-| step | commit | what it did | what holds it |
-|---|---|---|---|
-| S0 | `bae9be3a81` | this note: the register of the seam (section 3), its target (section 4), the steps (section 6) | none (a design) |
-| S1 | `5b2d0e59a7` | `scripts/lib/size_ledger_gate.py --explain`: every wz source file is read in the checkout by its path (`RustSources.checkout_file`) and named generated (under `out/`), SCE runtime (under `vendor/sce/`) or hand-written (`source_origin`); each area's wz side and the whole library say their bytes by origin, bytes of no source file apart (`origin_bytes`), printed against the previous report (`previous_origins`); each wz source file's row says its origin; report schema 6. Nothing is graded by it and no area moves | four selftest arms: the checkout path of a file and of one outside it; the origin of a file by its path's segments (`out/`, `vendor/sce/`, `output/`, `vendor/scel/`, the cargo home, the standard library); the split of each area and of the library adding up to the bytes; the printed split against a previous report, a part given as no number and a report with no split. The baseline (the split of the four cases) is the main session's `--explain` run, recorded in `docs/size/win-budget/size.md` |
+S0 is this note. S1 is `scripts/lib/size_ledger_gate.py --explain`'s split of every area and of the
+library by source origin (generated under `out/`, SCE runtime under `vendor/sce/`, hand-written),
+report schema 6, held by its selftest; its baseline for the ledger's four cases is in
+`docs/size/win-budget/size.md`.
 
 ## 10. The open's request: the link machine's turn printed as code
 
@@ -525,7 +523,7 @@ less the arms' own work), and the link machine's other turns (a close, a lease's
 `*_from_rows`, `Turn::run` and `Turn::take_event` rows gone from the link machine's path and the
 open at about W 53,000 or under; the size ledger's sessions area not above its reading before (the
 proposal's own bound); the `link_life` and `dial_in_flight` tests and S2's model of the walk
-unchanged. Done when the link machine's turn in the shipped preset runs no row walk.
+unchanged. Done when the link machine's turn in the preset's library runs no row walk.
 
 **How it meets S2.** S2 moves the link's walk into `unicast_link.scxml`, which makes the document
 the machine more of the open; printed as code, that move costs the open no interpretation, so the two

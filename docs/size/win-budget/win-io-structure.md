@@ -97,9 +97,10 @@ value locks, so the cfg `wz_face_places`: `crates/wz-capi-coop/build.rs`), on `d
   then `WaitOnAddress`; a release that finds it contended wakes one sleeper.
 - **Copies (R).** A received batch is written by the kernel into the link's receive buffer and lent
   to the callback where it lies; a payload the callback keeps is shared by a count (rx-share P2,
-  `docs/c-abi-migration/rx-share.md`). A put is encoded once into the link's transmit slot and the
+  `CountedByteCells`, `crates/wz-session-core/src/byte_cells.rs`). A put is encoded once into the link's transmit slot and the
   kernel copies it out. zenoh-pico makes the same three: the kernel into its `zbuf`, the encode
-  into its `wbuf`, the kernel out (`rx-share.md` section 1 for its counted payload).
+  into its `wbuf`, the kernel out (its payload is an arc slice of the receive buffer,
+  `vendor/zenoh-pico/src/protocol/codec.c` @ `_z_arc_slice_wrap_slice_rc`).
 
 zenoh-pico 1.10.2 on Windows, from the vendored source:
 
@@ -256,7 +257,7 @@ poll before the read.
   `SIO_UDP_CONNRESET` stays off on every datagram socket.
 - **The receive pool.** A posted receive holds one buffer of the session's pool from post to
   completion. The pool holds one a socket the read task reads, plus the spares a kept payload uses
-  (rx-share section 2): a payload shared by count keeps its buffer, and the row posts into another.
+  (`CountedByteCells`): a payload shared by count keeps its buffer, and the row posts into another.
 
 ### 4.2 The send
 

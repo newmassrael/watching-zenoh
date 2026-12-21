@@ -71,7 +71,7 @@ lock, the pump's wait set and read task (`threads`), the tickers' clock. `CoopEn
 
 Every table is a slot map on the one untyped core (`slot_map`: `Core`, `RawSlots`, `ChainSlots`), a row's
 shape a value (stride, drop) so take, find, remove, pin and walk are one body for every table
-(rowstore section 10); what is typed is a column's move in and out.
+(rowstore section 3); what is typed is a column's move in and out.
 
 **Face rows** (`FaceRow`, one table, its columns in the two halves of 3.3, `caps::MAX_FACES` rows: the dial role's face at place 0, accepted
 and attached faces, group rows; B2 adds members as peers of a group row):
