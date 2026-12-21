@@ -18,10 +18,7 @@
 #[cfg(feature = "session-step")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "app-transport")]
-use std::sync::Arc;
-
-#[cfg(feature = "app-transport")]
-use wz_session_core::app_transport::{AppTransport, DriveRefused};
+use wz_session_core::app_transport::{AppTransport, DriveRefused, TransportHold};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::config_state;
@@ -91,7 +88,7 @@ pub(crate) struct DriveThread {
     word: usize,
     /// The program's transport the session opened over, bound to `word` by this session.
     #[cfg(feature = "app-transport")]
-    transport: Option<Arc<AppTransport>>,
+    transport: Option<TransportHold>,
     /// Whether a step of the session is under way, on the drive thread.
     #[cfg(feature = "session-step")]
     stepping: AtomicBool,
@@ -102,7 +99,7 @@ impl DriveThread {
     /// the config hands it one, which is bound to this thread first: refused with
     /// `WZ_CAPI_C_E_NOT_DRIVE_THREAD` when another thread holds the transport's binding.
     pub(crate) fn bind(
-        #[cfg(feature = "app-transport")] transport: Option<&Arc<AppTransport>>,
+        #[cfg(feature = "app-transport")] transport: Option<&TransportHold>,
     ) -> Result<Self, ZResult> {
         let word = wz_capi_coop::calling_thread();
         #[cfg(feature = "app-transport")]
@@ -301,7 +298,7 @@ mod settle_tests {
     use wz_session_core::app_link_table::{
         AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
     };
-    use wz_session_core::app_transport::{AppPort, AppTransport};
+    use wz_session_core::app_transport::{AppPort, AppTransport, TransportHold};
     use wz_session_core::limit_binding::Quota;
 
     use super::*;
@@ -342,11 +339,12 @@ mod settle_tests {
     }
 
     /// A transport that can be bound to a drive thread, and what its program was told to close.
-    fn bindable() -> (Arc<Closes>, Arc<AppTransport>) {
+    fn bindable() -> (Arc<Closes>, TransportHold) {
         let closes = Arc::new(Closes::default());
-        let transport = Arc::new(
-            AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&closes))))
-                .with_thread_reader(wz_platform::os::current_word),
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            Port(Arc::clone(&closes)),
+            Some(wz_platform::os::current_word),
         );
         (closes, transport)
     }

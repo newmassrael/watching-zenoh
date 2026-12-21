@@ -1103,7 +1103,7 @@ struct ConfigKeeps {
     time_base: Option<wz_node_time::time_base::TimeBaseHold>,
     /// The program's transport the session opens its links over, in place of the host's.
     #[cfg(feature = "app-transport")]
-    transport: Option<std::sync::Arc<wz_session_core::app_transport::AppTransport>>,
+    transport: Option<wz_session_core::app_transport::TransportHold>,
     /// Whether the read task or the application drives the session.
     #[cfg(feature = "config-drive")]
     drive: crate::drive_mode::Drive,

@@ -58,7 +58,9 @@ use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, AppLinkTable, DatagramFacts, DatagramRead, LinkHandle, LinkInterest,
     OpenProgress, StreamRead, DATAGRAM_MAX,
 };
-use wz_session_core::app_transport::{AppTransport, ReadyAt, RowsLease, Sent, SessionTransport};
+use wz_session_core::app_transport::{
+    AppTransport, ReadyAt, RowsLease, Sent, SessionTransport, TransportHold,
+};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
@@ -909,7 +911,7 @@ fn begin_link(
         .begin_open(kind, locator)
         .ok_or(LinkOpenError::Exhausted)?;
     Ok(Held {
-        transport: Arc::clone(&session.transport),
+        transport: session.transport.clone(),
         handle,
         // The transport's one wake, so the open's wait and every wait after it, on this link or
         // on several of the transport's at once, hand the table the same waker.
@@ -1013,7 +1015,7 @@ impl Port {
 
 /// One link of the program's transport as this engine's seams hold it: released when it drops.
 struct Held {
-    transport: Arc<AppTransport>,
+    transport: TransportHold,
     handle: LinkHandle,
     /// The transport's wake ([`AppWaits`]), which every wait on the link hands the program's
     /// calls.
@@ -1086,9 +1088,9 @@ impl Held {
 
     /// A link the program opened on its own (a stream or a source it accepted on a listener),
     /// held with the wake of the transport it came on, `waits` (its listener's).
-    fn accepted(transport: &Arc<AppTransport>, waits: &wait::Waits, handle: LinkHandle) -> Self {
+    fn accepted(transport: &TransportHold, waits: &wait::Waits, handle: LinkHandle) -> Self {
         Self {
-            transport: Arc::clone(transport),
+            transport: transport.clone(),
             handle,
             waits: waits.clone(),
         }
@@ -1263,7 +1265,7 @@ fn until(
 /// and the program's call that brings the side wakes them all; each looks again under its lock.
 #[derive(Clone)]
 pub struct AppWaits {
-    transport: Arc<AppTransport>,
+    transport: TransportHold,
     wake: wait::Waits,
     /// The word the session's lent rows are marked in (`SessionLinks::lend_program_queues`):
     /// `None` where it lent none, each of its links then in a row of the heap. It lies in the
@@ -1293,7 +1295,7 @@ impl AppWaits {
     /// The waits of the links of `transport`, with a wake of their own: the waits a test makes
     /// of links no session lends a wake.
     #[cfg(test)]
-    fn new(transport: Arc<AppTransport>) -> Self {
+    fn new(transport: TransportHold) -> Self {
         Self {
             transport,
             wake: wait::Waits::heap(),
@@ -1303,7 +1305,7 @@ impl AppWaits {
 
     /// The waits of the links of `transport`, whose wake the session lends them at its open
     /// (`SessionLinks::lend_wake`): until then each wait looks once.
-    fn unwoken(transport: Arc<AppTransport>) -> Self {
+    fn unwoken(transport: TransportHold) -> Self {
         Self {
             transport,
             wake: wait::Waits::new(),
@@ -2223,7 +2225,7 @@ pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
 impl AppLinks {
     /// Links over `transport`, as the session whose bound it carries opens them.
     pub fn new(transport: SessionTransport) -> Self {
-        let waits = AppWaits::unwoken(Arc::clone(&transport.transport));
+        let waits = AppWaits::unwoken(transport.transport.clone());
         Self {
             transport,
             waits,
@@ -2324,7 +2326,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             owner_waits,
             clock,
         } = making;
-        let mut waits = AppWaits::unwoken(Arc::clone(&transport.transport));
+        let mut waits = AppWaits::unwoken(transport.transport.clone());
         if let Some(clock) = clock {
             waits.wake.count_on(clock);
         }
@@ -2822,19 +2824,17 @@ mod tests {
         }
     }
 
-    fn transport() -> (Arc<Script>, Arc<AppTransport>) {
+    fn transport() -> (Arc<Script>, TransportHold) {
         let script = Arc::new(Script::default());
-        let transport = Arc::new(AppTransport::new(
-            AppLinkTable::new(),
-            Box::new(Port(Arc::clone(&script))),
-        ));
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), Port(Arc::clone(&script)), None);
         (script, transport)
     }
 
     /// `transport` as a session whose links queue at most `bound` bytes opens links over it.
-    fn session(transport: &Arc<AppTransport>, bound: usize) -> SessionTransport {
+    fn session(transport: &TransportHold, bound: usize) -> SessionTransport {
         SessionTransport {
-            transport: Arc::clone(transport),
+            transport: transport.clone(),
             queue: wz_session_core::limit_binding::Quota::at_most(bound),
             rows: None,
         }
@@ -2908,7 +2908,7 @@ mod tests {
         let (script, transport) = transport();
         let stream = AppStreamSocket::dial(
             &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
+            &AppWaits::new(transport.clone()),
             PEER,
         )
         .expect("the program answers up");
@@ -2941,7 +2941,7 @@ mod tests {
     fn a_write_answers_what_the_program_took_and_the_socket_keeps_nothing() {
         let (script, transport) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
-        let waits = AppWaits::new(Arc::clone(&transport));
+        let waits = AppWaits::new(transport.clone());
         let stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
         let handle = stream.held.handle;
         let outside = WaitOn::AppLink(handle);
@@ -2979,7 +2979,7 @@ mod tests {
         let (_script, transport) = transport();
         let stream = AppStreamSocket::dial(
             &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
+            &AppWaits::new(transport.clone()),
             PEER,
         )
         .unwrap();
@@ -3010,7 +3010,7 @@ mod tests {
         let (_script, transport) = transport();
         let stream = AppStreamSocket::dial(
             &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
+            &AppWaits::new(transport.clone()),
             PEER,
         )
         .unwrap();
@@ -3087,7 +3087,7 @@ mod tests {
                 let (script, transport) = transport();
                 let stream = AppStreamSocket::dial(
                     &session(&transport, 64),
-                    &AppWaits::new(Arc::clone(&transport)),
+                    &AppWaits::new(transport.clone()),
                     PEER,
                 )
                 .unwrap();
@@ -3131,10 +3131,10 @@ mod tests {
     #[test]
     fn the_program_closes_a_link_once_and_never_one_whose_end_it_told_first() {
         use wz_session_core::link::{LinkCause, LinkCauseKind};
-        let dial = |transport: &Arc<AppTransport>| {
+        let dial = |transport: &TransportHold| {
             AppStreamSocket::dial(
                 &session(transport, 64),
-                &AppWaits::new(Arc::clone(transport)),
+                &AppWaits::new(transport.clone()),
                 PEER,
             )
         };
@@ -3218,7 +3218,7 @@ mod tests {
         let (script, transport) = transport();
         let socket = AppDatagramSocket::dial(
             &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
+            &AppWaits::new(transport.clone()),
             PEER,
         )
         .unwrap();
@@ -3257,7 +3257,7 @@ mod tests {
         let (script, transport) = transport();
         let socket = AppDatagramSocket::dial(
             &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
+            &AppWaits::new(transport.clone()),
             PEER,
         )
         .unwrap();
@@ -3295,7 +3295,7 @@ mod tests {
         for stated in [Some(cause), None] {
             let socket = AppDatagramSocket::dial(
                 &session(&transport, 64),
-                &AppWaits::new(Arc::clone(&transport)),
+                &AppWaits::new(transport.clone()),
                 PEER,
             )
             .unwrap();
@@ -3334,10 +3334,7 @@ mod tests {
         let GroupHalves {
             transport: mut group,
             ..
-        } = joined(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-        );
+        } = joined(&session(&transport, 64), &AppWaits::new(transport.clone()));
         let handle = group.held.as_ref().unwrap().handle;
         *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(1)];
         assert_eq!(group.try_send_to_group(b"part"), GroupSend::Failed);
@@ -3353,10 +3350,7 @@ mod tests {
         let GroupHalves {
             transport: mut group,
             receive: mut half,
-        } = joined(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-        );
+        } = joined(&session(&transport, 64), &AppWaits::new(transport.clone()));
         assert!(group.open());
         assert!(group.carrier_up());
         let handle = group.held.as_ref().unwrap().handle;
@@ -3393,10 +3387,7 @@ mod tests {
         let GroupHalves {
             transport: mut group,
             receive: mut half,
-        } = joined(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-        );
+        } = joined(&session(&transport, 64), &AppWaits::new(transport.clone()));
         assert!(half.keeps_input());
         let handle = group.held.as_ref().unwrap().handle;
         for bytes in [b"one".as_slice(), b"two".as_slice()] {
@@ -3441,10 +3432,7 @@ mod tests {
         let GroupHalves {
             transport: mut group,
             receive: mut half,
-        } = joined(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-        );
+        } = joined(&session(&transport, 64), &AppWaits::new(transport.clone()));
         let handle = group.held.as_ref().unwrap().handle;
         transport
             .received(handle, b"ask", Some("udp/198.51.100.20:7447"))
@@ -3480,7 +3468,7 @@ mod tests {
     #[test]
     fn a_group_datagram_the_program_cannot_take_is_full_until_it_is_writable() {
         let (script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
+        let waits = AppWaits::new(transport.clone());
         let GroupHalves {
             transport: mut group,
             receive: mut half,
@@ -3533,13 +3521,10 @@ mod tests {
     fn a_groups_socket_refuses_at_once_a_sender_that_may_not_wait() {
         let (script, transport) = transport();
         let held = || {
-            joined(
-                &session(&transport, 64),
-                &AppWaits::new(Arc::clone(&transport)),
-            )
-            .transport
-            .held
-            .expect("the joined link")
+            joined(&session(&transport, 64), &AppWaits::new(transport.clone()))
+                .transport
+                .held
+                .expect("the joined link")
         };
         let blocked = || *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let socket = AppGroupSocket::new(held(), false);
@@ -3660,12 +3645,10 @@ mod tests {
         }
     }
 
-    fn deferred() -> (Arc<Script>, Arc<AppTransport>) {
+    fn deferred() -> (Arc<Script>, TransportHold) {
         let script = Arc::new(Script::default());
-        let transport = Arc::new(AppTransport::new(
-            AppLinkTable::new(),
-            Box::new(Deferred(Arc::clone(&script))),
-        ));
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), Deferred(Arc::clone(&script)), None);
         (script, transport)
     }
 
@@ -3715,7 +3698,7 @@ mod tests {
 
         let (script, transport) = deferred();
         let links = AppLinks::new(session(&transport, 64)).woken();
-        let waits = AppWaits::new(Arc::clone(&transport));
+        let waits = AppWaits::new(transport.clone());
         let mut made = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -3973,7 +3956,7 @@ mod tests {
         // A dialled link reads the source the program names.
         let dialled = AppDatagramSocket::dial(
             &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
+            &AppWaits::new(transport.clone()),
             PEER,
         )
         .unwrap();
@@ -3996,7 +3979,7 @@ mod tests {
     #[test]
     fn a_wait_that_tells_ready_moves_only_the_links_with_input_to_the_front() {
         let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
+        let waits = AppWaits::new(transport.clone());
         let quiet = joined(&session(&transport, 64), &waits).receive;
         let fed = joined(&session(&transport, 64), &waits).receive;
         let (quiet, fed) = (
@@ -4024,7 +4007,7 @@ mod tests {
     #[test]
     fn a_wait_over_several_links_ends_on_the_input_of_the_last() {
         let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
+        let waits = AppWaits::new(transport.clone());
         let quiet = joined(&session(&transport, 64), &waits).receive;
         let fed = joined(&session(&transport, 64), &waits).receive;
         let (quiet, fed) = (
@@ -4056,7 +4039,7 @@ mod tests {
         static CELLS: ByteCells<8, 1> = ByteCells::new();
         let member = SocketAddr::from(([198, 51, 100, 20], 7447));
         let (_script, transport) = transport();
-        let waits = AppWaits::new(Arc::clone(&transport));
+        let waits = AppWaits::new(transport.clone());
         let join = |rx| {
             AppGroupTransport::join(
                 &session(&transport, 64),
@@ -4465,7 +4448,7 @@ mod tests {
     #[test]
     fn every_bounded_open_counts_on_the_one_clock_of_its_links() {
         const ROUNDS: usize = 3;
-        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let transport = AppTransport::over_port(AppLinkTable::new(), Unanswered, None);
         let until = Arc::new(Until::default());
         // The clock has passed every bound already, so each open is given up at once.
         until.pass();
@@ -4502,7 +4485,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn links_made_where_they_lie_are_set_as_the_builders_set_them() {
-        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let transport = AppTransport::over_port(AppLinkTable::new(), Unanswered, None);
         let until = Arc::new(Until::default());
         until.pass();
         let built = AppLinks::new(session(&transport, 64))
@@ -4550,7 +4533,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn links_made_where_they_lie_with_nothing_asked_are_the_new_ones() {
-        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let transport = AppTransport::over_port(AppLinkTable::new(), Unanswered, None);
         let fresh = AppLinks::new(session(&transport, 64)).woken();
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
@@ -4596,7 +4579,7 @@ mod tests {
             }
         }
 
-        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let transport = AppTransport::over_port(AppLinkTable::new(), Unanswered, None);
         let waits = AppWaits::new(transport);
         let written = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
         assert!(waits.wake_beside(&core::task::Waker::from(Arc::clone(&written))));
@@ -4616,7 +4599,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn links_made_where_they_lie_wait_on_the_wake_the_session_lends() {
-        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let transport = AppTransport::over_port(AppLinkTable::new(), Unanswered, None);
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
         let mut made = unsafe {
@@ -4720,7 +4703,7 @@ mod tests {
     /// read empty: what a look tells by the rows' marks.
     #[cfg(any(unix, windows))]
     fn listening(
-        transport: &Arc<AppTransport>,
+        transport: &TransportHold,
         lent: LentRows,
     ) -> (AppLinks, AppWaits, AppListener<OneTask, AppSockets>) {
         let mut links = AppLinks::new(session(transport, 64)).woken();
@@ -4818,20 +4801,21 @@ mod tests {
     }
 
     /// A transport over `Port` that can be bound to a drive thread.
-    fn bindable() -> (Arc<Script>, Arc<AppTransport>) {
+    fn bindable() -> (Arc<Script>, TransportHold) {
         let script = Arc::new(Script::default());
-        let transport = Arc::new(
-            AppTransport::new(AppLinkTable::new(), Box::new(Port(Arc::clone(&script))))
-                .with_thread_reader(this_thread),
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            Port(Arc::clone(&script)),
+            Some(this_thread),
         );
         (script, transport)
     }
 
     /// A stream dialled over `transport` from the calling thread.
-    fn dialled(transport: &Arc<AppTransport>) -> AppStreamSocket {
+    fn dialled(transport: &TransportHold) -> AppStreamSocket {
         AppStreamSocket::dial(
             &session(transport, 64),
-            &AppWaits::new(Arc::clone(transport)),
+            &AppWaits::new(transport.clone()),
             PEER,
         )
         .expect("the program answers up")
@@ -4904,7 +4888,7 @@ mod tests {
             let (_script, transport) = transport();
             let mut group = joined(
                 &session(&transport, bound),
-                &AppWaits::new(Arc::clone(&transport)),
+                &AppWaits::new(transport.clone()),
             )
             .receive;
             let handle = group.held.as_ref().unwrap().handle;
@@ -4939,9 +4923,10 @@ mod tests {
     #[test]
     fn a_dial_over_a_bound_transport_is_answered_between_steps() {
         let script = Arc::new(Script::default());
-        let transport = Arc::new(
-            AppTransport::new(AppLinkTable::new(), Box::new(Deferred(Arc::clone(&script))))
-                .with_thread_reader(this_thread),
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            Deferred(Arc::clone(&script)),
+            Some(this_thread),
         );
         let links = AppLinks::new(session(&transport, 64)).woken();
         let mut pending = links
@@ -4991,7 +4976,7 @@ mod tests {
         let word = transport.bind_drive().expect("the test's thread binds");
         assert!(!stream.held.wait_for(LONG_MS, Awaited::Writable));
         stream.held.wait_readable(c_int::MAX);
-        let waits = AppWaits::new(Arc::clone(&transport));
+        let waits = AppWaits::new(transport.clone());
         assert!(!waits.wait_room(WaitOn::AppLink(stream.held.handle), LONG_MS * 1_000));
         transport.release_drive(word);
     }
@@ -5166,7 +5151,7 @@ mod tests {
                 *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
                 let stream = AppStreamSocket::dial(
                     &session(&transport, 4),
-                    &AppWaits::new(Arc::clone(&transport)),
+                    &AppWaits::new(transport.clone()),
                     PEER,
                 )
                 .unwrap();
@@ -5196,7 +5181,7 @@ mod tests {
             for ends in [false, true] {
                 check(move || {
                     let (script, transport) = transport();
-                    let waits = AppWaits::new(Arc::clone(&transport));
+                    let waits = AppWaits::new(transport.clone());
                     let group = joined(&session(&transport, 64), &waits).transport;
                     let socket = AppGroupSocket::new(group.held.expect("the joined link"), false);
                     let handle = socket.held.handle;
@@ -5236,7 +5221,7 @@ mod tests {
         fn a_groups_wait_for_input_returns_when_the_program_hands_in_a_datagram() {
             check(|| {
                 let (_script, transport) = transport();
-                let waits = AppWaits::new(Arc::clone(&transport));
+                let waits = AppWaits::new(transport.clone());
                 let mut group = joined(&session(&transport, 64), &waits).receive;
                 let handle = group.held.as_ref().unwrap().handle;
                 let ready = [LinkWait::input(
@@ -5312,8 +5297,7 @@ mod tests {
         #[test]
         fn an_open_bounded_on_the_sessions_clock_is_given_up_when_that_clock_passes() {
             check(|| {
-                let transport =
-                    Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+                let transport = AppTransport::over_port(AppLinkTable::new(), Unanswered, None);
                 let until = Arc::new(Until::default());
                 let clock = Arc::clone(&until) as SharedClock;
                 let ended = AtomicBool::new(false);
@@ -5322,7 +5306,7 @@ mod tests {
                     // after the spawn as well, so they are lent, not moved.
                     let opening = threads.spawn(|| {
                         let mut refused = false;
-                        let mut waits = AppWaits::new(Arc::clone(&transport));
+                        let mut waits = AppWaits::new(transport.clone());
                         waits.wake.count_on(clock);
                         let took = spent_ms(|| {
                             refused =
@@ -5354,8 +5338,7 @@ mod tests {
         fn a_group_join_and_a_datagram_listen_are_bounded_on_the_sessions_clock() {
             for listen in [false, true] {
                 check(move || {
-                    let transport =
-                        Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+                    let transport = AppTransport::over_port(AppLinkTable::new(), Unanswered, None);
                     let until = Arc::new(Until::default());
                     let clock = Arc::clone(&until) as SharedClock;
                     // The links stay on the thread that opens them, as a session's links stay behind
@@ -5446,7 +5429,7 @@ mod tests {
         fn a_streams_wait_for_its_owner_ends_on_input_and_on_room_the_program_gives() {
             check(|| {
                 let (script, transport) = transport();
-                let waits = AppWaits::new(Arc::clone(&transport));
+                let waits = AppWaits::new(transport.clone());
                 let stream = AppStreamSocket::dial(&session(&transport, 64), &waits.clone(), PEER)
                     .expect("the program answers up");
                 let handle = stream.held.handle;
@@ -5567,7 +5550,7 @@ mod tests {
         fn a_wait_over_two_links_ends_on_the_second_ones_input() {
             check(|| {
                 let (_script, transport) = transport();
-                let waits = AppWaits::new(Arc::clone(&transport));
+                let waits = AppWaits::new(transport.clone());
                 let first =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 let second =
@@ -5606,7 +5589,7 @@ mod tests {
         fn a_link_closed_during_the_wait_still_gets_the_right_verdict() {
             check(|| {
                 let (_script, transport) = transport();
-                let waits = AppWaits::new(Arc::clone(&transport));
+                let waits = AppWaits::new(transport.clone());
                 let socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 let on = [LinkWait::input(
@@ -5645,7 +5628,7 @@ mod tests {
         fn the_transports_wake_ends_the_wait_beside_its_links() {
             check(|| {
                 let (_script, transport) = transport();
-                let waits = AppWaits::new(Arc::clone(&transport));
+                let waits = AppWaits::new(transport.clone());
                 let socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 let wake = waits.wake().expect("a host's transport makes a wake");
@@ -5767,7 +5750,7 @@ mod tests {
                 use crate::either_links::JoinedWaits;
                 use crate::session_drive::SessionWake;
                 let (_script, transport) = transport();
-                let waits = AppWaits::new(Arc::clone(&transport));
+                let waits = AppWaits::new(transport.clone());
                 let socket =
                     AppDatagramSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
                 let system = Parked(ParkedWake::new(false));
@@ -5886,7 +5869,7 @@ mod tests {
         fn a_wait_on_a_handle_of_another_stack_is_a_look() {
             check(|| {
                 let (_script, transport) = transport();
-                let waits = AppWaits::new(Arc::clone(&transport));
+                let waits = AppWaits::new(transport.clone());
                 assert_eq!(
                     spent_ms(|| waits.wait(&[LinkWait::input(WaitOn::Socket(3))], 10_000_000)),
                     1,
@@ -5905,7 +5888,7 @@ mod tests {
             check(|| {
                 let (script, transport) = transport();
                 *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-                let mut waits = AppWaits::new(Arc::clone(&transport));
+                let mut waits = AppWaits::new(transport.clone());
                 let stream = AppStreamSocket::dial(&session(&transport, 4), &waits, PEER).unwrap();
                 waits
                     .wake
@@ -5932,7 +5915,7 @@ mod tests {
         fn a_wait_on_an_event_of_another_stack_is_a_look() {
             check(|| {
                 let (_script, transport) = transport();
-                let waits = AppWaits::new(Arc::clone(&transport));
+                let waits = AppWaits::new(transport.clone());
                 assert_eq!(
                     spent_ms(|| waits.wait(&[LinkWait::input(WaitOn::Event(3))], 10_000_000)),
                     1,
@@ -5954,7 +5937,7 @@ mod tests {
 
                 /// The links a session over `transport` holds: two dialled, one accepted, one begun.
                 fn opened(
-                    transport: &Arc<AppTransport>,
+                    transport: &TransportHold,
                     links: &AppLinks<OneTask>,
                 ) -> Vec<OpenedLink<AppPump<OneTask>>> {
                     let mut opened = vec![
@@ -6071,7 +6054,7 @@ mod tests {
                 let (script, transport) = bindable();
                 let socket = AppDatagramSocket::dial(
                     &session(&transport, 64),
-                    &AppWaits::new(Arc::clone(&transport)),
+                    &AppWaits::new(transport.clone()),
                     PEER,
                 )
                 .expect("the program answers up");

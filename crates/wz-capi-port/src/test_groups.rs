@@ -8,17 +8,17 @@
 //! member of another group, as a host that reports where a datagram was sent hands it in.
 
 use alloc::borrow::ToOwned;
-use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use alloc::sync::{Arc, Weak};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use wz_platform::os::{Mutex, MutexGuard};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, TransportHold};
+use wz_session_core::program_storage::Loose;
 
 /// One group link a member's stack opened.
 struct Joined {
@@ -26,7 +26,9 @@ struct Joined {
     group: String,
     locator: String,
     link: LinkHandle,
-    transport: Weak<AppTransport>,
+    /// The member's transport, which holds this stack: it removes its rows before it goes
+    /// (`Stack`'s drop), so a row names a transport whose storage stands.
+    transport: Loose<AppTransport>,
 }
 
 /// The groups the members' stacks share.
@@ -61,17 +63,18 @@ impl Groups {
 
     /// The transport of `member`'s stack on these groups: one the engine of a session opens its
     /// groups over.
-    pub fn transport(self: &Arc<Self>, member: u8) -> Arc<AppTransport> {
-        let own = Arc::new(Mutex::new(Weak::new()));
-        let transport = Arc::new(AppTransport::new(
+    pub fn transport(self: &Arc<Self>, member: u8) -> TransportHold {
+        let own = Arc::new(Mutex::new(None));
+        let transport = AppTransport::over_port(
             AppLinkTable::new(),
-            Box::new(Stack {
+            Stack {
                 groups: Arc::clone(self),
                 member,
                 own: Arc::clone(&own),
-            }),
-        ));
-        *own.lock() = Arc::downgrade(&transport);
+            },
+            None,
+        );
+        *own.lock() = Some(TransportHold::loose(&transport));
         transport
     }
 }
@@ -81,7 +84,16 @@ impl Groups {
 struct Stack {
     groups: Arc<Groups>,
     member: u8,
-    own: Arc<Mutex<Weak<AppTransport>>>,
+    /// The transport the stack is the port of, set once it is made.
+    own: Arc<Mutex<Option<Loose<AppTransport>>>>,
+}
+
+impl Drop for Stack {
+    fn drop(&mut self) {
+        // The transport is going: no row names it after this.
+        let own = *self.own.lock();
+        self.groups.joined().retain(|j| Some(j.transport) != own);
+    }
 }
 
 impl AppPort for Stack {
@@ -89,7 +101,9 @@ impl AppPort for Stack {
         if kind != AppLinkKind::Group {
             return ProgramOpen::Refused;
         }
-        let transport = self.own.lock().clone();
+        let Some(transport) = *self.own.lock() else {
+            return ProgramOpen::Refused;
+        };
         self.groups.joined().push(Joined {
             member: self.member,
             group: group_of(locator),
@@ -101,7 +115,7 @@ impl AppPort for Stack {
     }
 
     fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
-        let others: Vec<(LinkHandle, Arc<AppTransport>)> = {
+        let others: Vec<(LinkHandle, TransportHold)> = {
             let joined = self.groups.joined();
             let Some(group) = joined
                 .iter()
@@ -113,7 +127,8 @@ impl AppPort for Stack {
             joined
                 .iter()
                 .filter(|j| j.member != self.member && j.group == group)
-                .filter_map(|j| Some((j.link, j.transport.upgrade()?)))
+                // SAFETY: a row names a transport whose storage stands (`Joined::transport`).
+                .filter_map(|j| Some((j.link, unsafe { j.transport.hold() }?)))
                 .collect()
         };
         let from = source(self.member);

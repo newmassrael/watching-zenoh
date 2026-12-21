@@ -282,6 +282,9 @@ unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
 pub struct FarEnd {
     far: Box<Far>,
     transport: Box<zext_owned_transport_t>,
+    /// Where the transport lies: freed by [`Self::close`] once the transport's drop ran, and
+    /// left to the process by a far end never closed, whose session may still hold it.
+    transport_storage: *mut zext_transport_storage_t,
     time: Box<AtomicU64>,
     time_base: zext_owned_time_base_t,
     session: Box<z_owned_session_t>,
@@ -329,8 +332,9 @@ impl FarEnd {
             reserved: 0,
         };
         let mut transport: Box<zext_owned_transport_t> = Box::new(core::mem::zeroed());
+        let transport_storage = Box::into_raw(Box::new(zext_transport_storage_t::new()));
         assert_eq!(
-            zext_transport_new(&mut *transport, &calls),
+            zext_transport_new(&mut *transport, transport_storage, &calls),
             Z_OK,
             "transport_new"
         );
@@ -409,6 +413,7 @@ impl FarEnd {
         Self {
             far,
             transport,
+            transport_storage,
             time,
             time_base,
             session,
@@ -636,6 +641,8 @@ impl FarEnd {
             1,
             "the program's drop ran more than once"
         );
+        // The transport's drop ran: its storage is the program's again.
+        drop(Box::from_raw(self.transport_storage));
         self.far.ledger().settled();
     }
 }

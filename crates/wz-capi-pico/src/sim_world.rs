@@ -48,9 +48,9 @@ use crate::app_transport::{
     transport_of, zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
     zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
-    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK,
+    ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use crate::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
 use crate::result::{ZResult, ZEXT_ERR_LINK_FULL, Z_OK};
@@ -1147,8 +1147,11 @@ impl World {
         let owned = Box::into_raw(Box::new(zext_owned_transport_t {
             handle: core::ptr::null_mut(),
         }));
-        // SAFETY: a place of the world's own, and the calls, which the transport copies.
-        assert_eq!(unsafe { zext_transport_new(owned, &calls) }, Z_OK);
+        // The world's transports stand until the process ends: their storages are let be.
+        let storage = Box::leak(Box::new(zext_transport_storage_t::new()));
+        // SAFETY: a place of the world's own, a storage nothing else is given, and the calls,
+        // which the transport copies.
+        assert_eq!(unsafe { zext_transport_new(owned, storage, &calls) }, Z_OK);
         state.transports.push(ProgramRef(owned));
         (index, owned)
     }

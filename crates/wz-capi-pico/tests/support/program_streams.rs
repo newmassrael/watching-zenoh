@@ -21,9 +21,9 @@ use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted, zext_transport_drop,
     zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-    zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
-    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN,
-    ZEXT_LINK_WOULD_BLOCK,
+    zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
+    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
+    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
 use wz_capi_pico::{
@@ -160,7 +160,14 @@ impl Streams {
         // calls are copied; `config` is the caller's.
         unsafe {
             let owned: *mut zext_owned_transport_t = Box::into_raw(Box::new(core::mem::zeroed()));
-            assert_eq!(zext_transport_new(owned, &calls), Z_OK);
+            assert_eq!(
+                zext_transport_new(
+                    owned,
+                    Box::leak(Box::new(zext_transport_storage_t::new())),
+                    &calls
+                ),
+                Z_OK
+            );
             self.carried().owned.push(owned as usize);
             assert_eq!(
                 zext_config_set_transport(z_config_loan_mut(config), zext_transport_loan(owned)),

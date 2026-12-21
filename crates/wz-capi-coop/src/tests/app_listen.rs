@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
+#[cfg(feature = "multicast-beside-unicast")]
+use wz_session_core::program_storage::Loose;
 
 use super::client_config;
 use super::sim::{each_seed, Sim};
@@ -47,7 +49,7 @@ fn a_listener_at_the_builds_limits_opens_over_the_programs_transport() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let config = client_config().listen(vec!["tcp/127.0.0.1:7447".to_owned()]);
-        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
+        let transport = AppTransport::over_port(AppLinkTable::new(), Taking, None);
         let links = app_links(SessionTransport::new(transport, &config.limits));
         if let Err(refused) =
             Session::<_, _>::open_stated(links, sim.clock(), sim.entropy(), config)
@@ -80,7 +82,7 @@ mod lent_rows {
     /// itself is kept until the test lets it go ([`Self::free`]), so a table that still reached it
     /// would read it whole: what the test judges is the number, never what memory given back holds.
     struct Noting {
-        transport: Arc<AppTransport>,
+        transport: TransportHold,
         asked: Mutex<usize>,
         reached: Mutex<Vec<usize>>,
         kept: Mutex<Vec<(usize, Layout)>>,
@@ -155,7 +157,7 @@ mod lent_rows {
     ) -> Result<EngineHold<Session<crate::tests::AppLinks<E>, SetClock>>, OpenError> {
         let (config, policy) = stated();
         let links = app_links(SessionTransport::new(
-            Arc::clone(&memory.transport),
+            memory.transport.clone(),
             &config.limits,
         ));
         Session::open_made_in(
@@ -185,11 +187,11 @@ mod lent_rows {
     fn an_open_refused_at_its_zid_asks_no_memory_and_lends_no_row() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
+            let transport = AppTransport::over_port(AppLinkTable::new(), Taking, None);
             let lent = || transport.with(|table| table.lent_rows());
             let memory = || -> &'static Noting {
                 Box::leak(Box::new(Noting {
-                    transport: Arc::clone(&transport),
+                    transport: transport.clone(),
                     asked: Mutex::default(),
                     reached: Mutex::default(),
                     kept: Mutex::default(),
@@ -250,7 +252,7 @@ mod lent_rows {
     /// The program's links, whose waits refuse to keep anything for the session's handles.
     struct KeepRefused {
         links: ProgramLinks,
-        transport: Arc<AppTransport>,
+        transport: TransportHold,
         /// The rows of sessions' storage the transport's table held as the waits were asked.
         lent: Arc<Mutex<Option<usize>>>,
     }
@@ -261,7 +263,7 @@ mod lent_rows {
     #[derive(Clone)]
     struct RefusingWaits {
         inner: <ProgramLinks as SessionLinks<LinkCount>>::Waits,
-        transport: Arc<AppTransport>,
+        transport: TransportHold,
         lent: Arc<Mutex<Option<usize>>>,
     }
 
@@ -302,7 +304,7 @@ mod lent_rows {
         fn waits(&self) -> RefusingWaits {
             RefusingWaits {
                 inner: self.links.waits(),
-                transport: Arc::clone(&self.transport),
+                transport: self.transport.clone(),
                 lent: Arc::clone(&self.lent),
             }
         }
@@ -345,9 +347,9 @@ mod lent_rows {
     fn an_open_refused_at_its_waits_gives_its_rows_back_before_its_block() {
         each_seed(|seed| {
             let sim = Sim::new(seed);
-            let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
+            let transport = AppTransport::over_port(AppLinkTable::new(), Taking, None);
             let memory: &'static Noting = Box::leak(Box::new(Noting {
-                transport: Arc::clone(&transport),
+                transport: transport.clone(),
                 asked: Mutex::default(),
                 reached: Mutex::default(),
                 kept: Mutex::default(),
@@ -355,11 +357,8 @@ mod lent_rows {
             let (config, policy) = stated();
             let lent = Arc::new(Mutex::new(None));
             let links = KeepRefused {
-                links: app_links(SessionTransport::new(
-                    Arc::clone(&transport),
-                    &config.limits,
-                )),
-                transport: Arc::clone(&transport),
+                links: app_links(SessionTransport::new(transport.clone(), &config.limits)),
+                transport: transport.clone(),
                 lent: Arc::clone(&lent),
             };
             let refused = Session::<_, _>::open_made_in(
@@ -461,7 +460,7 @@ mod under_way {
         /// Under way, the join of the group asked before it for `.1` reported failed first, from
         /// another thread, before the call that asked for this one returns.
         #[cfg(feature = "multicast-beside-unicast")]
-        ClosesFrom(std::sync::Weak<AppTransport>, &'static str),
+        ClosesFrom(Loose<AppTransport>, &'static str),
     }
 
     impl Asked {
@@ -535,7 +534,8 @@ mod under_way {
                 Some(Join::Up) => ProgramOpen::Up,
                 #[cfg(feature = "multicast-beside-unicast")]
                 Some(Join::ClosesFrom(transport, locator)) => {
-                    let transport = transport.upgrade().expect("the transport asks");
+                    // SAFETY: the test's transport stands while it calls.
+                    let transport = unsafe { transport.hold() }.expect("the transport asks");
                     let first = self.port(locator);
                     std::thread::spawn(move || transport.event(first, ProgramEvent::Closed))
                         .join()
@@ -605,11 +605,12 @@ mod under_way {
 
     /// A transport over [`Late`] bound to the test's thread, as the open of a session the
     /// application drives binds it, and what its program was asked; the word it was bound by.
-    fn bound_transport() -> (Arc<AppTransport>, Arc<Asked>, usize) {
+    fn bound_transport() -> (TransportHold, Arc<Asked>, usize) {
         let asked = Arc::new(Asked::default());
-        let transport = Arc::new(
-            AppTransport::new(AppLinkTable::new(), Box::new(Late(Arc::clone(&asked))))
-                .with_thread_reader(this_thread),
+        let transport = AppTransport::over_port(
+            AppLinkTable::new(),
+            Late(Arc::clone(&asked)),
+            Some(this_thread),
         );
         let word = transport.bind_drive().expect("the test's thread binds");
         (transport, asked, word)
@@ -626,10 +627,10 @@ mod under_way {
     /// A session opened with `config` over a bound transport.
     fn open_with(
         sim: &Sim,
-        transport: &Arc<AppTransport>,
+        transport: &TransportHold,
         config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
-        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         Session::open_stated(links, sim.clock(), sim.entropy(), config)
     }
 
@@ -637,7 +638,7 @@ mod under_way {
     /// with its late port under way, which a failed open would have refused.
     fn open_listening(
         sim: &Sim,
-        transport: &Arc<AppTransport>,
+        transport: &TransportHold,
         listen: Vec<String>,
         persistence: OpenPersistence,
     ) -> Held {
@@ -842,12 +843,11 @@ mod under_way {
                 .listen(vec![taken.clone()])
         };
         let sim = Sim::new(SEED);
-        let open_under =
-            |transport: &Arc<AppTransport>, listen, value| -> Result<Held, OpenError> {
-                let config = config(listen);
-                let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
-                Session::open_stated_under(links, sim.clock(), sim.entropy(), config, under(value))
-            };
+        let open_under = |transport: &TransportHold, listen, value| -> Result<Held, OpenError> {
+            let config = config(listen);
+            let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
+            Session::open_stated_under(links, sim.clock(), sim.entropy(), config, under(value))
+        };
 
         let (transport, asked, word) = bound_transport();
         assert!(
@@ -915,10 +915,7 @@ mod under_way {
                 .expect("a build carrying listen-in-background admits both values");
             let (transport, _, word) = bound_transport();
             let config = client_config().with(|config| CoopConfig { whatami, ..config });
-            let links = app_links(SessionTransport::new(
-                Arc::clone(&transport),
-                &config.limits,
-            ));
+            let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
             let opened: Result<Held, OpenError> =
                 Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy);
             match opened {
@@ -1065,7 +1062,7 @@ mod under_way {
     /// [`open_listening`] under `policy`.
     fn open_listening_under(
         sim: &Sim,
-        transport: &Arc<AppTransport>,
+        transport: &TransportHold,
         listen: Vec<String>,
         persistence: OpenPersistence,
         policy: wz_session_core::policy::SessionPolicy,
@@ -1076,7 +1073,7 @@ mod under_way {
                 ..config
             })
             .listen(listen);
-        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         match Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy) {
             Ok(engine) => engine,
             Err(refused) => panic!("a port under way refused the open: {refused:?}"),
@@ -1159,12 +1156,12 @@ mod under_way {
     ))]
     fn open_stating(
         sim: &Sim,
-        transport: &Arc<AppTransport>,
+        transport: &TransportHold,
         config: crate::tests::Stated,
         statements: wz_session_core::link_settings::LinkStatements,
         policy: wz_session_core::policy::SessionPolicy,
     ) -> Held {
-        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         Session::open_made_in(
             links,
             sim.clock(),
@@ -1427,7 +1424,7 @@ mod under_way {
     #[cfg(feature = "group")]
     fn open_joining(
         sim: &Sim,
-        transport: &Arc<AppTransport>,
+        transport: &TransportHold,
         persistence: OpenPersistence,
         listen: Vec<String>,
     ) -> Held {
@@ -2037,11 +2034,12 @@ mod under_way {
         let closed = Rc::new(RefCell::new(Vec::new()));
         let _unhook = crate::engine::seams::on_group_join_answered({
             let (asked, closed) = (Arc::clone(&asked), Rc::clone(&closed));
-            let transport = Arc::downgrade(&transport);
+            let transport = TransportHold::loose(&transport);
             move |row| {
                 assert_eq!(row, 0, "the config's one group");
                 let link = asked.port(group_at);
-                let transport = transport.upgrade().expect("the transport asks");
+                // SAFETY: the test's transport stands while it calls.
+                let transport = unsafe { transport.hold() }.expect("the transport asks");
                 transport.event(link, ProgramEvent::Closed).unwrap();
                 closed.borrow_mut().push(link);
             }
@@ -2108,11 +2106,12 @@ mod under_way {
         let closed = Rc::new(RefCell::new(Vec::new()));
         let _unhook = crate::engine::seams::on_group_join_answered({
             let (asked, closed) = (Arc::clone(&asked), Rc::clone(&closed));
-            let transport = Arc::downgrade(&transport);
+            let transport = TransportHold::loose(&transport);
             move |row| {
                 assert_eq!(row, 0, "the config's one group");
                 let link = asked.port(group_at);
-                let transport = transport.upgrade().expect("the transport asks");
+                // SAFETY: the test's transport stands while it calls.
+                let transport = unsafe { transport.hold() }.expect("the transport asks");
                 transport.event(link, ProgramEvent::Closed).unwrap();
                 closed.borrow_mut().push(link);
             }
@@ -2286,7 +2285,7 @@ mod under_way {
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([
             Join::UnderWay,
-            Join::ClosesFrom(Arc::downgrade(&transport), first),
+            Join::ClosesFrom(TransportHold::loose(&transport), first),
         ]);
         match open_with(&sim, &transport, config(OpenPersistence::default())) {
             Err(OpenError::Group(why)) => {
@@ -2301,7 +2300,7 @@ mod under_way {
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([
             Join::UnderWay,
-            Join::ClosesFrom(Arc::downgrade(&transport), first),
+            Join::ClosesFrom(TransportHold::loose(&transport), first),
         ]);
         let not_required = OpenPersistence {
             listen_required: false,
@@ -2397,7 +2396,7 @@ mod under_way {
     /// its first dial begun and nothing waited for (`OpenUntil::DialBegun`).
     fn open_begun(
         sim: &Sim,
-        transport: &Arc<AppTransport>,
+        transport: &TransportHold,
         config: crate::tests::Stated,
     ) -> Result<Held, OpenError> {
         use crate::open_source::OpenSource;
@@ -2406,7 +2405,7 @@ mod under_way {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
         };
-        let links = app_links(SessionTransport::new(Arc::clone(transport), &config.limits));
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         config
             .open_with(|input| {
                 Session::assemble(
@@ -2538,7 +2537,7 @@ mod under_way {
     #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     fn open_dialling_beside_a_group(
         sim: &Sim,
-        transport: &Arc<AppTransport>,
+        transport: &TransportHold,
         listen: Vec<String>,
         connect_required: bool,
     ) -> Held {

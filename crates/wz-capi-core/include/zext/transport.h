@@ -150,6 +150,14 @@ typedef uint8_t zext_link_address_family_t;
  * program's drop(context), when it is not NULL, runs once, after the last
  * call of open, send and close, when the last reference goes.
  *
+ * WHERE IT LIES. The transport and the count of its references lie in a
+ * zext_transport_storage_t the program gives zext_transport_new; the library
+ * takes no memory of its own for it. The program keeps the storage where it
+ * is and uses it for nothing else until the transport's drop(context) ran
+ * (a transport given no drop: until the program knows its last reference
+ * went); from that call on the storage is the program's again, to free or to
+ * give zext_transport_new again.
+ *
  * HANDLES. The session names every link. open is handed the handle of the
  * link it opens, and the handle is valid before open is called, so the
  * program may report it connected, or hand in its first bytes, from its own
@@ -262,6 +270,15 @@ typedef struct zext_transport_t {
   uint32_t reserved;                    /* zero */
 } zext_transport_t;
 
+/* Where a transport lies: storage of the program's, which it gives
+ * zext_transport_new and keeps until the transport's drop(context) ran
+ * (WHERE IT LIES). Its bytes are the library's to write; it needs no
+ * initial value. The same size on every target. */
+#define ZEXT_TRANSPORT_STORAGE_SIZE 192
+typedef struct zext_transport_storage_t {
+  uint64_t _opaque[ZEXT_TRANSPORT_STORAGE_SIZE / 8];
+} zext_transport_storage_t;
+
 typedef struct zext_owned_transport_t {
   void *_handle;
 } zext_owned_transport_t;
@@ -287,8 +304,9 @@ typedef struct zext_datagram_meta_t {
   const char *iface;       /* or NULL */
 } zext_datagram_meta_t;
 
-/* A transport over the calls in transport, which is copied. this_ holds the
- * null state on every error. Z_OK; ZEXT_ERR_NULL for a NULL this_ or transport,
+/* A transport over the calls in transport, which is copied, lying in storage
+ * (WHERE IT LIES). this_ holds the null state on every error, and storage is
+ * then untouched. Z_OK; ZEXT_ERR_NULL for a NULL this_, storage or transport,
  * or a NULL open, send or close; Z_EINVAL for a struct_size short of the end
  * of close, or a datagram_facts bit no ZEXT_DATAGRAM_FACT_* names;
  * ZEXT_ERR_UNSUPPORTED for a reserved that is not 0, or for a struct_size past
@@ -307,6 +325,7 @@ typedef struct zext_datagram_meta_t {
 #if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_new(zext_owned_transport_t *this_,
+                   zext_transport_storage_t *storage,
                    const zext_transport_t *transport);
 
 /* The session opened from config uses transport for every link its connect
@@ -454,7 +473,8 @@ zext_group_binding_from_locator(zext_group_binding_t *out, const char *locator);
 /* ================================================ pointer types of the functions */
 
 typedef z_result_t (ZEXT_CALL *zext_pfn_transport_new_t)(
-    zext_owned_transport_t *this_, const zext_transport_t *transport);
+    zext_owned_transport_t *this_, zext_transport_storage_t *storage,
+    const zext_transport_t *transport);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_transport_t)(
     z_loaned_config_t *config, const zext_loaned_transport_t *transport);
 typedef z_result_t (ZEXT_CALL *zext_pfn_transport_received_t)(

@@ -9,17 +9,18 @@
 //! world's clock and entropy, each stepped by the test's turns (`group_stack::Turns`).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{PeerLists, SubscriberSink, WireKey};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::locality::Locality;
 use wz_session_core::peer_target::NodeFallback;
+use wz_session_core::program_storage::Loose;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
@@ -58,7 +59,7 @@ const OF_SECOND: u8 = 4;
 /// other side each stream link carries its bytes to, and the group links each member joined.
 #[derive(Default)]
 struct Net {
-    transports: Mutex<HashMap<u8, Weak<AppTransport>>>,
+    transports: Mutex<HashMap<u8, Loose<AppTransport>>>,
     port: Mutex<Option<(u8, LinkHandle)>>,
     streams: Mutex<HashMap<(u8, LinkHandle), (u8, LinkHandle)>>,
     /// Each group link: its member, the group its locator names, and its handle.
@@ -66,8 +67,12 @@ struct Net {
 }
 
 impl Net {
-    fn transport(&self, member: u8) -> Option<Arc<AppTransport>> {
-        self.transports.lock().unwrap().get(&member)?.upgrade()
+    fn transport(&self, member: u8) -> Option<TransportHold> {
+        let transports = self.transports.lock().unwrap();
+        let held = *transports.get(&member)?;
+        // SAFETY: an entry names a transport whose storage stands (`End`'s drop removes it), and
+        // the lock is held until the hold is made.
+        unsafe { held.hold() }
     }
 
     /// Cut every stream: each end is told its link closed, and the sessions' faces on them go.
@@ -93,6 +98,20 @@ fn source(member: u8) -> String {
 
 /// The program as one member's transport sees it.
 struct End(Arc<Net>, u8);
+
+impl Drop for End {
+    fn drop(&mut self) {
+        // The transport is going, its holds gone: no entry names it after this, though a test
+        // failed under a lock.
+        self.0
+            .transports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            // SAFETY: an entry names a transport whose storage stands: each other one's was
+            // removed at its own drop, and this one's stands until this drop returns.
+            .retain(|_, held| unsafe { held.is_held() });
+    }
+}
 
 impl AppPort for End {
     // The listener's port is up at once, a dial is the listener's accept, up at once too, and a
@@ -227,14 +246,12 @@ fn open(
     member: u8,
     config: crate::tests::Stated,
 ) -> EngineHold<Engine> {
-    let transport = Arc::new(AppTransport::new(
-        AppLinkTable::new(),
-        Box::new(End(Arc::clone(net), member)),
-    ));
+    let transport =
+        AppTransport::over_port(AppLinkTable::new(), End(Arc::clone(net), member), None);
     net.transports
         .lock()
         .unwrap()
-        .insert(member, Arc::downgrade(&transport));
+        .insert(member, TransportHold::loose(&transport));
     // Waited on by their owner: a stream link left to wait in its own loop would wait on the
     // host's time inside a turn, where the world's clock does not move.
     let links = app_links(SessionTransport::new(transport, &config.limits)).waited_by_owner();
