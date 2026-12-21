@@ -137,21 +137,24 @@
 #                                             plans of their own builds, and a pair a side of which has none is refused,
 #                                             naming the side and why (perf_matrix.py pair_layout). Left under
 #                                             target/pico-compare/perf-pair-runs/host-<time>/ and last/perf-pair/<host>/
-#   scripts/pico-compare.sh package-plan --platform ID (--profile ID | --profile-file PATH) --first-link LIB --out LIST
-#                                             the plan the C library of a package of wz's is linked by on a GNU/Linux
-#                                             platform (docs/design/rss-parity.md section 7.6), one body with arm X's of
-#                                             `perf` (package_plan): the headers of the profile's build (perf_matrix.py
-#                                             package-include), the probe built against the first link LIB (an absolute
-#                                             path; scripts/lib/wz_package.py --first-link builds it, this does not),
-#                                             one short traced run of it and the plan of that trace (perf_matrix.py
+#   scripts/pico-compare.sh package-plan --first-link LIB --include DIR --out LIST [--store DIR]
+#                                             the plan a C library of wz's is linked by on this host
+#                                             (docs/design/rss-parity.md section 7.6), one body with arm X's of `perf`
+#                                             (package_plan): the probe built against the first link LIB over DIR, the
+#                                             headers of that link's own build (zenoh-pico.h and its
+#                                             zenoh-pico/config.h, which the build that made LIB has;
+#                                             scripts/lib/wz_package.py --first-link builds LIB, this does not), one
+#                                             short traced run of it and the plan of that trace (perf_matrix.py
 #                                             lay-out-external), kept by its key (run_text.plan_key of LIB's bytes and
-#                                             the trace's words) in PICO_CMP_RUN_TEXT_STORE, or in run-text-plans beside
-#                                             LIST when unset, so a first link traced before is not traced again; the
-#                                             plan written to LIST (an absolute path) and named by the last line. The
-#                                             zenoh-pico reference the probe compiles against is built once for this
-#                                             tree under target/pico-compare/package-plan/. Exit 0 the plan written, 2
-#                                             refused and why: a word it does not take, a platform this host does not
-#                                             run, no first link, a trace or a plan not had
+#                                             the trace's words) in the --store DIR, else PICO_CMP_RUN_TEXT_STORE, else
+#                                             run-text-plans beside LIST, so a first link traced before is not traced
+#                                             again; the plan written to LIST and named by the last line. Every path is
+#                                             absolute. LIB is an ELF this host runs, as its trace runs here. The
+#                                             zenoh-pico reference whose record the traced run reads is built once for
+#                                             this tree under target/pico-compare/package-plan/. Exit 0 the plan
+#                                             written, 2 refused and why: a word it does not take (a profile or a
+#                                             platform among them), a first link this host does not run, headers without
+#                                             their config.h, a trace or a plan not had
 #   scripts/pico-compare.sh text-faults
 #                                             the functions whose native run faulted a page of arm W's code in outside
 #                                             the code its run-text list laid out, which the callgrind trace runs too
@@ -218,8 +221,8 @@
 # `subprofile`, `opprofile` and `opcount` the same package is their wz arm (THE PACKAGE ARM, below).
 # PICO_CMP_RUN_TEXT (`perf` only, perf_layout below): `own`, or unset, the one layout the matrix's wz arms are linked
 # by, the plan of a trace of each arm's own build; `committed`, which asked for the committed list, is refused, as no
-# Linux build is linked by it. PICO_CMP_RUN_TEXT_STORE (`perf`, `perf-arms`, `perf-base-arms`, `package-plan`): the
-# directory the plans are kept in by their key.
+# Linux build is linked by it. PICO_CMP_RUN_TEXT_STORE (`perf`, `perf-arms`, `perf-base-arms`, and `package-plan` without
+# --store): the directory the plans are kept in by their key.
 # PICO_CMP_LEVEL (`speed` or `size`, every mode whose wz library perf_matrix.py builds, by wz-arm or preset-arm:
 # `perf`, `parity`, `subprofile`, `opprofile`, `opcount` among them): the level the wz library is built
 # at, zenoh-pico staying at its own, to read what a level costs the cells before an image moves to it
@@ -4344,23 +4347,20 @@ perf_build_laid() {
     stamp_tree "$dir/tree-digest"
 }
 
-# package_plan <work> <first> <list> <store> <option> <value>: the plan by which the first link <first> of a package of
-# wz's, built by the profile the option and the value name (as profile_input.py takes them), is linked again: arm X's
-# headers of that profile's build (perf_matrix.py package-include), arm X's probe built against <first>
-# (perf_external_arm), and the plan of one short traced run of it (perf_matrix.py lay-out-external), kept in <store>
-# by its key (run_text.plan_key of <first>'s bytes and the trace's words) and copied to <list>. <work> holds the
-# zenoh-pico reference's headers and record (include-P, reference.json) and takes what the steps write. It is the one
-# body of that chain: `package-plan` (perf_package_plan) and `perf`'s arm X (perf_package_arm) both run it. A step
-# refused ends the run, exit 2, with why.
+# package_plan <work> <first> <include> <planned> <store>: the plan by which the first link <first> of a C library of
+# wz's is linked again: arm X's probe built against <first> over the headers of that link's own build in <include>
+# (perf_external_arm: zenoh-pico.h and its build's zenoh-pico/config.h, which the build that made <first> has), and the
+# plan of one short traced run of it (perf_matrix.py lay-out-external), kept in <store> by its key (run_text.plan_key of
+# <first>'s bytes and the trace's words, the config.h among them) and copied to <planned>. <work> holds the zenoh-pico
+# reference's record (reference.json) the traced run reads and takes what the steps write. It is the one body of that
+# chain: `package-plan` (perf_package_plan) and `perf`'s arm X (perf_package_arm) both run it. A step refused ends
+# the run, exit 2, with why.
 package_plan() {
-    local work="$1" first="$2" planned="$3" store="$4"
-    shift 4
+    local work="$1" first="$2" include="$3" planned="$4" store="$5"
     rm -f "$work/run-text-X.ld" "$work/run-text-X.json"
-    python3 -I "$root/scripts/host-bench/perf_matrix.py" package-include --out "$work" "$@" \
-        || perf_fail "the headers of the profile $* were not had (perf_matrix.py package-include said why above)"
     # The trace runs tcp, udp and multicast (perf_matrix.py EXTERNAL_LAID_TRANSPORTS): no probe over the program's
     # transport is asked of it.
-    WZ_PERF_EXTERNAL_LIB="$first" WZ_PERF_EXTERNAL_INCLUDE="$work/include-X" WZ_PERF_EXTERNAL_NAME="first link" \
+    WZ_PERF_EXTERNAL_LIB="$first" WZ_PERF_EXTERNAL_INCLUDE="$include" WZ_PERF_EXTERNAL_NAME="first link" \
         WZ_PERF_EXTERNAL_PROGRAM_ASKED=0 perf_external_arm "$work"
     [ -f "$work/bin/perf_probe_X" ] \
         || perf_fail "the probe did not build against the first link $first (see $work/build-probe-X.log)"
@@ -4371,76 +4371,96 @@ package_plan() {
         || perf_fail "the plan of the first link $first did not copy to $planned"
 }
 
-# package_plan_args <word...>: the words of `package-plan` read into plan_platform, plan_named (the option and the value
-# that name the profile, as profile_input.py takes them), plan_first and plan_list, or why they do not stand in
-# plan_why: each option once and with a value, one of --profile and --profile-file, and the two paths absolute, as
-# this script runs from the tree's root and not from its caller's directory.
+# package_plan_args <word...>: the words of `package-plan` (its usage line above) read into plan_first, plan_include,
+# plan_list and plan_store (empty when not named), or why they do not stand in plan_why: each option once and with a
+# value, every one but --store named, and each path absolute, as this script runs from the tree's root and not from
+# its caller's directory. A profile, a platform or a capability is no word of it: the headers of the first link's own
+# build state what that build is.
 package_plan_args() {
     local option
     local -A seen=()
-    plan_platform="" plan_named=() plan_first="" plan_list="" plan_why=""
+    plan_first="" plan_include="" plan_list="" plan_store="" plan_why=""
     while [ "$#" -gt 0 ]; do
         option="$1"
         case "$option" in
-            --platform | --profile | --profile-file | --first-link | --out) ;;
-            *) plan_why="'$option' is no word of package-plan"; return 0 ;;
+            --first-link | --include | --out | --store) ;;
+            *) plan_why="'$option' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])"; return 0 ;;
         esac
         if [ "$#" -lt 2 ] || [ -z "$2" ]; then
             plan_why="$option names nothing"
             return 0
         fi
-        case "$option" in
-            --profile-file) option=--profile ;;
-        esac
         if [ -n "${seen[$option]:-}" ]; then
-            plan_why="$1 is named twice, or beside the other of --profile and --profile-file"
+            plan_why="$option is named twice"
             return 0
         fi
         seen[$option]=1
-        case "$1" in
-            --platform) plan_platform="$2" ;;
-            --profile | --profile-file) plan_named=("$1" "$2") ;;
+        case "$option" in
             --first-link) plan_first="$2" ;;
+            --include) plan_include="$2" ;;
             --out) plan_list="$2" ;;
+            --store) plan_store="$2" ;;
+        esac
+        case "$2" in
+            /*) ;;
+            *) plan_why="$option $2 is no absolute path (package-plan runs from the tree's root)"; return 0 ;;
         esac
         shift 2
     done
-    for option in --platform --profile --first-link --out; do
+    for option in --first-link --include --out; do
         if [ -z "${seen[$option]:-}" ]; then
-            plan_why="no $option is named"
-            [ "$option" != --profile ] || plan_why="no --profile or --profile-file is named"
+            plan_why="no $option is named (package-plan --first-link LIB --include DIR --out LIST [--store DIR])"
             return 0
         fi
     done
-    for option in "$plan_first" "$plan_list"; do
-        case "$option" in
-            /*) ;;
-            *) plan_why="$option is no absolute path (package-plan runs from the tree's root)"; return 0 ;;
-        esac
-    done
 }
 
-# package_plan_platform_refusal <platform> <host triple>: why the first link of a package for <platform> (an id of
-# deploy/wz-config.toml's platforms) cannot be traced on a host whose rustc targets <host triple>, or nothing: the
-# trace runs the library here, so the platform's target is the host's.
-package_plan_platform_refusal() {
-    local triple
-    triple="$(python3 -I -c 'import sys
-sys.path.insert(0, sys.argv[1])
-import wz_config
-print(next((p["triple"] for p in wz_config.load_decl()["platforms"] if p["id"] == sys.argv[2]), ""))' \
-        "$root/scripts/lib" "$1" 2>/dev/null)" \
-        || { echo "the platforms of deploy/wz-config.toml did not read"; return 0; }
-    if [ -z "$triple" ]; then
-        echo "$1 is no platform deploy/wz-config.toml declares"
-    elif [ "$triple" != "$2" ]; then
-        echo "the platform $1 is built for $triple, and its first link is traced on this host, whose target is $2"
+# package_plan_input_refusal <first> <include>: why the first link <first> and the headers <include> of its build cannot
+# be traced here, or nothing: <first> a file, an ELF of this host's class, byte order and machine (those of the
+# interpreter that reads it), as the trace runs it here; <include> zenoh-pico.h beside the zenoh-pico/config.h of that
+# build, which the probe is compiled over, so it allocates the structs the library writes.
+package_plan_input_refusal() {
+    if [ ! -f "$1" ]; then
+        echo "the first link $1 is no file (scripts/lib/wz_package.py --first-link builds it)"
+    elif [ ! -f "$2/zenoh-pico/config.h" ] || [ ! -f "$2/zenoh-pico.h" ]; then
+        echo "$2 holds no zenoh-pico.h beside a zenoh-pico/config.h: --include names the headers of the first link's own build"
+    else
+        python3 -I -c 'import os, sys
+def head(path):
+    with open(path, "rb") as stream:
+        data = stream.read(20)
+    if len(data) < 20 or data[:4] != b"\x7fELF":
+        return None
+    return data[4], data[5], int.from_bytes(data[18:20], "little" if data[5] == 1 else "big")
+try:
+    lib, host = head(sys.argv[1]), head(os.path.realpath(sys.executable))
+except OSError as why:
+    print(f"the first link {sys.argv[1]} does not read: {why}")
+    sys.exit(0)
+if lib is None:
+    print(f"the first link {sys.argv[1]} is no ELF")
+elif lib != host:
+    print(f"the first link {sys.argv[1]} is an ELF of class {lib[0]}, byte order {lib[1]} and machine {lib[2]}, and "
+          f"this host runs class {host[0]}, byte order {host[1]} and machine {host[2]}: its trace runs here")' "$1"
     fi
 }
 
-# package_plan_reference: the zenoh-pico reference package-plan's probe compiles against (its headers, include-P) and
-# whose record the traced run reads (reference.json), built in target/pico-compare/package-plan/reference as `perf`
-# builds it, on the engine and with the standard library resolved for this tree (bench_build makes it once a tree).
+# package_program_asked <include>: 1 when the build whose headers <include> holds carries the program's transport (its
+# zenoh-pico/config.h defines ZEXT_FEATURE_APP_TRANSPORT to 1, as wz_config.py states every capability of a build), 0
+# when it defines it to 0; nothing, exit 1, when the header does not define it once, which tells neither.
+package_program_asked() {
+    local said
+    said="$(sed -n 's/^[[:space:]]*#[[:space:]]*define[[:space:]]\{1,\}ZEXT_FEATURE_APP_TRANSPORT[[:space:]]\{1,\}\([01]\)[[:space:]]*$/\1/p' \
+        "$1/zenoh-pico/config.h" 2>/dev/null)"
+    case "$said" in
+        0 | 1) echo "$said" ;;
+        *) return 1 ;;
+    esac
+}
+
+# package_plan_reference: the zenoh-pico reference whose record (reference.json) the traced run of package-plan reads,
+# built in target/pico-compare/package-plan/reference as `perf` builds it, on the engine and with the standard library
+# resolved for this tree (bench_build makes it once a tree).
 package_plan_reference() {
     local dir="$out/package-plan/reference"
     resolve_wz_engine
@@ -4452,42 +4472,40 @@ package_plan_reference() {
         || perf_fail_log "$dir/build-reference.log" "the zenoh-pico reference did not build (see $dir/build-reference.log)"
 }
 
-# perf_package_plan <word...>: `package-plan`, package_plan over the words package_plan_args reads, in a directory of
-# this run's own beside the reference package_plan_reference built, the plans kept in PICO_CMP_RUN_TEXT_STORE or in
-# run-text-plans beside the list. The last line names the plan written.
+# perf_package_plan <word...>: `package-plan`, package_plan over the words package_plan_args reads, on this host, in a
+# directory of this run's own beside the reference package_plan_reference built, the plans kept in --store, else in
+# PICO_CMP_RUN_TEXT_STORE, else in run-text-plans beside the list. The last line names the plan written.
 perf_package_plan() {
-    local work why host_triple store
+    local work why store
     package_plan_args "$@"
     [ -z "$plan_why" ] || perf_fail "package-plan: $plan_why"
-    [ -f "$plan_first" ] \
-        || perf_fail "package-plan: the first link $plan_first is no file (scripts/lib/wz_package.py --first-link builds it)"
-    host_triple="$(rustc -vV | sed -n 's/^host: //p')"
-    why="$(package_plan_platform_refusal "$plan_platform" "$host_triple")"
+    why="$(package_plan_input_refusal "$plan_first" "$plan_include")"
     [ -z "$why" ] || perf_fail "package-plan: $why"
     mkdir -p "$(dirname "$plan_list")" || perf_fail "package-plan: the directory of $plan_list cannot be made"
-    store="${PICO_CMP_RUN_TEXT_STORE:-$(dirname "$plan_list")/run-text-plans}"
+    store="${plan_store:-${PICO_CMP_RUN_TEXT_STORE:-$(dirname "$plan_list")/run-text-plans}}"
     bench_build package-plan-reference package_plan_reference
     work="$out/package-plan/run-$$"
     rm -rf "$work"
     mkdir -p "$work/bin" || perf_fail "package-plan: $work cannot be made"
-    { cp -R "$out/package-plan/reference/include-P" "$work/" \
-        && cp "$out/package-plan/reference/reference.json" "$work/"; } \
-        || perf_fail "package-plan: the reference's headers and record did not copy into $work"
-    package_plan "$work" "$plan_first" "$plan_list" "$store" "${plan_named[@]}"
+    cp "$out/package-plan/reference/reference.json" "$work/" \
+        || perf_fail "package-plan: the reference's record did not copy into $work"
+    package_plan "$work" "$plan_first" "$plan_include" "$plan_list" "$store"
     rm -rf "$work"
-    echo "pico-compare: the plan of the first link $plan_first for $plan_platform: $plan_list"
+    echo "pico-compare: the plan of the first link $plan_first: $plan_list"
 }
 
 # perf_package_arm <dir>: arm X, the pico library of a package of wz's (scripts/lib/wz_package.py) built by
 # the profile package_read read for PICO_CMP_PACKAGE_PLATFORM (linux-x86_64-glibc when unset) and laid out by a
 # plan of its own run, as a deployment's library is: the package's first link (--first-link, kept with its symbols
-# in <dir>/first-X), its plan (package_plan, the body of `package-plan`), then the package built again and linked by
+# in <dir>/first-X), the headers of that profile's build (perf_matrix.py package-include, <dir>/include-X), its plan
+# over them (package_plan, the body of `package-plan`), then the package built again and linked by
 # that plan (--run-text), which ships the first link where the plan does not lay the second out and says which it
 # shipped, and why, in <dir>/package-X-layout.json. Arm X is then that package's shipped library, its probe built
 # against it again. Its cells stand beside P's and W's in the run; no table of the repository judges arm X (the
 # gate's W/X rows are WZ_PERF_EXTERNAL_TABLE's).
 perf_package_arm() {
-    local dir="$1" profile="$package_profile" platform="${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}" first laid conf
+    local dir="$1" profile="$package_profile" platform="${PICO_CMP_PACKAGE_PLATFORM:-linux-x86_64-glibc}" first laid why
+    local asked
     first="$dir/first-X"
     laid="$dir/package-X"
     rm -rf "$first" "$dir/package-X-first" "$laid" "$dir/package-X-layout.json" "$dir/run-text-X.ld" \
@@ -4496,24 +4514,22 @@ perf_package_arm() {
         --first-link "$first" --out "$dir/package-X-first" >"$dir/build-package-X-first.log" 2>&1 \
         || perf_fail_log "$dir/build-package-X-first.log" \
             "the first link of the profile $profile's package did not build (see $dir/build-package-X-first.log)"
-    package_plan "$dir" "$first/libwz_capi_pico.so" "$dir/run-text-X.ld" \
-        "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}" "${package_named[@]}"
+    python3 -I "$root/scripts/host-bench/perf_matrix.py" package-include --out "$dir" "${package_named[@]}" \
+        || perf_fail "arm X's headers of the profile $profile were not had (perf_matrix.py package-include said why above)"
+    why="$(package_plan_input_refusal "$first/libwz_capi_pico.so" "$dir/include-X")"
+    [ -z "$why" ] || perf_fail "$why"
+    package_plan "$dir" "$first/libwz_capi_pico.so" "$dir/include-X" "$dir/run-text-X.ld" \
+        "${PICO_CMP_RUN_TEXT_STORE:-$out/run-text-plans}"
     python3 "$root/scripts/lib/wz_package.py" --platform "$platform" --artifact capi-pico "${package_named[@]}" \
         --run-text "$dir/run-text-X.ld" --run-text-record "$dir/package-X-layout.json" --out "$laid" \
         >"$dir/build-package-X.log" 2>&1 \
         || perf_fail_log "$dir/build-package-X.log" \
             "the profile $profile's package linked by its list did not build (see $dir/build-package-X.log)"
-    # The package carries the program's transport where its profile turns app-transport on, and the reserve cells read
-    # a listener over it: arm X is then given its probe over that transport too. A profile file is read where it lies.
-    case "${package_named[0]}" in
-        --profile) conf="$root/configs/profiles/$profile.conf" ;;
-        *) conf="${package_named[1]}" ;;
-    esac
-    if grep -q '^CONFIG_WZ_CAP_APP_TRANSPORT=y$' "$conf"; then
-        export WZ_PERF_EXTERNAL_PROGRAM_ASKED=1
-    else
-        export WZ_PERF_EXTERNAL_PROGRAM_ASKED=0
-    fi
+    # The package carries the program's transport where its build turns app-transport on, and the reserve cells read
+    # a listener over it: arm X is then given its probe over that transport too, as its headers say.
+    asked="$(package_program_asked "$dir/include-X")" \
+        || perf_fail "$dir/include-X/zenoh-pico/config.h does not define ZEXT_FEATURE_APP_TRANSPORT to 0 or 1 once, so whether arm X's probe runs over the program's transport is not read"
+    export WZ_PERF_EXTERNAL_PROGRAM_ASKED="$asked"
     export WZ_PERF_EXTERNAL_LIB="$laid/lib/libwz_capi_pico.so" WZ_PERF_EXTERNAL_INCLUDE="$dir/include-X" \
         WZ_PERF_EXTERNAL_NAME="package-$profile"
     perf_external_arm "$dir"
@@ -5309,15 +5325,26 @@ rc=2"
     perf_layout_said "$dir" "its tree's wz-arm links no first link"
     selftest_check "perf_layout_said: a side without a plan of its own build records none and why" \
         "$(cat "$dir/run-text.json")" '{"layout": "none", "why": "its tree'"'"'s wz-arm links no first link"}'
-    selftest_check "package_plan_args: the words of package-plan, a profile by its id or by its file" \
-        "$(package_plan_args --platform linux-x86_64-glibc --profile host-peer --first-link /f/lib.so --out /p/plan.ld; echo "$plan_platform|${plan_named[*]}|$plan_first|$plan_list|$plan_why")/$(package_plan_args --out /p/plan.ld --profile-file conf/p.conf --first-link /f/lib.so --platform x; echo "${plan_named[*]}|$plan_why")" \
-        "linux-x86_64-glibc|--profile host-peer|/f/lib.so|/p/plan.ld|/--profile-file conf/p.conf|"
-    selftest_check "package_plan_args: an option missing, named twice, without a value or not its own, and a relative path, are refused" \
-        "$(package_plan_args --platform x --profile p --first-link /f; echo "$plan_why")/$(package_plan_args --platform x --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --platform x --profile p --profile-file q --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --platform x --platform y; echo "$plan_why")/$(package_plan_args --platform; echo "$plan_why")/$(package_plan_args --run-text /l; echo "$plan_why")/$(package_plan_args --platform x --profile p --first-link f.so --out /o; echo "$plan_why")" \
-        "no --out is named/no --profile or --profile-file is named/--profile-file is named twice, or beside the other of --profile and --profile-file/--platform is named twice, or beside the other of --profile and --profile-file/--platform names nothing/'--run-text' is no word of package-plan/f.so is no absolute path (package-plan runs from the tree's root)"
-    selftest_check "package_plan_platform_refusal: a platform is traced on a host of its target alone" \
-        "$(package_plan_platform_refusal linux-x86_64-glibc x86_64-unknown-linux-gnu)|$(package_plan_platform_refusal linux-aarch64-glibc x86_64-unknown-linux-gnu | cut -d' ' -f1-3)|$(package_plan_platform_refusal no-such-platform x86_64-unknown-linux-gnu)" \
-        "|the platform linux-aarch64-glibc|no-such-platform is no platform deploy/wz-config.toml declares"
+    selftest_check "package_plan_args: the words of package-plan, its store named or not" \
+        "$(package_plan_args --first-link /f/lib.so --include /f/include --out /p/plan.ld; echo "$plan_first|$plan_include|$plan_list|$plan_store|$plan_why")/$(package_plan_args --out /p/plan.ld --store /s --include /i --first-link /f/lib.so; echo "$plan_store|$plan_why")" \
+        "/f/lib.so|/f/include|/p/plan.ld||//s|"
+    selftest_check "package_plan_args: the old form's profile and platform, an option missing, named twice or without a value, and a relative path, are refused" \
+        "$(package_plan_args --platform linux-x86_64-glibc --profile host-peer --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --profile-file /c.conf; echo "$plan_why")/$(package_plan_args --first-link /f --out /o; echo "$plan_why")/$(package_plan_args --out /o --out /p; echo "$plan_why")/$(package_plan_args --include; echo "$plan_why")/$(package_plan_args --first-link /f --include i --out /o; echo "$plan_why")" \
+        "'--platform' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/'--profile-file' is no word of package-plan (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/no --include is named (package-plan --first-link LIB --include DIR --out LIST [--store DIR])/--out is named twice/--include names nothing/--include i is no absolute path (package-plan runs from the tree's root)"
+    mkdir -p "$dir/include/zenoh-pico"
+    : >"$dir/include/zenoh-pico.h"
+    printf '\177ELF\002\001\001\000\000\000\000\000\000\000\000\000\003\000\010\000' >"$dir/foreign.so"
+    printf 'not an object\n' >"$dir/plain.so"
+    selftest_check "package_plan_input_refusal: headers without the config.h of their build, and no first link, are refused" \
+        "$(package_plan_input_refusal "$(command -v bash)" "$dir/include")/$(package_plan_input_refusal "$dir/absent.so" "$dir/include")" \
+        "$dir/include holds no zenoh-pico.h beside a zenoh-pico/config.h: --include names the headers of the first link's own build/the first link $dir/absent.so is no file (scripts/lib/wz_package.py --first-link builds it)"
+    printf '#define Z_FEATURE_BATCHING 1\n#define ZEXT_FEATURE_APP_TRANSPORT 1\n' >"$dir/include/zenoh-pico/config.h"
+    selftest_check "package_plan_input_refusal: a first link this host runs over its build's headers stands; another machine's ELF and no ELF do not" \
+        "$(package_plan_input_refusal "$(readlink -f "$(command -v python3)")" "$dir/include")|$(package_plan_input_refusal "$dir/foreign.so" "$dir/include" | cut -d' ' -f1-16)|$(package_plan_input_refusal "$dir/plain.so" "$dir/include")" \
+        "|the first link $dir/foreign.so is an ELF of class 2, byte order 1 and machine 8,|the first link $dir/plain.so is no ELF"
+    selftest_check "package_program_asked: the build's config.h says whether the program's transport is on, and one that does not say is refused" \
+        "$(package_program_asked "$dir/include")/$(sed -i 's/APP_TRANSPORT 1/APP_TRANSPORT 0/' "$dir/include/zenoh-pico/config.h"; package_program_asked "$dir/include")/$(printf '#define Z_FEATURE_BATCHING 1\n' >"$dir/include/zenoh-pico/config.h"; package_program_asked "$dir/include"; echo "exit $?")/$(printf '#define ZEXT_FEATURE_APP_TRANSPORT 1\n#define ZEXT_FEATURE_APP_TRANSPORT 0\n' >"$dir/include/zenoh-pico/config.h"; package_program_asked "$dir/include"; echo "exit $?")" \
+        "1/0/exit 1/exit 1"
     printf 'processor\t: 0\nflags\t\t: fpu pni ssse3 cx16 sse4_1 sse4_2 avx f16c rdrand avx2 bmi2\nflags\t\t: fpu\n' \
         >"$dir/cpuinfo"
     selftest_check "opprofile_cpuid: an avx2 host's class, with the bits it passes through, off the first CPU" \
@@ -5440,7 +5467,7 @@ case "$mode" in
     fanin) fanin "$@" ;;
     selftest) selftest ;;
     *)
-        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | opcount-pair COMMIT [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | package-plan --platform ID (--profile ID | --profile-file PATH) --first-link LIB --out LIST | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
+        echo "usage: $0 rtt [reps] | thr [reps] [sizes...] | nodrop [reps] [sizes,comma,separated] | nodrop-c [reps] [sizes] | profile [size] [rate] | subprofile [size] [count] [rate] | subprofile-calls <run> [top] | subprofile-c [size] [count] [rate] | opprofile [ops,comma,separated] [size] | opcount [ops,comma,separated] [size] | opcount-pair COMMIT [ops,comma,separated] [size] | parity <pico|c|rust> [boots] [sizes] | perf [reps] [sizes,comma,separated] | perf-arms SRC DIR | perf-base-arms SRC DIR | perf-pair BASE HEAD [reps] [sizes] | package-plan --first-link LIB --include DIR --out LIST [--store DIR] | text-faults | heap-count [sizes,comma,separated] | batch [sizes,comma,separated] [count] | fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs] | selftest" >&2
         exit 2
         ;;
 esac
