@@ -8789,6 +8789,36 @@
       "carry_forward_bullets": [
         "Opens structural replacement stack-paths (register rows ST-1, ST-2, ST-3)."
       ]
+    },
+    "Round 6759": {
+      "decision_summary": "A put and a get take fewer locks: the time list's words are read with no hold, a reply's loss is read in the hold that reads its row, and a driven get reads its transport in the hold that takes it.",
+      "changes_bullets": [
+        "ML-4b answers a get with one body; ML-6 keeps the time base's lock for its waits alone; ML-5a reads short in answer_of; SL-1 reads unlinked_under in ask_legs and drops issue_order's own hold; ML-5 rest withdrawn with its reason."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2242 passed, 14 known, 0 new, at 0ef2997192 merged; land-forms 30 of 30 pass; size 0, -80, -160, -76 B (nostd, pdef, api, ship), RAM 0; lock counts put 16 to 11, get 67 to 51."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement put-get locks, steps ML-4b, ML-5a, ML-6 and session-holds SL-1 (register rows ML-4b, ML-5a, ML-6, SL-1; ML-5 withdrawn)."
+      ]
+    },
+    "Round 6760": {
+      "decision_summary": "A Windows socket is found in the run of its session's port, and the process-wide 2,048 B handle index is deleted.",
+      "changes_bullets": [
+        "posted.rs: BUCKETS, CHAINS, chain_of, the chain walk, index, unindex and Slot::next_held are deleted; one RUNS head links the runs; Port::found reads its own run; a released slot writes the invalid handle."
+      ],
+      "verification_bullets": [
+        "Windows x64 cargo test -p wz-runtime-posix: 108 passed (default), 120 passed (owner-ports), the three posted tests named; land-forms 1 of 1; size nostd, pdef, api 0; ship -1,872 B (.data -2,040), RAM 2,273 to 233 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement host-data, step WSI-1 1 of 1 (register row WSI-1)."
+      ]
     }
   },
   "inventory_entries": {

@@ -16484,7 +16484,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// other session. A put with no transport is the engine's to answer,
     /// whoever drives the session (`Answer::Unlinked`).
     pub fn write_unlinked(&self) -> bool {
-        if !self.program_drive.drives.load(Ordering::Relaxed) || self.has_transport() {
+        self.live().is_some_and(|core| self.unlinked_under(&core.0))
+    }
+
+    /// [`Self::write_unlinked`] read under the hold of the session's state `state` the caller
+    /// has: what a get reads in the hold that takes it, so it takes none to ask.
+    fn unlinked_under(&self, state: &EngineState<L, C, Abi>) -> bool {
+        if !self.program_drive.drives.load(Ordering::Relaxed) || transport_under(state) {
             return false;
         }
         self.count_unsent_write();
@@ -20005,7 +20011,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's life is read first: a closed session, or one whose close has begun,
     /// refuses it ([`Declined::Closed`]), and a session held for its program to start has no link
     /// to ask ([`Declined::NotStarted`]). A query on a session its program drives while no link of
-    /// it is up asks nobody and is counted (`Self::write_unlinked`): it is over at once, its
+    /// it is up asks nobody and is counted, read in the hold that takes it
+    /// (`Self::write_unlinked`): it is over at once, its
     /// callback let go within the call, as zenoh-pico's get with no peer to ask ends
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`). A snapshot limited
@@ -20031,9 +20038,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         if life.waits_for_start() {
             return Err(Declined::NotStarted);
-        }
-        if matches!(order.of, wz_capi_port::GetOf::Query(_)) && self.write_unlinked() {
-            return Ok(0);
         }
         if order.links.is_restricted() && self.refuses_links() {
             return Err(Declined::NotHonoured(
@@ -20278,6 +20282,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // by it.
                 if self.is_closing() {
                     return Err(Err(Declined::Closed));
+                }
+                // A query on a session its program drives while no link of it is up asks nobody
+                // and is counted, read in this hold (`Self::write_unlinked`).
+                if asked_for.query.is_some() && self.unlinked_under(core) {
+                    return Err(Ok(0));
                 }
                 // A key the program named by a declaration the session holds back still goes whole
                 // (`declared-key-announce`).
@@ -20965,6 +20974,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         let to =
             wz_session_core::query_plane::UnsentFinal::of(generation, answer.rid, at, answer.qos);
+        // A reply after one its program was told went and that was lost is refused: the first
+        // write reads the loss as the reply read its row (`RowAnswer::short`), and a write again,
+        // on a later pass, reads it again.
+        #[cfg(wz_owes_answers)]
+        let first = core::cell::Cell::new(true);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {
             // A reply the link had no room for is written again by the write's next pass once it
             // has (`Self::answer_after_take`): the hold an earlier try raised stands, and is not
@@ -20973,7 +20987,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held.set(actions.hold_replies());
             }
             #[cfg(wz_owes_answers)]
-            let went = self.reply_behind_owed(actions, to, parts, reads);
+            let went = !(if first.replace(false) {
+                answer.short
+            } else {
+                self.plane.with_holds(|holds| holds.is_short(&to))
+            }) && self.reply_behind_owed(actions, to, parts, reads);
             // A reply after one told as sent was lost is refused, as the answer is not whole any more.
             #[cfg(wz_holds_in_call)]
             let whole = !answer.short && !actions.replies_lost();

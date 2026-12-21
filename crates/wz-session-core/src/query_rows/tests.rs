@@ -193,7 +193,6 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
             at: 3,
             in_call: true,
             raised: false,
-            #[cfg(feature = "query-replies-with-final")]
             short: false,
         }),
         "CONTROL: what a row holds before its answer is written"

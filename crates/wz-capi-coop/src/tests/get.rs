@@ -545,6 +545,49 @@ fn an_order_is_refused_by_the_life_of_its_session() {
     });
 }
 
+/// A get on a session its program drives reads whether a link of it is up in the hold that takes
+/// it: with none up it asks nobody and is counted under that one hold, and with the link up it is
+/// asked under it. The CONTROL is the get asked of the link's peer, which ends. Turned red by a get
+/// that takes the session to ask for its transport before its take (`Session::write_unlinked`
+/// called ahead of the walk), or by one with no link up that is not counted.
+#[test]
+fn a_driven_get_reads_its_transport_in_the_hold_that_takes_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_begun(sim.config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            ..config
+        }));
+        let takes = || engine.takes.core.load(Ordering::SeqCst);
+        let before = takes();
+        let (issued, _) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(
+            (issued, takes() - before),
+            (Ok(0), 1),
+            "seed {seed:#x}: no link up, under one hold"
+        );
+        assert_eq!(engine.take_writes_not_sent(), 1, "seed {seed:#x}: counted");
+        sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+        router.send(Command::Answer("demo/g/**", b"r"));
+        sim.rest(&engine);
+        let before = takes();
+        let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(
+            (issued, takes() - before),
+            (Ok(1), 1),
+            "seed {seed:#x}: the link up, under one hold"
+        );
+        sim.steps_until(&engine, 0, "CONTROL: the get to end", || ended(&leg));
+        assert_eq!(
+            engine.take_writes_not_sent(),
+            0,
+            "seed {seed:#x}: none counted"
+        );
+        SessionDrive::close(&*engine);
+    });
+}
+
 /// A get's leg carries the request id of the get's row in the session's tables, and a get asked
 /// in the row the first gave back carries the row's next generation. The CONTROL is the first get's
 /// end. Turned red by a leg asked under an id its face counts itself, which numbers the two gets
