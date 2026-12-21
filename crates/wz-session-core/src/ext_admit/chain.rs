@@ -535,17 +535,8 @@ impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a> {
     }
 }
 
-/// The body of a network message's timestamp, which a chain reads to judge it and no reader asks.
-impl<'a> BodyHook<'a, wz_codecs::timestamp_ext::TimestampExtView<'a>> for ChainAdmission<'a> {
-    const SHOWS: bool = false;
-}
-impl<'a> BodyHook<'a, wz_codecs::source_info_ext::SourceInfoExtView<'a>> for ChainAdmission<'a> {
-    const SHOWS: bool = false;
-}
-impl<'a> BodyHook<'a, wz_codecs::responder_ext::ResponderExtView<'a>> for ChainAdmission<'a> {
-    const SHOWS: bool = false;
-}
-impl<'a> BodyHook<'a, wz_codecs::wire_expr_ext::WireExprExtView<'a>> for ChainAdmission<'a> {
+/// No body of a chain's entries is read to judge it, so every body view is shown nothing.
+impl<'f, B: ?Sized> sce_forge_runtime::codec::BodyHook<'f, B> for ChainAdmission<'_> {
     const SHOWS: bool = false;
 }
 
