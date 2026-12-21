@@ -850,25 +850,24 @@ pub struct LinkTx<R: SessionRuntime> {
 /// made), and read by every send that leaves by the link with no lock, so a session of several
 /// links frames each send by the link it leaves by, and a link that goes takes its limits with it.
 ///
-/// Each limit is a field of its own, read where the frame is written as it is stored, with
-/// nothing worked out. They are published by the link's send gate
+/// A class's budget and ring are one 32-bit word, the budget in bits 0-15 (at most 65535: the
+/// batch advertisements are `u16`) and in bits 16-23 how many high bits of [`crate::sn::Sn`]
+/// the ring leaves clear (a ring mask is every bit below its width). One load answers both, so a
+/// frame is never cut by one establishment's budget and numbered on another's ring, and the
+/// word is 32 bits on every target. They are published by the link's send gate
 /// ([`LinkTx::transport_available`]): the link is settled while its gate is shut, and the gate's
 /// opening (a release) is what a send's pass through it (an acquire) reads them after, so the
-/// fields themselves are read and written relaxed, as plain loads and stores. A reopen shuts the
-/// gate before the next establishment settles them again; a send that passed the gate before it
-/// shut belongs to the link's last life, whose numbers the reopen sets back, and reads what that
-/// life settled or what the next one settles, each a field a frame of this link may be cut by.
-/// The reassembly bound is the host's, set apart from any establishment. A build that sends no
-/// data holds the bound alone.
+/// words themselves are read and written relaxed. A send that passed the gate before a reopen
+/// shut it reads the word of the last life or of the next, whole either way. The reassembly bound
+/// is the host's, set apart from any establishment. A build that sends no data holds the bound
+/// alone.
 #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
 #[derive(Debug)]
 pub(crate) struct TxLimits {
     #[cfg(wz_data_send)]
-    reliable: core::sync::atomic::AtomicUsize,
+    reliable: core::sync::atomic::AtomicU32,
     #[cfg(wz_data_send)]
-    best_effort: core::sync::atomic::AtomicUsize,
-    #[cfg(wz_data_send)]
-    ring: crate::sn::AtomicSn,
+    best_effort: core::sync::atomic::AtomicU32,
     #[cfg(feature = "transport-fragmentation")]
     reassembly: core::sync::atomic::AtomicUsize,
 }
@@ -879,11 +878,9 @@ impl TxLimits {
     const fn new() -> Self {
         Self {
             #[cfg(wz_data_send)]
-            reliable: core::sync::atomic::AtomicUsize::new(0),
+            reliable: core::sync::atomic::AtomicU32::new(0),
             #[cfg(wz_data_send)]
-            best_effort: core::sync::atomic::AtomicUsize::new(0),
-            #[cfg(wz_data_send)]
-            ring: crate::sn::AtomicSn::new(0),
+            best_effort: core::sync::atomic::AtomicU32::new(0),
             #[cfg(feature = "transport-fragmentation")]
             reassembly: core::sync::atomic::AtomicUsize::new(usize::MAX),
         }
@@ -912,6 +909,16 @@ impl TxLimits {
 
 #[cfg(wz_data_send)]
 impl TxLimits {
+    /// Where a class word holds the ring.
+    const RING_SHIFT: u32 = 16;
+
+    fn word(&self, class: crate::reliability::Reliability) -> &core::sync::atomic::AtomicU32 {
+        match class {
+            crate::reliability::Reliability::Reliable => &self.reliable,
+            crate::reliability::Reliability::BestEffort => &self.best_effort,
+        }
+    }
+
     /// Settle `class` at `budget` bytes a frame, its frames numbered on the ring `mask`. Called
     /// while the link's send gate is shut, before it opens.
     pub(crate) fn settle(
@@ -920,27 +927,26 @@ impl TxLimits {
         budget: usize,
         mask: crate::sn::Sn,
     ) {
-        use core::sync::atomic::Ordering;
-        self.ring.store(mask, Ordering::Relaxed);
-        let field = match class {
-            crate::reliability::Reliability::Reliable => &self.reliable,
-            crate::reliability::Reliability::BestEffort => &self.best_effort,
-        };
-        field.store(budget, Ordering::Relaxed);
+        debug_assert!(
+            mask != 0 && (mask & mask.wrapping_add(1)) == 0,
+            "a ring mask is every bit below its width"
+        );
+        let budget = u32::from(u16::try_from(budget).unwrap_or(u16::MAX));
+        self.word(class).store(
+            (mask.leading_zeros() << Self::RING_SHIFT) | budget,
+            core::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// The `(budget, ring mask)` a frame of `class` is cut and numbered by, read by a send its
     /// link's gate let through.
     #[inline(always)]
     pub(crate) fn frame(&self, class: crate::reliability::Reliability) -> (usize, crate::sn::Sn) {
-        use core::sync::atomic::Ordering;
-        let field = match class {
-            crate::reliability::Reliability::Reliable => &self.reliable,
-            crate::reliability::Reliability::BestEffort => &self.best_effort,
-        };
+        let word = self.word(class).load(core::sync::atomic::Ordering::Relaxed);
+        // The ring's count of clear bits is below the width of `Sn`: a ring mask is never 0.
         (
-            field.load(Ordering::Relaxed),
-            self.ring.load(Ordering::Relaxed),
+            (word & 0xFFFF) as usize,
+            crate::sn::Sn::MAX >> (word >> Self::RING_SHIFT),
         )
     }
 
@@ -5574,22 +5580,24 @@ mod tx_limits_tests {
     use crate::sn::{mask_from_res, SN_RES_WIDEST};
 
     /// Each class is settled apart, and a frame of a class is cut and numbered by the budget and
-    /// ring it was settled at last, for every ring the build runs. Turned red by a settle of one
-    /// class that moves the other, or a frame read off the other class's budget.
+    /// ring it was settled at last, both off its one word, for every ring the build runs, the
+    /// budget held to a batch advertisement's width. Turned red by a word that packs the ring or
+    /// the budget into bits the other reads, or a settle of one class that moves the other.
     #[test]
     fn a_class_frames_by_the_budget_and_ring_it_was_settled_at() {
         let limits = TxLimits::new();
         for code in 0..=SN_RES_WIDEST {
             let ring = mask_from_res(code);
-            limits.settle(Reliable, 1000, ring);
-            assert_eq!(limits.frame(Reliable), (1000, ring), "ring code {code}");
+            for budget in [0, 1, 1000, usize::from(u16::MAX)] {
+                limits.settle(Reliable, budget, ring);
+                assert_eq!(limits.frame(Reliable), (budget, ring), "ring code {code}");
+            }
         }
         limits.settle(BestEffort, 70_000, mask_from_res(0));
-        assert_eq!(limits.frame(BestEffort), (70_000, mask_from_res(0)));
         assert_eq!(
-            limits.frame(Reliable),
-            (1000, mask_from_res(0)),
-            "the other class keeps its budget, the ring is the link's"
+            limits.frame(BestEffort),
+            (usize::from(u16::MAX), mask_from_res(0)),
+            "a budget past a batch advertisement is the widest one"
         );
         limits.settle(Reliable, 128, mask_from_res(2));
         assert_eq!(
@@ -5597,7 +5605,11 @@ mod tx_limits_tests {
             (128, mask_from_res(2)),
             "settled anew"
         );
-        assert_eq!(limits.frame(BestEffort), (70_000, mask_from_res(2)));
+        assert_eq!(
+            limits.frame(BestEffort),
+            (usize::from(u16::MAX), mask_from_res(0)),
+            "the other class keeps its budget and its ring"
+        );
     }
 
     /// A group's limits are its link's from the start, both classes at the group's budget and

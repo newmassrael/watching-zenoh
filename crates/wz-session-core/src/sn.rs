@@ -51,10 +51,6 @@ pub const fn sn_resolution_admitted(
 /// negotiate, so a build without `bits-64` steps its rings in 32-bit arithmetic.
 pub type Sn = <SnWord<{ SN_RESOLUTION_HAS_64 }> as SnStorage>::Word;
 
-/// [`Sn`] stored and loaded through a shared reference: a link's ring, settled once and read by
-/// each of its sends.
-pub type AtomicSn = <SnWord<{ SN_RESOLUTION_HAS_64 }> as SnStorage>::Atomic;
-
 /// The widest `seq_num_res` code ([`mask_from_res`]) the build advertises and runs: `0x03`
 /// where [`Sn`] holds 64 bits, `0x02` otherwise.
 pub const SN_RES_WIDEST: u8 = if SN_RESOLUTION_HAS_64 { 0x03 } else { 0x02 };
@@ -81,8 +77,6 @@ pub struct SnWord<const WIDE: bool>;
 pub trait SnStorage {
     /// The word.
     type Word;
-    /// The word stored and loaded through a shared reference.
-    type Atomic;
     /// The wire value of `sn`.
     fn to_wire(sn: Self::Word) -> u64;
     /// The word of a wire value: the value itself, or its low 32 bits.
@@ -93,7 +87,6 @@ pub trait SnStorage {
 
 impl SnStorage for SnWord<true> {
     type Word = u64;
-    type Atomic = crate::atomic64::AtomicU64;
 
     #[inline]
     fn to_wire(sn: u64) -> u64 {
@@ -113,7 +106,6 @@ impl SnStorage for SnWord<true> {
 
 impl SnStorage for SnWord<false> {
     type Word = u32;
-    type Atomic = core::sync::atomic::AtomicU32;
 
     #[inline]
     fn to_wire(sn: u32) -> u64 {
