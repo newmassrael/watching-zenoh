@@ -286,6 +286,14 @@ fn main() {
         println!("cargo:rustc-cfg=wz_place_keeps");
     }
 
+    // Whether a send place counts what the loss of a batch loses of the messages it was handed
+    // (`send_place::BatchLoss`): told its link as lost (`link-loss-count`), and, of a group's batch
+    // given up for want of room, charged as the transport's drops (`transport-stats`).
+    println!("cargo:rustc-check-cfg=cfg(wz_place_loss)");
+    if on("CARGO_FEATURE_LINK_LOSS_COUNT") || on("CARGO_FEATURE_TRANSPORT_STATS") {
+        println!("cargo:rustc-cfg=wz_place_loss");
+    }
+
     // Whether a link place writes a frame sent whole and hands it over in one call of its lender
     // (`send_place::BatchLend::send_whole`), recording nothing of its slot: a build whose link
     // places keep no batch (the lend-only build), so such a frame leaves in the call that wrote it,

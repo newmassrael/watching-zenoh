@@ -2597,9 +2597,10 @@ enum DispatchStage {
     /// other lock, so a message that may wait (`waits`) has its link wait for the room in place
     /// whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), as
     /// zenoh-pico's multicast put blocks on its socket, and one that may not is sent as one whose
-    /// wait was spent, in a runtime whose sends end in their call too. A message that finds no
-    /// room is told its sender and closes nothing, blocking or not, as a multicast transport
-    /// deletes nothing for one
+    /// wait was spent; where every send ends in its call, each waits for its room there, as
+    /// zenoh-pico's group send waits in its socket's write. A message that finds no room is told
+    /// its sender and closes nothing, blocking or not, as a multicast transport deletes nothing for
+    /// one
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
     OfGroup { waits: bool },
@@ -11210,14 +11211,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         let DispatchPass { stage, own } = pass;
-        // A send that ends in its call waits for its room there, so it asks one way. A group's
-        // asks as its stage says in every runtime: its frame is the group's to give up for room,
-        // and no room it lacks closes the group (`DispatchStage::OfGroup`).
+        // A group's message, `Some(waits)`, is read off the stage it came with
+        // (`DispatchStage::OfGroup`): its frame is the group's to give up for room, no room it
+        // lacks closes the group, and one sent at once is its sender's to count.
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        let of_group = matches!(stage, DispatchStage::OfGroup { .. });
-        #[cfg(not(all(feature = "session-multicast", feature = "alloc")))]
-        let of_group = false;
-        let stage = if R::SENDS_END_IN_CALL && !of_group {
+        let group = match stage {
+            DispatchStage::OfGroup { waits } => Some(waits),
+            _ => None,
+        };
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        let of_group = group.is_some();
+        // A send that ends in its call waits for its room there, so it asks one way, a group's
+        // too, as zenoh-pico's group send waits in its socket's write
+        // (`vendor/zenoh-pico/src/link/link.c` @
+        // `size_t wb = link->_write_f(link, bs.start, n, socket);`).
+        let stage = if R::SENDS_END_IN_CALL {
             DispatchStage::Fresh
         } else {
             stage
@@ -11778,7 +11786,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                if stage == (DispatchStage::OfGroup { waits: false }) {
+                if group == Some(false) {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]
@@ -11804,7 +11812,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
             Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
                 #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                if stage == (DispatchStage::OfGroup { waits: false }) {
+                if group == Some(false) {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]

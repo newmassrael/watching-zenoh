@@ -477,8 +477,8 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
     /// outcome puts it, the line's speech marked for the keepalive's tick, and a link whose writer
     /// went closed to the sends behind. A frame let go for want of room by a link whose sender's
-    /// place gives it up (`gives_up_room`) is charged by that sender, as the message its push
-    /// answers congested, so one message is one drop.
+    /// place gives it up (`gives_up_room`) is charged message by message, by the sender its push
+    /// answers congested and by the place for the rest, so one message is one drop.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     fn told(
         &self,
@@ -1353,8 +1353,9 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     pub waits_in_place: bool,
     /// Whether a frame its link let go for want of room is given up by its send place as one the
     /// place found no room for (`send_place::PlaceOffer::NoRoom`), which the push that sent it
-    /// answers congested and its sender counts: a group's send, which never closes for room. A
-    /// unicast session's frame is lost to its link instead, its loss settled by its session.
+    /// answers congested and its sender counts, and the place charges each other message of it: a
+    /// group's send, which never closes for room. A unicast session's frame is lost to its link
+    /// instead, its loss settled by its session.
     #[cfg(wz_data_send)]
     pub gives_up_room: bool,
     /// What a link that paces its fragments is told the time by, and the state whose due its

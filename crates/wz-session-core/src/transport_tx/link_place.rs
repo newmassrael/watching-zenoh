@@ -166,6 +166,18 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
             });
     }
 
+    /// Charged to the transport as its drops, as a message that found no room is
+    /// (`SessionLinkActions::count_congestion_drop`): the link's refusal of their frame is not
+    /// (`TransportTx::told`).
+    #[cfg(feature = "transport-stats")]
+    fn dropped_for_room(&self, messages: u32) {
+        self.route.tx.stats.inc_tx_drop(
+            crate::stats::StatDrop::Transport,
+            usize::try_from(messages).unwrap_or(usize::MAX),
+            0,
+        );
+    }
+
     /// The room of the queue the frame's class leaves by on the link the conduit routes to. A
     /// lending build asks it with the frame's slot instead (`LinkLend`'s `BatchLend::reserve`).
     /// A link whose writer went closes its send gate.
