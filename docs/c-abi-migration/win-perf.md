@@ -1,19 +1,20 @@
-# Windows lane (win-perf): a message's work on the Windows host against zenoh-pico's
+# A message's work on Windows against zenoh-pico's
 
-Status: design of the Windows performance lane (branch `win-perf-design`). Nothing here was built,
-run or measured by this lane. The figures of section 1 are those of the run it names; every other
-figure is derived from them or read from the code, and says so. A cell with no reading says
-**measure**, and section 7 names the command that fills it. Steps S1 and S2 of section 5 are on
-main (sections 6 and 6b); S2b needs no code of its own, the engine's read making it already
-(section 6b); S3 stops on the code, which makes no read for it to take away (section 6c); the rest
-is design. It extends `docs/coop-engine-cpu-cost.md` (the engine's
-own work a message), `docs/windows-multicast-rtt.md` (the group put written by the putting thread) and
-`docs/c-abi-migration/base-rss.md` (the resident set on Linux, part by part); it changes none of them.
+Status: in progress, 2026-12-22.
+
+Why the zenoh-pico preset's Windows cells lose CPU against zenoh-pico where Linux's receive wins: the
+calls a message makes on each side (sections 2 and 3), the resident set (section 4), the steps (section
+5; S1, S2, S2b, S2c, S4 and R3 are on main, S3 stops on the code, the rest wait on a measurement) and
+how each is measured (section 7). Figures of section 1 are the run it names; every other figure is
+derived from them or read from the code, and says so; a cell with no reading says **measure**. It
+extends `docs/coop-engine-cpu-cost.md`, `docs/windows-multicast-rtt.md` and
+`docs/c-abi-migration/base-rss.md`; `docs/size/win-budget/win-io-structure.md` carries the I/O
+structure on from here.
 
 ## 1. The reading
 
-pc3-win (Windows 11 x64), the package `wz-capi-pico-0.1.0-zenoh-pico-preset-windows-x64-nostd-41988298bc`
-(zenoh-pico's preset on the cooperative engine, without `std`), against zenoh-pico 1.10.2 built by
+pc3-win (Windows 11 x64), the zenoh-pico preset's x64 library on the cooperative engine, without
+`std`, built at `41988298bc`, against zenoh-pico 1.10.2 built by
 `scripts/host-bench/windows/perf_matrix.ps1` as the same build; run `windows-20261127T074002`,
 judged by `perf_matrix.py --gate --without-external` against `deploy/pico_perf_ceiling_windows.json`:
 84 rows, 26 WIN, 19 TIE, 39 LOSS (`docs/pico-perf-matrix.md` section 6). The `cpu_sys_s_*` and
@@ -67,7 +68,7 @@ section 2), and the same two threads in each process.
 | a group's read that waits in its receive | before S2 not on Windows: `MulticastSocket::make_receive_wait` was the provided `false` there (`crates/wz-runtime-posix/src/group.rs:73`), so the split receive did not `awaits_input` (`crates/wz-runtime-posix/src/multicast.rs:1019`), the lone group's read (`read_awaited`, `crates/wz-capi-coop/src/engine/group.rs:2291`) was not taken and the read waited in `WSAPoll`. A POSIX host makes it (`crates/wz-runtime-posix/src/net.rs:1107`) and reads a group with one call a datagram: `read_awaited` steps the datagram the wait kept alone and goes back to the receive, so no read that finds the queue empty follows it (D10 of `docs/size/win-budget/ir-multicast.md`, section 7.9). After S2 Windows reads the same way: `make_receive_wait` arms `SO_RCVTIMEO` and the first receive that waits turns the joined socket to blocking (section 6b) | the read is the wait |
 | stream write | one `WSASend` of the non-blocking socket (`stream.rs:326`); on `WSAEWOULDBLOCK` a `WSAPoll` for room (`poll_writable`, `mod.rs:338`) and again | a blocking `send` (`tcp_windows.c` @ `int wb = send(sock._sock._fd, (const char *)ptr, (int)len, 0);`) |
 | datagram write | `sendto` of the non-blocking sender (`WindowsUdpSocket::send_to`); no room is `found_no_room` | a blocking `sendto` |
-| clock | `QueryPerformanceCounter`, `QueryPerformanceFrequency` and two 64-bit divisions a reading (`WindowsClock::now_us`, `mod.rs:66`, `windows_arith::ticks_to_us`; `monotonic_ns`, `crates/wz-host-sync/src/windows.rs:75`) | `QueryPerformanceCounter` a reading (`vendor/zenoh-pico/src/system/windows/system.c` @ `z_clock_t z_clock_now(void) {`); `QueryPerformanceFrequency` and a division in each elapsed |
+| clock | before S4 (section 8.2): `QueryPerformanceCounter`, `QueryPerformanceFrequency` and two 64-bit divisions a reading (`WindowsClock::now_us`, `mod.rs:66`, `windows_arith::ticks_to_us`; `monotonic_ns`, `crates/wz-host-sync/src/windows.rs:75`) | `QueryPerformanceCounter` a reading (`vendor/zenoh-pico/src/system/windows/system.c` @ `z_clock_t z_clock_now(void) {`); `QueryPerformanceFrequency` and a division in each elapsed |
 | lock | `RawLock`: one exchange when free; 100 spins, then `WaitOnAddress`, and `WakeByAddressSingle` only from a release that finds it contended (`crates/wz-host-sync/src/lib.rs:153`, `:161`) | `SRWLOCK` (`system.c` @ `AcquireSRWLockExclusive(m);`); a recursive mutex is a `CRITICAL_SECTION` |
 | allocation a message | none after the open; the global allocator is the process heap (`process_heap`, `crates/wz-capi-pico/src/os/no_std_host.rs:114`) | `malloc` and `free` of the C runtime, on the same process heap (`docs/size/win-budget/std-heap.md` section 1.1) |
 | threads | the caller and the read task (`CreateThread`, `crates/wz-host-sync/src/windows.rs:98`) | the caller and one executor thread (`system.c` @ `*task = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)fun, arg, 0, NULL);`) |
@@ -89,7 +90,7 @@ libraries pass over it in their read.
 | tcp subscriber, a wake | 2 (`select`, `recv`) | 2 (`WSAPoll`, `recv`), as the pong | the same | the same | the same |
 | tcp publisher, a put | 1 (`send`, which waits for room inside) | 1 (`WSASend`); 3 when the stream is full (`WSAEWOULDBLOCK`, `WSAPoll`, `WSASend`) | the same | the same | the same |
 
-S2b is that `read_awaited`, on main before the package of section 1 was built: on Windows it was
+S2b is that `read_awaited`, on main before the library of section 1 was built: on Windows it was
 never reached, since no group's receive half waited. S2 alone so moves the multicast rows from the
 column after S1 to the column after S2 and S2b. What S2 adds a datagram beside the `recvfrom` is a
 `setsockopt` of the receive's timeout whenever the whole milliseconds left of the read's deadline
@@ -134,14 +135,14 @@ step lands only when its rows fall (M0) and the Linux receive's Ir does not grow
 | S1 | A socket made non-blocking is read with no poll before the read: `WSAEWOULDBLOCK` is nothing queued, as the stream seam already reads (`stream.rs:395`). A socket that blocks is still asked first, so a read that must not wait does not | `crates/wz-runtime-posix/src/windows/net.rs` (`try_recv`, `make_nonblocking`), Windows only | one call less for each datagram a group reads, its own included: the multicast subscriber -1.0 to -1.6 us of its +3.0 to +4.8, the publisher the same for its own datagram, pong -2 to -3 us a round trip; multicast `cpu_ns_per_msg` from 1.075 to 1.084 to about 1.06 to 1.07; no tcp row moves | on main |
 | S2 | A group's receive waits in its `recvfrom` on Windows too: `make_receive_wait` arms `SO_RCVTIMEO` at the socket's wait and marks the socket as one whose receive waits; `set_receive_timeout` arms the option on such a socket as well; `recv_waiting` of it turns the socket back to blocking at its first call (the mark S1 keeps is cleared then) and is the one `recvfrom` (`WSAETIMEDOUT` is already nothing, `receive`); a read that must not wait polls a socket that blocks first, as before S1. The turn waits for the first receive that waits, so a group read beside other links, which waits in `WSAPoll` and never in its receive, keeps S1's one call. Every socket is opened with `WSA_FLAG_OVERLAPPED` (`open_socket`), which the option needs on a `WSASocketW` socket | `windows/net.rs`, `windows/group.rs` (`MulticastSocket for WindowsUdpSocket`), Windows only | the lone group's read is taken (S2b): per datagram the wait's `WSAPoll` and the read that finds the queue empty go, the subscriber from 3 calls to 1, the publisher's own datagram the same, pong from 5 to 7 to 3; the subscriber's +3.0 to +4.8 us to about 0, the publisher's +9 to +12 us to about +4 to +7, pong to about P's; no tcp row moves | on main |
 | S2b | After a datagram a waiting receive took, the lone group's read goes back to that receive and makes no read that does not wait: the read that finds the queue empty goes | `read_awaited`, `crates/wz-capi-coop/src/engine/group.rs:2291`, every host: it steps the datagram the wait kept alone (a step of one, `NonZeroUsize::MIN`) and waits in the receive again | with S2, as there | on main (D10 of `docs/size/win-budget/ir-multicast.md`); no code: on Windows it is reached once S2 makes the receive half wait |
-| S2c | The receive's timeout armed again only when the time left of the read's deadline is shorter than the armed one by more than the host's timer can tell apart, in place of whenever its whole milliseconds change | `HostGroupReceive::await_member` (`crates/wz-runtime-posix/src/multicast.rs`), every host | about one `setsockopt` in five datagrams less at 5,000 a second (section 3.2) | design, after M1 counts it |
+| S2c | The receive's timeout armed again only when the time left of the read's deadline is shorter than the armed one by more than the host's timer can tell apart, in place of whenever its whole milliseconds change | `HostGroupReceive::await_member` (`crates/wz-runtime-posix/src/multicast.rs`), every host | about one `setsockopt` in five datagrams less at 5,000 a second (section 3.2) | on main (section 8.1) |
 | S3 | A short stream read means the stream is drained: the link answers nothing to the next read until a wait reports input, instead of a `recv` that answers `WSAEWOULDBLOCK`. The poll is level-triggered, so what came after the short read ends the next wait at once, and a peer's close is input too | `crates/wz-runtime-coop/src/stream_link.rs` (the receive's read of the part of a batch), every host | none: by the code the read it takes away is not made a message on any cell of section 1, only after a wait that ended without the link's input (section 6c) | stopped (section 6c) |
-| S4 | The clock: the frequency read once (it is fixed at boot), and a reading at 10 MHz one multiplication by a constant's reciprocal; one body for `WindowsClock` and `monotonic_ns` | `mod.rs`, `windows_arith.rs`, `crates/wz-host-sync/src/windows.rs` and `counter.rs`, Windows only | a call and two divisions less a reading, some 10 to 30 ns (an estimate); worth a row only at 20 or more readings a message (M1b) | design, after M1b |
+| S4 | The clock: the frequency read once (it is fixed at boot), and a reading at 10 MHz one multiplication by a constant's reciprocal; one body for `WindowsClock` and `monotonic_ns` | `mod.rs`, `windows_arith.rs`, `crates/wz-host-sync/src/windows.rs` and `counter.rs`, Windows only | a call and two divisions less a reading, some 10 to 30 ns (an estimate); worth a row only at 20 or more readings a message (M1b) | on main (section 8.2) |
 | S5 | The putting thread and the read task: a publisher's own datagram is read under the session's hold, and a put that finds it held spins (`live_to_publish`, `coop-engine-cpu-cost.md` row 7); the publisher's +4 to +6 us of user time a put that S1 to S2b do not explain | `crates/wz-capi-coop/src/engine.rs` | **measure** (M2) first | design, after M2 |
 | S6 | The longest round trips: W's `rtt_max_us` 2.9 to 4.4 ms on tcp against 0.64; a wait that ended by its timeout, a `WaitOnAddress` sleep or the read task off its CPU | the read task's waits | the p99 rows' intervals | **measure** (M2) first |
 | R1 | The resident set's parts on Windows | none: a reading | | M3 |
 | R2 | The run's code in one place on Windows: the executed functions given to `lld-link` as `/ORDER:@file` (the DLL is linked by `rust-lld` as `lld-link`, `crates/.cargo/capi-nostd.toml`), Windows' form of `base-rss.md` L1 | the DLL's link | from the touched pages of the whole text to those of the run's span, at most the whole of the +376 to +436 (**measure**, M3) | design, after M3; the Linux list places too little of a Windows build (section 8.4) |
-| R3 | No `bcrypt.dll`: the entropy source over `ProcessPrng` or over `RtlGenRandom` (`SystemFunction036`, which the DLL already imports), and getrandom 0.2's import of `bcrypt` out of the Windows graph | `WindowsEntropy`, the graph of `wz-capi-pico-lib` | the module's resident pages, if M3 finds it in W's process alone | made (section 8.3) |
+| R3 | No `bcrypt.dll`: the entropy source over `ProcessPrng` or over `RtlGenRandom` (`SystemFunction036`, which the DLL already imports), and getrandom 0.2's import of `bcrypt` out of the Windows graph | `WindowsEntropy`, the graph of `wz-capi-pico-lib` | the module's resident pages, if M3 finds it in W's process alone | on main (section 8.3) |
 | R4 | `base-rss.md` L3, L4 and L7 as written | | as there | there |
 
 **S1 alone.** It is the step no measurement needs: a non-blocking socket answers `WSAEWOULDBLOCK`
@@ -182,8 +183,8 @@ call more by the code (section 6c): what they are is M1's, M1b's and M2's to say
   one call each. Turning the socket at the split, as a POSIX host does, would give that session a
   poll before each read.
 - **What it costs.** On Windows the DLL's text grows by the option's arm and the turn: an estimate
-  of 0.1 to 0.3 KB, **measure** on the package's release DLL (`pico_windows_package.py
-  --size-judge` over what `size_ceiling.ps1` leaves). A joined socket turned blocking stays so: a
+  of 0.1 to 0.3 KB, **measure** on the Windows DLL (`pico_windows_package.py --size-judge` over
+  what `size_ceiling.ps1` leaves). A joined socket turned blocking stays so: a
   session whose group read waited in its receive and that later reads beside a link polls before
   each read of the group, one call more a datagram, as before S1. Winsock leaves a socket's state indeterminate after a receive timed out and names the
   loss of data for TCP; zenoh-pico reads its Windows group socket under the same option on every
@@ -248,7 +249,7 @@ would move no row of section 1, and it is not made.
   wait that did not clear it would leave input queued behind a level-triggered wait that ends at
   once: a read that spins and reads nothing. Every host compiles `stream_link.rs`, so the mark's
   store at each short read and its test at each receive would be instructions of the Linux receive
-  (`docs/win-budget/ir-receive.md`), for no call a message on any cell of section 1. What takes the
+  (`docs/size/win-budget/ir-receive.md`), for no call a message on any cell of section 1. What takes the
   reads of a session of several faces away is the direct read stepping only the faces its wait found
   ready or that hold input, as the round form's gate does: a step of the read (`direct.rs`), not of
   the link, judged on a cell of several links, which section 1 has none of.
@@ -257,52 +258,20 @@ would move no row of section 1, and it is not made.
   calls indeterminate, with data that may be lost (section 6b), and a socket blocks or does not as a
   whole, where the link's writes need it not to (`WRITES_NOW`, `windows/stream.rs:321`).
 
-## 7. Measurements for the main session
+## 7. Measurements
 
-The plan, the package and the host are `docs/pico-perf-matrix.md` section 6's; `<run-args>` below is
+The plan, the library under test and the host are `docs/pico-perf-matrix.md` section 6's; `<run-args>` below is
 `-Plan C:\wzperf\plan.json -Package C:\wzperf\<the zip> -Probe C:\wzperf\perf_probe.c -Work C:\wzperf\work
 -ClientCpus <...> -ServerCpus <...>` with the pinning `-Mode idle-cpus` prints.
 
-**M0, the rows.** The package of a commit that holds S1, its plan made by `perf_matrix.py windows-plan`
+**M0, the rows.** The library of the commit to judge, its plan made by `perf_matrix.py windows-plan`
 in a checkout of that commit, the full matrix (`-Mode all`), then the gate. For a quick look first:
 
 ```sh
 ssh pc3-win "powershell -NoProfile -ExecutionPolicy Bypass -File C:\wzperf\perf_matrix.ps1 -Mode all <run-args> -Transports multicast -Reps 3 > C:\wzperf\run-mc.log 2>&1"
 ```
 
-Expected after S1: the multicast subscriber's `cpu_ns_per_msg_sub` with batching off down by 1.0 to
-1.6 us a message, `multicast/*/thr/*/cpu_ns_per_msg` near 1.06 to 1.07; tcp unchanged.
-
-**M0 for S2.** First the build of the branch, from `crates/` on Linux, each command one crate and
-one target (the Windows standard library of the pinned toolchain installed with
-`rustup target add x86_64-pc-windows-msvc`):
-
-```sh
-cargo clippy -p wz-runtime-posix --target x86_64-pc-windows-msvc --lib --tests --features host-multicast -- -D warnings
-cargo clippy -p wz-runtime-posix --target x86_64-pc-windows-msvc --lib --tests -- -D warnings
-cargo clippy -p wz-runtime-posix --target x86_64-pc-windows-msvc --lib --no-default-features --features session-slot -- -D warnings
-```
-
-Then the unit tests on the Windows host, in a checkout of the branch there (`windows/net.rs` and
-`windows/group.rs` of section 6b among them; without `host-multicast` none of the four is built):
-
-```sh
-ssh pc3-win "cd <checkout>\crates && cargo test -p wz-runtime-posix --lib --features host-multicast windows::"
-```
-
-Then the multicast cells, with the preset package of the commit that holds S2 and its plan made as
-`docs/pico-perf-matrix.md` section 6 makes them (`-PicoSource` beside `<run-args>`, which
-`-Mode all` builds arm P from):
-
-```sh
-ssh pc3-win "powershell -NoProfile -ExecutionPolicy Bypass -File C:\wzperf\perf_matrix.ps1 -Mode all -PicoSource C:\wzperf\zenoh-pico.zip <run-args> -Transports multicast -Reps 3 > C:\wzperf\run-mc-s2.log 2>&1"
-```
-
-Expected after S2: the multicast subscriber's `cpu_ns_per_msg_sub` with batching off down by a
-further 2.0 to 3.2 us a message (the wait's `WSAPoll` and the read that finds the queue empty),
-`multicast/*/thr/*/cpu_ns_per_msg` near or under 1.0, pong's `pong_cpu_ns_per_rtt` down by 2 to 4
-calls' worth; tcp unchanged. M1 on the same cell counts one `recvfrom` a datagram on the
-subscriber and no `WSAPoll` a datagram, and the `setsockopt` S2c is about.
+With arm P built from its source, `-PicoSource C:\wzperf\zenoh-pico.zip` beside `<run-args>`.
 
 **M1, the calls a message.** Winsock's driver logs each operation to the
 `Microsoft-Windows-Winsock-AFD` provider; `logman` and `tracerpt` are in every Windows. One cell of
@@ -361,10 +330,9 @@ The rows to read: the private working set (the arena, the heap, the stacks), the
 P's (R3). VMMap's command line is Sysinternals' own; where the host has no VMMap, the module lists and
 the probes' peak working set lines are the reading.
 
-## 8. S2c, S4 and R3, made on the branch `win-perf-impl-1128`
+## 8. S2c, S4 and R3
 
-Made from the code and not built or run by the lane that made them: each names the cells that
-read it. S3 is not made here (the branch `win-s3` stops it on the code); S5 is the lane
+Each names the cells that read it. S3 stops on the code (section 6c); S5 is the lane
 `win-groups-alone`'s (a group's datagram sent with the session let go of), beside the tcp put
 sent so that `win-p99.md` section 4.2 made; S6 is `win-p99.md` sections 4.5 and 4.6, which find no
 wait of wz to take away; R1 is a reading; R4 is `base-rss.md`'s.
@@ -423,12 +391,12 @@ wait of wz to take away; R1 is a reading; R4 is `base-rss.md`'s.
   runtime's session id under `std`, the tokio engine's scout) and no cooperative build calls it, so
   the import libraries `wz-capi-pico-lib/build.rs` writes serve the link and import nothing.
 - **The gate.** `SYSTEM_IMPORTS` (`scripts/lib/pico_windows_package.py`) names
-  `bcryptprimitives.dll` in place of `bcrypt.dll`, so a package whose DLL still imports
-  `bcrypt.dll` is refused when it is built; its selftest holds that refusal.
+  `bcryptprimitives.dll` in place of `bcrypt.dll`, so a Windows DLL that still imports
+  `bcrypt.dll` is refused when it is checked; its selftest holds that refusal.
 - **Expected.** W's process maps one system DLL less: the `*/rss_kib` rows of tcp, udp and
   multicast by that module's resident pages (**measure**, M3's module list: `bcrypt.dll` in neither
-  arm's), and the release DLL's text by `getrandom`'s body, a few hundred bytes
-  (`deploy/pico_host_ceiling.json`, `pico-release-windows-{x64,x86}`).
+  arm's), and the optimised DLL's text by `getrandom`'s body, a few hundred bytes
+  (`deploy/pico_host_ceiling.json`, rows `pico-release-windows-{x64,x86}`).
 
 ### 8.4 R2 needs a list of the Windows build's own names
 
@@ -439,7 +407,7 @@ line of the committed list, made from a Linux trace, matches its name with the h
 session's transport: on Windows the same functions are instances over `WindowsUdpSocket`,
 `WindowsClock` and `WindowsTcpDial`, whose names differ in the types and not only in the hashes,
 so those lines place nothing there, and the run's hottest code keeps the linker's order. R2 is so
-not wired into the package here: its list has to name the Windows build's functions, either from a
+not wired into the Windows link here: its list has to name the Windows build's functions, either from a
 trace of the Windows run itself or by matching a Linux line to the Windows name with the host's
-types read as their Windows twins, and either is read against M3 before the package's two links
+types read as their Windows twins, and either is read against M3 before the DLL's two links
 are made.
