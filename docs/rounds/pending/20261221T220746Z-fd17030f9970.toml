@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+The performance matrix makes the plan a package's library is linked by, by its one body: `pico-compare.sh package-plan` takes the first link and writes the run-text list from the matrix's own trace (package-include, the external probe, lay-out-external), keyed by run_text.plan_key. No Linux reader of the matrix uses the committed list any more: a side without a plan of its own build is refused, never laid out by the committed list. This is step b of the Linux release's own layout (docs/design/rss-parity.md 7.6) and lands before steps a and c.
+'''
+changes = '''
+- scripts/pico-compare.sh: new subcommand package-plan (--platform, --profile or --profile-file, --first-link, --out; rc 0 with the list written, 2 with the reason); perf_package_arm calls it between wz_package --first-link and --run-text; the committed mode of perf_layout/stamped_layout, arm W's list check, run-text, PICO_CMP_FAULT_ADD and the pair mode's committed fallback are refused with a sentence.
+- scripts/host-bench/perf_matrix.py: run-text-check takes SCRIPT as a required argument; pair_layout refuses a side with no plan of its own build; the first_link calls and their selftest are gone, a first link that already holds .text.run is refused.
+- scripts/pico-compare.sh selftest: the tool_refusal arm reads its expected sentence apart; under bash 5.2 the case pattern *"${p#*:}"* matched no empty word and the arm was red on main.
+'''
+verification = '''
+- perf_matrix.py --selftest: 326/326 arms pass.
+- pico-compare.sh selftest: passed (on origin/main it failed at tool_refusal; fixed here).
+- bash -n scripts/pico-compare.sh: rc 0. shellcheck: same notes as origin/main.
+- static gates that read these files: python_floor_lint, soft_job_gate, feature_public_surface_census, wz_config --check, reason_citation, logic_census_coverage, nondefault_feature_legs, abi_register, gate_provenance_lint, stack_bound --contract, prose_dep_graph, wz-verify facade_forward, prose_feature, deterministic_test_layer, fact_owner --check: all rc 0.
+- Not run: a real package-plan run on a host (step a wires wz_package to it).
+'''
+carry = '''
+- Until step a lands, the release cases still lay out by the committed list, so perf, PICO_CMP_FIRST_LINK=1 and perf-arms are refused by the first-link check; step a must follow this landing.
+- Remaining Linux readers of crates/wz-capi-pico/link/run-text.ld belong to step c: crates/.cargo/capi-run-text.toml, wz-cdylib-build pico.rs, capability_cost_gate.py, capi_library_build.py selftest text, run_text.py's Linux default and selftest, and scripts/lib/lanes.toml C0hb and the opcount lanes.
+- The tracer is not declared as a tool of the package lanes in bx.toml; step a needs it.
+'''
