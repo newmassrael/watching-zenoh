@@ -37,8 +37,9 @@ committed rows.
         (SHAPE_CASES, `capability_cost_gate.case_build` in the gate's `build_env`: its profile, its cargo
         configuration files, its linker), its library copied to DIR/lib-ARM and pico's headers to
         DIR/include-ARM: the reference export's (`reference` first), with the config.h of the build's
-        feature list (`wz_config.pico_config_header`) in place of the reference's. --first-link builds it without
-        the committed run-text list, kept in DIR/first-ARM too; --run-text LIST links that compilation again laid
+        feature list (`wz_config.pico_config_header`) in place of the reference's. --first-link keeps that link, which
+        no list lays out (the size gate's case of the form; one laid out is refused, `first_link_refusal`), in
+        DIR/first-ARM too; --run-text LIST links that compilation again laid
         out by LIST, put in DIR/lib-ARM only where it holds the first link's functions at their sizes
         (`run_text.same`) and LIST lays it out (docs/design/rss-parity.md section 7, L4-2). --frame-pointers
         builds it with frame pointers in every frame (`frame_pointer_env`), in a target directory of its own, and
@@ -63,10 +64,10 @@ committed rows.
         DIR/include-X with the config.h of that profile's build of the pico ABI (`wz_config.build_of`, its limits and policies with it) in place of the reference's
     perf_matrix.py pair-layout HEAD BASE OUT
         the one layout a pair (`scripts/pico-compare.sh perf-pair`) reads both sides by, from the records of the two
-        sides' builds (HEAD and BASE, the run-text.json `perf-arms` writes): own when both were laid out by their own
-        trace, else committed for both, the sides that lack their own named (`pair_layout`); the record written to
-        OUT, which `run --run-text-record` takes and refuses when its sides differ (`layout_refusal`), and the word
-        printed
+        sides' builds (HEAD and BASE, the run-text.json `perf-arms` writes): own when both were laid out by the plans
+        of their own builds, the record written to OUT, which `run --run-text-record` takes and refuses when its sides
+        differ (`layout_refusal`), and the word printed; exit 2, OUT not written and the sides that lack a plan of
+        their own build named with why, when either does (`pair_layout`)
     perf_matrix.py preset-arm --out DIR --original ORIGINAL --stdlib STDLIB [--turn-on CAP[,CAP...]] [--first-link]
         arm W of the parity matrix's pico family (scripts/pico-compare.sh parity pico): wz-capi-pico-lib for
         configs/ORIGINAL_defconfig alone, its features and its limits and policies from the one resolver
@@ -93,16 +94,18 @@ committed rows.
     perf_matrix.py run-text LIBRARY SCRIPT TRACE...
         the functions of LIBRARY (the run's lib-W or lib-P copy) the callgrind profiles TRACE (a run with
         --trace-text) say ran, by the bytes of text they are and the fault-around windows they span laid
-        out together, and for SCRIPT (crates/wz-capi-pico/link/run-text.ld; `-` writes nothing) the linker
+        out together, and for SCRIPT (a path; `-` writes nothing) the linker
         script's statement that lays them out together ahead of the rest of the text, what every transport and
         role ran first and then each transport and role's own code, the fewest bytes first, its head kept
         (docs/size/win-budget/rss.md, section 5.4); exit 2 when an input was refused, 3 when no profile names a
-        text symbol of LIBRARY. `scripts/pico-compare.sh run-text` runs the traced run and this for both arms
-    perf_matrix.py run-text-check LIBRARY [SCRIPT]
-        whether the run-text list SCRIPT (by default crates/wz-capi-pico/link/run-text.ld) still lays out the
-        build of LIBRARY: the lines that name one of its functions, the bytes they place and its .text.run; exit 1
-        when fewer than RUN_TEXT_HELD_SHARE of the lines do (STALE: `scripts/pico-compare.sh run-text` makes the
-        list again), 2 when an input was refused, 3 when the list is empty or LIBRARY was linked without it
+        text symbol of LIBRARY. `lay-out` and `lay-out-external` make each arm's plan by the same reading
+        (`run_text.make`)
+    perf_matrix.py run-text-check LIBRARY SCRIPT
+        whether the run-text list SCRIPT, which LIBRARY's link was given, still lays out the build of LIBRARY: the
+        lines that name one of its functions, the bytes they place and its .text.run; exit 1 when fewer than
+        RUN_TEXT_HELD_SHARE of the lines do (STALE: a plan of another build; `lay-out` makes the arm's own again),
+        2 when an input was refused, 3 when the list is empty or LIBRARY was linked without it; without SCRIPT, a
+        usage error (64): no list is read by default
     perf_matrix.py run-text-order SCRIPT LISTING OUT
         lld-link's order file (`/ORDER:@OUT`) of the functions the run-text list SCRIPT places, made of the
         names a listing of a Windows link holds (LISTING: the last word of each line, as a list of names, `nm`
@@ -382,7 +385,7 @@ import profile_input  # noqa: E402  (the one reading of a profile: package-inclu
 import run_text  # noqa: E402  (the list a library's code is laid out by: the `run-text` commands)
 import text_faults  # noqa: E402  (the functions a native run faulted in: --fault-trace)
 from run_text import (  # noqa: E402
-    ELF_PHDR, ELF_PT_LOAD, FAULT_AROUND_BYTES, RUN_TEXT_SCRIPT, RUN_TEXT_SECTION, TEXT_TRACE_TOOL, Refused,
+    ELF_PHDR, ELF_PT_LOAD, FAULT_AROUND_BYTES, RUN_TEXT_SECTION, TEXT_TRACE_TOOL, Refused,
     exec_segment, run_section, run_text_body, text_symbols, traced_command,
 )
 import sequential_rates  # noqa: E402  (Wald's test, which decides how many repetitions a measured lane's cell takes)
@@ -1256,8 +1259,8 @@ def cmd_resident_text(result: pathlib.Path, library: pathlib.Path, arm: str) -> 
     stale = sorted(role for role, held in outside.items() if held)
     if stale:
         print(f"perf-matrix: resident-text STALE, {len(stale)} role(s) held code of {library.name} outside its "
-              f"laid-out run ({'; '.join(stale)}): a function the list does not place ran, so the list is made "
-              "again (scripts/pico-compare.sh run-text)", flush=True)
+              f"laid-out run ({'; '.join(stale)}): a function the list does not place ran, so the plan is made "
+              "again by a trace of the build (`scripts/pico-compare.sh perf`, perf_matrix.py lay-out)", flush=True)
         return 1
     print(f"perf-matrix: resident-text every role held the code of {library.name} inside the windows of its "
           f"laid-out run ({span[1]} byte(s) of {RUN_TEXT_SECTION})", flush=True)
@@ -2670,8 +2673,9 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
     this build's feature list in the place of the reference's: a program compiled against another config.h
     allocates the option structs of another build.
 
-    `first` builds the arm's first link (`capability_cost_gate.first_link`: no list lays its run out), kept besides
-    in OUT/first-ARM for its trace and its second link (`cmd_lay_out`). `run_text_list` builds its second link,
+    `first` keeps the arm's link as its first link, kept besides in OUT/first-ARM for its trace and its second link
+    (`cmd_lay_out`): the size gate's case of the form lays no run out by a list, and a link a list laid out is refused
+    (`first_link_refusal`). `run_text_list` builds its second link,
     laid out by that list, the first's compilation (`capability_cost_gate.case_build`), and puts it in OUT/lib-ARM
     only where it holds the first link's functions at their sizes (`run_text.same`) and the list lays it out
     (`run_text.check`): the headers and the first link stay as the first build left them.
@@ -2688,8 +2692,6 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
         kconf = wz_config.pico_bench_configuration()
         named = wz_config.preset_named_features(engine, asked, table, stdlib, decl, kconf)
         case = bench_case(arm, engine, stdlib, named)
-        if first:
-            case = cost.first_link(case)
         env, _ = cost.build_env()
         target_dir = None
         if frame_pointers:
@@ -2734,6 +2736,10 @@ def cmd_wz_arm(out: pathlib.Path, arm: str, engine: str, stdlib: str, asked: lis
         return 2
     if run_text_list is not None:
         return second_link(out, arm, plan.lib, run_text_list)
+    why = first_link_refusal(plan.lib) if first else ""
+    if why:
+        print(f"perf-matrix: NOT-MEASURED, arm {arm}: {why}", flush=True)
+        return 2
     lib = out / f"lib-{arm}"
     inc = out / f"include-{arm}"
     for stale in (lib, inc):
@@ -2788,6 +2794,21 @@ LAID_ARMS = {"W": ("tcp", "multicast"), "Wudp": ("udp",), "Wapp": ("program",)}
 #: message runs both run in it, and nothing is timed (`run_stands`).
 TRACE_RUN = (("--reps", "1"), ("--sizes", "8,64,1024"), ("--batching", "off,on"), ("--workloads", "rtt,thr"),
              ("--pings", "500"), ("--warmup-ms", "500"), ("--window-s", "2"), ("--timeout-ms", "1000"))
+
+
+def first_link_refusal(library: pathlib.Path) -> str:
+    """Why `library`, a link asked as its arm's first link (`--first-link`), is none, or an empty text: a trace reads a
+    first link because no list moved its run into RUN_TEXT_SECTION, of whose code a callgrind profile names no line,
+    so a link that holds that section was laid out by a list (the size gate's case of its form naming one), and a plan
+    made of its trace would miss what the list moved."""
+    try:
+        laid = run_section(library.read_bytes())
+    except (OSError, Refused) as why:
+        return f"its link {library} does not read: {why}"
+    if laid is None:
+        return ""
+    return (f"its link {library} holds {RUN_TEXT_SECTION} ({laid[1]} B), so a list laid it out and it is no first link: "
+            "the size gate's case of its form lays its run out by a list")
 
 
 def first_dir(out: pathlib.Path, arm: str) -> pathlib.Path:
@@ -2989,40 +3010,49 @@ def cmd_package_include(out: pathlib.Path, named: tuple[str, str]) -> int:
     return 0
 
 
-#: What a side's record of its layout says when it states none: a build before the own layout was had.
-NO_LAYOUT_SAID = {"layout": "committed",
-                  "why": "states no layout (built before the arms were laid out by their own trace)"}
+#: What a side's record of its layout says when it states none, or none this tree reads: a build before the arms were
+#: laid out by their own trace, or a record that is no object.
+NO_LAYOUT_SAID = {"layout": "none",
+                  "why": "states no plan of its own build (built before the arms were laid out by their own trace)"}
 
 
 def side_layout(path: pathlib.Path) -> dict:
-    """The layout a side of a pair was built with (its run-text.json, `perf_src_own`): `{"layout": "own", ...}` or
-    `{"layout": "committed", "why": ...}`, NO_LAYOUT_SAID for a build that wrote none or a record that is no object."""
+    """The layout a side of a pair was built with (its run-text.json, `perf_src_own`): `{"layout": "own", ...}`, or
+    `{"layout": "none", "why": ...}` for a side without a plan of its own build, its record's why kept (one an earlier
+    tree wrote of the committed list among them), NO_LAYOUT_SAID for a record that states none or is no object."""
     try:
         said = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return dict(NO_LAYOUT_SAID)
-    return said if isinstance(said, dict) and said.get("layout") in ("own", "committed") else dict(NO_LAYOUT_SAID)
+    if not isinstance(said, dict) or said.get("layout") not in ("own", "none", "committed"):
+        return dict(NO_LAYOUT_SAID)
+    if said["layout"] == "own":
+        return said
+    why = said.get("why")
+    return {"layout": "none", "why": why} if isinstance(why, str) and why else dict(NO_LAYOUT_SAID)
 
 
 def pair_layout(head: dict, base: dict) -> dict:
-    """The one layout a pair reads both sides by: their own lists when both sides were laid out by them, else the
-    committed list for both, the sides that lack their own named (`said`). Never one side by each: the gain of the
-    layout would read as the step's (`layout_refusal`)."""
+    """The one layout a pair reads both sides by: the plans of both sides' own builds. A side without one refuses the
+    pair (Refused, each side that lacks it named with why): never one side by its own plan and the other by another
+    layout, whose gain would read as the step's (`layout_refusal`), and no list of neither build in their place."""
     sides = {"head": head, "base": base}
     lacking = [side for side in ("base", "head") if sides[side].get("layout") != "own"]
-    if not lacking:
-        return {"layout": "own", "said": "own both", "used": {"head": "own", "base": "own"}, "sides": sides}
-    return {"layout": "committed",
-            "said": f"committed both ({' and '.join(lacking)} {'lacks' if len(lacking) == 1 else 'lack'} own)",
-            "used": {"head": "committed", "base": "committed"}, "sides": sides}
+    if lacking:
+        raise Refused("the pair has no one layout: " + "; ".join(
+            f"its {side} side has no plan of its own build ({sides[side].get('why') or NO_LAYOUT_SAID['why']})"
+            for side in lacking))
+    return {"layout": "own", "said": "own both", "used": {"head": "own", "base": "own"}, "sides": sides}
 
 
 def layout_refusal(said: object) -> str:
-    """Why a run's record of its layout (`run --run-text-record`) cannot stand, or an empty text: a pair's record
-    whose two sides were read by different lists, or by another layout than the one it names. A record of one tree's
-    arms (`lay-out`) names no sides and stands."""
+    """Why a run's record of its layout (`run --run-text-record`) cannot stand, or an empty text: a record of another
+    layout than the plans of the arms' own builds, or a pair's record whose two sides were read by different layouts,
+    or by another layout than the one it names. A record of one tree's arms (`lay-out`) names no sides and stands."""
     if not isinstance(said, dict):
         return "is no record of a layout"
+    if said.get("layout") != "own":
+        return f"names the {said.get('layout')} layout, and the arms are read by the plans of their own builds alone"
     used = said.get("used")
     if used is None:
         return ""
@@ -3036,10 +3066,21 @@ def layout_refusal(said: object) -> str:
     return ""
 
 
+def run_text_check_words(words: list[str]) -> tuple[pathlib.Path, pathlib.Path] | None:
+    """The library and the list `run-text-check` reads from its words (LIBRARY SCRIPT), or None, a usage error: no list
+    is read by default, as a library's layout is the plan its own build was given."""
+    return (pathlib.Path(words[0]), pathlib.Path(words[1])) if len(words) == 2 else None
+
+
 def cmd_pair_layout(head: pathlib.Path, base: pathlib.Path, out: pathlib.Path) -> int:
     """`pair-layout`: the layout of a pair (`pair_layout` of the sides' records HEAD and BASE) written to OUT and its
-    word printed, own or committed. Exit 0, 2 when OUT was not written."""
-    said = pair_layout(side_layout(head), side_layout(base))
+    word printed, own. Exit 0; 2, OUT not written and why said, when a side has no plan of its own build, or when OUT
+    was not written."""
+    try:
+        said = pair_layout(side_layout(head), side_layout(base))
+    except Refused as why:
+        print(f"perf-matrix: NOT-MEASURED, {why}", file=sys.stderr, flush=True)
+        return 2
     try:
         out.write_text(json.dumps(said, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     except OSError as why:
@@ -3153,8 +3194,9 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
     With `turn_on`, each of those capabilities is turned on over the configuration
     (`wz_config.with_capabilities`), one it cannot turn on refused unbuilt, and the first line names them.
 
-    `first` builds the case's first link (`capability_cost_gate.first_link`): the same compilation, its functions
-    left where the linker puts them in `.text`, with no run-text list moving them to an output section of their own.
+    `first` reads the case's link as its first link: the size gate's case of the form, its functions left where the
+    linker puts them in `.text`, with no run-text list moving them to an output section of their own; a link a list
+    laid out is refused (`first_link_refusal`).
     A callgrind profile of the laid-out library names no object, file or line in any function the list moves to
     `.text.run`, though the line tables hold them (a run of 2026-12-12: every function the list names read `???`,
     every one it leaves read by its lines); the first link's profile reads them all. Its instructions are the
@@ -3172,8 +3214,6 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
         engine = wz_config.statement_engine("pico")
         wz_config.engine_stdlib(engine, stdlib)
         case = bench_case("W", engine, stdlib, named)
-        if first:
-            case = cost.first_link(case)
         env, _ = cost.build_env()
         asked = run_limits()
         plan = cost.case_build(case, env, limits=arm_limits(cost.case_limits(case), asked))
@@ -3187,6 +3227,10 @@ def cmd_preset_arm(out: pathlib.Path, original: str, stdlib: str, turn_on: tuple
     if built.returncode != 0:
         print(f"perf-matrix: NOT-MEASURED, arm W of {original} ({built_as(case)}) did not build "
               f"(see {out / 'build-wz.log'})", flush=True)
+        return 2
+    why = first_link_refusal(plan.lib) if first else ""
+    if why:
+        print(f"perf-matrix: NOT-MEASURED, arm W of {original}: {why}", flush=True)
         return 2
     lib = out / "lib-W"
     lib.mkdir(parents=True, exist_ok=True)
@@ -5124,9 +5168,8 @@ def cmd_selftest() -> int:
            and outside_run(set(), 0x50000, 0x1000, 0xF000) == set())
     import capability_cost_gate as cost
 
-    expect("the size gate reads the script and the section run-text writes, and counts the lines it writes",
-           (cost.ROOT / cost.RUN_TEXT_SCRIPT).resolve() == RUN_TEXT_SCRIPT.resolve()
-           and cost.RUN_TEXT_SECTION == RUN_TEXT_SECTION
+    expect("the size gate reads the section run-text writes, and counts the lines it writes",
+           cost.RUN_TEXT_SECTION == RUN_TEXT_SECTION
            and cost.run_text_lines(run_text_body([".text.a .text.unlikely.a", ".text.b .text.unlikely.b"])) == 2
            and cost.run_text_lines("/* head */\n" + run_text_body([])) == 0)
     run_doc = {"cells": [
@@ -5609,12 +5652,21 @@ def cmd_selftest() -> int:
            bare.features == "os-host,link-udp" and bare.profile == cases["pico-client-coop-nostd"].profile
            and bare.cargo_configs == cases["pico-client-coop-nostd"].cargo_configs and bare.id == "perf-W"
            and shape_name("coop", "nostd") == "pico-client-coop-nostd")
-    unlaid = cost.first_link(bare)
-    expect("the preset arm's first link is its case with the run-text configuration alone left out",
-           cost.RUN_TEXT_CONFIG in bare.cargo_configs and cost.RUN_TEXT_CONFIG not in unlaid.cargo_configs
-           and [c for c in bare.cargo_configs if c != cost.RUN_TEXT_CONFIG] == list(unlaid.cargo_configs)
-           and (unlaid.profile, unlaid.features, unlaid.image) == (bare.profile, bare.features, bare.image)
-           and inspect.signature(cmd_preset_arm).parameters["first"].default is False)
+    import elf_facts
+
+    with tempfile.TemporaryDirectory() as scratch:
+        unlaid_lib, laid_lib, absent_lib = (pathlib.Path(scratch) / name
+                                            for name in ("unlaid.so", "laid.so", "absent.so"))
+        text_part = (".text", elf_facts.SHT_PROGBITS, b"\x90" * 16, None)
+        unlaid_lib.write_bytes(elf_facts.build_elf([text_part]))
+        laid_lib.write_bytes(elf_facts.build_elf([text_part, (RUN_TEXT_SECTION, elf_facts.SHT_PROGBITS, b"\x90" * 8,
+                                                              None)]))
+        expect("an arm's first link is a link no list laid out: one that holds the section a list lays a run out in, "
+               "or one that does not read, is refused, and the preset arm asks for none unless told",
+               first_link_refusal(unlaid_lib) == "" and RUN_TEXT_SECTION in first_link_refusal(laid_lib)
+               and "(8 B)" in first_link_refusal(laid_lib) and first_link_refusal(absent_lib) != ""
+               and inspect.signature(cmd_preset_arm).parameters["first"].default is False
+               and inspect.signature(cmd_wz_arm).parameters["first"].default is False)
     expect("the preset arm's record names its first link and the capabilities turned on, both when it has both",
            preset_arm_words("S", (), False) == "(the size gate's S)"
            and preset_arm_words("S", (), True) == "(the size gate's S, its first link, no run laid out)"
@@ -5828,29 +5880,51 @@ def cmd_selftest() -> int:
                cargo_named_features(["--no-default-features", "--features", "os-host,query"]) == ["os-host", "query"]
                and cargo_named_features(["--no-default-features"]) == [])
         (out / "sideways.json").write_text('{"layout": "sideways"}', encoding="utf-8")
-        expect("a side that wrote no record of its layout, or one of no layout this tree knows, was laid out by the "
-               "committed list, and a side laid out by its own trace says so",
+        (out / "committed.json").write_text('{"layout": "committed", "why": "its tree\'s wz-arm links no first link"}',
+                                            encoding="utf-8")
+        expect("a side that wrote no record of its layout, or one of no layout this tree knows, has no plan of its own "
+               "build, one an earlier tree wrote of the committed list keeps its why, and a side laid out by its own "
+               "trace says so",
                side_layout(out / "none.json") == NO_LAYOUT_SAID and side_layout(out / "sideways.json") == NO_LAYOUT_SAID
+               and side_layout(out / "committed.json")
+               == {"layout": "none", "why": "its tree's wz-arm links no first link"}
                and side_layout(out / "run-text.json")["layout"] == "own")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            pair_refused = cmd_pair_layout(out / "run-text.json", out / "committed.json", out / "pair-refused.json")
+            pair_held = cmd_pair_layout(out / "run-text.json", out / "run-text.json", out / "pair-held.json")
+        expect("pair-layout refuses a pair a side of which has no plan of its own build and writes no record of it, "
+               "and writes the record of a pair whose sides both have one",
+               pair_refused == 2 and not (out / "pair-refused.json").exists() and pair_held == 0
+               and json.loads((out / "pair-held.json").read_text(encoding="utf-8"))["layout"] == "own")
     own_side = {"layout": "own", "arms": {}}
-    lacking_side = {"layout": "committed", "why": "its tree's wz-arm links no first link"}
-    both, fell, fell_head = (pair_layout(own_side, own_side), pair_layout(own_side, lacking_side),
-                             pair_layout(lacking_side, own_side))
-    expect("a pair reads both sides by their own lists only when both have them, else both by the committed list, "
-           "naming the side that lacks its own",
-           both["layout"] == "own" and both["used"] == {"head": "own", "base": "own"}
-           and fell["layout"] == "committed" and fell["used"] == {"head": "committed", "base": "committed"}
-           and fell["said"] == "committed both (base lacks own)"
-           and fell_head["said"] == "committed both (head lacks own)"
-           and pair_layout(lacking_side, lacking_side)["said"] == "committed both (base and head lack own)"
-           and all(layout_refusal(said) == "" for said in (both, fell, fell_head)))
-    expect("a run refuses a pair whose sides were read by different lists, or by a layout other than the one its "
-           "record names, and takes the record of one tree's own layout",
+    lacking_side = {"layout": "none", "why": "this host has no valgrind, the trace's tool"}
+    both = pair_layout(own_side, own_side)
+    refusals = []
+    for head_side, base_side in ((own_side, lacking_side), (lacking_side, own_side), (lacking_side, lacking_side)):
+        try:
+            refusals.append(f"held: {pair_layout(head_side, base_side)['layout']}")
+        except Refused as no_pair:
+            refusals.append(str(no_pair))
+    expect("a pair reads both sides by the plans of their own builds, and is refused, naming each side that lacks one "
+           "and why, when either has none",
+           both["layout"] == "own" and both["used"] == {"head": "own", "base": "own"} and layout_refusal(both) == ""
+           and "base side" in refusals[0] and "head side" not in refusals[0]
+           and "head side" in refusals[1] and "base side" not in refusals[1]
+           and "base side" in refusals[2] and "head side" in refusals[2]
+           and all("valgrind" in refusal for refusal in refusals), refusals)
+    expect("a run refuses a record of a layout other than the plans of the arms' own builds, a pair whose sides were "
+           "read by different layouts or by another than the one its record names, and takes one tree's own layout",
            layout_refusal({"layout": "own", "used": {"head": "own", "base": "committed"}}) != ""
            and layout_refusal({"layout": "committed", "used": {"head": "committed", "base": "own"}}) != ""
            and layout_refusal({"layout": "own", "used": {"head": "committed", "base": "committed"}}) != ""
+           and layout_refusal({"layout": "committed", "used": {"head": "committed", "base": "committed"}}) != ""
+           and layout_refusal({"layout": "committed", "why": "no own"}) != ""
            and layout_refusal({"layout": "own", "used": {"head": "own"}}) != ""
            and layout_refusal("own") != "" and layout_refusal({"layout": "own", "arms": {}}) == "")
+    expect("run-text-check reads no list by default: its words are LIBRARY and SCRIPT, and no other count stands",
+           run_text_check_words(["lib.so", "plan.ld"]) == (pathlib.Path("lib.so"), pathlib.Path("plan.ld"))
+           and run_text_check_words(["lib.so"]) is None and run_text_check_words([]) is None
+           and run_text_check_words(["lib.so", "plan.ld", "more"]) is None)
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
         (base / "inc" / "zenoh-pico").mkdir(parents=True)
@@ -6989,8 +7063,12 @@ def main(argv: list[str]) -> int:
         return cmd_preset_arm(pathlib.Path(asked.out), asked.original, asked.stdlib, turn_on, asked.first_link)
     if len(argv) in (4, 5) and argv[1] == "resident-text":
         return cmd_resident_text(pathlib.Path(argv[2]), pathlib.Path(argv[3]), argv[4] if len(argv) == 5 else "W")
-    if len(argv) in (3, 4) and argv[1] == "run-text-check":
-        return run_text.check(pathlib.Path(argv[2]), pathlib.Path(argv[3]) if len(argv) == 4 else RUN_TEXT_SCRIPT)
+    if len(argv) >= 2 and argv[1] == "run-text-check":
+        checked = run_text_check_words(argv[2:])
+        if checked is None:
+            print(__doc__, file=sys.stderr)
+            return 64
+        return run_text.check(*checked)
     if len(argv) == 5 and argv[1] == "run-text-order":
         return run_text.order(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
     if len(argv) >= 5 and argv[1] == "run-text":
