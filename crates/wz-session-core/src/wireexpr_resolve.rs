@@ -468,8 +468,9 @@ enum OwnSpaceRepr<'a, Key, Len, Rows: crate::slot_map::RowLayout> {
         crate::slot_map::SlotsRef<
             'a,
             crate::session_tables::kind::Keyexpr,
-            crate::session_tables::KeyDeclarationRow<Key, Len>,
+            crate::session_tables::KeyDeclarationRow<Key>,
             Rows,
+            crate::session_tables::KeyexprHead<Len>,
         >,
     ),
 }

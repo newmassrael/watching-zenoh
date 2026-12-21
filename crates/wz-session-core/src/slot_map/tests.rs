@@ -250,7 +250,7 @@ trait Table<T> {
 
 impl<T, const N: usize, P: Storage> Table<T> for SlotMap<Test, T, N, P>
 where
-    P::SlotColumns<T, N>: SlotColumns<T, Lend = ()>,
+    P::SlotColumns<RowCell<(), T>, N>: SlotColumns<RowCell<(), T>, Lend = ()>,
 {
     fn is_empty(&self) -> bool {
         SlotMap::is_empty(self)
@@ -2170,14 +2170,16 @@ fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     keeps_the_table_contract(&mut map);
 }
 
+/// The slot map columns of four `u32` rows a policy keeps.
+type U32Columns<P> = <P as crate::bounded::Storage>::SlotColumns<RowCell<(), u32>, 4>;
+
 /// The lent and the region policies keep one slot map column, the spans of its two columns from
 /// its set's handle: naming one policy's for the other compiles only so. A table of either lent no
 /// rows finds no row. Turned red (it stops compiling)
 /// by a policy that gets a column of its own again, or by a table that reads rows it was not lent.
 #[test]
 fn a_lent_and_a_region_slot_map_are_one_type() {
-    let one: <Lent as crate::bounded::Storage>::SlotColumns<u32, 4> =
-        <<Region as crate::bounded::Storage>::SlotColumns<u32, 4> as SlotColumns<u32>>::empty();
+    let one: U32Columns<Lent> = <U32Columns<Region> as SlotColumns<RowCell<(), u32>>>::empty();
     assert_eq!(one.slots(), 0);
     let mut fixed = Map::<4>::new();
     let elsewhere = fixed.insert(1).unwrap();
@@ -2397,9 +2399,7 @@ const SPAN_COLUMNS_BYTES: usize = {
 /// columns (`SpanCols`), which would go on answering from the block the table was first lent.
 #[test]
 fn a_lent_slot_map_holds_offsets_not_a_pointer() {
-    let _one_type: fn(
-        <Lent as crate::bounded::Storage>::SlotColumns<u32, 4>,
-    ) -> <Region as crate::bounded::Storage>::SlotColumns<u32, 4> = |columns| columns;
+    let _one_type: fn(U32Columns<Lent>) -> U32Columns<Region> = |columns| columns;
 
     let mut own = placed::<u32, 4>();
     let mut other = placed::<u32, 4>();
@@ -2442,10 +2442,7 @@ fn a_lent_slot_map_holds_offsets_not_a_pointer() {
 /// `a_lent_slot_map_holds_offsets_not_a_pointer`'s to say: a span is as large as a pointer.
 #[test]
 fn a_lent_slot_maps_columns_are_their_spans_and_a_count() {
-    assert_eq!(
-        core::mem::size_of::<<Lent as crate::bounded::Storage>::SlotColumns<u32, 4>>(),
-        SPAN_COLUMNS_BYTES
-    );
+    assert_eq!(core::mem::size_of::<U32Columns<Lent>>(), SPAN_COLUMNS_BYTES);
 }
 
 /// A lookup of a table whose rows lie apart finds its row through the one body every such table
@@ -2968,4 +2965,102 @@ fn a_tables_rows_are_found_by_its_columns_layout() {
         assert!(!refused.room_for_one());
         assert!(matches!(refused.push(7), Err(CapacityFull(7))));
     }
+}
+
+/// What a slot keeps beside its row for a test ([`SlotHead`]): a word a holder of the slot's
+/// address changes, and a part the table writes as it puts each row.
+struct TestHead {
+    word: core::sync::atomic::AtomicU32,
+    put: u32,
+}
+
+impl SlotHead for TestHead {
+    fn fresh() -> Self {
+        Self {
+            word: core::sync::atomic::AtomicU32::new(7),
+            put: 0,
+        }
+    }
+}
+
+/// A slot's head keeps its bytes through every row the slot holds: made with the slot, written in
+/// its parts by the table as it puts a row, and reached at one address by which the slot's row is
+/// read back while it stands, after it was taken out, and for the next row the slot holds. A table
+/// that keeps nothing beside its rows keeps cells of its rows' `Option`'s size.
+///
+/// # Control
+///
+/// A head that lies under its row's `Option`, written whole as a row is put or taken out, reds the
+/// word read after the first row went; a head made again as the slot is taken again reds the word
+/// read for the second row; a cell padded past its row's `Option` reds the size assertions.
+#[test]
+fn a_slots_head_keeps_its_bytes_through_every_row_it_holds() {
+    use core::sync::atomic::Ordering::Relaxed;
+    assert_eq!(
+        core::mem::size_of::<RowCell<(), u64>>(),
+        core::mem::size_of::<Option<u64>>()
+    );
+    assert_eq!(
+        core::mem::size_of::<RowCell<(), [u8; 3]>>(),
+        core::mem::size_of::<Option<[u8; 3]>>()
+    );
+    let mut map = SlotMap::<Test, u64, 4, Static, TestHead>::new();
+    let vacant = map.vacant_in(()).expect("a free slot");
+    let at = vacant.head();
+    // SAFETY: the head of the slot just taken, whose row is put next; nothing else reaches it.
+    assert_eq!(
+        unsafe { at.as_ref() }.word.load(Relaxed),
+        7,
+        "made with the slot"
+    );
+    // SAFETY: as above.
+    unsafe { core::ptr::addr_of_mut!((*at.as_ptr()).put).write(1) };
+    let (first, _) = vacant.insert(10);
+    let (row, head) = map.lend_ref(()).get_headed(first).expect("the row");
+    assert_eq!((*row, head), (10, at), "the head the slot was taken with");
+    // SAFETY: the head of the live row, read while the table is not changed.
+    let held = unsafe { head.as_ref() };
+    assert_eq!(held.put, 1, "written as the row was put");
+    held.word.store(8, Relaxed);
+    // SAFETY: a head the face handed out, of a slot that holds its row, not changed meanwhile.
+    assert_eq!(
+        unsafe { RowCell::<TestHead, u64>::row_by_head(head) },
+        Some(&10)
+    );
+    assert!(matches!(
+        map.lend(()).remove(first),
+        Some(Removal::Taken(10))
+    ));
+    let vacant = map.vacant_in(()).expect("the slot again");
+    let again = vacant.head();
+    assert_eq!(again, at, "the slot's head at the same address");
+    // SAFETY: the head of the slot just taken, which holds no row; nothing else reaches it.
+    assert_eq!(
+        unsafe { RowCell::<TestHead, u64>::row_by_head(again) },
+        None,
+        "the row went"
+    );
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { again.as_ref() }.word.load(Relaxed),
+        8,
+        "the head stays as its holder left it"
+    );
+    let (second, _) = vacant.insert(20);
+    assert_ne!(second, first, "the slot's next generation");
+    let found = map.lend_ref(()).iter_headed().next();
+    assert_eq!(
+        found.map(|(handle, row, head)| (handle, *row, head)),
+        Some((second, 20, at))
+    );
+    assert_eq!(map.head_in((), second), Some(at));
+    assert_eq!(map.head_in((), first), None, "the slot's last row went");
+    let entry = map.lend(()).into_entry(second).expect("its entry");
+    assert_eq!(entry.head(), at);
+    // SAFETY: the head of the live row the entry found, read while the entry borrows the table.
+    assert_eq!(
+        unsafe { entry.head().as_ref() }.word.load(Relaxed),
+        8,
+        "not made again for the next row"
+    );
 }
