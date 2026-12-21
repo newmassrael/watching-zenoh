@@ -1,16 +1,16 @@
-# The API twin and the client under zenoh-pico: one budget, one structure, one order (twin-budget)
+# The API twin and the client against zenoh-pico: budget, structure and order
+
+Status: reference, 2026-11-29.
 
 This is the top-down design of wz's size and speed against zenoh-pico for the zenoh-pico preset:
 the client case (`pico-client-coop-nostd`) and the API twin (`pico-api-coop-nostd`). It
 holds every feature step's increment, area by area, to zenoh-pico's increment of the same step,
 names the duplicated engines the bodies show, gives the one structure that replaces each, and orders
 the steps by bytes closed per unit of risk. The lane designs it builds on found real causes; this
-document does not repeat their readings, it cites them and places them in one plan.
-
-Nothing in this document was built or measured by it. Every number marked "measured" is a reading
-named in section 1; every number marked "est." is an estimate with its basis beside it.
-
-## 0. Summary
+document does not repeat their readings, it cites them and places them in one plan. The readings and
+the order are those of 2026-11-29; section 3.0's ruling stands, and the lanes and
+`docs/size/readings/closure.md` hold the state since. Every number marked "measured" is a reading
+named in section 1; every number marked "est." is an estimate with its basis beside it. In short:
 
 - The excess is **377,788 B** by area (twin 658,075 against 280,287): 12,170 in the client base and
   365,618 in the ten feature steps. The per-lane trims of 11-28 took about 17,300 B of it that main
@@ -53,7 +53,7 @@ The explain run reads the client's transport 27,063 and codec 30,114 where main'
 27,069 and 30,108 (the write buffer's halves, ruled R-1, moved 6 B between the two); the tables
 below use main's totals.
 
-Owner rulings that bound the design: the ship form is no_std and no heap; D-API-1 (the twin is
+Owner rulings that bound the design: the C library's form is no_std and no heap; D-API-1 (the twin is
 zenoh-pico's preset plus peer, advanced, unstable-api and connectivity; a behaviour only wz has is a
 row of its own); SCE generates the machines through a thin seam; the upstream presets are wz's
 presets, not its boundary.
@@ -191,14 +191,14 @@ consequence of it, and the order of section 4 follows it: structure before trims
 Across the layers:
 - Concurrency: shared state holds data (tables and rows) only; what changes per call is passed down as the
   call's context, so receive stays parallel across faces (the E6b ruling of section 5.2).
-- Memory: no_std and no heap in the shipped form; table sizes fixed at compile time by region.
-- Machines: every machine wz ships is compiled (one function per transition's exit chain and entry path,
+- Memory: no_std and no heap in the C library's form; table sizes fixed at compile time by region.
+- Machines: every machine a wz library links is compiled (one function per transition's exit chain and entry path,
   a match on state and event, no tables); the table engine stays only where a machine is read at run time
-  (the simulator, the analyser, dynamic injection) and is not linked into a shipped image.
+  (the simulator, the analyser, dynamic injection) and is not linked into a library image.
 
 Judgement:
 1. Acceptance criteria are fixed before the measure and never changed after it. ADR 0159 stays rejected;
-   its follow-up meets the criteria by structure (section 6, option (b), widened to every shipped machine).
+   its follow-up meets the criteria by structure (section 6, option (b), widened to every machine a library links).
 2. Per feature step and per area, wz's increment is held at or under zenoh-pico's by a ratchet that only
    moves down.
 3. Structure first; trims only on bodies whose structure is final.
@@ -208,7 +208,6 @@ Judgement:
 The order this sets (section 4 keeps its rows; this is their precedence): B2 the group as face rows,
 B6 one table set, B7 advanced on the rows, the codec, compiled machines (the 0159 follow-up), the doors;
 then the client base and the trims.
-
 
 Each subsection names a duplicated engine, the bodies that show it (whole-body bytes summed over
 the areas the line tables split them into, from the twin's explain run unless the client is said),
@@ -355,7 +354,7 @@ only folds copies reaches at most this; the plan's bytes are in A to H.
 ### 3.10 I, J, K: text, the threaded read, the open
 
 - **I. Text.** One composer of address text, one reader, a row's text bytes and a length
-  (`twin-edge.md` section 4; TE1 to TE4, TE4b, TE6, TE7 committed, round two measured -1,911).
+  (`twin-edge.md` sections 4 and 5).
 - **J. The threaded read.** The read task's body (`run_body` 6,405) is the read made a second
   time beside a program's step (`zext_session_step` 2,288); W1 (committed) makes the faces' walk one
   body for both. The target is the read task running the one read body (`twin-driver.md` M1, M3).
@@ -367,13 +366,13 @@ only folds copies reaches at most this; the plan's bytes are in A to H.
 
 Risk: 1 = one seam of one layer, read to the line, or code that exists and is measured; 2 = a row's
 shape within one crate's ownership; 3 = a row's ownership across crates or engines, or an SCE pin.
-Ranked by expected bytes (midpoint) per unit of risk, then by prerequisite. "Committed" names the
-lane commits (not on main `93f372edb8`); "int-1128n" marks those the next integration holds.
+Ranked by expected bytes (midpoint) per unit of risk, then by prerequisite. The state column is that
+of 2026-11-29.
 
 | rank | step | structure | owner lane | needs | expected bytes (twin unless said) | holds the behaviour | state |
 |---:|---|---|---|---|---|---|---|
-| 1 | **B0** land what is measured and committed | C, I, J, D, F | main (integration) | none | measured -17,277 (driver lane -14,216, edge round two -1,911, doors AD1 and AD2 -1,150); MC4a to MC4c -2,900 to -4,000, T1 -2,800 to -3,800, T2 -500 to -1,100 (est.) | each lane's tests as its record lists | committed: twin-driver `e4c75fa416` to `fbd1ce38da`, twin-query `bc44d13736`, `a99b7a915f`, `3d00d9ffe1`, `f610b98ec3`, `21aa3c03eb`, client-transport to `30f7dc48fc` (int-1128n); twin-doors `1871d53648` to `a71661a4b8` (AS1 in int-1128n), twin-edge `8550e115aa` to `2dabbe7289`, twin-sessions `e815cca593` to `a65231062f`, open-next to `dd160c5a76` |
-| 2 | **B1** compiled machines | H | `sce-0159-1128` with the SCE session | the owner's ruling (section 6), an SCE pin | client -4,693 measured (transport -4,860); twin transport -3,000 to -4,500 est. while `scouting` keeps the table engine, -6,000 to -7,500 once it does not; open 0.91 | `machine_class_tests::the_transport_machines_are_printed_as_their_own_transition_bodies`, `link_life`, `dial_in_flight`, `reassembly_dispatch`'s `duty_tests`, SCE's differential proof over every pair | committed on the measure branch: `33a1158d38`, `a1860122a0`, `68b56478f4`, `0854ba3a23`, `f98bd898f3` |
+| 1 | **B0** land what is measured and committed | C, I, J, D, F | main (integration) | none | measured -17,277 (driver lane -14,216, edge round two -1,911, doors AD1 and AD2 -1,150); MC4a to MC4c -2,900 to -4,000, T1 -2,800 to -3,800, T2 -500 to -1,100 (est.) | each lane's tests as its record lists | landed |
+| 2 | **B1** compiled machines | H | `sce-0159-1128` with the SCE session | the owner's ruling (section 6), an SCE pin | client -4,693 measured (transport -4,860); twin transport -3,000 to -4,500 est. while `scouting` keeps the table engine, -6,000 to -7,500 once it does not; open 0.91 | `machine_class_tests::the_transport_machines_are_printed_as_their_own_transition_bodies`, `link_life`, `dial_in_flight`, `reassembly_dispatch`'s `duty_tests`, SCE's differential proof over every pair | measured on the branch `sce-0159-1128`, not on main |
 | 3 | **B2** one peer row and one walk for a group (MC5b, MC5c) | A, B | twin-sessions | B0 (MC4) | -8,000 to -14,000: sessions, transport, codec (lane est.) | `multicast_dispatch::tests`, `sn::tests` member gates, the group drive's leg, Layer M | designed (`twin-sessions.md` 6.2, 6.3) |
 | 4 | **B6** one table set for the cooperative engine | E | new lane twin-tables | B0 | -18,000 to -25,000, mostly sessions; client -3,000 to -6,000 (est., section 3.5) | `session_tables` tests, zenoh-pico's own API tests on wz (16 of 18), the zenoh-c tests on wz-capi-c (24), `subprofile` receive Ir not higher | new; design in `docs/c-abi-l3-tables.md` sections 3 and 6 |
 | 5 | **B7** advanced on the session's rows: AS5, AS6's rest, AS7 | D | twin-doors | B0 (AS2a, AS2b, AS3, AS4) | AS5 -1,200 to -2,000, AS7 about -5,000 to -7,700 (what `declare_subscriber_state` and the publisher's declare hold over zenoh-pico's), doors mostly | `wz-ext-pubsub`'s host and state tests, zenoh-pico's advanced examples against wz | designed (`twin-doors.md` 7.5, 7.7) |
@@ -388,6 +387,9 @@ lane commits (not on main `93f372edb8`); "int-1128n" marks those the next integr
 | 14 | **B13** the read task runs the one read body (M1, M3) | J | twin-driver | B0 (W1) | -3,000 to -5,000 sessions est. | the threaded form's tests, `subprofile` receive, the multi-thread preset leg | new |
 | 15 | **B14** one row a face, again, on the face rows (TE5) | A, I | twin-edge | B2 | -1,000 to -2,000 est. (TE5's reading; reverted as measured larger on today's places) | `told::face_told_tests` | reverted (`742158cf5d`), to redo |
 | 16 | **B16** the client's link life as the compiled machine's actions | K, H | new lane client-l2 | B1 | unpriced; the client transport's target 13,951 | `link_life`, `dial_in_flight`, the handshake's Ir | new |
+
+Where main measured a lane step otherwise than the lane expected (MC5a's +1,521, AD3's +633,
+TE5's growth), the measure stands and the step was repaired or reverted by its lane.
 
 The speed steps (B17 to B19) are section 5's.
 
@@ -438,7 +440,7 @@ Expected: bytes and per-face C entity copies fall; receive Ir must not rise.
 many cells and the vector growth leave: -1,200 to -1,900 (est.), thumbv7m near 24,600 to 25,300. Held
 by `a_runtime_made_for_one_task_hosts_it_and_its_sleeps_in_one_timer_row` and Layer Q's echo. If
 the row stays above 24,876, the next reading is Layer Q's listing of that commit. The no-heap form
-of the image (the runtime in a `RuntimeCell`, the socket in its own storage) is the ship form the
+of the image (the runtime in a `RuntimeCell`, the socket in its own storage) is the no-heap form the
 owner ruled and another row of the no-allocator gate (section 7).
 
 ### 5.4 What no step may cost
@@ -493,12 +495,5 @@ by main to the request; this document has only the three above.
 4. Advanced's kept-sample form (`twin-doors.md` 7.6): one form of a kept sample for the cache's ring,
    a subscriber's held-back samples and `z_sample_clone`.
 5. Three new lanes: twin-tables (B6), codec-forge (B10, with the SCE session), client-l2 (B16).
-6. The MCU image's row: whether `qemu-demo` is measured in the no-heap ship form (another build of
+6. The MCU image's row: whether `qemu-demo` is measured in the no-heap form (another build of
    the facade, without `alloc`) once step 3 lands.
-
-## 8. What this document does not claim
-
-No step here was built, tested or measured by this lane. The measured numbers are main's readings
-named in section 1; the estimates are marked and their basis given. The lanes' expected figures are
-quoted as the lanes wrote them; where main measured a lane step otherwise (MC5a's +1,521, AD3's
-+633, TE5's growth), the measure stands and the step was repaired or reverted by its lane.
