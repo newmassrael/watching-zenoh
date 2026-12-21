@@ -389,17 +389,17 @@ impl QueryPeer {
         let qos = record.effective_qos().unwrap_or(carried);
         // A query is taken with the replies it accepts, which its row keeps in the hold that takes
         // it; a publication is taken alone.
-        let arrival = match &request.body {
-            RequestViewVariant::CodecZenohQuery(query) => {
-                let accept = crate::reply_acceptance::ReplyKeyExpr::from_parameter_bytes_in(
+        let accept = match &request.body {
+            RequestViewVariant::CodecZenohQuery(query) => Some(
+                crate::reply_acceptance::ReplyKeyExpr::from_parameter_bytes_in(
                     self.reply_keys,
                     view_parameters(query),
-                );
-                Arrival::asked(&mut *pending_final_rids, request.rid, accept, qos)
-            }
-            _ => Arrival::answering(&mut *pending_final_rids, request.rid, qos),
+                ),
+            ),
+            _ => None,
         };
-        let Some(arrival) = arrival else {
+        let Some(arrival) = Arrival::asked(&mut *pending_final_rids, request.rid, accept, qos)
+        else {
             return Ok(None);
         };
         let query = match &request.body {

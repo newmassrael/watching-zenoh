@@ -155,7 +155,7 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
     fn arrive_asked(
         &mut self,
         rid: wz_session_core::wire_id::RequestId,
-        accept: wz_session_core::reply_acceptance::ReplyKeyExpr,
+        accept: Option<wz_session_core::reply_acceptance::ReplyKeyExpr>,
         qos: wz_session_core::sample::QosLevel,
     ) -> bool {
         let (generation, at) = (self.records.generation(), self.records.face().at());
@@ -163,7 +163,7 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
         // (`Session::reply_query`).
         self.plane.with_holds(|holds| {
             let taken = holds.arrive(generation, rid, at);
-            if taken {
+            if let Some(accept) = accept.filter(|_| taken) {
                 let _ = holds.answering(generation, rid, accept, qos);
             }
             taken

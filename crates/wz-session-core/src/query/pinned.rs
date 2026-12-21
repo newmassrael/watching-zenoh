@@ -233,7 +233,7 @@ impl QueryPeer {
             self.reply_keys,
             super::query_parameters(query),
         );
-        let arrival = Arrival::asked(&mut *pending_final_rids, request.rid, accept, qos)?;
+        let arrival = Arrival::asked(&mut *pending_final_rids, request.rid, Some(accept), qos)?;
         // Read and acknowledged before the query is routed, and a value that cannot be read
         // drops the whole query with no Final, as its dispatch does.
         #[cfg(feature = "transport-shm")]
