@@ -2144,14 +2144,14 @@ impl PublisherBits {
     /// session's time.
     fn says_more(self) -> bool {
         #[cfg(wz_publisher_record)]
-        if self.records() {
-            return true;
-        }
+        let records = self.records();
+        #[cfg(not(wz_publisher_record))]
+        let records = false;
         #[cfg(feature = "publisher-settings")]
-        if self.timestamps() {
-            return true;
-        }
-        false
+        let timestamps = self.timestamps();
+        #[cfg(not(feature = "publisher-settings"))]
+        let timestamps = false;
+        records || timestamps
     }
 
     /// The same bits, the publisher's session letting a publish state a retry where `admits`.
