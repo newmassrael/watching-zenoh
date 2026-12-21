@@ -4129,7 +4129,9 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
 /// face's link is stepped by the seat at once: the place's holder let go while the owner still
 /// owned the face, so its tell woke the owner, and the seat's wait names nothing of the link of a
 /// face that waits so (`ReadFacts::waits_for_buffer`). The CONTROL is the put the owner read as
-/// the send was found under way, before it held giving the face back. Turned red by a give-back
+/// the send was found under way, before it held giving the face back: only a step that took input
+/// finds it (`Takes::sends_under_way`), so a step of the owner's turned late for another cause
+/// gives nothing back before the put is read. Turned red by a give-back
 /// that leaves the face's due as it was (`Session::back_owned`): the seat waits to its bound of a
 /// minute, the put after the give-back unread.
 #[cfg(all(wz_owners, feature = "std", wz_face_places))]

@@ -10190,13 +10190,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// What a step of `face` tells while a test has each step find a send of another thread under
-    /// way on the face's link (`Takes::sends_under_way`), as `FaceSite::read_wrote` tells it where
-    /// that send holds the link's send half: the face waits on nothing of its link, and the place's
-    /// holder wakes its reader as it lets go.
+    /// What a step of `face` that `took` input tells while a test has each such step find a send
+    /// of another thread under way on the face's link (`Takes::sends_under_way`), as
+    /// `FaceSite::read_wrote` tells it where that send holds the link's send half: the face waits on
+    /// nothing of its link, and the place's holder wakes its reader as it lets go. A step that took
+    /// nothing tells nothing: the test's step is the one that reads its put, and a step of its
+    /// owner's turned late for another cause would give the face back before the put is read.
     #[cfg(all(test, feature = "std", wz_owners, wz_face_places))]
-    fn find_send_under_way(takes: &super::Takes, face: &DirectFace<L, C, Abi>) {
-        if !takes.sends_under_way.load(Ordering::SeqCst) {
+    fn find_send_under_way(takes: &super::Takes, face: &DirectFace<L, C, Abi>, took: bool) {
+        if !took || !takes.sends_under_way.load(Ordering::SeqCst) {
             return;
         }
         let facts = face.site.facts();
@@ -13750,7 +13752,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.buffer_back();
         }
         #[cfg(all(test, feature = "std", wz_owners, wz_face_places))]
-        Self::find_send_under_way(&self.takes, face);
+        Self::find_send_under_way(&self.takes, face, taken != 0);
         // A step that took a new source off a socket its link shares with a port leaves the port
         // naming no wait (`LinkListener::input_wait`), while the entries the reader's wait keeps
         // still name its socket, whose datagram is gone: the next wait puts them anew, so the port
