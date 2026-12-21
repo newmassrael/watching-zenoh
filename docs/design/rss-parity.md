@@ -670,8 +670,54 @@ The ABI's tables keep their walking cursor: their records take one head row past
 
 RAM is +0 in all four. Pages 537 (the records, link rooms, runtime state and endpoint texts,
 711 B), 545 and 546 (read waits, port rows, the first face row) and 560 (the ABI's tables, 37 B)
-are what C1 leaves. A session's report of its memory counts a table's links in the state row now,
-since they no longer share a row with the record.
+are what C1 leaves. A session's report of its memory counted a table's links in the state row, since they no longer
+share a row with the record; the third step gives them a row of their own (10.5).
+
+### 10.5 C1, the completion proof
+
+Every figure is a size verdict against the merge base `d9c30d7c65`, read off its receipts; RAM is
++0 in all four images at every row. The third step writes a table's record in one body out of line
+(`Laid::cells_record`), keeps the plan's two sums in 32 bits with one mark past them, and reads
+the kept publishes' table where the plan put it, in place of a walk at the open. It also gives the
+tables' links a row of their own in a session's report of its memory, which section 10.4 left in
+the state row.
+
+| tip | nostd | pdef | api | ship |
+|---|---|---|---|---|
+| steps 1 and 2 (`19f145bd97`) | +64 | +16 | +800 | +840 |
+| the record's one body (`f45e5aa87d`) | +288 | +16 | +352 | +368 |
+| the plan's sums in 32 bits (`064b2cd815`, the tip) | +288 | -128 | +208 | +224 |
+| the transport's tables inline in the open (spike, dropped) | +176 | -128 | +384 | +260 |
+
+At the tip, what C1 deleted (a) and what it added (b), in bytes linked:
+
+| image | (a) deleted | (b) added | (b)-(a) | verdict |
+|---|---|---|---|---|
+| nostd | 106: `SharedChunks` take 57, give 41, the open 8 | 366: `TransportRows::laid` 202, `Laid::cells_record` 72, `PlaceRow::lend` 72, `PicoPlaces::laid` 20 | +260 | +288 |
+| pdef | 120: `SharedChunks` take 41, give 31, the regions 48 | 0 | -120 | -128 |
+| api | 175: `take_block` 45, `SharedChunks` take 41, give 37, the regions 48, `PlaceRow::lend` 4 | 392: the open 210, `Laid::cells_record` 117, `PicoPlaces::laid` 32, `TransportRows::laid` 29, `lay_peer_pools` 4 | +217 | +208 |
+| ship | 180: `SharedChunks` take 53, give 38, `take_block` 41, the regions 48 | 422: the open 189, `Laid::cells_record` 135, `TransportRows::laid` 43, `PicoPlaces::laid` 42, `lay_peer_pools` 9, `PlaceRow::lend` 4 | +242 | +224 |
+
+The sums differ from the verdict by the alignment between functions (nostd +28, pdef -8, api -9,
+ship -18). The nostd image opens by one region, so its plan is a constant: a record written inline folds to
+four stores of constants, and the out-of-line body costs it 224 bytes. The api and ship images
+open by one of six regions, chosen at the open, so no record folds there, and five inline copies of
+about 100 bytes each cost them 448 and 472. Making the transport's tables inline in the open helps
+the one and hurts the others again (the spike's row). No placement of the one body wins in all four.
+
+What is left, and what each would delete; estimates, not measured:
+
+| step | deletes | nostd | pdef | api | ship |
+|---|---|---|---|---|---|
+| S4: every place an offset from the arena's first byte, the plan laid out twice so the body starts past the head | `At`'s body bit and the choice of base at each place read (12 in the api image), `Laid`'s second base, the open's check of head plus body | -20 to -40 | -20 | -110 to -165 | -110 to -165 |
+| S5: an ABI table's record in the slot of its row | the record cursor `PlaceRow::lend` steps, `CellsAt` | -40 to -60 | 0 | -30 to -50 | -30 to -50 |
+| S6: every record written by one loop over the shapes the plan keeps | the record writes of `TransportRows::laid` and `PlaceRow::lend`, `Laid::cells_record` | not estimated | | | |
+
+With S4 and S5 the api and ship images come to about -7 to +68 and +9 to +84, and nostd to about
++190 to +230. The proof does not close: nostd needs S6, or another deletion of about 230 bytes, to
+come to 0, and api and ship need the upper end of both estimates. A step of a structural replacement
+starts on a completion proof that closes in all four images, so no step starts on these estimates;
+S6's spike is read first, then this table again.
 
 ## 11. The code a run executes, together whatever the build (C4)
 
