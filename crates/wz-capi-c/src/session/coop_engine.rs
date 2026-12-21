@@ -1226,7 +1226,7 @@ struct HostMade<'a> {
     #[cfg(all(feature = "transport_unixpipe", unix))]
     unixpipe_file_mask: Option<u32>,
     #[cfg(feature = "app-transport")]
-    transport: Option<std::sync::Arc<wz_session_core::app_transport::AppTransport>>,
+    transport: Option<wz_session_core::app_transport::TransportHold>,
     /// The limits the links over the program's transport hold their queues to.
     #[cfg(feature = "app-transport")]
     app_limits: &'a wz_session_core::limits::SessionLimits,
