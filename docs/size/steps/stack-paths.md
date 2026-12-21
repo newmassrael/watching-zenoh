@@ -191,7 +191,8 @@ The links are made before the session's image is taken because the plan that siz
 reads them (`link_cells`, `links_take_cells`, `link_cell_bytes`, `program_queues`, which the
 links of either stack answer at run time), and the lend that follows lends them the arena's
 buffers, cells, wake, ports and groups by `&mut`; only then are they moved into the supervisor
-(`LinkSupervisor::init_at`). So the steps first take the joined groups' tables out of the links,
+(`LinkSupervisor::init_at`). So the steps first take the joined groups' tables out of the links
+(the session already holds a row for each group, with its endpoint),
 then make the links at their place once the plan no longer reads them, then read the open's
 input where it lies.
 
@@ -199,7 +200,7 @@ The structure, each a step that lands alone:
 
 | step | change | deletes | `place_session` after |
 |---|---|---|---:|
-| ST-4a | the port each group was joined on kept in a place the arena lends beside each group's buffers (`lend_groups`), laid for the groups the session's plan counts, so a session of no group lays none | the two inline `JoinedPorts` tables (`HostGroups::ports`, `AppLinks::joined`) and their copies at each builder step | 4,424 |
+| ST-4a | the port each group was joined on kept in the session's own row of the group, beside the endpoint the row already holds, and the rows handed to the stack at each join (`JoinedGroups`), so the links hold no table and no copy of an endpoint's text | the two inline `JoinedPorts` tables (`HostGroups::ports`, `AppLinks::joined`), their copies at each builder step, and the table's lookup and keep bodies | 4,424 |
 | ST-4b | the links made where the engine keeps them: the plan reads the links' shape off their parts, the image is taken, and the maker answers the links into their place in the engine (`MaybeUninit` reached by reference, so the maker's answer is written there) and the lend lends them there | the links' slot in `place_session` (608 B after ST-4a) and the copy into the engine's place (`memcpy` of 0xaf8 B, 0x260 B after ST-4a) | 3,816 |
 | ST-4c | the reading's statements read where the config holds them, not copied at entry | the 632 B copy | 3,184 |
 | ST-4d | the open's input lent to `Session::assemble` (`&mut OpenInput`), its config read in place and written once into the engine | the input handed by value, and its copy in `assemble`'s frame | 3,184 |

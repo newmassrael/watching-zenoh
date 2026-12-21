@@ -29,10 +29,11 @@ Two answers, by build:
 - Otherwise the later group on an earlier one's port is refused. This refusal is a wz extension:
   upstream has none.
 
-The refusal is made where the port of each joined group is already held: in the joiner, at the
-join, before the host or the program is asked (`wz_runtime_coop::group_transport::JoinedPorts`).
-The same record gives a group named on port 0 the port its first join was given when it is joined
-again. Both joiners keep one:
+The refusal is made in the joiner, at the join, before the host or the program is asked, over the
+session's rows of groups, which keep the port each group's first join was given beside the
+group's endpoint and are handed to the joiner at each join
+(`wz_runtime_coop::group_transport::JoinedGroups`). The same record gives a group named on port 0
+the port its first join was given when it is joined again. Both joiners read it:
 
 - the host's (`wz_capi_coop::host_group::HostGroups`), which refuses only in a build that holds
   more than one group (`multicast-beside-unicast`);

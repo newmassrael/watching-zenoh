@@ -29,7 +29,7 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, WireKey};
 #[cfg(feature = "app-transport")]
 use wz_runtime_coop::group_transport::GroupOpen;
-use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, SplitGroup};
+use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroups, SplitGroup};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
@@ -239,6 +239,9 @@ pub(super) struct GroupSlot<
     /// in the plan, which a member's row is reported by too (`GroupEndpoints`), or why the
     /// endpoint names no group.
     join: ReadJoin,
+    /// The port the group's first join was joined on, kept for every join after it
+    /// ([`JoinedGroups`]); `None` before the first join the stack kept.
+    port: Cell<Option<u16>>,
 }
 
 impl<
@@ -271,6 +274,7 @@ impl<
                 .write(core::cell::UnsafeCell::new(GroupStats::default()));
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).join).write(join);
+            core::ptr::addr_of_mut!((*at).port).write(Cell::new(None));
             MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -832,6 +836,11 @@ impl<
         self.join(row)?.endpoint.as_ref().ok()
     }
 
+    /// The session's groups as a join of the config's group `row` hands them the stack.
+    pub(super) fn joined_at(self, row: usize) -> RowsJoined<'a, K, C, G, Abi> {
+        RowsJoined { groups: self, row }
+    }
+
     /// The handle on the row of the config's group `row`; `None` past the rows.
     pub(super) fn slot(self, row: usize) -> Option<SlotRef<K, C, G, Abi>> {
         self.row(row)
@@ -886,6 +895,55 @@ impl<
     /// [`Self::joins`], each with the place of its face in the face table.
     pub(super) fn placed(self) -> impl Iterator<Item = (usize, &'a GroupFace<K, C, G, Abi>)> + 'a {
         self.joins().map(|group| (group.at(), group))
+    }
+}
+
+/// The session's groups as the stack reads them at a join of the config's group `row`
+/// ([`Groups::joined_at`]): each UDP group a join was kept of, by its endpoint as the open read
+/// it, with the port kept in its row, which the join of `row` keeps its first port in. The
+/// session holds a row for each group it joins, so the stack needs no table of its own.
+pub(super) struct RowsJoined<
+    'a,
+    K: ?Sized + DynSink + 'static,
+    C: ClockSource + 'static,
+    G: SplitGroup + 'static,
+    Abi: EngineCallbacks,
+> {
+    groups: Groups<'a, K, C, G, Abi>,
+    row: usize,
+}
+
+impl<
+        K: ?Sized + DynSink + 'static,
+        C: ClockSource + 'static,
+        G: SplitGroup + 'static,
+        Abi: EngineCallbacks,
+    > JoinedGroups for RowsJoined<'_, K, C, G, Abi>
+{
+    fn any_kept(
+        &self,
+        found: &mut dyn FnMut(&wz_session_core::group_locator::UdpGroup, u16) -> bool,
+    ) -> bool {
+        (0..self.groups.rows())
+            .filter_map(|at| self.groups.at(at))
+            .any(|slot| {
+                let group = slot
+                    .join
+                    .endpoint
+                    .as_ref()
+                    .ok()
+                    .and_then(|plan| plan.locator().udp());
+                match (group, slot.port.get()) {
+                    (Some(group), Some(port)) => found(group, port),
+                    _ => false,
+                }
+            })
+    }
+
+    fn keep(&self, port: u16) {
+        if let Some(slot) = self.groups.row(self.row) {
+            slot.port.set(Some(port));
+        }
     }
 }
 
@@ -1732,7 +1790,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 Refusal::Link(why),
             ))
         };
-        let halves = self.engine.transport.open_group(plan).map_err(refused)?;
+        let halves = self
+            .engine
+            .transport
+            .open_group(plan, &super::groups_of(&self.faces).joined_at(row))
+            .map_err(refused)?;
         #[cfg(all(test, feature = "std"))]
         super::seams::group_join_answered(row);
         let declarations = group.declarations;

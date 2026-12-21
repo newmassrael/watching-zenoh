@@ -3362,16 +3362,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// `endpoint` is the text it was read from, which a stack whose links are a program's hands
     /// the program as written. A stack that joins no group, or not the one named, is
     /// [`LinkOpenError::Unsupported`]: the default, so a stack without groups writes nothing here.
-    /// `options` is what the session states of the group beside its endpoint
-    /// ([`GroupJoiner::join`](crate::group_transport::GroupJoiner::join) reads it so).
+    /// `options` is what the session states of the group beside its endpoint, and `joined` the
+    /// groups it joined ([`GroupJoiner::join`](crate::group_transport::GroupJoiner::join) reads
+    /// both so).
     #[cfg(feature = "alloc")]
     fn open_group(
         &self,
         endpoint: &str,
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
+        joined: &dyn crate::group_transport::JoinedGroups,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
-        let _ = (endpoint, group, options);
+        let _ = (endpoint, group, options, joined);
         Err(LinkOpenError::Unsupported)
     }
 
@@ -3453,9 +3455,10 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         group: &wz_session_core::group_locator::GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: wz_session_core::link_settings::LinkCarrier,
+        joined: &dyn crate::group_transport::JoinedGroups,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = carrier;
-        self.open_group(endpoint, group, options)
+        self.open_group(endpoint, group, options, joined)
     }
 
     /// Whether the groups these links join keep each datagram by the address it was sent to

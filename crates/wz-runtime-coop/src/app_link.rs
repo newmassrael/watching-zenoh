@@ -69,7 +69,7 @@ use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
 use crate::group_transport::{
     GroupBuffer, GroupHalves, GroupLent, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
-    GroupTransport, JoinedPorts, RxBytes, SplitGroup,
+    GroupTransport, RxBytes, SplitGroup,
 };
 use crate::ip_link::BodyOf;
 use crate::ip_stack::{IpPump, LinkPlace};
@@ -2211,10 +2211,6 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets, E = NoEntropy> {
     /// its link's ring, as the session gave it ([`SessionLinks::lend_groups`]): tables it lent, or
     /// the lengths of each group's own; a group of links given none has the transport's own buffer.
     group_rx: N::Groups,
-    /// The port of each group the links joined, which a group on another's port is refused by:
-    /// the program tells no datagram's destination. A place for each group a session joins at
-    /// most: one task cell each (`caps::MAX_TASKS`).
-    joined: JoinedPorts<{ wz_session_core::caps::MAX_TASKS }>,
     /// The place the links hold their sockets in, and the entropy source the sessions over them
     /// draw from ([`LinksEntropy`]).
     sockets: PhantomData<fn() -> (P, E)>,
@@ -2251,7 +2247,6 @@ impl AppLinks {
             lent: None,
             place: LinkPlace::default(),
             group_rx: None,
-            joined: JoinedPorts::default(),
             sockets: PhantomData,
             rows: None,
         }
@@ -2275,7 +2270,6 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             lent: Default::default(),
             place: self.place.counted_by(),
             group_rx: Default::default(),
-            joined: self.joined,
             sockets: PhantomData,
             rows: self.rows,
         }
@@ -2299,7 +2293,6 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             lent: self.lent,
             place: self.place,
             group_rx: self.group_rx,
-            joined: self.joined,
             sockets: PhantomData,
             rows: self.rows,
         }
@@ -2317,7 +2310,6 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             lent: self.lent,
             place: self.place,
             group_rx: self.group_rx,
-            joined: self.joined,
             sockets: PhantomData,
             rows: self.rows,
         }
@@ -2357,7 +2349,6 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
                 lent: _,
                 place: _,
                 group_rx: _,
-                joined: _,
                 sockets: _,
                 rows: _,
             } = links;
@@ -2375,7 +2366,6 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             addr_of_mut!((*at).lent).write(Default::default());
             addr_of_mut!((*at).place).write(place);
             addr_of_mut!((*at).group_rx).write(Default::default());
-            addr_of_mut!((*at).joined).write(JoinedPorts::default());
             addr_of_mut!((*at).sockets).write(PhantomData);
             addr_of_mut!((*at).rows).write(None);
         }
@@ -2609,6 +2599,7 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
+        joined: &dyn crate::group_transport::JoinedGroups,
     ) -> Result<GroupHalves<AppGroupTransport<GroupLent<N>>>, LinkOpenError> {
         let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
@@ -2623,14 +2614,11 @@ where
         let facts = self.transport.transport.datagram_facts();
         if facts.contains(DatagramFacts::DESTINATION)
             && !facts.contains(DatagramFacts::INTERFACE)
-            && self.joined.joined_on_another_interface(udp)
+            && joined.joined_on_another_interface(udp)
         {
             return Err(LinkOpenError::GroupPortShared);
         }
-        let first = self
-            .joined
-            .port_of(udp, self.tells_groups_apart())?
-            .is_none();
+        let first = joined.port_of(udp, self.tells_groups_apart())?.is_none();
         // A session that lent a table of group buffers gives the group one of them, and a group
         // that finds every one held is not joined; one that sized them has the group make its own
         // of that length; given none, the group makes its own of the widest datagram.
@@ -2638,7 +2626,7 @@ where
         let joined = AppGroupTransport::join(&self.transport, &self.waits, endpoint, rx)?;
         // The port as named: one the program gives a group named on port 0 is not told here.
         if first {
-            self.joined.keep(udp, udp.group().port());
+            joined.keep(udp.group().port());
         }
         Ok(joined)
     }
@@ -4181,6 +4169,7 @@ mod tests {
                 GROUP,
                 &group,
                 crate::group_transport::GroupOptions::default(),
+                &crate::group_transport::KeptRows::of(&[]).row(0),
             )
             .expect("a group in the table's buffer");
         assert!(first.receive.lends_until_next_receive());
@@ -4190,7 +4179,8 @@ mod tests {
                 links.open_group(
                     GROUP,
                     &group,
-                    crate::group_transport::GroupOptions::default()
+                    crate::group_transport::GroupOptions::default(),
+                    &crate::group_transport::KeptRows::of(&[]).row(0)
                 ),
                 Err(LinkOpenError::Exhausted)
             ),
@@ -4226,11 +4216,22 @@ mod tests {
             transport.with(|table| table.state_datagram_facts(facts));
             let links = AppLinks::new(session(&transport, 64)).woken();
             let apart = links.tells_groups_apart();
+            let rows = crate::group_transport::KeptRows::of(&[FIRST, second]);
             let _first = links
-                .open_group(FIRST, &group_of(FIRST), GroupOptions::default())
+                .open_group(
+                    FIRST,
+                    &group_of(FIRST),
+                    GroupOptions::default(),
+                    &rows.row(0),
+                )
                 .expect("the first group");
             let second = links
-                .open_group(second, &group_of(second), GroupOptions::default())
+                .open_group(
+                    second,
+                    &group_of(second),
+                    GroupOptions::default(),
+                    &rows.row(1),
+                )
                 .map(drop);
             (apart, second)
         };
@@ -4264,7 +4265,8 @@ mod tests {
             links.open_group(
                 unpinned,
                 &group_of(unpinned),
-                crate::group_transport::GroupOptions::default()
+                crate::group_transport::GroupOptions::default(),
+                &crate::group_transport::KeptRows::of(&[]).row(0)
             ),
             Err(LinkOpenError::Unsupported)
         ));
@@ -4276,7 +4278,12 @@ mod tests {
             loopback: Some(wz_session_core::policy::MulticastLoopback::Off),
         };
         assert!(matches!(
-            links.open_group(pinned, &group_of(pinned), stated),
+            links.open_group(
+                pinned,
+                &group_of(pinned),
+                stated,
+                &crate::group_transport::KeptRows::of(&[]).row(0)
+            ),
             Err(LinkOpenError::Unsupported)
         ));
         assert!(script.opens.lock().unwrap().is_empty());
@@ -4288,6 +4295,7 @@ mod tests {
                 pinned,
                 &group_of(pinned),
                 crate::group_transport::GroupOptions::default(),
+                &crate::group_transport::KeptRows::of(&[]).row(0),
             )
             .expect("a group the program joins");
         let (handle, kind, locator) = script.opens.lock().unwrap()[0].clone();
@@ -5147,6 +5155,7 @@ mod tests {
                 endpoint,
                 &group_of(endpoint),
                 crate::group_transport::GroupOptions::default(),
+                &crate::group_transport::KeptRows::of(&[]).row(0),
             )
             .expect("CONTROL: a group joined at once");
         assert_eq!(joined.receive.opening(), GroupOpen::Joined, "CONTROL");
@@ -5168,6 +5177,7 @@ mod tests {
                     endpoint,
                     &group_of(endpoint),
                     crate::group_transport::GroupOptions::default(),
+                    &crate::group_transport::KeptRows::of(&[]).row(0),
                 )
                 .expect("a join under way is not refused");
             assert_eq!(receive.opening(), GroupOpen::UnderWay, "{report:?}");
@@ -5424,6 +5434,7 @@ mod tests {
                                         "udp/239.7.7.7:7447#iface=lan7",
                                         &group_of("udp/239.7.7.7:7447#iface=lan7"),
                                         crate::group_transport::GroupOptions::default(),
+                                        &crate::group_transport::KeptRows::of(&[]).row(0),
                                     )
                                     .is_err()
                             };

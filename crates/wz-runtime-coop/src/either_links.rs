@@ -1090,18 +1090,19 @@ where
         endpoint: &str,
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
+        joined: &dyn crate::group_transport::JoinedGroups,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Left(links) => links
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::left),
             Self::Right(links) => links
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::right),
             #[cfg(feature = "link-settings")]
             Self::Both(both) => both
                 .program
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::right),
         }
     }
@@ -1196,17 +1197,18 @@ where
         group: &GroupLocator,
         options: crate::group_transport::GroupOptions,
         carrier: LinkCarrier,
+        joined: &dyn crate::group_transport::JoinedGroups,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
                 .program
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::right),
             Self::Both(both) => both
                 .system
-                .open_group(endpoint, group, options)
+                .open_group(endpoint, group, options, joined)
                 .map(crate::group_transport::GroupHalves::left),
-            _ => self.open_group(endpoint, group, options),
+            _ => self.open_group(endpoint, group, options, joined),
         }
     }
 
@@ -1950,7 +1952,8 @@ mod tests {
             left().open_group(
                 group,
                 &read,
-                crate::group_transport::GroupOptions::default()
+                crate::group_transport::GroupOptions::default(),
+                &crate::group_transport::KeptRows::of(&[group]).row(0),
             ),
             Err(LinkOpenError::Unsupported)
         ));

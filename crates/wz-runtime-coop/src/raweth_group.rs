@@ -40,7 +40,7 @@ use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::Present;
 use crate::group_transport::{
     EitherGroup, GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupRx,
-    GroupSend, GroupSocket, GroupTransport, OverGroup, RxBytes, SplitGroup,
+    GroupSend, GroupSocket, GroupTransport, JoinedGroups, OverGroup, RxBytes, SplitGroup,
 };
 use crate::session_drive::{NoWaits, WaitOn};
 use crate::sync::{LockKind, Shared};
@@ -390,9 +390,13 @@ impl<L: RxBytes, J: GroupJoiner<L>, O: RawEthOpen> GroupJoiner<L> for RawethJoin
         group: &GroupLocator,
         options: GroupOptions,
         rx: GroupBuffer<L>,
+        joined: &dyn JoinedGroups,
     ) -> Result<GroupHalves<Self::Transport>, LinkOpenError> {
         let Some(endpoint) = group.raweth() else {
-            return self.inner.join(group, options, rx).map(GroupHalves::left);
+            return self
+                .inner
+                .join(group, options, rx, joined)
+                .map(GroupHalves::left);
         };
         // A raw Ethernet group has no socket loopback to set, so a group that states one is not
         // joined without it.
@@ -416,7 +420,7 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::group_transport::NoGroups;
+    use crate::group_transport::{KeptRows, NoGroups};
     use alloc::collections::VecDeque;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -562,7 +566,12 @@ mod tests {
         let group =
             parse_group_locator(endpoint, PairRule::OF_THE_BUILD).expect("a group endpoint");
         let mut joined = joiner(medium)
-            .join(&group, GroupOptions::default(), UNSIZED)
+            .join(
+                &group,
+                GroupOptions::default(),
+                UNSIZED,
+                &KeptRows::of(&[]).row(0),
+            )
             .expect("a reth group joins");
         assert!(joined.transport.open());
         joined
@@ -598,20 +607,35 @@ mod tests {
         let reth = parse_group_locator("reth/02:00:00:00:00:01#iface=eth9", PairRule::OF_THE_BUILD)
             .expect("reth");
         let group = joiner
-            .join(&reth, GroupOptions::default(), UNSIZED)
+            .join(
+                &reth,
+                GroupOptions::default(),
+                UNSIZED,
+                &KeptRows::of(&[]).row(0),
+            )
             .expect("a reth group joins")
             .transport;
         assert_eq!(joiner.raweth.opened.borrow().as_slice(), ["eth9"]);
         assert_eq!(group.frame_budget(), 1514 - 16);
         let udp = parse_group_locator("udp/224.0.0.224:7446", PairRule::OF_THE_BUILD).expect("udp");
         assert!(matches!(
-            joiner.join(&udp, GroupOptions::default(), UNSIZED),
+            joiner.join(
+                &udp,
+                GroupOptions::default(),
+                UNSIZED,
+                &KeptRows::of(&[]).row(0)
+            ),
             Err(LinkOpenError::Unsupported)
         ));
         let down = parse_group_locator("reth/02:00:00:00:00:01#iface=down", PairRule::OF_THE_BUILD)
             .expect("reth");
         assert!(matches!(
-            joiner.join(&down, GroupOptions::default(), UNSIZED),
+            joiner.join(
+                &down,
+                GroupOptions::default(),
+                UNSIZED,
+                &KeptRows::of(&[]).row(0)
+            ),
             Err(LinkOpenError::Refused)
         ));
     }
@@ -629,7 +653,7 @@ mod tests {
             loopback: Some(wz_session_core::policy::MulticastLoopback::On),
         };
         assert!(matches!(
-            joiner.join(&reth, stated, UNSIZED),
+            joiner.join(&reth, stated, UNSIZED, &KeptRows::of(&[]).row(0)),
             Err(LinkOpenError::Unsupported)
         ));
         assert!(joiner.raweth.opened.borrow().is_empty());
