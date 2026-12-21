@@ -1596,6 +1596,130 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// route whose keep-alive is kept elsewhere (a group's).
     #[cfg(feature = "carries-keep-alive-after-send")]
     pub clock: Option<&'a dyn SendClock>,
+    /// The link one message's frames leave by, chosen once for the message where its frame is
+    /// written ([`Self::write`]); `None` on every route a frame of no one message is written
+    /// by (a flush, a drain), which chooses each frame's link as it hands it over.
+    #[cfg(all(
+        feature = "transport-multilink",
+        feature = "session-unicast",
+        any(
+            all(
+                not(feature = "tx-lend-only"),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            wz_data_send
+        )
+    ))]
+    pub(crate) chosen: Option<ChosenLink<'a, R>>,
+}
+
+/// The link [`TxRoute::select_link`] chose for the frames of one reliability and priority:
+/// one of an aggregated session's set, or `None` for the route's own link, which a session
+/// whose set is empty sends by.
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+pub(crate) struct ChosenLink<'a, R: SessionRuntime> {
+    /// The channel the link was chosen for.
+    pub(crate) reliability: crate::reliability::Reliability,
+    /// The conduit the link was chosen for.
+    pub(crate) priority: crate::qos::Priority,
+    /// The link chosen, `None` for the route's own.
+    pub(crate) link: Option<&'a LinkTx<R>>,
+}
+
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+impl<R: SessionRuntime> Clone for ChosenLink<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+impl<R: SessionRuntime> Copy for ChosenLink<'_, R> {}
+
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+impl<'a, R: SessionRuntime> TxRoute<'a, R> {
+    /// The link chosen for the message this route writes, where a frame of `reliability` and
+    /// `priority` is one of its frames: `Some(None)` for the route's own link. `None` where the
+    /// route chose for no message, or for another channel than this frame's, whose link is
+    /// chosen as it is handed over. A build without the per-priority conduits chooses by the
+    /// reliability alone ([`Self::select_link`]), so the priority is not compared there.
+    #[inline]
+    fn chosen_for(
+        &self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<Option<&'a LinkTx<R>>> {
+        let chosen = self.chosen?;
+        #[cfg(feature = "transport-qos")]
+        if chosen.priority != priority {
+            return None;
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        let _ = (priority, chosen.priority);
+        (chosen.reliability == reliability).then_some(chosen.link)
+    }
+
+    /// This route, the frames of `chosen`'s channel handed to the link chosen for them.
+    #[cfg(wz_data_send)]
+    fn choosing<'p>(&'p self, chosen: ChosenLink<'p, R>) -> TxRoute<'p, R> {
+        TxRoute {
+            tx: self.tx,
+            own: self.own,
+            links: self.links,
+            #[cfg(any(wz_emits_bytes, wz_ring_place))]
+            group: self.group,
+            #[cfg(feature = "fragment-pacing")]
+            pacing: self.pacing,
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            clock: self.clock,
+            chosen: Some(chosen),
+        }
+    }
 }
 
 /// The reading a send stamps its link's line with: the session's monotonic clock in milliseconds,
@@ -1953,8 +2077,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // R2919 — and in every build it is the key the link's writer orders its
         // queue by (`BoxedLinkDriver::send_prioritized`).
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        if let Some(target) = self.select_link(reliability, priority) {
-            return self.emit(&target.tx, bytes, None, reliability, priority, hand);
+        match self.chosen_for(reliability, priority) {
+            Some(Some(link)) => return self.emit(link, bytes, None, reliability, priority, hand),
+            Some(None) => {}
+            None => {
+                if let Some(target) = self.select_link(reliability, priority) {
+                    return self.emit(&target.tx, bytes, None, reliability, priority, hand);
+                }
+            }
         }
         #[cfg(feature = "fragment-pacing")]
         self.tell_own_time();
@@ -2085,8 +2215,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         f: impl FnOnce(&LinkTx<R>) -> O,
     ) -> O {
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        if let Some(target) = self.select_link(reliability, priority) {
-            return f(&target.tx);
+        match self.chosen_for(reliability, priority) {
+            Some(Some(link)) => return f(link),
+            Some(None) => {}
+            None => {
+                if let Some(target) = self.select_link(reliability, priority) {
+                    return f(&target.tx);
+                }
+            }
         }
         #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
         let _ = (reliability, priority);
@@ -2104,8 +2240,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
     ) -> bool {
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        if let Some(target) = self.select_link(reliability, priority) {
-            return core::ptr::eq(&target.tx, link);
+        match self.chosen_for(reliability, priority) {
+            Some(Some(chosen)) => return core::ptr::eq(chosen, link),
+            Some(None) => {}
+            None => {
+                if let Some(target) = self.select_link(reliability, priority) {
+                    return core::ptr::eq(&target.tx, link);
+                }
+            }
         }
         #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
         let _ = (reliability, priority);
@@ -2560,8 +2702,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
     ) -> LentOn<'_, R> {
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        if let Some(target) = self.select_link(reliability, priority) {
-            return LentOn::Set(target);
+        match self.chosen_for(reliability, priority) {
+            Some(Some(link)) => return LentOn::Own(link),
+            Some(None) => {}
+            None => {
+                if let Some(target) = self.select_link(reliability, priority) {
+                    return LentOn::Set(target);
+                }
+            }
         }
         #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
         let _ = (reliability, priority);
@@ -2722,18 +2870,32 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             false
         };
         // Framed by the limits of the link the conduit routes to, settled on it once: the place
-        // is the conduit's, which the links of an aggregated session share.
+        // is the conduit's, which the links of an aggregated session share. An aggregated
+        // session chooses that link once for the message, and its frames are handed to the link
+        // chosen (`ChosenLink`).
         let class = crate::reliability::Reliability::from_reliable_bool(emit.reliable);
-        let (budget, ring, reassembly) = self.with_conduit_link(class, priority, |link| {
-            let (budget, ring) = link.limits.frame(class);
-            (budget, ring, link.limits.reassembly())
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let target = self.select_link(class, priority);
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let route = self.choosing(ChosenLink {
+            reliability: class,
+            priority,
+            link: target.as_ref().map(|target| &target.tx),
         });
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let (route, link) = (
+            &route,
+            target.as_ref().map_or(self.own, |target| &target.tx),
+        );
+        #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
+        let (route, link) = (self, self.own);
+        let (budget, ring) = link.limits.frame(class);
         let place = &mut batch.place;
-        place.frame_by(budget, ring, reassembly);
+        place.frame_by(budget, ring, link.limits.reassembly());
         place.numbers_mut().on_ring(ring);
         #[cfg(not(feature = "tx-lend-only"))]
         place.lend_mut().size_next_frame(emit.worst_case_payload);
-        let wire = LinkWire::new(self);
+        let wire = LinkWire::new(route);
         let message = PlaceMessage {
             priority,
             reliable: emit.reliable,
@@ -3302,6 +3464,19 @@ impl<R: SessionRuntime> GroupTx<R> {
             // A group's keep-alive is its own tick (`crate::transmitted`).
             #[cfg(feature = "carries-keep-alive-after-send")]
             clock: None,
+            #[cfg(all(
+                feature = "transport-multilink",
+                feature = "session-unicast",
+                any(
+                    all(
+                        not(feature = "tx-lend-only"),
+                        any(feature = "codec-init-body", feature = "codec-open-body"),
+                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+                    ),
+                    wz_data_send
+                )
+            ))]
+            chosen: None,
         }
     }
 

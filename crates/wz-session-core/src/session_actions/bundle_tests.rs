@@ -12508,6 +12508,88 @@ mod group_tx_tests {
         (GroupTx::new(sink, 7, limits, waits()), socket)
     }
 
+    /// Whether `route` hands a frame of `reliability` and `priority` to `link`.
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+    fn hands_to(
+        route: &crate::transport_tx::TxRoute<'_, PlainRuntime>,
+        link: &crate::transport_tx::LinkTx<PlainRuntime>,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> bool {
+        route.with_conduit_link(reliability, priority, |to| core::ptr::eq(to, link))
+    }
+
+    /// A route that chose a link for one message hands that message's channel to the link it
+    /// chose, the route's own where it chose that, and chooses again for any other channel: the
+    /// other reliability, and in a build of a conduit per priority another priority. Turned red by
+    /// a choice read for a frame of another channel, or a chosen link passed over.
+    #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+    #[test]
+    fn a_link_chosen_for_a_message_takes_its_channel_alone() {
+        use crate::transport_tx::{ChosenLink, LinkTx, TxRoute};
+        let (group, _socket) = group_of(limits());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = Arc::new(Socket::default());
+        let other = LinkTx::<PlainRuntime>::new(
+            sink,
+            #[cfg(feature = "transport-stats")]
+            None,
+        );
+        let chosen = TxRoute {
+            chosen: Some(ChosenLink {
+                reliability: Reliability::Reliable,
+                priority: Priority::DEFAULT,
+                link: Some(&other),
+            }),
+            ..group.route()
+        };
+        assert!(hands_to(
+            &chosen,
+            &other,
+            Reliability::Reliable,
+            Priority::DEFAULT
+        ));
+        assert!(
+            hands_to(
+                &chosen,
+                chosen.own,
+                Reliability::BestEffort,
+                Priority::DEFAULT
+            ),
+            "another reliability is chosen again, the group's own link"
+        );
+        #[cfg(feature = "transport-qos")]
+        assert!(
+            hands_to(
+                &chosen,
+                chosen.own,
+                Reliability::Reliable,
+                Priority::DataHigh
+            ),
+            "another conduit is chosen again"
+        );
+        let plain = group.route();
+        assert!(hands_to(
+            &plain,
+            plain.own,
+            Reliability::Reliable,
+            Priority::DEFAULT
+        ));
+        let own = TxRoute {
+            chosen: Some(ChosenLink {
+                reliability: Reliability::Reliable,
+                priority: Priority::DEFAULT,
+                link: None,
+            }),
+            ..group.route()
+        };
+        assert!(hands_to(
+            &own,
+            own.own,
+            Reliability::Reliable,
+            Priority::DEFAULT
+        ));
+    }
+
     /// Under a window each conduit holds a frame of its own: a RealTime message sent after a Data
     /// one joins no frame of the Data conduit and closes none, and the drain sends the more urgent
     /// conduit's frame first, each numbered on its own conduit. Turned red by conduits that share
