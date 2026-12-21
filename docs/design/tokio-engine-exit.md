@@ -197,8 +197,8 @@ yet are built by step T0, before any engine code moves.
   change the read permission of a running node would be a feature of its own, off by default, under a
   permission of its own.
 
-The decision record already retires the first two (`docs/c-abi-engine-and-memory.md:143-145`, and P3
-at `:241-256`).
+The decision record already retires the first two (`docs/c-abi-engine-and-memory.md:160-162`, and P3
+at `:259-274`).
 
 ### 1.5 Features that carry only a name
 
@@ -268,7 +268,7 @@ Every preset takes the layers of `docs/design/u1-one-session-core.md` 3.1 (lines
 - L0, the cooperative pump over a host layer: `wz-runtime-posix` on Linux and Windows, Zephyr, the MCU
   stacks.
 
-The drivers are E2's (`docs/c-abi-engine-and-memory.md:62-69`): (A) caller-driven, (B) a driver thread
+The drivers are E2's (`docs/c-abi-engine-and-memory.md:62-68`): (A) caller-driven, (B) a driver thread
 or threads over the host's readiness, (C) an async adapter. A driver holds no rule of the protocol. It
 calls the engine's read, step and due time and nothing else.
 
@@ -287,7 +287,7 @@ both ABIs.
   thread-per-core shape on the client side.
 - **It opens from a zenoh document** through the open plan's factory for the cooperative engine
   (`docs/zenoh-api-on-the-engine.md` 5.2, layer 2: `open(plan)` is an operation of an engine).
-- **It takes the zenoh-c ABI's own P1 to P4** (`docs/c-abi-engine-and-memory.md:278-283`): first the
+- **It takes the zenoh-c ABI's own P1 to P4** (`docs/c-abi-engine-and-memory.md:295-302`): first the
   cooperative engine with `std` and the heap, then its own rows of the no-heap ratchet (E3). This note
   moves the engine; the heap is P2's.
 
@@ -386,7 +386,7 @@ engine.
   which keeps back only one the
   router gates). The tables are the router's own, shared among the owners by the
   `routing-table-sharing` policy (`docs/router-table-snapshots.md`). P7's one engine per core with
-  rings between cores (`docs/c-abi-engine-and-memory.md:67-69`) is not built: it would copy the
+  rings between cores (`docs/c-abi-engine-and-memory.md:67-68`) is not built: it would copy the
   tables to every core and broadcast every declaration to them, and no measured cell asks for it yet.
 - **Intermediate, stated:** one cooperative engine holding the router role over every face.
   - Its tables are the router tables T1 lifts out of `wz-runtime-tokio`, unchanged, behind the face
@@ -1642,7 +1642,7 @@ to it.
 1. **E5 is per library.** A library's tokio path is deleted once that library's own suites pass on the
    cooperative engine. pico's goes at T2, on pico's upstream tests, Layer E and the pico C1cs cases on
    the cooperative engine; it does not wait for zenoh-c's suites. This reads E5 and P5
-   (`docs/c-abi-engine-and-memory.md:84-86`, `:277-282`) library by library.
+   (`docs/c-abi-engine-and-memory.md:91-94`, `:295-302`) library by library.
 2. **Placement follows the direction of dependence and the consumer.**
    - The router tables, the interceptors, gossip and storage go to `wz-router-core`: `no_std` with
      `alloc`, sans-I/O, over `wz-session-core`'s types. Clients and MCU images never link it. The
