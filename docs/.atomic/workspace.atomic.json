@@ -8275,6 +8275,21 @@
       "carry_forward_bullets": [
         "Defect fixes; the test path was a red already on main."
       ]
+    },
+    "Round 6727": {
+      "decision_summary": "Step 3b of ONE-decl-body: an entity row keeps its facts as its ask made them, and an advanced publisher declares through its door's one body.",
+      "changes_bullets": [
+        "Entity row facts are the ask's own; the advanced publisher's second declaration body is gone; the step file records 3b; main merged in."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2223 passed, 15 known, 0 new, at 54fd8586ff; forms 6/6 pass; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "On ca3c7aec2e against main: nostd -292, pdef -136, api -180, ship -144 B, RAM +0."
+      ]
     }
   },
   "inventory_entries": {
