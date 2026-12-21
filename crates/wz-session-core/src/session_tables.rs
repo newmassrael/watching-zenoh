@@ -4662,10 +4662,6 @@ impl<Key: KeyBacking> KeyedRow for WriteFilterRow<Key> {
     fn loan(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
         self.words.loan()
     }
-
-    fn loan_words(&self) -> core::ptr::NonNull<[usize; KEY_LOAN_WORDS]> {
-        self.words.loan()
-    }
 }
 
 impl<Key: KeyBacking, Cb> KeyedRow for SubscriberRow<Key, Cb> {
