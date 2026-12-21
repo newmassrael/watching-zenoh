@@ -1,6 +1,8 @@
-# Reassembly FSM — prose sketch
+# Reassembly FSM
 
-**Status.** Pre-implementation prose, derived from RFC §5.M
+Status: design, 2026-06-07.
+
+The design the reassembly statechart was authored from, derived from RFC §5.M
 (Fragment / reassembly kinds), §5.E (buffer-pool lifecycle FSM),
 `docs/wire-spec-subset.md` §4.2 (Fragment row), and `docs/session-
 fsm.md` §2.3 (RxDispatch Fragment branch). Mirrors the structure
@@ -951,36 +953,15 @@ Recommended as a §5.M patch in the next review round.
 
 ---
 
-## §10 Next-step scaffolding
+## §10 Where the SCXML lives
 
-When SCE Phase A lands the C11 emitter for §5.E buffer-pool +
-§5.M reassembly variant + §5.L bounded-collection + §5.A
-algorithm, the SCXML authored from this prose lives at:
-
-- `sources/reassembly/reassembly_dispatcher.scxml` — the parent
-  with N parallel slot regions. Imports the slot SCXML via
-  XInclude.
-- `sources/reassembly/reassembly_slot.scxml` — the four-state slot
-  machine. Parametrized over the slot index N so all instances
-  share the body.
-- `sources/reassembly/tx_fragmenter.scxml` — the §3 TX-side
-  fragmenter (algorithm-shaped, no slot table).
-
-**Authoring is unblocked.** OQ-W21 (out-of-order policy) was
-resolved (strict in-order, §2.5 Resolution); the cascading
-FSM-shape amendments are folded into the body (§1, §2.1, §2.4.5).
-Deploy capacity revision is landed (§9.1). OQ-W22 (listener-link
-trust class lifecycle) was resolved (option (c), codegen split;
-RFC §5.M "Listener-link trust-class lifecycle" + RFC §5.C
-"Listener-link sibling emission"; deploy.yaml schema unchanged).
-The dispatcher binds to a `<sce:rx-pool>` reference whose
-resolution lands on the listener's `established_session` sibling
-instance at codegen time.
-
-The dispatcher SCXML is authored against `mcu_target.yaml` first,
-then ported with no changes to `ap_standalone.yaml` (only the
-slot count differs; FSM body is identical). This validates the
-"static-first, dynamic-opt-in" invariant at the SCXML level.
+The machine authored from this prose is `sources/network/reassembly_slot.scxml`
+(the slot) with the pools `sources/network/reassembly_pool_mcu.scxml` and
+`sources/network/reassembly_pool_ap.scxml`, generated into
+`out/wz-runtime-coop/reassembly_pool_mcu.rs` and
+`out/wz-runtime-tokio/reassembly_pool_ap.rs`. OQ-W21 (strict in-order, §2.5
+Resolution) and OQ-W22 (option (c), codegen split) are resolved and folded into
+the body; the two deploy files differ only in the slot count.
 
 ---
 
@@ -994,116 +975,3 @@ slot count differs; FSM body is identical). This validates the
 | 4. Generated code exports as library | ✓ The dispatcher emits as a callable library API (one entry per Fragment.* event); no main loop |
 | 5. Platform gating only when necessary | ✓ Out-of-order policy is single-policy across reliabilities (§2.5 Resolution) and across platforms; cache maintenance pinning is platform-aware via §5.E. The defense-in-depth `reassembly_timeout_ms` is deploy-tunable but not platform-gated — same code path on MCU and AP |
 | 6. `out/` is SSoT-downstream | ✓ This document is `docs/`, not `out/` — produces no codegen artifacts |
-
----
-
-## §12 Change log
-
-- **2026-05-01** — document created. Mirrors `docs/session-fsm.md`
-  structure. Surfaces three design gaps (G-RFM-1 out-of-order
-  policy, G-RFM-2 listener-link trust class lifecycle, G-RFM-3
-  deploy capacity invariant violation), two new open questions
-  (OQ-W21, OQ-W22), and six new recommended diagnostics for
-  RFC §5.M (§9.2; one of them — `reassembly/aborted` — carries
-  seven reason codes). Inputs: RFC §5.M / §5.E / §5.A / §5.L,
-  `wire-spec-subset.md` §4.2, `session-fsm.md` §2.3,
-  `deploy/{mcu_target,ap_standalone,ap_mcu_pair}.yaml`. Validates
-  that the four-state expansion of RFC §5.M's three-state sketch
-  preserves the contract surface (§2.6).
-- **2026-05-01 (later) — OQ-W21 close.** §2.5 amended with
-  upstream verification (zenoh-pico 1.9.0 HEAD `3b3ab65`,
-  `src/transport/{unicast,multicast}/rx.c`,
-  `include/zenoh-pico/transport/transport.h`,
-  `src/transport/utils.c`, `src/transport/peer.c`,
-  `include/zenoh-pico/protocol/{definitions/transport.h,ext.h}`,
-  `CMakeLists.txt:306`). Resolution: **strict in-order, identical
-  for RELIABLE and BEST_EFFORT** — initial reliability-conditional
-  proposal rejected for MVP parity. G-RFM-1 marked resolved; OQ-W21
-  marked answered. Cascading FSM-shape amendments (chain key
-  4→2-tuple, slot count N parallel→2 per peer, no per-chain
-  timeout, `start` → `FRAGMENT_FIRST` ext nomenclature) are
-  documented in §2.5 as deferred revision items pending the next
-  pass. They do NOT block OQ-W21 closure; they DO block Phase A
-  SCXML authoring of `sources/reassembly/reassembly_slot.scxml`.
-- **2026-05-01 (cascading revision pass) — 4 deferred items
-  folded into body.** OQ-W21 follow-up.
-  - **§1 chain key**: 4-tuple `(peer_zid, priority, reliability,
-    sn_base)` → 2-tuple `(peer_zid, reliability)`. Priority and
-    sn_base were watching-zenoh extrapolations with no upstream
-    counterpart (`_z_t_msg_fragment_t = {_payload, _sn, first,
-    drop}` at `transport.h:494-499`).
-  - **§1 wire shape**: header bits `more` (`_Z_FLAG_T_FRAGMENT_M`)
-    + `reliability` (`_Z_FLAG_T_FRAGMENT_R`) only; `FRAGMENT_FIRST`
-    (id 0x02) + `FRAGMENT_DROP` (id 0x03) lifted to patch-gated
-    extensions (`_Z_PATCH_HAS_FRAGMENT_MARKERS(patch >= 1)`); legacy
-    peer chain-start inference ("buffer empty AND consecutive SN")
-    documented as the baseline FSM input model.
-  - **§2.1 slot pool**: shared bounded pool of size N kept as an
-    upstream-divergent generalization (per ARCHITECTURE §2.4 #1
-    static-first; inline 2 × peer_table.capacity buffers would
-    force ~128 KB on MCU regardless of activity). Parity invariant
-    `slot_count ≥ 2 × peer_table.capacity` documented; one-active-
-    slot-per-(peer, reliability) allocation rule + `duplicate-first`
-    Aborted reason added. Phase C C14 parity gate's pool-exhaustion
-    sub-test marked **disabled** until end-to-end equivalence harness
-    lands.
-  - **§2.4.5 timeout**: `reassembly_timeout_ms` retained as
-    **defense-in-depth beyond upstream**, not part of parity surface.
-    §5 attack-cost section gained a "slot-pinning under cooperative
-    attacker" sub-paragraph documenting upstream's disconnect-only
-    cleanup vs watching-zenoh's deploy-time bound on slot hold time.
-  - **§2.4 transitions**: bitmap-based body replaced with
-    streaming-cursor body (`slot.bitmap` → `slot.last_sn`,
-    `_z_sn_precedes` + `_z_sn_consecutive` validation,
-    `~/zenoh-pico/src/transport/utils.c:85-88`). §2.4.4 redefined
-    from "incomplete bitmap" to "out-of-order continue" (single
-    abort path for streaming model). §2.4.6 expanded with
-    `duplicate-first` sub-cause. §2.4.7a new (peer-drop on
-    `Fragment.Drop` extension, patch ≥ 1).
-  - **§2.3 Router**: `Fragment.Drop` branch added; `Fragment.First`
-    branch gained duplicate-key check.
-  - **§2.5**: Cascading deferred-list collapsed to a short
-    self-reference (4 bullets folded; §8.1 G-RFM-1 follow-up no
-    longer blocks SCXML authoring).
-  - **§7.1**: capacity check refreshed (post-deploy-revision values
-    pass); slot-pool parity check (informational) added.
-  - **§8.1 / §8.2 / §9.1 / §9.2 / §10 / §11 row 5**: status
-    refreshed for cascading-folded shape; §9.2 reason codes
-    updated (`out-of-order` single-policy, `duplicate-first`,
-    `peer-drop` added; `incomplete-final` / `out-of-bounds-index`
-    / `duplicate-index` removed); §10 authoring blocker reduced
-    to OQ-W22.
-  - **`wire-spec-subset.md` §4.2 Fragment row** amended in the same
-    pass (header bits / patch-gated extensions / 2-tuple chain key /
-    cross-ref to §1).
-
-  **Outcome**: Phase A SCXML authoring blocker on the reassembly
-  side reduced to OQ-W22 (listener-link trust class lifecycle,
-  requires RFC §5.M or §5.C patch). The four cascading items no
-  longer require external dependencies — all upstream evidence is
-  cited inline.
-- **2026-05-01 후속 #6 — OQ-W22 close.** Option (c) ratified —
-  codegen splits every listener link into two logical
-  link-instances (`session_arming` + `established_session`
-  sibling) sharing one physical socket. Trust-class semantic
-  patch landed in RFC §5.M "Listener-link trust-class lifecycle";
-  codegen mechanics patch landed in RFC §5.C "Listener-link
-  sibling emission". deploy.yaml schema unchanged. Build-time
-  gate `reassembly/untrusted-link-binding` is link-instance-scoped
-  (not socket-scoped) and remains a fully static check.
-  - **§5** rewritten: trust-class table preface clarified as
-    keyed on *link instance* trust_class; "Listener links emit
-    two instances" subparagraph added with cross-refs to RFC
-    §5.M / §5.C and `session-fsm.md` §2.3.
-  - **§8.1 G-RFM-2** → resolved (option (c) citation +
-    diagnostic list).
-  - **§8.2 OQ-W22** → answered (close summary + cross-refs).
-  - **§10** authoring-blocker section flipped to "unblocked"
-    — dispatcher SCXML can now bind to the listener's
-    established_session sibling at codegen time.
-
-  **Outcome**: Phase A SCXML authoring on the reassembly side is
-  fully unblocked. Remaining cross-doc Phase A blocker = OQ-W15
-  (HMAC + RNG primitive ownership ratification, SCE maintainer
-  sync), which gates only `stateless_accept` SCXML on
-  public-Internet-facing listener-bearing MCUs.
