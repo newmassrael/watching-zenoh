@@ -1,0 +1,13 @@
+title = "the writer a send hands over called by its code address, with no table"
+design = "docs/size/steps/reloc-free.md"
+section = "3.2.1"
+status = "not-started"
+families = ["payload", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Taken apart from RL with the coordinator's leave. Read on the shared library of
+# pico-api-coop-nostd (d9c30d7c65 and the step before it): 7 tables of WireWrite, 224 B of
+# .data.rel.ro and 7 relocations, one per writer type; 49 places take a `&dyn WireWrite`.
+estimate = [224, 448]
+deletes = ["WireWrite", "dyn WireWrite::write_body"]
+after = ["RL-1"]
