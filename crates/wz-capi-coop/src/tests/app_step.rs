@@ -263,6 +263,7 @@ impl Driven {
 
     /// Make the refused put of `payload` again, stepping before each, until the link took the
     /// rest of it.
+    #[cfg(all(feature = "reassembly-router", not(feature = "grow-with-peers")))]
     fn put_again(&self, payload: &[u8], what: &str) {
         for _ in 0..STEPS {
             self.steps_until_not_due(what);
@@ -514,7 +515,11 @@ fn a_link_whose_read_stopped_is_not_due_at_once_for_what_its_queue_holds() {
 /// Turned red by a report that asks the link's queue apart from whether the link is read
 /// (`DirectFace::tell_facts`, `LinkRx::waits_for_chain_buffer`), and by a buffer given back after
 /// the waiting face was read whose return no report tells.
-#[cfg(feature = "reassembly-router")]
+///
+/// Not where chains grow (`grow-with-peers`): there the session's chain table keeps more buffers
+/// than the one chain the test leaves each Router, so the holder's chain leaves one free (what the
+/// CONTROL reads) and no face's chain waits for another's.
+#[cfg(all(feature = "reassembly-router", not(feature = "grow-with-peers")))]
 #[test]
 fn a_face_waiting_for_a_chain_buffer_is_not_due_at_once_for_what_its_queue_holds() {
     use wz_session_core::limit_binding::Quota;
