@@ -35,7 +35,7 @@
 use std::sync::Arc;
 
 use wz_capi_port::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, LivelinessSink, Refusal};
+use wz_capi_port::{EntityRow, ListenerAsk, LivelinessSink, Refusal};
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::link_restriction::LinkRestriction;
 
@@ -229,7 +229,7 @@ pub(crate) unsafe fn declare_token_on(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::token(),
+            ListenerAsk::token(()),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_ESESSION_CLOSED,
@@ -433,7 +433,7 @@ pub(crate) unsafe fn declare_subscriber_on(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::liveliness_subscriber(history, sink),
+            ListenerAsk::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_ESESSION_CLOSED,

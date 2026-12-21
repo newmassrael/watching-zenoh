@@ -340,7 +340,8 @@ about 950, codec up by about 150, which the main session's reading of the rows t
   caller's path stands: `WireWrite`, its blanket impl, `write_body`, `wire_body`, `encoded_len`,
   `try_encoded_len` and their three tests. `deploy/size_ledger.json`: `wz_session_core::tx_buf`
   language, `wz_session_core::tx_buf::encode` codec. `deploy/stack_call_contracts.json`
-  `tx-encoder`: file `tx_buf/encode.rs`, callee `tx_buf::encode::wire_body`.
+  `tx-encoder`: file `tx_buf/encode.rs`, then with the callee `tx_buf::encode::wire_body`, which
+  SND-2c deleted.
 - Not moved: the VLE writer's body. The sink's `write_vle_u64` stays the one out-of-line body, in
   `tx_buf`. Made a forward to a body in `encode`, the forward would be inlined at every encoder's
   VLE write and the frames would place each call's bytes in the forward's file (language) and not

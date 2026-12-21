@@ -359,7 +359,7 @@ steps = ["codec-rx-C2"]
 function = "<wz_capi_coop::engine::group::LendTx>::new::call"
 cases = ["*"]
 owner = "group-one"
-steps = ["G0-lt"]
+steps = ["ONE-group"]
 
 [[generic]]
 function = "<wz_capi_port::column::OwnerTurn>::new::call"
@@ -452,6 +452,22 @@ about = "the accept read by line against zenoh-pico's, and its one-outcome repla
 [[document]]
 path = "docs/size/steps/adv-doors.md"
 about = "ADV-1 to ADV-3 and WS-4: the advanced doors paired with zenoh-pico's job by job, the cache with them"
+
+[[document]]
+path = "docs/size/steps/adv-kept-sample.md"
+about = "ADV-K1 to ADV-K3: a sample the advanced plane keeps as one block, read as the sample it is, paired with zenoh-pico's kept sample"
+
+[[document]]
+path = "docs/size/steps/doors-paired.md"
+about = "the api image's doors, each paired with zenoh-pico's door of the same name, at 189f264aa9"
+
+[[document]]
+path = "docs/size/steps/query-object.md"
+about = "the query a session answers, its state in the query's object, measured under both stop lines and not taken"
+
+[[document]]
+path = "docs/size/steps/session-holds.md"
+about = "the holds of the session an operation takes, against zenoh-pico's locks; not taken as a structure"
 
 [[document]]
 path = "docs/size/steps/b1-read-turn.md"
@@ -548,6 +564,10 @@ about = "a socket read as its one type where the place names one, with no table 
 [[document]]
 path = "docs/size/steps/get-one-life.md"
 about = "One get life: its legs owed at once, one end walk"
+
+[[document]]
+path = "docs/size/steps/group-by-the-links-bodies.md"
+about = "A group run by the link's bodies: zenoh-pico's multicast line by line, what stays and what goes"
 
 [[document]]
 path = "docs/size/steps/group-face-kind.md"
@@ -686,6 +706,14 @@ path = "docs/size/steps/in-build.md"
 about = "every branch on a policy's value read by the build's domain at the branch; structural replacement in-build, its gate and table; complete when no row is kept because its tests read every value and every other kept row states the reason of its kind"
 
 [[document]]
+path = "docs/size/steps/links-pico.md"
+about = "the links job as zenoh-pico's: every call of a link ends in the call, one send, one open, one close; structural replacement LNK"
+
+[[document]]
+path = "docs/size/steps/send-pico.md"
+about = "the send as zenoh-pico's: one lock, one frame, one write, every message through it; structural replacement SND"
+
+[[document]]
 path = "docs/size/steps/links-open.md"
 about = "the links job's open: one connect, one claim after the socket, one datagram open; structural replacement links-open"
 
@@ -806,6 +834,14 @@ path = "docs/size/steps/query-path.md"
 about = "The query path: each query job one record from the door to the wire (replacement query-path)"
 
 [[document]]
+path = "docs/size/steps/query-speed.md"
+about = "One query's path by instructions and locks beside zenoh-pico's: what each extra guards and what goes (QS-1 and QS-2)"
+
+[[document]]
+path = "docs/size/steps/query-decode.md"
+about = "Decoding one query by instructions beside zenoh-pico's: the five largest bodies, whose each is, and the bodies read twice"
+
+[[document]]
 path = "docs/size/steps/get-order.md"
 about = "The get's order: one record written where it is read (replacement get-order)"
 
@@ -824,6 +860,10 @@ about = "The sessions area as one layer, measured: each op's engine half, its ba
 [[document]]
 path = "docs/size/steps/one-owner.md"
 about = "One owner of each entity: the three layers collapsed, entity by entity (replacement ONE)"
+
+[[document]]
+path = "docs/size/steps/one-session-open.md"
+about = "One session's making, opening and config by line, its probes and its steps 5 to 8 (ONE-session)"
 
 [[document]]
 path = "docs/size/steps/one-decl-entry.md"

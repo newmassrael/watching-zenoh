@@ -433,6 +433,21 @@ where
         self.links.lend_program_queues(queues);
     }
 
+    // The wake, where the stack it wraps makes one.
+    #[cfg(feature = "app-link")]
+    const WAKE_LAYOUT: core::alloc::Layout = S::WAKE_LAYOUT;
+
+    #[cfg(feature = "app-link")]
+    unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
+        // SAFETY: the caller's, which is the wrapped stack's.
+        unsafe { self.links.lend_wake(place) }
+    }
+
+    #[cfg(feature = "app-link")]
+    fn lend_heap_wake(&mut self) -> Result<(), usize> {
+        self.links.lend_heap_wake()
+    }
+
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         self.links.dial_in_flight(in_flight);
@@ -537,6 +552,15 @@ where
         options: crate::group_transport::GroupOptions,
     ) -> Result<crate::group_transport::GroupHalves<S::Group>, LinkOpenError> {
         self.links.open_group(endpoint, group, options)
+    }
+
+    fn group_link_in(
+        &self,
+        sender: S::Group,
+        holds: bool,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.group_link_in(sender, holds, place)
     }
 }
 

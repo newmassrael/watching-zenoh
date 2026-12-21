@@ -728,9 +728,7 @@ mod tests {
     fn sent_bytes(send: &OwnedSend) -> Vec<u8> {
         crate::owned_send::with_send(send, crate::policy::DeclareQosExt::Stamped, |message| {
             let mut bytes = Vec::new();
-            message
-                .body
-                .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+            crate::tx_buf::over_vec(&mut bytes, |out| message.body.write_body(out))
                 .expect("the message encodes");
             bytes
         })
@@ -1169,9 +1167,7 @@ mod tests {
         use crate::transport_tx::{Outbound, OutboundMessage};
         fn read(message: &OutboundMessage<'_>) -> (Outbound, Vec<u8>) {
             let mut bytes: Vec<u8> = Vec::new();
-            message
-                .body
-                .write_body(&mut crate::tx_buf::TxSink::new(&mut bytes))
+            crate::tx_buf::over_vec(&mut bytes, |out| message.body.write_body(out))
                 .expect("the message encodes");
             (message.outbound, bytes)
         }

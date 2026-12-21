@@ -970,6 +970,7 @@
 "wz-capi-coop:*:d4d9e385 local-subscriber" = ""
 "wz-capi-coop:*:d4d9e385 query" = ""
 "wz-capi-coop:*:d4d9e385 queryable" = ""
+"wz-capi-coop:*:d4d9e385 ws-link-tests" = ""
 
 # The engine whose tables take their memory at their first row (`tables-on-use`), each build's
 # whole suite: the form changes what every table of the session is made of, and its tests lie
@@ -1175,15 +1176,6 @@
 "wz-capi-coop:engine::group:::65bc6508" = "wz-capi-coop|hook|engine::group::|"
 "wz-capi-coop:engine::group:::65bc6508 app-transport" = ""
 "wz-capi-coop:engine::group:::65bc6508 group" = ""
-
-# A group's join life with `group-join-retry` (`engine::group::join_life_tests::`): the open's
-# timeout, the attempt bound and the listen retry read where the switch is on, the bound and the
-# waits its endpoint states beside them; the default form's legs above read the life without it.
-"wz-capi-coop:engine::group::join_life_tests:::cf27e17c" = "wz-capi-coop|hook|engine::group::join_life_tests::|"
-"wz-capi-coop:engine::group::join_life_tests:::cf27e17c group" = ""
-"wz-capi-coop:engine::group::join_life_tests:::cf27e17c group-join-retry" = ""
-"wz-capi-coop:engine::group::join_life_tests:::cf27e17c link-settings" = ""
-"wz-capi-coop:engine::group::join_life_tests:::cf27e17c link-times" = ""
 
 # The stop of a session's read task with a close that waits for its threads (`held-close`): a stop
 # ends the run that close ended ahead of it too.
@@ -2013,7 +2005,7 @@
 # The tables of the session's own declarations in the pico C library's form, where each change is
 # told as it is made (`wz_told_at_once`, `wz_in_place`) and a refusal excludes
 # (`declaration-refusal-excludes`): a declaration and a retraction a link refuses end a peer's
-# link there (`at_once::excluded`), which no other leg of that form reaches.
+# link there (`at_once::tell`), which no other leg of that form reaches.
 "wz-capi-coop:tests::entity_tables:::e0f31c71" = "wz-capi-coop|hook|tests::entity_tables::|"
 "wz-capi-coop:tests::entity_tables:::e0f31c71 -default" = ""
 "wz-capi-coop:tests::entity_tables:::e0f31c71 c-library-form" = ""
@@ -3744,15 +3736,6 @@
 "wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383" = "wz-capi-core|lane|drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says|"
 "wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 @env:WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on" = ""
 "wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 router-node" = ""
-
-# Two multicast groups over the program's transport (`app-transport` beside the default `peer`
-# and `multicast-transport`).
-"wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused|"
-"wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15 app-transport" = ""
-
-# The same build as the leg of `two_groups_on_one_port_over_the_programs_transport_are_refused`, for its sibling test.
-"wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15" = "wz-capi-core|hook|drive::tests::two_groups_over_the_programs_stack|"
-"wz-capi-core:drive::tests::two_groups_over_the_programs_stack:50997a15 app-transport" = ""
 
 # The model with no capability of its defaults, the build a caller that names the ones it wants
 # starts from: no peer, no query, no liveliness and no group, each the refusal or the stand-in the
@@ -6581,11 +6564,13 @@
 # A link's buffers its pipeline's (`link-pipeline`, docs/design/link-buffer-supply.md): a stream
 # link's shaped queue and receive pool (`stream_link::`); the lanes of batches and their order are
 # the session core's leg of `link::lanes::`. No filter, so the crate's every test runs in the form.
-# A datagram link's pacing of its fragments (`fragment-pacing`, `udp_link::tests::paced::`) rides it.
+# A datagram link's pacing of its fragments (`fragment-pacing`, `udp_link::tests::paced::`) rides it,
+# and a group's link that keeps what its socket refused (`multicast-send-hold`), in the same module.
 "wz-runtime-coop:*:9cd0d689" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:9cd0d689 alloc" = ""
 "wz-runtime-coop:*:9cd0d689 fragment-pacing" = ""
 "wz-runtime-coop:*:9cd0d689 link-pipeline" = ""
+"wz-runtime-coop:*:9cd0d689 multicast-send-hold" = ""
 "wz-runtime-coop:*:9cd0d689 session-unicast" = ""
 
 # `reassembly-slots` joins: B3 (runtime-zero-copy) added the MCU reassembly arena
@@ -7473,13 +7458,6 @@
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf transport-link-tls" = ""
 "wz-runtime-tokio:accept_loop::tests::an_added_node_is_handed_to_the_planner_and_added_locators_name_no_node:e7991daf transport-unicast" = ""
 
-# Links over a transport the program supplies (`app_link::`, 13): the module is
-# `transport-link-app`'s, its datagram tests `transport-link-udp`'s (a default) and its group
-# test `transport-multicast`'s.
-"wz-runtime-tokio:app_link:::61a47551" = "wz-runtime-tokio|hook|app_link::|"
-"wz-runtime-tokio:app_link:::61a47551 transport-link-app" = ""
-"wz-runtime-tokio:app_link:::61a47551 transport-multicast" = ""
-
 # A face its own thread steps, its units read where they lie (`face_pump::tests::`).
 "wz-runtime-tokio:face_pump::tests:::02dad6f1" = "wz-runtime-tokio|hook|face_pump::tests::|"
 "wz-runtime-tokio:face_pump::tests:::02dad6f1 session-unicast-accept" = ""
@@ -7998,12 +7976,6 @@
 "wz-session-core:byte_cells::tests:::d0d5d718" = "wz-session-core|hook|byte_cells::tests::|"
 "wz-session-core:byte_cells::tests:::d0d5d718 growing-chains" = ""
 
-# A byte string lent in several slices (`advanced-cache`, which `wz-ext-pubsub` turns on where it
-# builds the cache that answers out of chunks): a walked run read, copied and compared slice by
-# slice, and copied whole (`byte_run::tests::`).
-"wz-session-core:byte_run::tests:::2daa451b" = "wz-session-core|hook|byte_run::tests::|"
-"wz-session-core:byte_run::tests:::2daa451b advanced-cache" = ""
-
 # The endpoint list a node dials (`connect_endpoints::`, a module built with `connect-endpoints`
 # alone): a group's count of its entries and the bounds that refuse on every backing.
 "wz-session-core:connect_endpoints:::14392e7c" = "wz-session-core|hook|connect_endpoints::|"
@@ -8313,15 +8285,6 @@
 "wz-session-core:lent_response:::eba6f4e1" = "wz-session-core|hook|lent_response::|"
 "wz-session-core:lent_response:::eba6f4e1 codec-response" = ""
 "wz-session-core:lent_response:::eba6f4e1 shared-key-ids" = ""
-
-# A cached reply whose parts lie across chunks is written whole (`advanced-cache` with the
-# encoding and attachment parts).
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9" = "wz-session-core|hook|lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole|"
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 advanced-cache" = ""
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 codec-response" = ""
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 pubsub-attachment" = ""
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 pubsub-encoding" = ""
-"wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 storage-profile" = ""
 
 # Decision D17: a sealed lifecycle command judged at both profiles' in-band entry points,
 # through a link that proved only a router no grant names (the heap queries and the fixed

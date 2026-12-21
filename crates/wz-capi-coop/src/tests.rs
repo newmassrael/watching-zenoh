@@ -60,7 +60,7 @@ use wz_session_core::session_init_params::{
     KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
@@ -287,6 +287,67 @@ where
 fn held_mapping(hold: &wz_capi_port::KeyHold) -> wz_session_core::wire_id::ExprId {
     // SAFETY: the engine the hold was taken of stands for the test that reads it.
     unsafe { hold.mapping_id() }
+}
+
+/// How an entity of a test that is told on the caller's key and retracted by it states its key: its
+/// own declaration covers `cut` of it, the caller's being `held`.
+fn own_key(
+    cut: wz_capi_port::OwnPrefix,
+    held: Option<wz_capi_port::HeldDeclaration>,
+) -> wz_session_core::session_tables::own_key::KeyStated {
+    wz_session_core::session_tables::own_key::KeyStated {
+        cut,
+        held,
+        retracts: true,
+        announced: true,
+        gated: true,
+    }
+}
+
+/// How a publisher of a test states its key: its own declaration covers the whole of it, the
+/// caller's being `held`, and its filter's Interest names it and ends by its id alone.
+fn filter_key(
+    held: Option<wz_capi_port::HeldDeclaration>,
+) -> wz_session_core::session_tables::own_key::KeyStated {
+    wz_session_core::session_tables::own_key::KeyStated {
+        cut: wz_capi_port::OwnPrefix::Whole,
+        held,
+        retracts: false,
+        announced: false,
+        gated: true,
+    }
+}
+
+/// What a client's publisher that sends with `levels` asks of its row: a filter that always asks,
+/// for an aggregated answer, its put of nothing of its own going the plain way where `plain`.
+fn publisher_ask<'k, C>(
+    levels: wz_session_core::qos::QosLevels,
+    plain: bool,
+) -> wz_session_core::session_tables::own_key::RowAsk<'k, 'static, C> {
+    wz_session_core::session_tables::own_key::RowAsk::WriteFilter {
+        plane: wz_session_core::session_tables::Plane::Subscribers,
+        word: levels.to_bits(),
+        timeout_ms: 0,
+        node: None,
+        aggregate: true,
+        asks: wz_session_core::session_tables::own_key::Asking::Always,
+        schema: None,
+        plain,
+    }
+}
+
+/// The levels of a put with no options of its own that goes to `destination`.
+fn levels_to(destination: Locality) -> wz_session_core::qos::QosLevels {
+    wz_session_core::qos::QosLevels::of_options(&PublishOptions::put().with_locality(destination))
+}
+
+/// The id of the declaration the loan at `words` is lent with; `0` for none.
+// Every loan a test reads is of a record that test holds standing past the read.
+fn lent_id(
+    words: core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>,
+) -> wz_session_core::wire_id::ExprId {
+    // SAFETY: the words are a standing record's loan, written as the record was made.
+    unsafe { wz_session_core::session_tables::KeyLoan::lent_with(words) }.map_or(0, |own| own.id())
 }
 
 /// What the loan at `words` lends, read where the engine lent it
@@ -971,7 +1032,6 @@ enum CatchAll {
 /// The zid every router stand-in has unless a test gives it another: a session holds one face for
 /// each zid, so a test that holds two routers at once gives them two (`Router::start_as`).
 const ROUTER_ZID: u8 = 0xc3;
-
 struct Router {
     port: u16,
     commands: std::sync::mpsc::Sender<Command>,
@@ -2534,8 +2594,8 @@ fn config(router: &Router) -> Stated {
 }
 
 /// The four-byte zid of `byte` a test's config states.
-fn config_zid(byte: u8) -> Option<WireZid> {
-    WireZid::new(&[byte; 4])
+fn config_zid(byte: u8) -> Option<SessionZid> {
+    SessionZid::new(&[byte; 4]).ok()
 }
 
 /// A declared entity's write that brings nothing of its own, of an entity whose plain way was kept
@@ -2737,7 +2797,7 @@ fn client_config() -> Stated {
         max_faces:
             crate::arena::admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
                 .expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits: rejoined_after(u32::MAX as usize),
@@ -3115,7 +3175,7 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let count = count.clone();
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     assert_eq!(sample.payload, b"hello");
@@ -3235,7 +3295,7 @@ fn a_key_declared_once_more_is_sent_again_only_where_the_policy_says() {
                 "demo/again/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -3286,7 +3346,7 @@ fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -3303,7 +3363,7 @@ fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
 /// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
 /// `told`), a put that names a held-back declaration (the told filter of
 /// `SessionTables::named_at`, which every link's put reads), or an entity told before its key
-/// (`EngineState::tell_named_key` in `name_key`).
+/// (`SessionTables::declare_own`).
 #[test]
 #[cfg(feature = "push")]
 fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
@@ -3357,7 +3417,7 @@ fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says()
                 "demo/first",
                 WireKey::aliased(id, None),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -3475,7 +3535,7 @@ fn a_peers_declared_key_is_read_alike_under_either_announce_value() {
                 "demo/peer/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.keyexpr.to_string());
@@ -3590,7 +3650,7 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -3734,7 +3794,7 @@ fn counted_subscriber(engine: &Engine, key: &'static str) -> Arc<AtomicUsize> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -4320,7 +4380,7 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -4485,7 +4545,7 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -4531,12 +4591,9 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// passes while the read waits. The session's lock is taken twice: for the wait and for the step. The counts are otherwise the same in every build,
 /// one with groups among them, the session having joined none: the sweep of the gets, each face
 /// and the look for a due job share the step's reading and its take. Where a read steps a face with
-/// no look (a build with threads that takes faces), the wait and the step each read the clock with
-/// nothing of the session held (`SessionDue::now_us`), and the second take hands the wait's buffer
-/// back at the pass's end; where the session has one reader, the read keeps that buffer for the
-/// next read and takes the session once. A build whose read looks at its faces (one with no
-/// threads that takes faces) serves the session's entry at the reading of the last look, under a
-/// take of its own after the look's: three takes. The one-lock form (`wz_one_lock`) takes the
+/// no look (a build that takes faces), the wait and the step each read the clock with nothing of the
+/// session held (`SessionDue::now_us`), and the read keeps the wait's buffer for the next read and
+/// takes the session once. The one-lock form (`wz_one_lock`) takes the
 /// session as the face-lock form does: its links' due words and its own due are the target's
 /// atomic word, which its wait reads with nothing held. Turned red by a step that
 /// reads the clock again for its link, a wait that reads it with nothing to bound, an open that
@@ -4563,27 +4620,12 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
         "one reading for the step, and one for a wait bounded by the link's own deadlines"
     );
     // A read whose pass stepped its face with no look keeps the buffer of waits for the next
-    // read where the session has one reader, and takes the session for nothing else. A read
-    // whose step is a look, in a build that takes faces with no threads, takes the session for
-    // the look and again for the session's own entry at the pass's end, whose due is read under
-    // the lock there.
-    let end_takes = if cfg!(all(
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    )) {
-        0
-    } else if cfg!(all(
-        not(feature = "threads"),
-        any(feature = "listen", feature = "group")
-    )) {
-        2
-    } else {
-        1
-    };
+    // read where the session has one reader, and takes the session for nothing else.
+    let step_takes = usize::from(!cfg!(any(feature = "listen", feature = "group")));
     assert_eq!(
         engine.takes.core.load(Ordering::SeqCst) - takes,
-        1 + end_takes,
-        "one take for the wait and one for the step or the pass's end"
+        1 + step_takes,
+        "one take for the wait, and one for the step's look where it makes one"
     );
 }
 
@@ -4698,7 +4740,7 @@ fn a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let count = count.clone();
                 let free = free.clone();
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
@@ -4776,7 +4818,7 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let count = count.clone();
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -4832,7 +4874,7 @@ fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let count = count.clone();
                 let own_id = own_id.clone();
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
@@ -4911,7 +4953,7 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
             "demo/o",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let seen = seen.clone();
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     if let Some(engine) = session.upgrade() {
@@ -4955,7 +4997,7 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -4999,7 +5041,7 @@ fn settled_links_are_moved_only_once_a_link_ends() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -5063,7 +5105,7 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -5130,7 +5172,7 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         handed.lock().unwrap().push((tag, sample.payload.to_vec()));
@@ -5860,7 +5902,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let count = count.clone();
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -5974,7 +6016,7 @@ fn a_stepped_session_keeps_its_lease() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let count = count.clone();
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -6289,7 +6331,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     noted.lock().unwrap().get_or_insert(WATCHED.ends());
@@ -6354,7 +6396,7 @@ fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_retu
             "demo/in/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _ = entered.send(());
@@ -6423,7 +6465,7 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
 /// start asked a second thread. Turned red by a team kept short, or a refusal that leaves the
 /// thread made already stepping the session. Where the faces go to the pool's owners the task is
 /// its seat alone, and the pool's own refusal is the owners' tests' (`owners`).
-#[cfg(all(feature = "read-team", not(wz_owners)))]
+#[cfg(all(feature = "read-team", wz_leaders, not(wz_owners)))]
 #[test]
 fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -6431,7 +6473,12 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     use wz_capi_port::ReadTaskStartRefused;
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let stated = config(&router);
+    let mut policy = crate::engine::resolve_policy(&stated);
+    policy
+        .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+        .expect("a build with a team admits it on");
+    let engine = open_with_under(stated, policy);
     let ended = Arc::new(AtomicBool::new(false));
     let mut asked = 0;
     let refused = engine.start_reader(|body| {
@@ -6444,7 +6491,7 @@ fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
             body.run();
             ended.store(true, Ordering::SeqCst);
         })
-        .ok_or(ReadTaskStartRefused::NoThread)
+        .map_err(|_| ReadTaskStartRefused::NoThread)
     });
     assert_eq!(refused, Err(ReadTaskStartRefused::NoThread));
     assert_eq!(asked, 2, "CONTROL: the start asked a second thread");
@@ -6584,7 +6631,7 @@ fn held_by_a_callback(
             "demo/in/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     END_MARK.with(|mark| {
@@ -6646,6 +6693,10 @@ fn a_stop_given_up_at_its_deadline_leaves_the_task_to_a_later_stop() {
         SessionDrive::start_read_task(&*engine),
         Err(ReadTaskStartRefused::Stopping),
         "a start while the stop is left"
+    );
+    assert!(
+        SessionDrive::read_task_is_running(&*engine),
+        "the thread the stop left still runs"
     );
     release.send(()).expect("the callback waits for its word");
     engine
@@ -6724,6 +6775,10 @@ fn starting_the_read_task_makes_nothing_of_the_heap_of_its_own() {
     assert_eq!(
         allocations, 0,
         "the start boxes nothing and makes no stop word"
+    );
+    assert!(
+        !SessionDrive::read_task_is_running(&*engine),
+        "a start the system gave no thread runs no task"
     );
     SessionDrive::start_read_task(&*engine).expect("a read task once a thread is given");
     SessionDrive::stop_read_task(&*engine).expect("stopped from the test's thread");
@@ -6850,15 +6905,13 @@ fn open_over<Abi: wz_capi_port::EngineCallbacks>(
 /// anywhere else, or a lend whose tables the ABI never receives.
 #[test]
 fn an_open_lends_the_abis_places_from_its_arena_and_reaches_them_under_its_lock() {
-    use crate::arena::ArenaPlan;
     use wz_session_core::session_tables::EntityKind;
 
     let (router, other_router) = (Router::start(CatchAll::None), Router::start(CatchAll::None));
     let placed = open_over::<PlacedCallbacks>(&router);
     let without = open_over::<wz_capi_port::PortCallbacks>(&other_router);
-    let publishers = ArenaPlan::of(&config(&router), &config(&router).limits)
-        .expect("a plan")
-        .entities()
+    let publishers = crate::arena::entity_rows(&config(&router).limits)
+        .expect("under the build's")
         .of_kind(EntityKind::Publisher);
     assert!(publishers > 0, "the session keeps rows of publishers");
     #[cfg(not(wz_on_use))]
@@ -7021,6 +7074,144 @@ fn the_abis_places_drop_after_every_watcher_of_the_sessions_faces() {
     assert_eq!(drops(), ["watcher", "places"]);
 }
 
+/// What the drops of [`HoldPlaces`] and of [`WordWritesItsDrop`] wrote, in order: a log of its own,
+/// so the test beside the places' runs on its own log.
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+static HOLD_DROPS: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+/// Write `what` to [`HOLD_DROPS`].
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+fn hold_dropped(what: &'static str) {
+    HOLD_DROPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(what);
+}
+
+/// A program's word that its clock moved on, whose drop is the session's let-go of its hold of the
+/// time base (the room the word is watched from, `time_base::clock_moves`): it writes its drop to
+/// [`HOLD_DROPS`], and each watch of it, a watch of a waker that wakes nothing as "unwatched".
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+struct WordWritesItsDrop;
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl crate::ClockMoves for WordWritesItsDrop {
+    fn watch(&self, waker: core::task::Waker) {
+        hold_dropped(if waker.will_wake(core::task::Waker::noop()) {
+            "unwatched"
+        } else {
+            "watched"
+        });
+    }
+}
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl Drop for WordWritesItsDrop {
+    fn drop(&mut self) {
+        hold_dropped("word");
+    }
+}
+
+/// The places of an ABI with no row, the last part of the session's state, which write their drop
+/// to [`HOLD_DROPS`].
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+struct HoldPlaces;
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl Drop for HoldPlaces {
+    fn drop(&mut self) {
+        hold_dropped("places");
+    }
+}
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl wz_capi_port::AbiPlaces for HoldPlaces {
+    const ROWS: &'static [wz_capi_port::PlaceRow] = &[];
+
+    fn laid(
+        _: &wz_session_core::bounded::Laid,
+        _: wz_session_core::bounded::At,
+        _: &wz_capi_port::KindRows,
+    ) -> Self {
+        Self
+    }
+
+    fn counted(_: &wz_capi_port::KindRows) -> Self {
+        Self
+    }
+}
+
+/// The port's callbacks, with [`HoldPlaces`] for the ABI's places.
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+enum HoldCallbacks {}
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl wz_session_core::callbacks::AbiCallbacks for HoldCallbacks {
+    type Sample = <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Sample;
+    type Liveliness =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Liveliness;
+    type Matching =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Matching;
+    type Queryable =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Queryable;
+    type Reply = <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::Reply;
+    type DeclWatch =
+        <wz_capi_port::PortCallbacks as wz_session_core::callbacks::AbiCallbacks>::DeclWatch;
+}
+
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+impl wz_capi_port::EngineCallbacks for HoldCallbacks {
+    type Places = HoldPlaces;
+    type FaceListeners = ();
+}
+
+/// A session lets go of its hold of the time base its clock reads, the word of its config
+/// (`CoopConfig::clock_moves`), after every other part of its state, the ABI's places, its last,
+/// among them: a part may hold a copy of the clock, which reads the program's time only while a
+/// hold of it stands. The word's watch of the session's wake goes before any part, the wake among
+/// them. Turned red by a drop of the state that lets the word go with the config, in the engine's
+/// half, its first part, or that keeps its watch past the parts (`open::let_go_state`).
+#[cfg(all(feature = "connectivity", feature = "time-base"))]
+#[test]
+fn a_sessions_hold_of_its_time_base_goes_after_every_part_of_its_state() {
+    let router = Router::start(CatchAll::None);
+    let engine = Session::<HostLinks, host::Clock, HoldCallbacks>::open_made_in(
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
+        config(&router).with(|config| CoopConfig {
+            clock_moves: Some(Arc::new(WordWritesItsDrop)),
+            ..config
+        }),
+        wz_session_core::policy::SessionPolicy::defaults(),
+        crate::OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        },
+    )
+    .expect("the session opens");
+    // What the session's close wrote: the open's watch of its wake, where its stack makes one, is
+    // left out of the log.
+    let drops = || {
+        HOLD_DROPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .filter(|what| *what != "watched")
+            .collect::<Vec<_>>()
+    };
+    assert!(drops().is_empty(), "nothing goes while the session stands");
+
+    drop(engine);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while drops().len() < 3 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(drops(), ["unwatched", "places", "word"]);
+}
+
 /// The C handle's drive is the engine's own allocation, held by value: the engine it hands out is
 /// the one it holds, and letting go of it closes the session while the engine itself lives on in
 /// the other holders, as an entity declared on a session that is dropped finds it closed.
@@ -7072,7 +7263,7 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
             "demo/named",
             WireKey::aliased(id, None),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let record = record.clone();
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     record
@@ -7185,7 +7376,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
             "demo/again",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             ),
@@ -7701,8 +7892,9 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            client_config().with(|config| CoopConfig {
-                groups: vec![GroupJoin {
+            client_config()
+                .with(|config| CoopConfig { ..config })
+                .joining(vec![GroupJoin {
                     endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                     profile: GroupProfile {
                         lease_ms: 10_000,
@@ -7718,9 +7910,7 @@ fn a_group_of_a_width_outside_the_sn_resolution_domain_is_refused_at_the_open() 
                     declarations: GroupDeclarations::Entities,
                     slot: wz_session_core::link_restriction::LinkSlot::group(0),
                     loopback: None,
-                }],
-                ..config
-            }),
+                }]),
         )
         .err();
         if <SnResolution as PolicyValue>::DOMAIN.contains(width) {
@@ -7750,8 +7940,9 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 
     let joining = || {
-        client_config().with(|config| CoopConfig {
-            groups: vec![GroupJoin {
+        client_config()
+            .with(|config| CoopConfig { ..config })
+            .joining(vec![GroupJoin {
                 endpoint: "udp/239.7.7.7:7447#iface=lan7".to_owned(),
                 profile: GroupProfile {
                     lease_ms: 10_000,
@@ -7767,9 +7958,7 @@ fn a_build_without_groups_refuses_a_session_that_joins_one() {
                 declarations: GroupDeclarations::Entities,
                 slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 loopback: None,
-            }],
-            ..config
-        })
+            }])
     };
     let refused = Engine::open_stated(
         host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
@@ -8432,7 +8621,11 @@ mod host_dtls;
 #[cfg(feature = "push")]
 mod host_tls;
 // Two sessions over a `ws/` link of the host's loopback, the listener's read stepped by its task.
-#[cfg(all(feature = "push", all(unix, feature = "listen", feature = "threads")))]
+#[cfg(all(
+    feature = "push",
+    feature = "ws-link-tests",
+    all(unix, feature = "listen", feature = "threads")
+))]
 mod host_ws;
 // Two sessions over a `unixsock-stream/` link of the host, its links composed as an ABI's are.
 #[cfg(all(feature = "push", all(unix, feature = "listen", feature = "threads")))]
@@ -8770,7 +8963,7 @@ mod timestamps;
 mod transmit_hold;
 // A short pool's slow link holds no spare slot, and a blocking publish waits for its room with
 // nothing of the session held.
-#[cfg(all(feature = "push", feature = "listen"))]
+#[cfg(all(feature = "push", feature = "listen", wz_runtime_link_owes))]
 mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
 #[cfg(feature = "push")]

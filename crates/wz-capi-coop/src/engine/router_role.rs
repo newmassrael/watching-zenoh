@@ -899,7 +899,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether the group whose row lies at place `at` is one of shared memory
-    /// (`EngineHalf::group_shm`): sent a buffer as its descriptor by the router, as the session's
+    /// (`GroupFaces::group_shm`): sent a buffer as its descriptor by the router, as the session's
     /// own put sends it one.
     #[cfg(feature = "group")]
     fn group_reads_shm(&self, at: usize) -> bool {
@@ -909,7 +909,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return false;
             };
             self.live()
-                .is_some_and(|held| held.0.engine.group_shm(row).is_some())
+                .is_some_and(|held| held.0.group_shm(row).is_some())
         }
         #[cfg(not(feature = "transport-shm"))]
         {
@@ -1315,26 +1315,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Send the session's own put of `payload` on `keyexpr` by `opts` to the faces, through
-    /// the router, which routes it as a put of its local face: to each face whose peer declared
+    /// its `router`, which routes it as a put of its local face: to each face whose peer declared
     /// its key. A payload that lies in the buffer of shared memory `shm` is routed as the buffer
     /// (`FaceRouter::publish_shm_with`): each face whose peer reads its protocol is sent its
     /// descriptor, any other its bytes, as the session's own legs send it without the router. The
     /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
-    /// so the router is asked for the faces alone. Nothing while no router is made. Refused when
+    /// so the router is asked for the faces alone. Refused when
     /// the router cannot build the put or it is past what a face may be sent whole, a bound every
     /// face shares. A put addressed to one node, by its options or by its publisher's row (`node`),
     /// is sent to that node's face alone, where that node declared its key.
     pub(super) fn route_own_put(
-        &self,
+        router: &CoopRouter<L, C, Abi>,
         keyexpr: &str,
         payload: &[u8],
         shm: InShm<'_>,
         opts: &wz_session_core::publish_options::PublishOptions,
         #[cfg(feature = "publish-target")] node: Option<SessionZid>,
     ) -> Result<(), FanoutError> {
-        let Some(router) = self.router() else {
-            return Ok(());
-        };
         let remote = opts.clone().with_locality(Locality::Remote);
         // A put addressed to one node goes to that node's face alone, and only where that node
         // declared its key (`FaceRouter::publish_to`).

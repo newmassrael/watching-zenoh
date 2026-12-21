@@ -1239,7 +1239,7 @@ unsafe fn queryable_order(
     };
     // SAFETY: the caller's: null or a queryable's options.
     let (complete, allowed_origin) = unsafe { queryable_asks(options.cast()) };
-    wz_capi_port::EntityOrder::queryable(
+    crate::session::Order::queryable(
         allowed_origin,
         complete,
         false,
@@ -1278,7 +1278,7 @@ pub(crate) static QUERYABLE_FACTS: crate::door::EntityFacts = crate::door::Entit
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
-    order: queryable_order,
+    ask: crate::door::AskOf::Listener(queryable_order),
 };
 
 /// A pico queryable with no C handle around it, for a composite that answers with something other
@@ -1332,7 +1332,7 @@ impl PlainQueryable {
     ) -> Result<Self, ZResult> {
         // Declared as pico declares its own (`z_declare_queryable` with NULL options):
         // the default origin.
-        let row = crate::door::declare_by(
+        let (row, _) = crate::door::declare_by(
             &QUERYABLE_FACTS,
             session.engine,
             session.entity_keys,
@@ -1340,15 +1340,14 @@ impl PlainQueryable {
             keyexpr,
             existing,
             false,
-            wz_capi_port::EntityOrder::queryable(
+            crate::session::RowAsk::Listener(&mut Some(crate::session::Order::queryable(
                 crate::locality::default_locality!("local-queryable"),
                 complete,
                 history,
                 sink,
-            ),
+            ))),
             links,
-        )?
-        .id;
+        )?;
         Ok(Self { row })
     }
 
@@ -1366,6 +1365,7 @@ impl PlainQueryable {
             feature = "app-transport",
             feature = "session-step",
             feature = "config-drive",
+            feature = "multi-thread",
             feature = "connectivity",
             feature = "time-base"
         )
@@ -1464,7 +1464,7 @@ pub(crate) static HISTORY_QUERYABLE_FACTS: crate::door::EntityFacts = crate::doo
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
-    order: history_queryable_order,
+    ask: crate::door::AskOf::Listener(history_queryable_order),
 };
 
 /// [`queryable_order`] of a history cache's queryable.
@@ -3183,6 +3183,7 @@ mod pooled_text_tests {
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -4176,6 +4177,7 @@ mod kept_query_tests {
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]

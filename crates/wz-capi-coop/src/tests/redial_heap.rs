@@ -48,6 +48,8 @@ thread_local! {
     /// The layout of an allocation the heap refuses on the thread, once, and how many allocations
     /// of that layout it lets through first (`refuse_after`).
     static REFUSED: Cell<Option<(Layout, usize)>> = const { Cell::new(None) };
+    /// The longest block the thread took while it counted.
+    static LONGEST: Cell<usize> = const { Cell::new(0) };
 }
 
 #[cfg(wz_link_pipeline)]
@@ -82,11 +84,12 @@ impl Blocks {
 struct Counting;
 
 impl Counting {
-    /// Count one allocation, on a thread that counts.
-    fn note() {
+    /// Count one allocation of `len` bytes, on a thread that counts.
+    fn note(len: usize) {
         let _ = COUNTING.try_with(|on| {
             if on.get() {
                 let _ = ALLOCATIONS.try_with(|count| count.set(count.get().saturating_add(1)));
+                let _ = LONGEST.try_with(|longest| longest.set(longest.get().max(len)));
             }
         });
     }
@@ -129,11 +132,6 @@ impl Counting {
     #[cfg(not(wz_link_pipeline))]
     fn watch(_len: usize, _made: bool) {}
 
-    /// The bytes of a layout, as a count of the bytes held.
-    fn bytes(size: usize) -> i64 {
-        i64::try_from(size).unwrap_or(i64::MAX)
-    }
-
     /// Whether the heap refuses an allocation of `layout` on this thread now: the one
     /// `refuse_after` named, refused once.
     fn refuses(layout: Layout) -> bool {
@@ -151,6 +149,11 @@ impl Counting {
             })
             .unwrap_or(false)
     }
+
+    /// The bytes of a layout, as a count of the bytes held.
+    fn bytes(size: usize) -> i64 {
+        i64::try_from(size).unwrap_or(i64::MAX)
+    }
 }
 
 // SAFETY: every call is the system allocator's, with the caller's arguments; counting touches a
@@ -160,7 +163,7 @@ unsafe impl GlobalAlloc for Counting {
         if Self::refuses(layout) {
             return core::ptr::null_mut();
         }
-        Self::note();
+        Self::note(layout.size());
         // SAFETY: the caller's contract of `GlobalAlloc::alloc`, handed on.
         let place = unsafe { System.alloc(layout) };
         if !place.is_null() {
@@ -174,7 +177,7 @@ unsafe impl GlobalAlloc for Counting {
         if Self::refuses(layout) {
             return core::ptr::null_mut();
         }
-        Self::note();
+        Self::note(layout.size());
         // SAFETY: the caller's contract of `GlobalAlloc::alloc_zeroed`, handed on.
         let place = unsafe { System.alloc_zeroed(layout) };
         if !place.is_null() {
@@ -185,7 +188,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        Self::note();
+        Self::note(new_size);
         // SAFETY: the caller's contract of `GlobalAlloc::realloc`, handed on.
         let place = unsafe { System.realloc(ptr, layout, new_size) };
         if !place.is_null() {
@@ -217,10 +220,23 @@ pub(crate) fn counted(f: impl FnOnce()) -> u64 {
     ALLOCATIONS.with(Cell::get)
 }
 
+/// The longest block of the heap this thread takes while `f` runs, 0 where it takes none.
+#[cfg(all(
+    wz_links_lent,
+    feature = "group-host",
+    feature = "transport-stats",
+    feature = "admin-space"
+))]
+pub(crate) fn longest_taken(f: impl FnOnce()) -> usize {
+    LONGEST.with(|longest| longest.set(0));
+    counted(f);
+    LONGEST.with(Cell::get)
+}
+
 /// The bytes of the heap this thread holds once `f` has run that it did not hold before: what the
 /// allocations `f` made on it and did not give back take, less what `f` gave back of blocks taken
 /// before it.
-#[cfg(feature = "host-pages")]
+#[cfg(any(feature = "host-pages", all(feature = "link-dispatch", wz_owners)))]
 pub(crate) fn held_after(f: impl FnOnce()) -> i64 {
     HELD_BYTES.with(|held| held.set(0));
     COUNTING.with(|on| on.set(true));
@@ -252,13 +268,13 @@ pub(crate) fn watched() -> Blocks {
 /// for it would, the `first` of that layout let through before it: how a test reaches a refusal
 /// the session answers by name. An infallible allocation refused so aborts the test, so `first`
 /// counts what the test's subject allocates of the layout before the fallible one it means.
-#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+#[cfg(all(feature = "link-dispatch", wz_owners))]
 pub(crate) fn refuse_after(layout: Layout, first: usize) {
     REFUSED.with(|refused| refused.set(Some((layout, first))));
 }
 
 /// Whether a refusal [`refuse_after`] named is still owed on this thread, none owed from now.
-#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+#[cfg(all(feature = "link-dispatch", wz_owners))]
 pub(crate) fn refusal_owed() -> bool {
     REFUSED.with(|refused| refused.take().is_some())
 }
@@ -343,6 +359,10 @@ impl LinkWaits for KeptWaits {
 
     fn wake_beside(&self, waker: &core::task::Waker) -> bool {
         self.inner.wake_beside(waker)
+    }
+
+    fn beside_waited(&self) {
+        self.inner.beside_waited();
     }
 
     fn any_ready(&self, on: &[LinkWait]) -> bool {
@@ -810,7 +830,7 @@ fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
 }
 
 /// An open asks its links' waits to keep what each handle its links may hold at once takes
-/// (`crate::arena::handles_of`: its links, its ports and the two sockets of each of its groups),
+/// (`crate::arena::PlanShape::handles`: its links, its ports and the two sockets of each of its groups),
 /// once and before it dials, whether its tables are lent at the open or take their memory on use,
 /// so a link placed after the open takes nothing of the heap for its wait (on a Windows host, the
 /// slot its overlapped operation stands in). The CONTROL is the open refused at its dial, after the
@@ -818,7 +838,10 @@ fn an_open_whose_look_refuses_its_one_endpoint_leaves_the_session_closed() {
 /// asks.
 #[test]
 fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
-    let handles = crate::arena::handles_of(&client_config().dial([ONE[0]]))
+    let handles = client_config()
+        .dial([ONE[0]])
+        .shape()
+        .handles()
         .expect("a session the build admits");
     let links = refusing();
     let (dials, keeps) = (links.dials.clone(), links.keeps.clone());
@@ -846,7 +869,10 @@ fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
 /// refusal, or reports it as another one.
 #[test]
 fn an_open_whose_links_waits_cannot_keep_for_its_handles_is_refused_before_it_dials() {
-    let handles = crate::arena::handles_of(&client_config().dial([ONE[0]]))
+    let handles = client_config()
+        .dial([ONE[0]])
+        .shape()
+        .handles()
         .expect("a session the build admits");
     let links = refusing();
     links.keeps.refuse.store(true, Ordering::SeqCst);
@@ -967,6 +993,76 @@ fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
         "CONTROL: the count sees a block kept"
     );
     drop(kept);
+}
+
+/// An open whose paths' tasks the heap has no room for is refused as the heap's, whichever path's
+/// lane it was, with nothing dialled and every byte it took given back. The CONTROL is the open
+/// the heap refuses nothing, which goes on to its dial. Turned red by an open that answers
+/// another refusal for `PathTasks::of`'s, or that keeps what it took before it.
+#[cfg(all(feature = "link-dispatch", wz_owners))]
+#[test]
+fn an_open_the_heap_refuses_a_paths_lane_takes_nothing_and_dials_nothing() {
+    use std::num::NonZeroUsize;
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks};
+    use wz_session_core::policy::ConcurrentReads;
+
+    const LANE: usize = 4_099;
+    let open = |refused_lane: Option<usize>| {
+        let mut statements = LinkStatements::new();
+        for (n, endpoint) in THREE.iter().enumerate() {
+            let tasks = PathTasks {
+                receive: true,
+                dispatch_bytes: NonZeroUsize::new(LANE + n),
+                ..PathTasks::NONE
+            };
+            statements
+                .state_path(
+                    &format!("p{n}"),
+                    &[endpoint],
+                    LinkSettings::default(),
+                    tasks,
+                )
+                .expect("a path of one endpoint");
+        }
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_concurrent_reads(ConcurrentReads::On)
+            .expect("a build with link-dispatch admits concurrent-reads on");
+        let config = client_config()
+            .dial(THREE.iter().copied())
+            .stating(statements);
+        let links = refusing();
+        let dials = links.dials.clone();
+        if let Some(n) = refused_lane {
+            refuse_after(Layout::array::<u8>(LANE + n).expect("a lane's area"), 0);
+        }
+        let refused = Session::<_, _>::open_made_in(
+            links,
+            host::Clock,
+            host::Entropy,
+            config,
+            policy,
+            OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(),
+            },
+        )
+        .err();
+        (refused, dials.load(Ordering::SeqCst))
+    };
+    let (refused, dials) = open(None);
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))) && dials >= 1,
+        "CONTROL: the open went on to its dial: {refused:?}"
+    );
+    for n in 0..THREE.len() {
+        let mut answer = (None, 0);
+        let held = held_after(|| answer = open(Some(n)));
+        assert!(!refusal_owed(), "lane {n}: the heap was never asked");
+        assert_eq!(answer, (Some(OpenError::HeapRefused), 0), "lane {n}");
+        assert_eq!(held, 0, "lane {n}: the open left bytes of the heap held");
+    }
 }
 
 /// An open asks its links for their waits once, and its wake and its rooms share that one value:

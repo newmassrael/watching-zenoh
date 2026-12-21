@@ -1025,7 +1025,7 @@ S1 carries K3b (5.5). Built so far, each commit compiling alone and deleting wha
   whose slot it is (`read`, the read half, and `row_due`, the row's due word), so its methods could
   write the row's words without the row. They are gone: every method that writes the row's words
   takes the row (`DirectFace`), whose fields a holder of the slot reaches as it reaches the slot
-  (`drop_pump`, `drop_link`, `let_go`, `let_go_receive`, `owes_placing`, `clear`, `seat_group`,
+  (`drop_pump`, `drop_link`, `let_go`, `owes_placing`, `clear`, `seat_group`,
   `next_input`, `wait_due`, `group_turn`). The slot's own drop drops the pump alone
   (`drop_receive`): the row, dropped with it, ends what its words held. Next, S1g-4b: the slot's
   columns move into the row's read column type, one per lock (TL4 below), and `DirectSlot` goes.
@@ -1996,7 +1996,6 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 | `place_of` | `engine/replay.rs` | session: app | `Replays` |
 | `held_place` | `engine/replay.rs` | session: app | `Replays` |
 | `refused_at_write` | `engine/replay.rs` | engine: transport; session: replay_pacing, faces | `Replays` |
-| `excluded_at_write` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |
 | `exclude_refused_now` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |
 | `replay_totals` | `engine/replay.rs` | engine: sequence_len, transport; session: faces | `Replays` |
 | `excluded_faces` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |

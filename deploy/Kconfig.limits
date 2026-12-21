@@ -712,13 +712,13 @@ config WZ_LIMIT_GROUP_RECEIVE_BURST
 
 config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	int "ADVANCED_CACHE_BYTES"
-	default 1712
+	default 1632
 	help
 	  The bytes the caches of a session's advanced publishers keep their samples in
-	  together, reserved when the session opens: a table of fixed chunks, each cache
-	  a queue in a chunk of its own and each sample a chain of chunks holding its
-	  header, encoding schema, payload and attachment. A cache keeps at most its own
-	  max_samples samples; a sample that finds no chunks free lets that cache's own
+	  together, reserved when the session opens: one arena, each cache a queue in a
+	  block of its own and each sample a block as long as what it has: its header,
+	  encoding schema, payload and attachment. A cache keeps at most its own
+	  max_samples samples; a sample that finds no block free lets that cache's own
 	  oldest samples go, never another cache's. A put its cache cannot hold even with
 	  all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
 	  sent, letting nothing go.
@@ -763,17 +763,17 @@ config WZ_LIMIT_MAX_ADVANCED_SOURCES
 
 config WZ_LIMIT_ADVANCED_SUBSCRIBER_PENDING_BYTES
 	int "ADVANCED_SUBSCRIBER_PENDING_BYTES"
-	default 1712
+	default 1632
 	help
 	  The bytes one advanced subscriber holds samples back in while what comes
-	  before them is on its way (a recovery or history get): one ring of records,
-	  each a sample's header, key, encoding schema, payload and attachment, as long
-	  as they are. A sample that finds no room is not held: what its publisher holds
-	  goes on first, in order, with a miss reported for each hole given up, and then
-	  it. The queue of what the subscriber stages to hand on lies beside the ring,
-	  sized for the most records it holds. A subscriber the program lends bytes of
-	  its own (zext_declare_advanced_subscriber) holds its samples and that queue
-	  there instead, sized for it.
+	  before them is on its way (a recovery or history get): one block of the memory
+	  its session keeps its caches in, taken at its declaration, an arena in which
+	  each held sample is a block as long as its header, key, encoding schema,
+	  payload and attachment. A sample that finds no room is not held: what its
+	  publisher holds goes on first, in order, with a miss reported for each hole
+	  given up, and then it. A subscriber the program lends bytes of its own
+	  (zext_declare_advanced_subscriber) holds its samples there instead, sized for
+	  it.
 
 config WZ_LIMIT_MAX_LOCATOR_LEN
 	int "MAX_LOCATOR_LEN"
@@ -1263,12 +1263,12 @@ config WZ_LIMIT_APP_LINK_QUEUE_BYTES
 	default 2050 if WZ_LIMITS_ZENOH_PICO
 	default 262144
 	help
-	  The most bytes one link of a transport the program supplies queues in either
-	  direction: what the program handed in and the session has not read, and what a
-	  session that cannot wait handed over and the program has not taken. Past it the
-	  program's bytes are refused with nothing taken, and the program is told when the
-	  session has read the queue down to half. The link takes storage of the bound
-	  when it opens, and a call that hands in more than the bound at once is refused.
+	  The most bytes one link of a transport the program supplies queues of what the
+	  program handed in and the session has not read. Past it the program's bytes are
+	  refused with nothing taken, and the program is told when the session has read
+	  the queue down to half. The link takes storage of the bound when it opens, and
+	  a call that hands in more than the bound at once is refused. What the session
+	  sends and the program has not taken stays in the link's send ring, not here.
 	  Read only by a build with the app-transport capability.
 	
 	  At least the widest of PICO_UNICAST_BATCH_BYTES and PICO_MULTICAST_BATCH_BYTES
@@ -1619,10 +1619,11 @@ config WZ_LIMIT_MULTICAST_REOPEN_INTERVAL_MS
 	range 1 4294967295
 	default 1000
 	help
-	  How long, in milliseconds, a session waits to join a multicast group again
-	  once the group it had joined was lost, and between the tries after, whatever
-	  its reconnect policy, as zenoh-pico reopens a failed multicast transport a
-	  second after a try that failed. Read by the cooperative engine.
+	  How long, in milliseconds, a session waits between its tries to join again a
+	  multicast group it had joined and lost, whatever its reconnect policy: the
+	  first is made at once, and each after a try that failed, as zenoh-pico reopens
+	  a failed multicast transport at once and then a second after each try that
+	  failed. Read by the cooperative engine.
 
 config WZ_LIMIT_PICO_FRAG_MAX_BYTES
 	int "PICO_FRAG_MAX_BYTES"

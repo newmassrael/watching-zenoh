@@ -133,7 +133,7 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let received = received.clone();
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     assert_eq!(sample.payload, b"hello");
@@ -212,11 +212,7 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
         [wz_capi_port::PlaceRow::session(core::alloc::Layout::new::<
             u64,
         >())];
-    let mut plan = ArenaPlan::planned(
-        PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
-        &SessionLimits::BUILD,
-    )
-    .expect("the build's client");
+    let mut plan = ArenaPlan::vacant();
     crate::engine::lay_out_open(
         &mut plan,
         &crate::engine::OpenHolds {
@@ -224,6 +220,8 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
             #[cfg(feature = "lookup-walk")]
             lookup: None,
         },
+        PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
+        &SessionLimits::BUILD,
     )
     .expect("the holds lay out");
     assert!(
@@ -255,9 +253,10 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
 /// (`feature = "runtime-plan"`), in a build of both features.
 #[test]
 fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
-    use crate::arena::ArenaPlan;
     let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
-    let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
+    let plan = config
+        .plan(&config.limits)
+        .expect("the client's limits lay a plan out");
     let laid = |part: &str| plan.rows().any(|row| row.part() == part);
     assert!(
         plan.reassembly().1 > 0,
@@ -305,11 +304,12 @@ fn an_on_use_plan_from_the_config_lays_out_no_row_of_the_tables_it_counts() {
 /// or sized or counted to another length or count than the plan's (`TransportRows::counted`).
 #[test]
 fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
-    use crate::arena::ArenaPlan;
     use wz_runtime_coop::reassembly_rx::LENT_CHAINS;
 
     let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
-    let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
+    let plan = config
+        .plan(&config.limits)
+        .expect("the client's limits lay a plan out");
     let (bytes, chains) = plan.reassembly();
     assert!(chains > 0, "CONTROL: the plan counts the chains");
     let transport = plan
@@ -333,11 +333,13 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
 #[cfg(not(wz_link_pipeline))]
 #[test]
 fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
-    use crate::arena::{link_buffers, links_of, ArenaPlan, LINK_RX_BATCHES, LINK_TX_SLOTS};
+    use crate::arena::{link_buffers, LINK_RX_BATCHES, LINK_TX_SLOTS};
     use wz_runtime_coop::link_storage::HeapBuffers;
 
     let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
-    let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
+    let plan = config
+        .plan(&config.limits)
+        .expect("the client's limits lay a plan out");
     let batch = usize::from(config.batch_size);
     let transport = plan
         .transport()
@@ -348,8 +350,8 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
         HeapBuffers::slotted(batch * LINK_RX_BATCHES, LINK_TX_SLOTS, batch),
         "each link takes a receive buffer of its batches and its slots of the session's batch"
     );
-    let links = links_of(&config).expect("within the address space");
-    let streams = crate::arena::PlanShape::of(&config).streams;
+    let links = config.shape().links().expect("within the address space");
+    let streams = config.shape().streams;
     let report =
         link_buffers(links, config.batch_size, streams, &config.limits).expect("the plan's batch");
     assert_eq!(
@@ -366,11 +368,12 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
 #[cfg(wz_link_pipeline)]
 #[test]
 fn an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap() {
-    use crate::arena::ArenaPlan;
     use wz_runtime_coop::link_storage::PipelineBuffers;
 
     let config = super::client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
-    let plan = ArenaPlan::of(&config, &config.limits).expect("the client's limits lay a plan out");
+    let plan = config
+        .plan(&config.limits)
+        .expect("the client's limits lay a plan out");
     let transport = plan
         .transport()
         .counted()
@@ -391,8 +394,7 @@ fn an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap() {
 #[test]
 fn an_on_use_open_asks_its_memory_for_its_state_alone() {
     use crate::arena::{
-        AllocatorMemory, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion, OpenStorage, PlanFrom,
-        PlanShape,
+        AllocatorMemory, ArenaMemory, ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, ShapeRegion,
     };
 
     /// The allocator, counting its reservations and keeping the address and the bytes of the
@@ -432,9 +434,9 @@ fn an_on_use_open_asks_its_memory_for_its_state_alone() {
         max_faces: 0,
         ..config
     });
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         SimEngine::open_region(
-            ArenaRegion::of(PlanShape::of(&config), config.limits)
+            ArenaRegion::of(config.shape(), config.limits)
                 .expect("the client's limits lay a region out"),
             HeldPlaces::NONE,
         )

@@ -141,7 +141,10 @@ transport-multicast = [
 # waits on the socket until it takes the datagram, as zenoh-pico's group send blocks. The holder
 # of a shared stage keeps by the session's policy (`group_drive::ReadyDriver::over`) and a lent
 # transmit state always, so an image selects the hold by its build and a session by its policy.
-multicast-send-hold = ["wz-session-core/storage-profile"]
+multicast-send-hold = [
+    "wz-session-core/carries-multicast-send-hold",
+    "wz-session-core/storage-profile",
+]
 # A message pushed onto the group's stage may leave its frame open, outside a batch window, for the
 # messages pushed after it, the frame sent at the holder's next step (`GroupTxCore::push_riding`,
 # `GroupTxCore::offer_held`): a behaviour of a group's sends that zenoh-pico's does not have.
@@ -340,6 +343,8 @@ wz-workload = { path = "../wz-workload", default-features = false }
 # crate's own sections (`cs::with` without `single-context`) and the portable-atomic
 # polyfill on the host test path.
 critical-section = { version = "1", features = ["std"] }
+# The shell's one thread reads every session, so its links keep what a stream did not take.
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["keeps-rest"] }
 # Builds the Push / Request records the shell's tests feed the observer.
 # Dev-only: the library names no wz_codecs type.
 wz-codecs = { path = "../wz-codecs", default-features = false }
@@ -350,10 +355,8 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # The conformance table of decision D7 (`contract` re-exports it), which this crate's own tests
 # run its transports through, and the action counters a failed handshake's assertion prints
 # (`action-trace`). The tests select every value of a policy, which `policy-selection` keeps in
-# its domain for the test build alone. A test lends a payload walked (`advanced-cache`), as an
-# advanced publisher's cache of the session lends one.
+# its domain for the test build alone.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
-    "advanced-cache",
     "session-unicast-accept",
     "accept-cookie",
     "lifecycle-contract",

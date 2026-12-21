@@ -70,7 +70,7 @@ fn puts(world: &World, node: &Node) {
     }
 }
 
-/// Whether the next session holds the least room a link holds (`least_room`), each answer a build
+/// Whether the next session queues the least a link queues (`least_room`), each answer a build
 /// has.
 const LEAST_ROOMS: &[bool] = if cfg!(feature = "config-limits") {
     &[false, true]
@@ -78,9 +78,8 @@ const LEAST_ROOMS: &[bool] = if cfg!(feature = "config-limits") {
     &[false]
 };
 
-/// Have the next session `world` opens hold the least a link holds, one whole frame
-/// (`APP_LINK_QUEUE_BYTES`), where `least`: its link then has no room for a put behind another
-/// one the program's stack has not taken.
+/// Have the next session `world` opens queue the least a link queues of what the program hands
+/// in, one whole frame (`APP_LINK_QUEUE_BYTES`), where `least`.
 fn least_room(world: &World, least: bool) {
     #[cfg(feature = "config-limits")]
     if least {

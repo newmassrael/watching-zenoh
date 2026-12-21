@@ -32,7 +32,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::QueryRef;
 #[cfg(feature = "push")]
 use wz_session_core::reply_sink::ReplyRef;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -154,7 +154,7 @@ pub(super) fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -218,7 +218,7 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
@@ -328,7 +328,7 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 "demo/g/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -733,7 +733,7 @@ fn tokens_heard(session: &IpEngine, keyexpr: &str) -> TokensHeard {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
+            wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
         )
         .expect("the session declares the liveliness subscriber");
     heard
@@ -747,7 +747,7 @@ fn declare_token(session: &IpEngine, keyexpr: &str) {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::token(),
+            wz_capi_port::ListenerAsk::token(()),
         )
         .expect("the session declares the token");
 }
@@ -1940,7 +1940,13 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
         let turns = |engine: &IpEngine| engine.takes.face_turns.load(Ordering::SeqCst);
         let before = turns(&listener);
         let passes = listener.takes.face_passes.load(Ordering::SeqCst);
-        let _ = SessionDrive::read(&*listener, false);
+        // A read that found nothing ends at its wait, so each read here finds input held.
+        let read = || {
+            listener.takes.input_held.store(true, Ordering::SeqCst);
+            let _ = SessionDrive::read(&*listener, false);
+            listener.takes.input_held.store(false, Ordering::SeqCst);
+        };
+        read();
         assert!(
             listener.takes.face_passes.load(Ordering::SeqCst) > passes,
             "CONTROL: the read's walk reached the dial role's row"
@@ -1962,7 +1968,7 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
             turns(engine).saturating_add(engine.takes.quiet_steps.load(Ordering::SeqCst))
         };
         let before = reads(&listener);
-        let _ = SessionDrive::read(&*listener, false);
+        read();
         assert_eq!(
             reads(&listener) - before,
             1,
@@ -4038,7 +4044,7 @@ fn a_session_announces_the_zid_its_config_states_as_it_is() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (node, _) = world_listening(&sim, |config| {
-            config.zid = Some(WireZid::from_array([0x5a, 0, 0x5b]));
+            config.zid = Some(SessionZid::from_array([0x5a, 0, 0x5b]));
         });
         assert_eq!(
             wz_capi_port::SessionApi::session_zid(&*node),
@@ -4051,10 +4057,11 @@ fn a_session_announces_the_zid_its_config_states_as_it_is() {
 /// keys in is refused where it lies and counted, and the session reads the count off its faces
 /// (`Session::in_place_fallbacks`). The CONTROL is a key named the same way that fits the row:
 /// it is composed there, heard, and counted nowhere. The key past the row is still heard, handed
-/// through its owned projection and not where it lies. Turned red by a face whose counts the
-/// session does not read (`registry::in_place_fallbacks` folding no face), or by a projected Push
-/// not handed or counted as lent (`Session::hand_projected_push_held`). Run under each seed of `SEEDS`,
-/// every session handed to the world.
+/// through its owned projection and not where it lies, but where the build's receive hands on only
+/// what it can lend (`RX_LENT_ONLY`): there it is heard by nobody. Turned red by a face whose counts
+/// the session does not read (`registry::in_place_fallbacks` folding no face), by a projected Push
+/// not handed or counted as lent (`Session::hand_projected_push_held`), or by a receive that only
+/// lends and hands it on. Run under each seed of `SEEDS`, every session handed to the world.
 #[test]
 #[cfg(feature = "push")]
 fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
@@ -4068,7 +4075,7 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
                 "**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -4116,12 +4123,17 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
         );
         assert_eq!(listener.in_place_fallbacks().keyexpr_past_bound, 1);
         // The Push the lent form does not represent is handed through its owned projection, the
-        // one sample of the three not handed where it lies.
-        assert!(
+        // one sample of the three not handed where it lies, or to nobody in a build that links none.
+        let projects = !wz_session_core::driver_loop::RX_LENT_ONLY;
+        assert_eq!(
             heard.lock().unwrap().contains(&long_key),
-            "the key past the row is heard through its owned projection"
+            projects,
+            "the key past the row is heard through its owned projection, where the build has one"
         );
-        assert_eq!(listener.samples_handed() - listener.samples_lent(), 1);
+        assert_eq!(
+            listener.samples_handed() - listener.samples_lent(),
+            usize::from(projects)
+        );
     });
 }
 
@@ -4164,7 +4176,7 @@ fn beside_a_keeping_client(
             "demo/held/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -4213,7 +4225,7 @@ fn read_until_quiet(listener: &IpEngine) {
 /// whose lease is short and whose wait bound is long, read as its read task reads it, keeps its one
 /// client's link up across eight KeepAlives while nothing but keep-alives crosses it. CONTROL: the
 /// face was found quiet, and the listener waited in quiet reads meanwhile. Turned red by a quiet
-/// read whose deadline leaves out the pump's due (`Session::unlent_due_us`, or the run's own after
+/// read whose deadline leaves out the pump's due (`Session::rows_due_us`, or the run's own after
 /// each step), which would wait past the lease the client holds the listener to, and so lose the
 /// link before the KeepAlives are sent. Run under each seed of `SEEDS`, the client handed to the
 /// world and every wait at rest spending its bound of the world's clock, so the lease is read on
@@ -4386,7 +4398,7 @@ fn each_side_sends_one_keep_alive_as_its_link_comes_up() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(|_: &SampleRef<'_>| {}),
                 ),
@@ -4896,7 +4908,7 @@ fn an_established_faces_row_holds_its_links_due() {
 /// lease and keep-alive due, which its row's word holds, and of the rows' entries, so a wait ends
 /// no later than the link asks and no earlier than any row is due. CONTROL: the listener holds an
 /// established face whose word holds a due. Turned red by a walk of the rows that leaves out the
-/// links' words or the entries (`Session::unlent_due_us`). Run under each seed of `SEEDS`.
+/// links' words or the entries (`Session::rows_due_us`). Run under each seed of `SEEDS`.
 #[test]
 fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
     each_seed(|seed| {
@@ -4912,6 +4924,29 @@ fn a_reads_wait_is_the_earliest_of_its_rows_entries_and_links_dues() {
             waited_us, earliest_us,
             "the wait {waited_us} against the rows' entries {entries_us} and links' dues {dues_us:?}"
         );
+    });
+}
+
+/// A link's due word left to be read anew is read off the link by whoever sits in the reader's
+/// seat alone: asked while a reader sits there, the rows are due at once and the word stays, and
+/// asked with the seat free the word is read and the rows are due when the link is. CONTROL: the
+/// link is due later. Turned red by an asker that reads the word beside the reader
+/// (`Session::rows_due_us` without its sit), whose hold of the row's slot the reader's turn
+/// meets. Run under each seed of `SEEDS`.
+#[cfg(all(feature = "connectivity", not(wz_owners)))]
+#[test]
+fn a_stale_due_word_is_read_off_its_link_in_the_readers_seat_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        let now_us = sim.clock().now_us();
+        let (due_us, ..) = listener.rows_wait_and_link_dues_us();
+        assert!(due_us > now_us, "CONTROL: the link is due later");
+        listener.leave_due_words_stale();
+        let (beside_us, ..) = listener.sit_as_reader(|| listener.rows_wait_and_link_dues_us());
+        assert!(beside_us <= now_us, "due at once beside the reader");
+        let (read_us, ..) = listener.rows_wait_and_link_dues_us();
+        assert_eq!(read_us, due_us, "read off the link with the seat free");
     });
 }
 
@@ -5223,7 +5258,7 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         if sample.kind != LivelinessSampleKind::Delete {
@@ -5341,13 +5376,15 @@ fn looks_of(session: &IpEngine) -> usize {
 
 /// A read of the read task on a quiet world ends where its wait ran the read's whole bound and
 /// found nothing, as zenoh-pico's read returns at its socket's timeout, with no look at the face:
-/// the read task's body reads again. A wait bounded short of that bound, by a due or at nothing,
-/// does not end it. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
-/// pass that goes on past a wait that spent the bound (`Waited::spent` unread by
-/// `Session::turn_rows`), whose read never returns on a quiet world, or by one that ends at a
-/// poll, whose wait spends none of the clock. Run under each seed of `SEEDS`.
+/// the read task's body reads again, up to the read whose wait spent its bound: a wait the world
+/// lets pass finds nothing with the clock standing, and ends its read as well. A wait bounded at
+/// nothing ends none. CONTROL: the face found quiet, its life's entry at no time. Turned red by a
+/// pass that goes on past a wait that found nothing (`idle` unread by `Session::pump_wait`), whose
+/// read never returns on a quiet world, or by one that ends at a poll, whose wait is asked with no
+/// time. Run under each seed of `SEEDS`.
 #[test]
 fn a_read_task_read_on_a_quiet_world_ends_when_its_wait_finds_nothing() {
+    const READS: usize = 64;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
@@ -5355,16 +5392,24 @@ fn a_read_task_read_on_a_quiet_world_ends_when_its_wait_finds_nothing() {
         let ends = listener.takes.bound_ends.load(Ordering::Relaxed);
         let looks = looks_of(&listener);
         let before = sim.clock().now_us();
-        listener.read_as_task().expect("the session is open");
-        assert_eq!(
-            listener.takes.bound_ends.load(Ordering::Relaxed),
-            ends + 1,
-            "the read ended at a wait that found nothing"
-        );
-        assert!(
-            sim.clock().now_us() > before,
-            "the read's wait spent its bound"
-        );
+        let mut reads = 0;
+        while sim.clock().now_us() == before {
+            assert!(reads < READS, "a read's wait spent its bound");
+            sim.take_waits();
+            listener.read_as_task().expect("the session is open");
+            reads += 1;
+            assert_eq!(
+                listener.takes.bound_ends.load(Ordering::Relaxed),
+                ends + reads,
+                "the read ended at a wait that found nothing"
+            );
+            assert!(
+                sim.take_waits()
+                    .last()
+                    .is_some_and(|&bound_us| bound_us > 0),
+                "the wait that ended the read had time to spend"
+            );
+        }
         assert_eq!(looks_of(&listener), looks, "no look at the face");
     });
 }
@@ -5412,9 +5457,7 @@ fn noted_for(
     Vec<wz_session_core::link_report::LinkReason>,
 )> {
     let entries = report.entries();
-    let at = entries
-        .iter()
-        .position(|entry| entry.1 == config_zid(id).map(|zid| zid.zid()))?;
+    let at = entries.iter().position(|entry| entry.1 == config_zid(id))?;
     let reasons = report
         .reasons()
         .into_iter()
@@ -5599,7 +5642,7 @@ fn a_get_whose_faces_stream_ended_under_it_is_reported_aborted_on_that_face_alon
                     "demo/cut/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,

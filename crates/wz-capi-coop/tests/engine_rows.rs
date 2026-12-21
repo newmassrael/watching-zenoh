@@ -15,8 +15,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion,
-    OpenStorage, PlanFrom, PlanShape,
+    admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenStorage,
+    PlanFrom, PlanShape, ShapeRegion,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
@@ -26,7 +26,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -68,7 +68,7 @@ fn config() -> CoopConfig {
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
-        zid: Some(WireZid::from_array([0xe1; 4])),
+        zid: Some(SessionZid::from_array([0xe1; 4])),
         owned_address: None,
         batch_size: 1024,
         lease_ms: 10_000,
@@ -85,7 +85,7 @@ fn config() -> CoopConfig {
         listen: Counted::default(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits,
@@ -134,9 +134,9 @@ impl ArenaMemory for NoMemory {
 /// An open of [`config`] by the region its config lays out, its arena from `memory`.
 fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenError> {
     let config = config();
-    let rows = ArenaRegion::of(PlanShape::of(&config), SessionLimits::defaults())
+    let rows = ArenaRegion::of(PlanShape::of(&config, &[]), SessionLimits::defaults())
         .expect("the build lays the config out");
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
     Engine::assemble(

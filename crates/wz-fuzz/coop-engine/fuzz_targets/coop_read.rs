@@ -34,7 +34,7 @@ use wz_capi_coop::arena::{
 use wz_capi_coop::open_source::{Counted, OpenInput};
 use wz_capi_coop::{CoopConfig, OpenKeyIds, Session};
 use wz_capi_port::{
-    EntityOrder, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
+    ListenerAsk, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
@@ -53,7 +53,7 @@ use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
@@ -181,7 +181,7 @@ fn config() -> CoopConfig {
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
-        zid: Some(WireZid::from_array([0xb1; 4])),
+        zid: Some(SessionZid::from_array([0xb1; 4])),
         owned_address: None,
         batch_size: BATCH,
         lease_ms: 10_000,
@@ -203,7 +203,7 @@ fn config() -> CoopConfig {
             .expect("the build admits its own value"),
         max_faces: admitted_faces(&SessionLimits::defaults())
             .expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits: SessionLimits::defaults(),
@@ -264,7 +264,7 @@ fuzz_target!(|data: &[u8]| {
         "**",
         WireKey::literal(),
         None,
-        EntityOrder::subscriber(
+        ListenerAsk::subscriber(
             Locality::Any,
             SubscriberSink::shared(|sample: &SampleRef<'_>| {
                 assert!(!sample.keyexpr.is_empty(), "a sample names its key");
@@ -275,7 +275,7 @@ fuzz_target!(|data: &[u8]| {
         "**",
         WireKey::literal(),
         None,
-        EntityOrder::queryable(
+        ListenerAsk::queryable(
             Locality::Any,
             false,
             false,

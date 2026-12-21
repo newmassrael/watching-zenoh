@@ -63,13 +63,17 @@ mod lent_rows {
     use core::alloc::Layout;
     use core::ptr::NonNull;
 
+    use wz_runtime_coop::session_drive::{
+        BodyPlace, LentRows, LinkWait, LinkWaits, LinksRefused, Locator, SessionLinks, WaitOn,
+    };
     use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
     use wz_session_core::policy::{SessionPolicy, ZidDerivation};
+    use wz_session_core::transport_refusal::LinkOpenError;
 
     use super::*;
-    use crate::arena::{AllocatorMemory, ArenaMemory, OpenStorage, PlanFrom};
-    use crate::tests::sim::SetClock;
-    use crate::{EngineHold, OpenError, OpenKeyIds};
+    use crate::arena::{AllocatorMemory, ArenaMemory, ArenaRefused, OpenStorage, PlanFrom};
+    use crate::tests::sim::{SeededEntropy, SetClock};
+    use crate::{EngineHold, LinkCount, OpenError, OpenKeyIds};
 
     /// The allocator, which counts the blocks it is asked for and notes how many rows of sessions'
     /// storage the table of `transport` still reaches each time a block is given back. The block
@@ -124,13 +128,8 @@ mod lent_rows {
 
     impl wz_session_core::entropy::EntropyHolding for Dry {}
 
-    /// A session listening over `memory`'s transport, its block reserved there, its zid drawn of
-    /// `entropy`.
-    fn open<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
-        sim: &Sim,
-        memory: &'static Noting,
-        entropy: E,
-    ) -> Result<EngineHold<Session<crate::tests::AppLinks<E>, SetClock>>, OpenError> {
+    /// What each session here is opened with: a listener whose zid is drawn at the open.
+    fn stated() -> (crate::tests::Stated, SessionPolicy) {
         let config = client_config()
             .with(|config| CoopConfig {
                 zid: None,
@@ -144,6 +143,17 @@ mod lent_rows {
         policy
             .select_zid_derivation(ZidDerivation::Random)
             .expect("a host build allows every value of the zid derivation");
+        (config, policy)
+    }
+
+    /// A session listening over `memory`'s transport, its block reserved there, its zid drawn of
+    /// `entropy`.
+    fn open<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
+        sim: &Sim,
+        memory: &'static Noting,
+        entropy: E,
+    ) -> Result<EngineHold<Session<crate::tests::AppLinks<E>, SetClock>>, OpenError> {
+        let (config, policy) = stated();
         let links = app_links(SessionTransport::new(
             Arc::clone(&memory.transport),
             &config.limits,
@@ -165,12 +175,11 @@ mod lent_rows {
     /// An open whose source gives no zid is refused before it takes anything, as zenoh-pico's open
     /// checks its zid before it allocates: it asks the memory for no block and lends the
     /// transport's table no row, while another session's links go on over the same transport in
-    /// rows of their own. No refusal of an open over a program's transport comes after its rows
-    /// are lent. CONTROL: an open the same but for its source's randomness stands with its rows
+    /// rows of their own. CONTROL: an open the same but for its source's randomness stands with its rows
     /// lent, where the session's form lays its tables out, and gives them back before its block
     /// when it is let go. Turned red by a zid drawn after the block is taken (the refused open
-    /// asks for one), and by a lend whose storage may go back before its rows are withdrawn
-    /// (`RowsLease` holding nothing of the block they lie in): the session let go of gives its
+    /// asks for one), and by a lend whose storage may go back before its rows leave the table
+    /// (a table that keeps nothing of the block they lie in): the session let go of gives its
     /// block back with its rows still in the table.
     #[test]
     fn an_open_refused_at_its_zid_asks_no_memory_and_lends_no_row() {
@@ -232,6 +241,162 @@ mod lent_rows {
                 refused.free();
                 beside.free();
             }
+        });
+    }
+
+    /// What waits that keep nothing refuse a session's open with, in bytes.
+    const KEEP_BYTES: usize = 64;
+
+    /// The program's links, whose waits refuse to keep anything for the session's handles.
+    struct KeepRefused {
+        links: ProgramLinks,
+        transport: Arc<AppTransport>,
+        /// The rows of sessions' storage the transport's table held as the waits were asked.
+        lent: Arc<Mutex<Option<usize>>>,
+    }
+
+    type ProgramLinks = crate::tests::AppLinks<SeededEntropy>;
+
+    /// The waits of [`KeepRefused`].
+    #[derive(Clone)]
+    struct RefusingWaits {
+        inner: <ProgramLinks as SessionLinks<LinkCount>>::Waits,
+        transport: Arc<AppTransport>,
+        lent: Arc<Mutex<Option<usize>>>,
+    }
+
+    impl LinkWaits for RefusingWaits {
+        type Wake = <<ProgramLinks as SessionLinks<LinkCount>>::Waits as LinkWaits>::Wake;
+
+        fn wait(&self, on: &[LinkWait], timeout_us: u64) {
+            self.inner.wait(on, timeout_us);
+        }
+
+        fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+            self.inner.wait_room(on, timeout_us)
+        }
+
+        fn hold_links(&self, _links: usize) -> Result<(), LinksRefused> {
+            *self.lent.lock().unwrap() = Some(self.transport.with(|table| table.lent_rows()));
+            Err(LinksRefused::NoMemory { bytes: KEEP_BYTES })
+        }
+    }
+
+    impl crate::LinksEntropy for KeepRefused {
+        type Source = <ProgramLinks as crate::LinksEntropy>::Source;
+    }
+
+    impl SessionLinks<LinkCount> for KeepRefused {
+        type Body = <ProgramLinks as SessionLinks<LinkCount>>::Body;
+
+        type Pump = <ProgramLinks as SessionLinks<LinkCount>>::Pump;
+
+        type Dial = <ProgramLinks as SessionLinks<LinkCount>>::Dial;
+
+        type Group = <ProgramLinks as SessionLinks<LinkCount>>::Group;
+
+        type Listener = <ProgramLinks as SessionLinks<LinkCount>>::Listener;
+
+        type Waits = RefusingWaits;
+
+        fn waits(&self) -> RefusingWaits {
+            RefusingWaits {
+                inner: self.links.waits(),
+                transport: Arc::clone(&self.transport),
+                lent: Arc::clone(&self.lent),
+            }
+        }
+
+        fn open_acceptor_in(
+            &self,
+            port: u16,
+            place: &mut dyn BodyPlace<Self::Body>,
+        ) -> Result<(), LinkOpenError> {
+            self.links.open_acceptor_in(port, place)
+        }
+
+        fn open_initiator_in(
+            &self,
+            to: Locator,
+            place: &mut dyn BodyPlace<Self::Body>,
+        ) -> Result<(), LinkOpenError> {
+            self.links.open_initiator_in(to, place)
+        }
+
+        // The plan lays the links' cells and rows out by the program's links, as an open over
+        // them does.
+        const LINK_CELL_BYTES: usize = <ProgramLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+
+        const LINKS_TAKE_CELLS: bool = <ProgramLinks as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS;
+
+        const PROGRAM_QUEUES: bool = true;
+
+        fn lend_program_queues(&mut self, queues: LentRows) {
+            self.links.lend_program_queues(queues);
+        }
+    }
+
+    /// The session's waits are taken of its links once their rows are lent, so what the waits keep
+    /// of the rows is the session's; an open they refuse there gives the rows back before its
+    /// block, and the block once. CONTROL: the open is refused by what the waits answered, with one
+    /// block asked for. Turned red by waits taken before the lend (no row stands as they are
+    /// asked), and by a refusal after it that leaves the rows lent.
+    #[test]
+    fn an_open_refused_at_its_waits_gives_its_rows_back_before_its_block() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Taking)));
+            let memory: &'static Noting = Box::leak(Box::new(Noting {
+                transport: Arc::clone(&transport),
+                asked: Mutex::default(),
+                reached: Mutex::default(),
+                kept: Mutex::default(),
+            }));
+            let (config, policy) = stated();
+            let lent = Arc::new(Mutex::new(None));
+            let links = KeepRefused {
+                links: app_links(SessionTransport::new(
+                    Arc::clone(&transport),
+                    &config.limits,
+                )),
+                transport: Arc::clone(&transport),
+                lent: Arc::clone(&lent),
+            };
+            let refused = Session::<_, _>::open_made_in(
+                links,
+                sim.clock(),
+                sim.entropy(),
+                config,
+                policy,
+                OpenKeyIds::none(),
+                OpenStorage {
+                    memory,
+                    plan: PlanFrom::config(),
+                },
+            )
+            .err();
+            assert_eq!(
+                refused,
+                Some(OpenError::Arena(ArenaRefused::NoMemory {
+                    bytes: KEEP_BYTES
+                }))
+            );
+            let rows = lent.lock().unwrap().expect("the waits are asked");
+            assert_eq!(
+                rows > 0,
+                cfg!(not(wz_on_use)),
+                "the rows stand lent as the waits are taken, where tables are laid out"
+            );
+            let blocks = usize::from(cfg!(not(wz_on_use)));
+            assert_eq!(*memory.asked.lock().unwrap(), blocks, "CONTROL");
+            assert_eq!(
+                memory.reached.lock().unwrap().as_slice(),
+                [0].get(..blocks).expect("at most one block"),
+                "the block goes back once, its rows out of the table"
+            );
+            assert_eq!(transport.with(|table| table.lent_rows()), 0);
+            // SAFETY: the table reaches no row of any session, read just above.
+            unsafe { memory.free() };
         });
     }
 }
@@ -1285,12 +1450,11 @@ mod under_way {
     /// the group the join's first JOIN, and the session holds a transport from then. The group's send
     /// part is in its row's send place from the open, under way as it is, and the step that finds the
     /// report looks at the row once before its step and once after it. Turned red by a send part
-    /// placed by the look that opens the session (`Session::open_groups` placing none), by a report
-    /// read under the session's lock and opened by a second look (`Session::group_look`), by an open
-    /// that fails on a join under way (`open_port` waiting as `open_link` does for a
-    /// group), by a session opened on a join under way (`open_group_join` not asking
-    /// `GroupReceive::opening`), whose link is not open and which ends at its first step, and by a
-    /// group under way counted as a transport (`TransportState::holds_transport` reading
+    /// placed by the look that opens the session (`Session::make_groups` placing none), by a report
+    /// read and opened by two looks (`Session::group_input`), by an open that fails on a join under
+    /// way or waits for it (`FaceLife::opens`), by a session opened on a join under way
+    /// (`join_answered` not asking `GroupPump::waiting`), whose link is not open and which ends at
+    /// its first step, and by a group under way counted as a transport (`TransportState::holds_transport` reading
     /// `joins_groups`, or `Session::has_transport` answering for any group it was told).
     #[cfg(feature = "group")]
     #[test]
@@ -1484,8 +1648,8 @@ mod under_way {
     /// was under way. The group's row takes the next join, which is the session's transport once
     /// the program reports it. The CONTROL is that join, whose first JOIN the counts hold. Turned
     /// red by a session opened on a refused join that sends on it, by a refused join retired into
-    /// the counts as a link lost, and by a give-up that leaves the row held
-    /// (`GroupFace::give_up` marking no end read).
+    /// the counts as a link lost, and by a refused join that leaves the row held
+    /// (`GroupPump::drop_join` marking no end read).
     #[cfg(all(
         feature = "group",
         feature = "group-join-retry",
@@ -1550,9 +1714,9 @@ mod under_way {
     /// persistence (`group_link_times` not reading `OpenPersistence::listen`), by one joined
     /// again at the redial (the row's life given `LinkRole::Taken`, or a refusal read as a loss),
     /// by a pace counted anew at each refusal, whose bound would never pass, and by one never
-    /// joined again (`GroupFace::life_input` holding back a refused join as one under way). Where
+    /// joined again (`join_answered` holding back a refused join as one under way). Where
     /// the session plans no link beside its group, turned red too by a refused join that keeps its
-    /// row of the stack's links (`GroupTx::close_link` passing over a link never opened). The
+    /// row of the stack's links (`let_go_join` leaving the refused join's link in the row's send place). The
     /// retry is `group-join-retry`'s, beyond zenoh-pico's open of a group.
     #[cfg(all(feature = "group", feature = "group-join-retry"))]
     #[test]
@@ -1624,7 +1788,7 @@ mod under_way {
     /// program reports failed after the open returned is judged at once whatever the open's listen
     /// retry, the step that hears it ending the session that requires the group, which is never
     /// joined again and sent nothing. The CONTROL is the step before the report. Turned red by
-    /// the retry read where the switch is off (`JoinLife::walk_on` pacing the join without it).
+    /// the retry read where the switch is off (`end_join_retry` leaving the life its tries).
     #[cfg(all(feature = "group", not(feature = "group-join-retry")))]
     #[test]
     fn a_group_join_refused_after_the_open_under_a_retry_is_judged_at_once_without_the_switch() {
@@ -1662,9 +1826,9 @@ mod under_way {
     /// deadline, which asks the program nothing. Turned red by a join under way waited on with no
     /// deadline (`group_link_times` or the dial's deadline not read for a group), by one given up
     /// and never joined again (`DirectIo::give_up_dial` with no group arm, whose answer the
-    /// life keeps waiting on), and by a late report built into a session (`GroupPump::give_up`
+    /// life keeps waiting on), and by a late report built into a session (`GroupPump::drop_join`
     /// keeping the join). Where the session plans no link beside its group, turned red too by a
-    /// join given up whose send half keeps its row of the stack's links (`GroupPump::give_up`
+    /// join given up whose send half keeps its row of the stack's links (`GroupPump::drop_join`
     /// closing no link). The deadline and the retry are `group-join-retry`'s, beyond zenoh-pico's
     /// open of a group.
     #[cfg(all(feature = "group", feature = "group-join-retry"))]
@@ -1718,7 +1882,7 @@ mod under_way {
     /// (`CoopConfig::open_timeout_ms`) is still waited on, neither given up nor joined again,
     /// whatever the open's listen retry, and joined once the program reports it. The CONTROL is
     /// the report, which the next step sends the join's first JOIN on. Turned red by a deadline
-    /// read where the switch is off (`JoinLife::deadline_from` counting the open's timeout).
+    /// read where the switch is off (`group_link_times` giving the dial the open's timeout).
     #[cfg(all(feature = "group", not(feature = "group-join-retry")))]
     #[test]
     fn a_group_join_under_way_past_the_open_timeout_is_waited_on_without_the_switch() {
@@ -1789,18 +1953,19 @@ mod under_way {
         transport.release_drive(word);
     }
 
-    /// A group lost once joined is joined again after its own wait, whatever the session's links
-    /// are dialled again by: a session that redials no link joins the group again, and holds the
-    /// transport of it meanwhile, as one that redials does. The CONTROL is the moment before the
-    /// wait has passed, when nothing is joined. Turned red by a join again paced by the reconnect
-    /// policy (`CoopConfig::redial_ms`), under which the group is never joined again.
+    /// A group lost once joined is joined again at once, and then at its own wait while the stack
+    /// refuses it, whatever the session's links are dialled again by: a session that redials no
+    /// link joins the group again, and holds the transport of it meanwhile, as one that redials
+    /// does. The CONTROL is the moment before the wait has passed, when nothing more is joined.
+    /// Turned red by a join again paced by the reconnect policy (`CoopConfig::redial_ms`, read for
+    /// `group_link_times`), under which the group is never joined again.
     #[cfg(feature = "group")]
     #[test]
     fn a_group_lost_where_the_session_redials_no_link_is_joined_again() {
         let group_at = crate::tests::group_stack::GROUP;
         let sim = Sim::new(SEED);
         let (transport, asked, word) = bound_transport();
-        asked.answer_joins([Join::Up, Join::Up]);
+        asked.answer_joins([Join::Up, Join::Refused, Join::Up]);
         let config =
             crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
                 redial_ms: None,
@@ -1819,10 +1984,17 @@ mod under_way {
             assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
         }
         assert!(engine.has_transport(), "a group to be joined again is held");
-        assert_eq!(asked.opens(group_at), 1, "CONTROL: not before its wait");
-        sim.advance_ms(60_000);
+        assert_eq!(asked.opens(group_at), 2, "joined again at once, refused");
+        sim.advance_ms(999);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
-        assert_eq!(asked.opens(group_at), 2, "joined again");
+        assert_eq!(asked.opens(group_at), 2, "CONTROL: not before its wait");
+        sim.advance_ms(1);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(asked.opens(group_at), 3, "joined again after it");
+        assert!(
+            asked.sent_on(asked.port(group_at)),
+            "the join again's first JOIN"
+        );
         drop(engine);
         transport.release_drive(word);
     }
@@ -1831,14 +2003,14 @@ mod under_way {
     /// joins joined yet, is judged as a join the stack refused, the open's join and each join of
     /// it again alike: joined again at the pace of the open's persistence, counted from its first
     /// refusal, until the bound passes, which ends the session that required it; never read as a
-    /// group lost once joined, which waits for the redial. Nothing is a transport meanwhile. The
-    /// link goes at the seam where the session read the stack's answer that it joined
+    /// group lost once joined, which is joined again at the redial for good. Nothing is a
+    /// transport meanwhile. The link goes at the seam where the session read the stack's answer that it joined
     /// (`seams::group_join_answered`), once for each join and for nothing else. The CONTROL is a
     /// join whose link stays, which the session holds as a transport from the open. Turned red by
-    /// a join again whose link did not open read as a lost group (`GroupFace::life_input` telling
-    /// the life the join went on when the session is built), whose next join waits a second, and
-    /// by a join counted as a transport before its first step (`GroupFace::joined`). The retry
-    /// is `group-join-retry`'s, beyond zenoh-pico's open of a group.
+    /// a join again whose link did not open read as a lost group (`GroupPump::told` answering
+    /// `Came::Up` before its first JOIN left), which never ends the session, and by a join counted as
+    /// a transport before its first step (`Groups::groups_up`). The retry is `group-join-retry`'s,
+    /// beyond zenoh-pico's open of a group.
     #[cfg(all(feature = "group", feature = "group-join-retry"))]
     #[test]
     fn a_group_whose_link_goes_before_its_first_step_is_joined_again_at_the_opens_pace() {
@@ -1874,7 +2046,13 @@ mod under_way {
                 closed.borrow_mut().push(link);
             }
         });
-        let engine = open_joining(&sim, &transport, retried, Vec::new());
+        let config =
+            crate::tests::group_stack::member_config(1, group_at).with(|config| CoopConfig {
+                limits: crate::tests::rejoined_after(1_000),
+                persistence: retried,
+                ..config
+            });
+        let engine = open_begun(&sim, &transport, config).expect("the open begins the join");
         assert!(!engine.has_transport(), "a join whose link did not open");
         sim.advance_ms(100);
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
@@ -1894,7 +2072,7 @@ mod under_way {
             asked.handles(group_at),
             "the seam ran once for each join, and its link went there"
         );
-        assert_eq!(closed.borrow().len(), 3);
+        assert_eq!(closed.borrow().len(), 3, "asked at each wait of the bound");
         drop(engine);
         transport.release_drive(word);
     }
@@ -1968,12 +2146,12 @@ mod under_way {
     /// reports failed after the open returned: one the open requires
     /// (`OpenPersistence::listen_required`, the default) fails the open by its row, and so does
     /// one not required that leaves the session nothing else; one not required beside a port is
-    /// passed over, never joined again, and the open goes on listening; under a retry the open
+    /// passed over, never joined again, and the open goes on listening; under a retry the session
     /// joins it again at the pace of its persistence until the program joins it or the bound
     /// passes. The CONTROL is the join under way, which opens. Turned red by a refusal at the
-    /// open that fails it whatever the persistence (`Groups::join_groups` not asking
-    /// `LinkPlan::goes_on_without`), by one passed over while nothing else stands, and by an open
-    /// that tries the group once whatever its retry (`LinkPlan::listen_retrying` not asked).
+    /// open that fails it whatever the persistence (`LinkPlan::rest_unreached` not asked for a
+    /// group), by one passed over while nothing else stands, and by an open that tries the group
+    /// once whatever its retry (`group_link_times` not reading `OpenPersistence::listen`).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_refused_at_the_open_is_judged_as_one_refused_after_it() {
@@ -2044,9 +2222,16 @@ mod under_way {
 
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([Join::Refused]);
-        let engine = open_with(&sim, &transport, config(retried(1_000), Vec::new()))
-            .expect("joined again within the bound");
-        assert_eq!(asked.opens(group_at), 2, "joined again by the open");
+        let engine = open_begun(&sim, &transport, config(retried(1_000), Vec::new()))
+            .expect("the open begins the join");
+        assert_eq!(asked.opens(group_at), 1, "asked by the open");
+        sim.advance_ms(100);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        assert_eq!(
+            asked.opens(group_at),
+            2,
+            "joined again after the first wait"
+        );
         let again = asked.port(group_at);
         transport.event(again, ProgramEvent::Connected).unwrap();
         assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
@@ -2057,12 +2242,18 @@ mod under_way {
         // A bound of 150 ms: a wait of 100 ms, then the 50 ms left of it, then none.
         let (transport, asked, word) = bound_transport();
         asked.answer_joins([Join::Refused, Join::Refused, Join::Refused]);
-        refused_by_link(open_with(
-            &sim,
-            &transport,
-            config(retried(150), Vec::new()),
-        ));
+        let engine = open_begun(&sim, &transport, config(retried(150), Vec::new()))
+            .expect("the open begins the join");
+        sim.advance_ms(100);
+        assert_eq!(SessionDrive::step_once(&*engine, 0), Ok(()));
+        sim.advance_ms(50);
+        assert_eq!(
+            SessionDrive::step_once(&*engine, 0),
+            Err(StepRefused::Closed),
+            "the bound passed and the group was required"
+        );
         assert_eq!(asked.opens(group_at), 3, "asked at each wait of the bound");
+        drop(engine);
         transport.release_drive(word);
     }
 
@@ -2071,7 +2262,7 @@ mod under_way {
     /// link did not open, where the open requires it; where it does not, and another group stands,
     /// the open goes on without it and joins the other. The CONTROL is the other group, joined
     /// once the program reports it. Turned red by an open that names no group for it
-    /// (`Session::first_group_steps` answering the session's end as `OpenError::NoEndpoint`),
+    /// (`Session::settle_groups` answering the session's end as `OpenError::NoEndpoint`),
     /// and by a report the open does not judge before it returns.
     #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     #[test]
@@ -2139,10 +2330,9 @@ mod under_way {
     /// it, and so does one not required that leaves the session nothing else; one not required
     /// beside a port that listens is passed over, never joined again, while the session goes on
     /// listening. The CONTROL is the step before the report. Turned red by a refused join read
-    /// as a lost group whatever the persistence (`Groups::judge_group` letting it be), by a
+    /// as a lost group whatever the persistence (`LinkPlan::rest_unreached` not asked for a group), by a
     /// requirement read without what else the session holds (`LinkPlan::holds_else`), and by a
-    /// group passed over that is joined again at the redial (`Groups::group_rested` not passing
-    /// it over).
+    /// group passed over that is joined again at the redial (`FaceLife` not settled by it).
     #[cfg(feature = "group")]
     #[test]
     fn a_group_join_refused_after_the_open_with_nothing_to_retry_is_judged_at_once() {

@@ -25,7 +25,8 @@
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 use wz_capi_pico::{
@@ -60,9 +61,9 @@ fn peer() -> z_owned_config_t {
 /// first.
 #[test]
 fn a_connection_whose_handshake_fails_is_closed_with_nothing_written_on_it() {
+    let _program = crate::programs::admit();
     /// An OpenSyn of a cookie one byte long, behind the two bytes a stream gives its length.
     const OPEN_SYN: [u8; 7] = [5, 0, 0x02, 0x0a, 0x00, 0x01, 0x5a];
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     streams.record_next();
@@ -305,6 +306,7 @@ mod wire {
 fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
     use wz_session_core::policy::{EntityKeyDeclaration, Original};
 
+    let _program = crate::programs::admit();
     let told = entities_told(peer());
     assert_eq!(
         told,
@@ -323,6 +325,7 @@ fn each_entity_names_its_key_as_the_builds_entity_key_declaration_says() {
 fn each_session_of_one_build_names_its_entities_keys_as_its_own_value_says() {
     use wz_session_core::policy::EntityKeyDeclaration;
 
+    let _program = crate::programs::admit();
     for (value, keys) in [
         (c"zenoh", EntityKeyDeclaration::Zenoh),
         (c"zenoh-pico", EntityKeyDeclaration::ZenohPico),
@@ -343,6 +346,7 @@ fn each_session_of_one_build_names_its_entities_keys_as_its_own_value_says() {
 #[cfg(all(feature = "liveliness", feature = "config-policy"))]
 #[test]
 fn each_session_of_one_build_retracts_a_token_as_its_own_retraction_naming_says() {
+    let _program = crate::programs::admit();
     for (value, names_key) in [(c"none", false), (c"declared", true)] {
         let named = token_retractions(stating(peer(), c"retraction-naming", value));
         assert_eq!(
@@ -393,7 +397,6 @@ fn entities_told(mut dialler: z_owned_config_t) -> Vec<String> {
     ) {
     }
 
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     // SAFETY: fresh configs, which the opens consume.
@@ -541,7 +544,6 @@ fn token_retractions(mut dialler: z_owned_config_t) -> Vec<bool> {
         z_session_loan, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     };
 
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     // SAFETY: fresh configs, which the opens consume.

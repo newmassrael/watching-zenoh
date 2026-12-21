@@ -34,7 +34,7 @@ fn subscribe(engine: &IpEngine, keyexpr: &str, history: bool) -> (EntityRow, Hea
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
+            wz_capi_port::ListenerAsk::liveliness_subscriber(history, sink),
         )
         .expect("the engine has liveliness")
         .id;
@@ -68,7 +68,7 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
                 "demo/alive/a",
                 WireKey::literal(),
                 Some(RetractionKey::literal()),
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -77,7 +77,7 @@ fn a_token_reaches_the_router_and_goes_when_retracted() {
                 "demo/alive/b",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -134,7 +134,7 @@ fn a_token_holds_the_declaration_its_key_is_named_by() {
                 "demo/alive/x",
                 WireKey::aliased(prefix, Some("/x".to_owned())),
                 Some(RetractionKey::declared(prefix, "/x")),
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -177,8 +177,10 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
     use super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::{client_config, config_zid, ROUTER_ZID};
     use crate::InitialFinal;
-    use wz_capi_port::{DeclareRequest, EntityOrder, OwnPrefix};
+    use wz_capi_port::OwnPrefix;
     use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::session_tables::own_key::{KeyStated, RowAsk};
+    use wz_session_core::session_tables::ListenerAsk;
     use wz_session_core::wire_dialect::WireDialect;
     use wz_session_core::WhatAmI;
 
@@ -220,23 +222,28 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
                     .spoken_in(WireDialect::Pico),
             );
             sim.turns_until("the session to hold its face", || session.faces_up() == 1);
-            let token = session
-                .declare_entity(DeclareRequest {
-                    keyexpr: "demo/alive/pico",
-                    own: OwnPrefix::Whole,
-                    held: None,
-                    announced: false,
-                    retracts_naming_key: true,
-                    links: EntityLinks::ANY,
-                    order: EntityOrder::token(),
-                })
+            let key = KeyStated {
+                cut: OwnPrefix::Whole,
+                held: None,
+                retracts: true,
+                announced: false,
+                gated: true,
+            };
+            let mut order = Some(ListenerAsk::token(()));
+            let (token, _) = session
+                .declare_row(
+                    "demo/alive/pico",
+                    key,
+                    EntityLinks::ANY,
+                    RowAsk::Listener(&mut order),
+                )
                 .expect("the engine has liveliness");
             let order = || remote.seen(|seen| seen.declaration_order.clone());
             sim.turns_until("the peer to be told the token", || {
                 order().contains(&"token")
             });
             if retracted {
-                session.undeclare_entity(token.id);
+                session.undeclare_entity(token);
                 sim.turns_until("the token's retraction", || {
                     order().contains(&"undeclare-token")
                 });
@@ -270,7 +277,7 @@ fn the_close_takes_the_sessions_tokens_out_of_its_tables() {
                 "demo/closing/token",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .expect("the engine has liveliness");
         assert_eq!(
@@ -461,7 +468,7 @@ fn a_session_that_tells_itself_tells_its_own_subscribers_its_own_tokens() {
                         key,
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::token(),
+                        wz_capi_port::ListenerAsk::token(()),
                     )
                     .expect("the engine has liveliness")
                     .id
@@ -523,7 +530,7 @@ fn the_close_tells_its_own_subscribers_nothing_of_its_tokens() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::token(),
+                    wz_capi_port::ListenerAsk::token(()),
                 )
                 .expect("the engine has liveliness")
                 .id
@@ -599,7 +606,7 @@ fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_decl
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(true, sink),
+                wz_capi_port::ListenerAsk::liveliness_subscriber(true, sink),
             )
             .expect("the engine has liveliness")
             .id;
@@ -640,7 +647,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
                 "demo/mine",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::token(),
+                wz_capi_port::ListenerAsk::token(()),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -721,7 +728,7 @@ fn a_new_link_is_asked_again_for_a_liveliness_subscriber_as_the_dialect_says() {
                     "demo/mine",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::token(),
+                    wz_capi_port::ListenerAsk::token(()),
                 )
                 .map(|declared| declared.id)
                 .expect("the engine has liveliness");

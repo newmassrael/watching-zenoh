@@ -4,8 +4,8 @@
 //! A member whose group socket fills. Each put is written through the group's transmit state on
 //! the putting thread and offered to the socket from where it was encoded; what a full socket
 //! makes of it is the session's `multicast-send-hold` policy, which only a build with the hold
-//! can turn on: on, the frame is held in the driver's slot and the next put offers it first and
-//! waits for the socket within its own wait; off, upstream's, the put waits on the socket until it
+//! can turn on: on, the link keeps the frame and the next put offers it first and waits for the
+//! socket within its own wait; off, upstream's, the put waits on the socket until it
 //! takes the frame. Nothing reads the session until a
 //! test says so. Each test but one runs in both forms of the engine's calls: where a read task
 //! steps the session (`threads`), and where the program's own reads step each group's session
@@ -23,11 +23,11 @@ use wz_session_core::app_link_table::{
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::qos::{CongestionControl, Priority};
+use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::client_config;
-use super::group_stack::{member_config, Engine, GROUP};
+use super::group_stack::{counted, member_config, Engine, GROUP};
 use crate::tests::app_links;
 use crate::{CoopConfig, EngineHold};
 
@@ -48,8 +48,6 @@ struct Filling {
     full: AtomicBool,
     sent: AtomicUsize,
     closes: AtomicUsize,
-    /// How many times the group was joined: the open's join, then each join again.
-    opens: AtomicUsize,
     link: Mutex<Option<LinkHandle>>,
 }
 
@@ -61,7 +59,6 @@ impl AppPort for FillingPort {
             return ProgramOpen::Refused;
         }
         *self.0.link.lock().unwrap() = Some(link);
-        self.0.opens.fetch_add(1, Ordering::SeqCst);
         ProgramOpen::Up
     }
 
@@ -154,6 +151,7 @@ fn put_with(engine: &Engine, congestion: CongestionControl) -> Duration {
 /// Read `member` until `done`, for at most five seconds, as its form reads it: by its read task
 /// where its reads run beside the program's calls (`threads`), and by the test's own reads, on
 /// the thread that opened and calls it, where they do not.
+#[cfg(feature = "multicast-send-hold")]
 fn read_until(member: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     #[cfg(feature = "threads")]
     SessionDrive::start_read_task(member).expect("the read task starts");
@@ -194,16 +192,16 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
         "the put whose frame is held took {took:?}"
     );
     assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
-        0,
+        member.group_congestion_drops(),
+        counted(0),
         "a frame the driver holds is no drop"
     );
 
     for dropped in 1..=2 {
         let took = put_with(&member, CongestionControl::Drop);
         assert_eq!(
-            member.group_congestion_drops(Priority::DEFAULT),
-            dropped,
+            member.group_congestion_drops(),
+            counted(dropped),
             "a droppable put behind the held frame is dropped and counted"
         );
         assert!(took >= DROP_WAIT, "dropped after {took:?}, before its wait");
@@ -225,8 +223,8 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
         stack.sent.load(Ordering::SeqCst) > before
     });
     assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
-        2,
+        member.group_congestion_drops(),
+        counted(2),
         "the held frame leaves as it was sent, not as a drop"
     );
     SessionDrive::close(&*member);
@@ -265,8 +263,8 @@ fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
         "the frame left once the socket took datagrams"
     );
     assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
-        0,
+        member.group_congestion_drops(),
+        counted(0),
         "a put that waited for the socket is no drop"
     );
     SessionDrive::close(&*member);
@@ -338,7 +336,7 @@ fn replies_on_a_full_socket(holds: bool, member: EngineHold<Engine>, stack: &Fil
             &wz_session_core::metadata::PushMetadata::default(),
         )
         .expect("a push of a short key");
-        OwnedSend::publication(push, true, Priority::DEFAULT)
+        OwnedSend::publication(push, true, wz_session_core::qos::Priority::DEFAULT)
     };
     member.stage_group_replies(1, reply);
     assert_eq!(
@@ -450,8 +448,8 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
     stack.full.store(true, Ordering::SeqCst);
     put_with(&member, CongestionControl::Drop);
     assert_eq!(
-        member.group_congestion_drops(Priority::DEFAULT),
-        0,
+        member.group_congestion_drops(),
+        counted(0),
         "CONTROL: the first frame is held, not dropped"
     );
 
@@ -461,7 +459,7 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
         took < Duration::from_secs(5),
         "a blocking put waited {took:?}"
     );
-    assert_eq!(member.group_congestion_drops(Priority::DEFAULT), 1);
+    assert_eq!(member.group_congestion_drops(), counted(1));
     assert!(!SessionDrive::is_closed(&*member), "the session is open");
     assert_eq!(
         stack.closes.load(Ordering::SeqCst),
@@ -484,7 +482,7 @@ fn a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing() {
 /// marks the group's row due at once, in either form of the engine's calls, so the read offers the
 /// frame again on the group's tick and not at the next beacon a minute away. CONTROL: the socket
 /// takes nothing while it is full. Turned red by a tell that leaves its group's row due as it was
-/// (`GroupTx::left`).
+/// (`GroupTx::send`).
 #[cfg(feature = "multicast-send-hold")]
 #[test]
 fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
@@ -501,7 +499,7 @@ fn a_declaration_the_full_socket_refused_marks_the_groups_row_due_at_once() {
         "demo/group/told",
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(
+        wz_capi_port::ListenerAsk::subscriber(
             Locality::Any,
             wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
         ),
@@ -552,72 +550,4 @@ fn a_step_that_leaves_its_frame_held_keeps_the_groups_row_due_on_its_tick() {
          {at_the_beacon}"
     );
     SessionDrive::close(&*member);
-}
-
-/// The looks of a group's row, from the open's, and the session's lock they took: equal where each
-/// look took the lock once, as a face's look takes it.
-fn looks_and_locks(member: &Engine) -> (usize, usize) {
-    (
-        member.takes.group_looks.load(Ordering::SeqCst),
-        member.takes.group_look_locks.load(Ordering::SeqCst),
-    )
-}
-
-/// The stack loses the group's link: it tells the session the link is closed.
-fn lose_the_link(stack: &Filling, transport: &AppTransport) {
-    let link = stack.link.lock().unwrap().expect("the group was joined");
-    let _ = transport.event(link, ProgramEvent::Closed);
-}
-
-/// The looks of a group's row up to the end of its lost session's reading each take the session's
-/// lock once, in either form of the engine's calls: the open's look, which builds the session of
-/// the join the stack answered, and the look that reads the end make their change of the group's
-/// send half with the row's send place taken before the lock where another thread's send may hold
-/// it, and under the lock on one thread, never by letting the lock go and taking it again.
-/// CONTROL: the end was read, and a look was made. Turned red by a look that lets the session's
-/// lock go to take the row's send place (`Session::group_look`).
-#[test]
-fn a_lost_groups_end_is_read_by_looks_that_take_the_session_once() {
-    let (member, stack, transport) = open_filling_with(false, |config| {
-        config.limits = crate::tests::rejoined_after(60_000);
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
-    })
-    .expect("off is in every build's domain");
-    lose_the_link(&stack, &transport);
-    read_until(&member, "the end to be read", || {
-        member.takes.group_end_waits.load(Ordering::SeqCst) > 0
-    });
-    SessionDrive::close(&*member);
-    let (looks, locks) = looks_and_locks(&member);
-    assert!(looks > 0, "CONTROL: the group's row was looked at");
-    assert_eq!(locks, looks, "each look took the session's lock once");
-}
-
-/// The looks of a group's row up to the join again of its lost session each take the session's
-/// lock once, in either form of the engine's calls: the look whose join again places the next
-/// join's send part in the row takes the row's send place before the lock where another thread's
-/// send may hold it, and under the lock on one thread. CONTROL: the stack was asked to join the
-/// group again. Turned red by a look that lets the session's lock go to take the row's send place
-/// (`Session::group_look`), or by a join's answer that a second look of the turn opens.
-#[test]
-fn a_lost_group_is_joined_again_by_looks_that_take_the_session_once() {
-    let (member, stack, transport) = open_filling_with(false, |config| {
-        config.limits = crate::tests::rejoined_after(100);
-        config.groups[0].profile.lease_ms = 180_000;
-        config.groups[0].profile.join_interval_ms = 60_000;
-    })
-    .expect("off is in every build's domain");
-    lose_the_link(&stack, &transport);
-    read_until(&member, "the group to be joined again", || {
-        stack.opens.load(Ordering::SeqCst) == 2
-    });
-    SessionDrive::close(&*member);
-    let (looks, locks) = looks_and_locks(&member);
-    assert_eq!(
-        stack.opens.load(Ordering::SeqCst),
-        2,
-        "CONTROL: the group was joined again"
-    );
-    assert_eq!(locks, looks, "each look took the session's lock once");
 }

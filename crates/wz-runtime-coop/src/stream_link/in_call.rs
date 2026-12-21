@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A frame written whole in the call that sends it: the stream is handed the frame where the
+//! session encoded it, and what it did not take is handed to it again once it has room, as
+//! zenoh-pico's send does in its socket's write under its transmit lock
+//! (`vendor/zenoh-pico/src/link/link.c` @ `z_result_t _z_link_send_wbuf(`). Nothing of a frame is
+//! left for another step, so no read and no service of the link writes.
+//!
+//! A frame whose stream takes no byte of it for the session's `wait_before_close` is let go and its
+//! link stands, as zenoh-pico keeps the transport a send of it failed on
+//! (`vendor/zenoh-pico/src/transport/common/tx.c` @
+//! `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`): what it costs is the
+//! session's expiry policy to settle. One the stream took in part ends the link
+//! ([`LostCause::Timeout`]), its peer reading the rest as no frame. Each byte it takes gives it the
+//! whole wait again, so a peer that reads slowly is not cut off; one that takes none again is
+//! asked once for each frame behind and waited for by none, as each such wait would keep the
+//! session's other peers from its KeepAlives. The wait is made under what the
+//! send holds, a transmit lock its session's other sends on the link wait behind, and never what
+//! the link's reader steps under.
+
+use super::*;
+
+/// Whether the ring may hold a record behind the one written: frames published out of the order
+/// they were lent in, or left for a later write.
+const MANY: bool = wz_session_core::tx_ring::RING_RECORDS > 1;
+
+impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
+    /// Whether a published record leads the ring unwritten: one published behind a frame the
+    /// session still writes, which leaves with that frame, or one left for a later write.
+    pub(super) fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
+        MANY && tx.region().owes() && !tx.region().parked()
+    }
+
+    /// Wait for the stream's room, `left_us` at most and no longer than a write of the link's waits
+    /// whole, and not at all once such a wait was spent (`TxHalf::note_spent`): whether it has some
+    /// and how long the wait took, which `left_us` is less by.
+    // The one wait for room, a write's and a question's: out of line, so each asks by a call.
+    #[inline(never)]
+    fn wait_room(&self, left_us: &mut u64) -> (bool, u64) {
+        let whole_us = self.stream().map_or(0, StreamState::write_wait_us);
+        let wait_us = match self.tx.wait_spent() {
+            true => 0,
+            false => whole_us.min(*left_us),
+        };
+        let (room, took_us) = self.stream_socket().wait_writable(wait_us);
+        if !room && wait_us == whole_us {
+            self.tx.note_spent();
+        }
+        // Counted at least a tick, so a stream whose answer of room its writes do not bear out
+        // still spends the wait.
+        *left_us = wait_us.saturating_sub(took_us.max(SERVICE_WAIT_US));
+        (room, took_us)
+    }
+
+    /// Hand the stream `bytes`, of a frame published under `mark` and begun already where `begun`,
+    /// until it took them all, waiting for its room where it has none: how many it took, them all or,
+    /// of a frame it took no byte of for the link's whole wait, none. The failure the link ends with
+    /// is the stream's, or the wait spent with the frame begun.
+    fn write_whole(&self, bytes: &[u8], mut begun: bool, mark: u8) -> Result<usize, SocketFault> {
+        #[cfg(not(feature = "quic"))]
+        let _ = mark;
+        let socket = self.stream_socket();
+        begun |= socket.takes_uncounted();
+        let mut rest = bytes;
+        let mut left_us = u64::MAX;
+        let mut full = false;
+        // A stream whose write waits is asked first, its write saying nothing of the room left.
+        let mut ready = socket.writes_now();
+        loop {
+            if ready {
+                #[cfg(feature = "quic")]
+                let taken = socket.write_lane(rest, Priority::from_wire(mark))?;
+                #[cfg(not(feature = "quic"))]
+                let taken = socket.write(rest)?;
+                rest = rest.get(taken..).unwrap_or_default();
+                if rest.is_empty() {
+                    self.tx.note_full(full);
+                    return Ok(bytes.len());
+                }
+                full = true;
+                if taken > 0 {
+                    // Each byte taken gives the link its whole wait again.
+                    self.tx.note_full(true);
+                    begun = true;
+                    left_us = u64::MAX;
+                }
+            }
+            if left_us == 0 || !self.wait_room(&mut left_us).0 {
+                self.tx.note_spent();
+                return match begun {
+                    true => Err(SocketFault::TAKES_NOTHING),
+                    false => Ok(0),
+                };
+            }
+            ready = true;
+        }
+    }
+
+    /// Write `frame`, published under `mark` and leading the ring, whole: its length, or none where
+    /// the stream took no byte of it ([`Self::hand_over`] then lets it go).
+    pub(super) fn write_frame(
+        &self,
+        _tx: &TxHold<'_, C>,
+        frame: &[u8],
+        mark: u8,
+    ) -> Result<usize, SocketFault> {
+        self.write_whole(frame, false, mark)
+    }
+
+    /// Write what was published behind the frame `through` says was written.
+    pub(super) fn settle(&self, tx: &TxHold<'_, C>, through: &wz_session_core::tx_ring::Through) {
+        if MANY && through.owes {
+            self.write_owed(tx);
+        }
+    }
+
+    /// Write every record the ring has published up to the first the session still writes, each
+    /// whole; what was published is dropped on a link that has ended, and behind a frame the stream
+    /// took nothing of.
+    #[inline(never)]
+    pub(super) fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
+        let region = tx.region();
+        region.unpark();
+        let mut took = false;
+        if self.unwritable() {
+            self.discard(tx);
+            return Wrote { done: true, took };
+        }
+        while MANY {
+            let Some(mark) = region.first_mark() else {
+                break;
+            };
+            let mut failed = None;
+            let written = self.write_records(region, mark, &mut failed);
+            if written.is_err() {
+                failed = Some(SocketFault::RING_BROKEN);
+            }
+            if let Some(e) = failed {
+                self.fail(tx, e);
+                break;
+            }
+            took = written != Ok(0);
+            if !took {
+                self.discard(tx);
+                break;
+            }
+        }
+        Wrote { done: true, took }
+    }
+
+    /// Write the ring's first published record, marked `mark`.
+    #[cfg(not(all(
+        any(test, wz_link_parks),
+        not(any(feature = "quic", feature = "posted-writes"))
+    )))]
+    fn write_records(
+        &self,
+        region: &TxRegion<C>,
+        mark: u8,
+        failed: &mut Option<SocketFault>,
+    ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
+        region.write_first(|record| match self.write_whole(record, false, mark) {
+            Ok(taken) => taken,
+            Err(e) => {
+                *failed = Some(e);
+                0
+            }
+        })
+    }
+
+    /// Write every record published one after another from the ring's first, marked `mark`, in one
+    /// write of the stream, and what it did not take of them a record at a time.
+    #[cfg(all(
+        any(test, wz_link_parks),
+        not(any(feature = "quic", feature = "posted-writes"))
+    ))]
+    fn write_records(
+        &self,
+        region: &TxRegion<C>,
+        mark: u8,
+        failed: &mut Option<SocketFault>,
+    ) -> Result<usize, wz_session_core::tx_ring::RingBroken> {
+        region.write_published(|records| {
+            let mut passed = match self.stream_socket().writes_now() {
+                true => match self.stream_socket().write_gather(records) {
+                    Ok(taken) => taken,
+                    Err(e) => {
+                        *failed = Some(e);
+                        return 0;
+                    }
+                },
+                false => 0,
+            };
+            let mut written = 0usize;
+            for record in records {
+                if let Some(rest) = record.get(passed..).filter(|rest| !rest.is_empty()) {
+                    match self.write_whole(rest, rest.len() < record.len(), mark) {
+                        // The walk lets go of it with every record left.
+                        Ok(0) => return 0,
+                        Ok(_) => {}
+                        Err(e) => {
+                            *failed = Some(e);
+                            return 0;
+                        }
+                    }
+                }
+                passed = passed.saturating_sub(record.len());
+                written = written.saturating_add(record.len());
+            }
+            written
+        })
+    }
+
+    /// No frame is held back from the stream: no framing of this build writes units of its own.
+    #[cfg(any(
+        wz_link_parks,
+        all(
+            test,
+            wz_many_records,
+            not(any(feature = "quic", feature = "posted-writes"))
+        )
+    ))]
+    pub(super) fn holds_frames_back(&self) -> bool {
+        false
+    }
+
+    /// Every send wrote its frame, so the link's reader has none to write.
+    pub(super) fn write_rest(&self) {}
+
+    /// As [`Self::write_rest`].
+    pub(super) fn write_rest_last(&self) {}
+
+    /// As [`Self::write_rest`]: no service waits for the stream's room.
+    pub(super) fn waited_to_write(&self) -> bool {
+        false
+    }
+
+    // A link whose stream failed a write owes its session the step that ends it
+    // (`Self::owes_its_end`), and nothing else: no frame is left for another step.
+    pub(crate) fn owes_write(&self) -> bool {
+        self.owes_its_end()
+    }
+
+    pub(crate) fn owes_write_if_free(&self) -> Option<bool> {
+        Some(self.owes_its_end())
+    }
+
+    /// Room for a frame in `lane`, lent with `lend`. The stream is asked only where the last frame
+    /// found it full (`TxHalf::met_full`), and for its writes' word where they say nothing of the
+    /// room left (`StreamSocket::WRITES_NOW`): a message that may be dropped is then dropped before
+    /// a byte of it is written. One that may not be and is lent its room asks nothing: it waits in
+    /// its write, as zenoh-pico's waits. The link's send half is not held across the wait, which is a
+    /// write's ([`Self::wait_room`]). A link that has ended answers room, so the send that follows
+    /// reports the end.
+    pub(super) fn room_for(
+        &self,
+        lend: bool,
+        lane: TxLane,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxLent>) {
+        let mut answer = RoomAnswer::at_once(LinkRoom::Free);
+        let waits_in_write = lend && matches!(wait, RoomWait::Block { wait_us } if wait_us != 0);
+        if !waits_in_write
+            && (self.tx.met_full() || !self.stream_socket().writes_now())
+            && !self.unwritable()
+        {
+            let (room, waited_us) = self.wait_room(&mut wait.wait_us());
+            answer.waited_us = waited_us;
+            if !room {
+                answer.room = LinkRoom::Congested;
+                return (answer, None);
+            }
+            self.tx.note_full(false);
+        }
+        if !lend && !cfg!(wz_room_promises) {
+            return (answer, None);
+        }
+        let tx = self.tx.hold();
+        #[cfg(wz_room_promises)]
+        if !self.room_past_promises(&tx, lane) {
+            answer.room = LinkRoom::Congested;
+            return (answer, None);
+        }
+        if !lend || self.unwritable() {
+            return (answer, None);
+        }
+        let mut lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
+        // Records left for a later write leave now, for their room.
+        if MANY && lent.is_none() && tx.region().owes() {
+            self.write_owed(&tx);
+            lent = tx.region().lend_for(usize::MAX, self.headroom(), lane);
+        }
+        (answer, lent)
+    }
+}

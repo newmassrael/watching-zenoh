@@ -974,7 +974,7 @@ mod tests {
             compression: false,
         };
         let key = GroupJoin {
-            endpoint: String::from(KEY_GROUP),
+            endpoint: KEY_GROUP,
             profile,
             is_shm: false,
             declarations: GroupDeclarations::Entities,
@@ -996,9 +996,8 @@ mod tests {
             },
         ];
         let joins = crate::session::session_group_joins(
-            alloc::vec![key],
-            rows,
-            true,
+            Some(key),
+            &rows,
             profile,
             GroupDeclarations::Entities,
         )
@@ -1007,7 +1006,7 @@ mod tests {
             .iter()
             .map(|join| {
                 (
-                    join.endpoint.as_str(),
+                    join.endpoint,
                     join.slot,
                     join.loopback,
                     join.profile.max_sessions,
@@ -1038,6 +1037,44 @@ mod tests {
         assert!(joins
             .iter()
             .all(|join| join.profile.lease_ms == 10_000 && !join.is_shm));
+    }
+
+    /// A config that names no row makes no list, and takes nothing of the heap for one: the open
+    /// reads the key's group where it lies. The CONTROL is the same key with a row after it, whose
+    /// list holds both. Turned red by a list made for the key's group alone, which every open of a
+    /// session with no group pays for too.
+    #[test]
+    fn no_list_is_made_where_no_row_is_named() {
+        use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+        let profile = GroupProfile {
+            lease_ms: 10_000,
+            join_interval_ms: 2_500,
+            max_sessions: None,
+            seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+            req_id_res: 0x02,
+            batch_size: 2048,
+            is_qos: false,
+            compression: false,
+        };
+        let key = GroupJoin {
+            endpoint: KEY_GROUP,
+            profile,
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: LinkSlot::group(0),
+            loopback: None,
+        };
+        let list = |keyed, rows: &[SessionGroup]| {
+            crate::session::session_group_joins(keyed, rows, profile, GroupDeclarations::Entities)
+                .expect("room for the joins")
+                .capacity()
+        };
+        assert_eq!((list(None, &[]), list(Some(key), &[])), (0, 0));
+        let row = SessionGroup {
+            endpoint: String::from("udp/239.10.0.3:7452#iface=lo"),
+            options: GroupOptions::default(),
+        };
+        assert_eq!(list(Some(key), &[row]), 2, "CONTROL: the key and one row");
     }
 
     /// The document's rows join first (a door row of one's id in its place), then the group

@@ -506,6 +506,8 @@ impl Core {
     /// The place of the live row `handle` names, or with `retired_too` of a retired one.
     #[inline(never)]
     fn find(meta: &[Meta], handle: RawHandle, retired_too: bool) -> Option<usize> {
+        #[cfg(test)]
+        finds::one();
         let place = handle.place();
         let slot = meta.get(place)?;
         let named = slot.named() == handle.generation()
@@ -1071,12 +1073,39 @@ fn find_row<L: RowLayout>(
     handle: RawHandle,
     retired_too: bool,
 ) -> Option<NonNull<u8>> {
+    #[cfg(test)]
+    finds::one();
     let place = handle.place();
     let slot = meta.get(place)?;
     let named = slot.named() == handle.generation()
         && (slot.state == State::Live || (retired_too && slot.state == State::Retired));
     // SAFETY: `place` is a slot of the metadata column, whose length is the rows column's.
     named.then(|| unsafe { rows.row(place, stride) })
+}
+
+/// How many times a row was looked for on this thread, which a test of how often a path looks for
+/// one reads: by its handle at [`find_row`] and `Core::find`, and by what it keeps where its table
+/// searches for it.
+#[cfg(test)]
+pub(crate) mod finds {
+    std::thread_local! {
+        static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One more.
+    pub(crate) fn one() {
+        MADE.with(|made| made.set(made.get().wrapping_add(1)));
+    }
+
+    /// How many `path` makes, with what it answers.
+    pub(crate) fn of<T>(path: impl FnOnce() -> T) -> (usize, T) {
+        let before = MADE.with(core::cell::Cell::get);
+        let answer = path();
+        (
+            MADE.with(core::cell::Cell::get).wrapping_sub(before),
+            answer,
+        )
+    }
 }
 
 /// The next slot at or after `cursor` whose state is `state`, the cursor moved past it: its handle,
@@ -3211,6 +3240,21 @@ pub struct Vacant<'a, K, T> {
 }
 
 impl<'a, K, T> Vacant<'a, K, T> {
+    /// The slot as one of a table of rows of `Of`, named by kind `Named`: its own table's, which
+    /// a body that takes a slot of one of several tables answers apart from its rows' type.
+    ///
+    /// # Safety
+    /// The slot is written, if at all, as one of the table it was taken of.
+    pub(crate) unsafe fn retyped<Named, Of>(self) -> Vacant<'a, Named, Of> {
+        let taken = core::mem::ManuallyDrop::new(self);
+        // SAFETY: the one read of the slot taken, which `taken` never drops.
+        let raw = unsafe { core::ptr::read(&taken.raw) };
+        Vacant {
+            raw,
+            kind: PhantomData,
+        }
+    }
+
     /// The handle the row will have once written, read before it is.
     pub fn handle(&self) -> Handle<K> {
         self.raw.handle.tag()

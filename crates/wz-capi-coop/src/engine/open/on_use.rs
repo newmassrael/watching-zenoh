@@ -65,7 +65,9 @@ pub(in crate::engine) fn lend_session<
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "group")]
-        groups,
+        member_keys,
+        #[cfg(all(feature = "group", feature = "link-settings"))]
+        statements,
         tables,
         clock,
     } = asks;
@@ -160,7 +162,10 @@ pub(in crate::engine) fn lend_session<
     // Each plain table is counted as the plan counts its rows and takes them at its first row,
     // none of them in the state.
     #[cfg(feature = "queryable")]
-    let tables = PlacedTables::counted(plan.session());
+    let tables = PlacedTables::counted(crate::arena::of_limits!(
+        crate::arena::held_queries,
+        resolve_limits(config)
+    )?);
     // A row for each set the plan counts, each face's place made as its first link that names a
     // wait is placed (`LinkRooms::make`).
     let room_places = RoomPlaces::counted(plan.face_sets()).map_err(ArenaRefused::from)?;
@@ -199,6 +204,7 @@ pub(in crate::engine) fn lend_session<
             tables,
         )
     }?;
+    let kinds = crate::arena::of_limits!(crate::arena::abi_rows, resolve_limits(config))?;
     // What makes each face's row: the table of faces is written where the session keeps it below,
     // each of its places the locked part of its face's row, made at its place's first face, the
     // groups' members' rows taken at the first member.
@@ -207,10 +213,12 @@ pub(in crate::engine) fn lend_session<
     let held = crate::held_memory::HeldMemory::of::<Abi>(
         state.block_bytes(),
         plan,
+        kinds,
+        resolve_limits(config),
         registry::App::<Abi>::decl_watcher_rows(resolve_limits(config))
             .map_err(ArenaRefused::Lend)?,
         core::mem::size_of::<direct::DirectFace<L, C, Abi>>(),
-    );
+    )?;
     let engine_at = claim.value().as_ptr();
     // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
     // of its lock lies inside it and is not null.
@@ -226,12 +234,12 @@ pub(in crate::engine) fn lend_session<
         AppHold::count_at(
             NonNull::new_unchecked(addr_of_mut!((*core).app)),
             keys,
-            plan.tables(),
+            crate::arena::of_limits!(crate::arena::table_rows, resolve_limits(config))?,
             resolve_limits(config),
         )?;
     }
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
-    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(&plan.session().kind_rows());
+    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(&kinds);
     let TransportTables {
         links: source,
         #[cfg(feature = "group")]
@@ -326,7 +334,15 @@ pub(in crate::engine) fn lend_session<
     #[cfg(any(feature = "listen", feature = "group"))]
     held.lay_places_over(&faces);
     #[cfg(feature = "group")]
-    let group_table = held.group_table(groups.0, groups.1)?;
+    let group_table = held.group_table(
+        crate::arena::group_rows(texts.groups.len()),
+        group::read_joins(
+            texts.groups,
+            #[cfg(feature = "link-settings")]
+            statements,
+        ),
+        member_keys,
+    )?;
     // SAFETY: the hold holds the state the lend wrote whole, its places' field among it, reached
     // by this write alone; the block is held by the state's held parts after its other parts,
     // which holds the plane's owner, and neither moves nor goes back before it.
@@ -444,15 +460,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         debug_assert!(laid.is_ok(), "no place is held at the open");
     }
 
-    /// The table of `rows` groups' rows, taken of the allocator now, each made where it lies and
-    /// kept there for the session's life, their member tables hashing under `member_keys`.
+    /// The table of `rows` groups' rows, taken of the allocator now, one made where it lies for each
+    /// of `joins` and kept there for the session's life, their member tables hashing under
+    /// `member_keys`.
     #[cfg(feature = "group")]
     fn group_table(
         &mut self,
         rows: usize,
+        joins: impl Iterator<Item = group::ReadJoin>,
         member_keys: group::MemberKeys,
     ) -> Result<group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
-        group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(rows, self.chains(), member_keys)
+        group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(
+            rows,
+            joins,
+            self.chains(),
+            member_keys,
+        )
     }
 
     /// The hold given up, nothing of the open refusing from here: the engine's place, what was

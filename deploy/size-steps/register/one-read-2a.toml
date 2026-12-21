@@ -1,0 +1,13 @@
+title = "one read, step 2a: the reader's seat one word, a sole read the pump's"
+design = "docs/design/one-read.md"
+section = "3.6"
+status = "branch"
+branch = "one-read-seat"
+change = "Ibfe7dabe6060675676f0822eaf5101cec2bbb29d"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# With one-read-1, over main fa9e07fbbd: nostd -272, pdef -16, api -16, ship -116; RAM +0 in each.
+# The form with concurrent-reads, which holds pump beside lead_read, is no image of the four.
+deletes = ["SeatMark", "SeatHeld", "SoleRead", "Session::stays_seated", "Lead::stays", "SeatMonitor::note_waiting", "Session::seat_waiting", "EngineHalf::seat"]
+after = ["one-read-1"]

@@ -38,6 +38,12 @@ lines of its receipt are written to products/size-<image>/receipt: `RSEC`/`PSEC`
 `FP` (scripts/lib/size_verdict.py, "The receipt"). The verdict adds the two lines that say where
 it was built.
 
+The program also names the file it measured, in a line of its own that is no line of the receipt
+(`IMAGE <path>`), and that file is kept beside the receipt as `image` with its own suffix
+(products/size-<image>/image.so, image.dll for the DLL): a size says how much moved and not what
+the code became, and a verdict asked for it disassembles the two images it was handed
+(scripts/size-verdict.sh, SIZE_VERDICT_ASM).
+
 ## A base built by another compiler
 
 When the `toolchain` source names another channel than the tree's own file, the copy takes it, and
@@ -61,7 +67,8 @@ is linked by the toolchain `ship_image.py` names and is given none.
 - `build <image> <out>`: in the action's copy, build `<image>` (`nostd`, `pdef`, `api`, `ship`)
   and write its receipt under `<out>`; exit 1 when it is not built.
 - `--selftest`: the manifest's lints, the channel read, the common capabilities, the repository of
-  one commit, the receipt's lines and the C compiler given, on synthetic input.
+  one commit, the receipt's lines, the image named and kept and the C compiler given, on synthetic
+  input.
 """
 
 from __future__ import annotations
@@ -98,6 +105,10 @@ EPOCH = "315532800"
 RECEIPT = "receipt"
 #: The lines of a build's output that are its receipt.
 KEPT = re.compile(r"^(SYM [0-9]+|RSEC|PSEC|CAP|FP) ")
+#: The line of a build's output that names the file it measured; no line of the receipt.
+IMAGE_LINE = re.compile(r"^IMAGE (\S.*)$")
+#: The file of a product that is the image measured, with that file's own suffix.
+IMAGE_FILE = "image"
 #: The fingerprint's line of a base built with its denied lints brought down to warnings.
 LINTS_LINE = "FP lints warned"
 #: The header of a manifest's table, and one that states lint levels.
@@ -119,6 +130,7 @@ case = next(c for c in g.CASES if c.id == __CASE__)
 g.build(case, env, prefixes)
 plan = g.case_build(case, env, prefixes=prefixes)
 lib = g.SHIPPED_TARGET / case.id / plan.lib.name
+print('IMAGE', lib.resolve())
 for line in subprocess.run(['readelf', '-SW', str(lib)], capture_output=True, text=True,
                            check=True).stdout.splitlines():
     print('RSEC', line)
@@ -193,6 +205,26 @@ def workspace_manifest(tree: Path) -> Path:
 def receipt_lines(output: str) -> list[str]:
     """The lines of a build's output that are its receipt."""
     return [line for line in output.splitlines() if KEPT.match(line)]
+
+
+def image_of(output: str, tree: Path) -> Path:
+    """The file a build's output names as the image it measured (`IMAGE_LINE`), a relative path read
+    from `tree`: one line and a file, or `Unbuilt`."""
+    named = [m.group(1) for m in map(IMAGE_LINE.match, output.splitlines()) if m]
+    if len(named) != 1:
+        raise Unbuilt(f"the build named {len(named)} image(s), not one")
+    path = Path(named[0])
+    path = path if path.is_absolute() else tree / path
+    if not path.is_file():
+        raise Unbuilt(f"the build named {path} as its image, which is no file")
+    return path
+
+
+def keep_image(image: Path, out: Path) -> Path:
+    """`image` copied under `out` as `IMAGE_FILE` with its own suffix; the copy."""
+    kept = out / (IMAGE_FILE + image.suffix)
+    shutil.copyfile(image, kept)
+    return kept
 
 
 def _writable(tree: Path) -> None:
@@ -318,8 +350,10 @@ def build(image: str, out: Path, root: Path) -> list[str]:
     lines = receipt_lines(output) + extra
     if not any(line.startswith("FP ") for line in lines) or not any(line.startswith("SYM ") for line in lines):
         raise Unbuilt(f"the build of {image} printed no symbol or no fingerprint")
+    measured = image_of(output, tree)
     out.mkdir(parents=True, exist_ok=True)
     (out / RECEIPT).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    keep_image(measured, out)
     return lines
 
 
@@ -358,7 +392,8 @@ def selftest() -> int:
     expect("the channel is read, and a file that names none has none",
            channel('[toolchain]\nchannel = "1.100.0"\n') == "1.100.0" and channel("[toolchain]\n") is None)
     expect("only what a build prints as its receipt is kept",
-           receipt_lines("noise\nRSEC  [ 1] .text\nSYM 4 T f\nSYM x\nPSEC .text 1 2\nCAP a\nFP rustc 1\nFPX\n")
+           receipt_lines("noise\nIMAGE /t/lib.so\nRSEC  [ 1] .text\nSYM 4 T f\nSYM x\nPSEC .text 1 2\nCAP a\n"
+                         "FP rustc 1\nFPX\n")
            == ["RSEC  [ 1] .text", "SYM 4 T f", "PSEC .text 1 2", "CAP a", "FP rustc 1"])
     given: list[str] = []
     expect("an image of the cost gate is given the pinned C compiler, and the DLL none",
@@ -375,6 +410,11 @@ def selftest() -> int:
         expect("... and a machine without it refuses the image by name", "/pinned/bin/cc" in str(err), str(err))
     expect("the program names its case where the verdict asks", "__CASE__" in IMAGE_PROGRAM
            and "'pico-default'" in IMAGE_PROGRAM.replace("__CASE__", repr(IMAGES["pdef"])))
+    # Red if either program stops naming the file it measured, or names it as a receipt's line.
+    ship_text = (Path(__file__).resolve().parent / "ship_image.py").read_text(encoding="utf-8")
+    expect("both programs name the file they measured, in a line the receipt does not keep",
+           "print('IMAGE', lib.resolve())" in IMAGE_PROGRAM and 'print(f"IMAGE {dll.resolve()}")' in ship_text
+           and receipt_lines("IMAGE /t/lib.so\n") == [])
     # Red if an image's build is named anywhere but image_argv, or names another case or profile.
     driver = Path(__file__).resolve().parents[2]
     api = image_argv("api", driver)
@@ -450,6 +490,29 @@ def selftest() -> int:
             failures.append("a directory that holds no tree is laid")
         except Unbuilt:
             pass
+
+        # Red if the image is read of another line, of no tree, or kept under another name.
+        built = tree / "target" / "libx.so"
+        built.parent.mkdir(exist_ok=True)
+        built.write_bytes(b"\x7fELF-measured")
+        expect("the image is the one file the build names, a relative path read from its tree",
+               image_of(f"RSEC x\nIMAGE {built}\nSYM 1 T f\n", root) == built
+               and image_of("IMAGE target/libx.so\n", tree) == built)
+        for what, output in (("no image line", "SYM 1 T f\n"), ("two image lines", f"IMAGE {built}\nIMAGE {built}\n"),
+                             ("a file that is not there", "IMAGE target/absent.so\n")):
+            try:
+                image_of(output, tree)
+                failures.append(f"a build output of {what} names an image")
+            except Unbuilt:
+                pass
+        out = root / "products" / "size-api"
+        out.mkdir(parents=True)
+        dll = tree / "target" / "x.dll"
+        dll.write_bytes(b"MZ-measured")
+        kept = [keep_image(built, out), keep_image(dll, out)]
+        expect("the image is kept beside the receipt as image, with its own suffix and bytes",
+               kept == [out / "image.so", out / "image.dll"]
+               and [p.read_bytes() for p in kept] == [b"\x7fELF-measured", b"MZ-measured"], kept)
 
     for failure in failures:
         print(f"size_image selftest: FAIL {failure}")

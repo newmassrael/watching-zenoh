@@ -379,7 +379,7 @@ local-queryable = [
 # of threads whose reads lead and follow each other (`wz-capi-coop`'s `read-team`), so the
 # callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's threads. The
 # session's `concurrent-reads` policy turns it on, and the zenoh-c original's own value is on
-# (`deploy/wz-config.toml`).
+# (`deploy/wz-config.toml`); off, the read task is one thread.
 concurrent-reads = [
     "wz-capi-coop?/concurrent-reads",
     "wz-capi-coop?/read-team",

@@ -165,7 +165,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Remote,
                         false,
                         false,
@@ -244,7 +244,7 @@ fn one_hand_out_hands_a_query_and_a_sample_each_to_its_own_kind() {
                     "demo/m/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             samples.fetch_add(1, Ordering::Relaxed);
@@ -260,7 +260,7 @@ fn one_hand_out_hands_a_query_and_a_sample_each_to_its_own_kind() {
                 "demo/m/a",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -348,7 +348,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -369,7 +369,7 @@ fn one_hand_off_hands_each_kind_of_record_to_its_own_plane() {
                 "demo/t/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         told.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -468,7 +468,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 "demo/p/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         heard.fetch_add(1, Ordering::Relaxed);
@@ -482,7 +482,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -498,7 +498,7 @@ fn every_lent_kind_is_read_under_one_take_of_the_session() {
                 "demo/t/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(move |_: LivelinessSample<'_>| {
                         told.fetch_add(1, Ordering::Relaxed);
@@ -607,7 +607,7 @@ fn each_lent_record_looks_its_face_up_once() {
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -623,7 +623,7 @@ fn each_lent_record_looks_its_face_up_once() {
                 "demo/t/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
                     false,
                     LivelinessSink::shared(move |_: LivelinessSample<'_>| {
                         told.fetch_add(1, Ordering::Relaxed);
@@ -753,7 +753,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                 "demo/pushed",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let free = session
@@ -771,7 +771,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
                 "demo/between/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Remote,
                     false,
                     false,
@@ -826,7 +826,7 @@ fn a_callback_runs_with_the_session_free() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let free = free.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -871,7 +871,7 @@ fn the_second_record_of_a_frame_sees_what_the_first_callback_did() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let received = received.clone();
                     let own = own.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
@@ -923,7 +923,7 @@ fn a_put_from_a_callback_leaves_while_the_frame_is_lent() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     let put = put.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
@@ -989,7 +989,7 @@ fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
                 "demo/ping",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let heard = heard.clone();
                     let answered = answered.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
@@ -1054,7 +1054,7 @@ fn a_read_from_a_callback_reads_nothing() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     let answers = answers.clone();
                     let depth = depth.clone();
@@ -1119,7 +1119,7 @@ fn a_close_from_a_callback_ends_the_read_and_lets_the_link_go_once() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let calls = calls.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         calls.fetch_add(1, Ordering::SeqCst);
@@ -1183,7 +1183,7 @@ fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
                 "demo/named",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let keys = keys.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -1233,7 +1233,7 @@ fn a_read_from_a_callback_of_the_sessions_own_put_reads_nothing() {
                 "demo/own",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let reads = reads.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -1284,7 +1284,7 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
                 "demo/own",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let (seen, later) = (seen.clone(), later.clone());
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -1303,7 +1303,7 @@ fn a_put_of_the_sessions_own_hands_every_row_its_hold_found() {
                 "demo/own",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let seen = seen.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let free = second
@@ -1354,7 +1354,7 @@ fn a_stream_of_batches_still_sends_the_keep_alive_on_time() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let received = received.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         received.fetch_add(1, Ordering::SeqCst);
@@ -1421,7 +1421,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let received = received.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         received.fetch_add(1, Ordering::SeqCst);
@@ -1516,7 +1516,7 @@ fn mixed_batch_is_dispatched_as_before() {
                 "demo/mixed",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         got.lock().unwrap().push(sample.payload.to_vec());
@@ -1562,7 +1562,7 @@ fn a_steady_stream_runs_no_bookkeeping_per_batch() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let received = received.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         received.fetch_add(1, Ordering::SeqCst);
@@ -1622,7 +1622,7 @@ fn a_stream_of_fragmented_messages_runs_no_bookkeeping() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let whole = whole.clone();
                     let torn = torn.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
@@ -1796,7 +1796,7 @@ fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let heard = heard.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         heard.fetch_add(1, Ordering::SeqCst);
@@ -1810,7 +1810,7 @@ fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
                 "demo/t",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::liveliness_subscriber(false, {
+                wz_capi_port::ListenerAsk::liveliness_subscriber(false, {
                     let heard = heard.clone();
                     wz_capi_port::LivelinessSink::shared(move |_| {
                         heard.fetch_add(1, Ordering::SeqCst);
@@ -1956,7 +1956,7 @@ fn a_run_of_declarations_holds_nothing_past_itself() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let faces = faces.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let up = session.upgrade().map_or(0, |engine| engine.faces_up());
@@ -2007,7 +2007,7 @@ fn a_frame_of_n_records_is_read_in_one_take() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         got.lock().unwrap().push(sample.payload.to_vec());
@@ -2057,7 +2057,7 @@ fn an_undeclaration_inside_the_reads_step_is_told_once() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let own = own.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let id = own.lock().unwrap().take();
@@ -2111,7 +2111,7 @@ fn a_redeclare_inside_the_reads_step_is_told() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let (handed, told) = (handed.clone(), told.clone());
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         let first = handed.fetch_add(1, Ordering::SeqCst) == 0;
@@ -2345,7 +2345,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let found = found.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
@@ -2372,7 +2372,7 @@ fn a_callback_inside_the_reads_step_finds_the_send_place_free() {
 
 /// A read reaches every face of the session's table once, after one wait: the dial role's (unless
 /// it rests beside another, `FaceMarks::rests` of its row), and each past it whose row holds a face, and no
-/// row that holds none; each turned whole, or stepped with no look where nothing of its life
+/// row that holds none, where its wait is none for input a link holds; each turned whole, or stepped with no look where nothing of its life
 /// came (`Session::row_turn`). A client that took no face turns its dial role's face alone, whatever rows
 /// its table keeps for faces to come. Turned red by a read that turns a face twice, a row no face
 /// holds, or no face at all, as a dial role's row whose mark is not held for the table's life
@@ -2399,8 +2399,129 @@ fn a_read_turns_every_face_once() {
                 + engine.takes.quiet_steps.load(Ordering::SeqCst)
         };
         let before = reached();
+        // A read that found nothing ends at its wait, so this one finds input held.
+        engine.takes.input_held.store(true, Ordering::SeqCst);
         let _ = SessionDrive::read(&*engine, false);
+        engine.takes.input_held.store(false, Ordering::SeqCst);
         assert_eq!(reached() - before, faces, "one turn of each face");
+    });
+}
+
+/// A program's step whose wait found nothing, with nothing owed and nothing due, ends there: it
+/// walks no row, takes no read slot and serves no turn of the session's own. CONTROL: the same
+/// step with input held walks the rows. Turned red by a pass that turns its rows whatever its wait
+/// found (`Session::pump_wait` without its idle end).
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_step_that_found_nothing_ends_at_its_wait() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        sim.rest(&engine);
+        let stepped = || {
+            let reached = || {
+                let takes = &engine.takes;
+                [
+                    &takes.face_passes,
+                    &takes.read_slot_takes,
+                    &takes.session_turns,
+                ]
+                .map(|count| count.load(Ordering::SeqCst))
+            };
+            let before = reached();
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            let after = reached();
+            [0, 1, 2].map(|at| after[at] - before[at])
+        };
+        assert_eq!(stepped(), [0; 3], "a step of nothing (seed {seed:#x})");
+        engine.takes.input_held.store(true, Ordering::SeqCst);
+        let [walked, taken, _] = stepped();
+        engine.takes.input_held.store(false, Ordering::SeqCst);
+        assert!(
+            walked > 0 && taken > 0,
+            "CONTROL: a step of input held walks the rows (seed {seed:#x})"
+        );
+    });
+}
+
+/// A link that owes its stack a write has its row turned by each step, whatever the step's wait
+/// finds: the room withheld, the wait finds nothing, and the write goes out once there is room.
+/// CONTROL: before the put a step reached no row. Turned red by a pass that ends at its wait with a
+/// write owed (`Session::face_entries` leaving `SiteFacts::owes_write` out).
+#[cfg(all(feature = "threads", feature = "push", feature = "listen"))]
+#[test]
+fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        sim.rest(&engine);
+        let walked = || {
+            let before = engine.takes.face_passes.load(Ordering::SeqCst);
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            engine.takes.face_passes.load(Ordering::SeqCst) - before
+        };
+        assert_eq!(walked(), 0, "CONTROL: a step of nothing (seed {seed:#x})");
+        sim.withhold_room(STAND_IN_AT);
+        engine
+            .publish_on_wire_all(
+                "demo/owed",
+                &WireKey::literal(),
+                b"w",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_express(true),
+            )
+            .expect("a put the link takes to owe");
+        assert!(
+            walked() > 0,
+            "the first step after the put (seed {seed:#x})"
+        );
+        assert!(engine.owes_write(), "CONTROL: the write is owed");
+        assert!(walked() > 0, "a step with the write owed (seed {seed:#x})");
+        sim.give_room(STAND_IN_AT);
+        sim.rest(&engine);
+        assert!(!engine.owes_write(), "the write went out (seed {seed:#x})");
+        assert!(
+            router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/owed")),
+            "and the stand-in heard it (seed {seed:#x})"
+        );
+    });
+}
+
+/// A link that waits for another link's receive buffer, one that gives the wait no entry, and one
+/// asked to end have their rows turned by the next step though its wait finds nothing: no input of
+/// the link's own ends that wait, so a step that ended there would leave the message, or the close,
+/// until other input came. CONTROL: before any is owed a step reaches no row. Turned red by a pass
+/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row with
+/// no link up or whose link waits for a buffer, or `Session::look_unwaited` without `EndFlags::over`).
+#[cfg(any(feature = "listen", feature = "group"))]
+#[test]
+fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
+    each_seed(|seed| {
+        for owed in ["a buffer", "no entry", "the end"] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            sim.rest(&engine);
+            let walked = || {
+                let before = engine.takes.face_passes.load(Ordering::SeqCst);
+                // A step that ends the session's one link may answer that it did.
+                let _ = SessionDrive::step_once(&*engine, 0);
+                engine.takes.face_passes.load(Ordering::SeqCst) - before
+            };
+            assert_eq!(walked(), 0, "CONTROL: a step of nothing (seed {seed:#x})");
+            match owed {
+                "a buffer" => engine.dial_waits_for_buffer(),
+                "no entry" => engine.dial_gives_no_entry(),
+                _ => engine.end_dial_unwoken(),
+            }
+            assert!(
+                walked() > 0,
+                "the step turns the row owed {owed} (seed {seed:#x})"
+            );
+        }
     });
 }
 
@@ -2634,12 +2755,9 @@ fn the_dial_roles_row_lies_where_the_faces_table_does() {
 }
 
 /// Whether a read steps a face with no look at its life, which it looks at only where its life's
-/// entry comes (`direct::Session::row_turn`): a build with threads that takes faces. Elsewhere
-/// each read looks at the face it turns.
-const STEPS_WITH_NO_LOOK: bool = cfg!(all(
-    feature = "threads",
-    any(feature = "listen", feature = "group")
-));
+/// entry comes (`direct::Session::row_turn`): a build that takes faces. Elsewhere each read looks
+/// at the face it turns.
+const STEPS_WITH_NO_LOOK: bool = cfg!(any(feature = "listen", feature = "group"));
 
 /// A read takes the read slot of the face it turns once, in the reader's seat: across its wait
 /// where its table is the dial role's one row and no group is joined, and for the face's turn
@@ -2658,6 +2776,8 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
             1,
             "CONTROL: the dial role's face is the one face a read turns"
         );
+        // A read that found nothing ends at its wait, so these find input held.
+        engine.takes.input_held.store(true, Ordering::SeqCst);
         for read in 1..=3 {
             let before = engine.takes.read_slot_takes.load(Ordering::SeqCst);
             let _ = SessionDrive::read(&*engine, false);
@@ -2667,6 +2787,7 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
                 "read {read} takes the slot once"
             );
         }
+        engine.takes.input_held.store(false, Ordering::SeqCst);
     });
 }
 
@@ -2675,11 +2796,9 @@ fn a_read_holds_its_slot_across_its_wait_exactly_where_one_row_is_read() {
 /// at rest after a full stream sleeps. The CONTROLs are the write owed across the reads that
 /// gather such a wait, and the waits gathered after it. Turned red by a face's entry
 /// that asks for room whatever its link owes (`look_of` answering `OwesWrite` past the write),
-/// whose every wait the stream's room ends at once.
-#[cfg(all(
-    feature = "push",
-    all(feature = "threads", any(feature = "listen", feature = "group"))
-))]
+/// whose every wait the stream's room ends at once. A link that keeps no rest owes none: its put is
+/// refused, and no wait after it asks for room.
+#[cfg(all(feature = "push", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_wait_for_room_is_not_asked_past_the_write_owed() {
     const READS: usize = 4;
@@ -2691,21 +2810,25 @@ fn a_wait_for_room_is_not_asked_past_the_write_owed() {
         sim.rest(&engine);
         sim.withhold_room(STAND_IN_AT);
         // Express, so the put goes to the link at once rather than waiting in a batch.
-        engine
-            .publish_on_wire_all(
-                "demo/owed",
-                &WireKey::literal(),
-                b"w",
-                &PublishOptions::put()
-                    .with_locality(Locality::Remote)
-                    .with_express(true),
-            )
-            .expect("a put the link takes to owe");
+        let put = engine.publish_on_wire_all(
+            "demo/owed",
+            &WireKey::literal(),
+            b"w",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_express(true),
+        );
+        assert_eq!(
+            (put.is_ok(), engine.owes_write()),
+            (cfg!(wz_runtime_link_owes), cfg!(wz_runtime_link_owes)),
+            "CONTROL: the link takes the put to owe where it keeps a rest"
+        );
         for _ in 0..READS {
             let _ = SessionDrive::read(&*engine, false);
         }
-        assert!(
+        assert_eq!(
             engine.owes_write(),
+            cfg!(wz_runtime_link_owes),
             "CONTROL: the stream took no byte of the put"
         );
         sim.give_room(STAND_IN_AT);
@@ -2736,9 +2859,11 @@ fn a_wait_for_room_is_not_asked_past_the_write_owed() {
 /// link owing nothing then, and the stream's room ends it at no time. The room is given inside the
 /// wait, so the clock stands still from the put to the write. CONTROL: the put's bytes owed as it
 /// returns. Turned red by a write left owed that wakes no reader (`FaceSite::tell_written`), whose
-/// rest goes out once the wait spent its bound.
+/// rest goes out once the wait spent its bound. A link that keeps no rest leaves a read none to
+/// write.
 #[cfg(all(
     feature = "push",
+    wz_runtime_link_owes,
     all(feature = "threads", any(feature = "listen", feature = "group"))
 ))]
 #[test]
@@ -2796,7 +2921,7 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
 /// in its row by the holder of the face's slot, which a read's wait reads off the rows it walks,
 /// with no row held. The session's link is up, so its pump is due at its keep-alive, never at no
 /// time. Turned red by an arm that leaves its entry unwritten (`Session::arm_pump`), a wait that
-/// reads a due other than the rows' (`Session::wait_due`, `Session::unlent_due_us`), or a step
+/// reads a due other than the rows' (`Session::wait_due`, `Session::rows_due_us`), or a step
 /// that leaves its pump's due unwritten (`Session::walk`).
 #[test]
 fn a_read_waits_for_the_due_its_faces_hold() {
@@ -2839,7 +2964,7 @@ fn a_message_reads_no_clock() {
                 "demo/in",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let got = got.clone();
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         got.fetch_add(1, Ordering::SeqCst);
@@ -3085,7 +3210,7 @@ fn a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables() {
                 "demo/r/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push((

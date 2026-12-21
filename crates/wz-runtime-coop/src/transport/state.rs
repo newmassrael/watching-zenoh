@@ -280,7 +280,7 @@ pub type GroupTransportOf<T> = <<T as TransportFaces>::Links as SessionLinks<Cou
 type PumpOf<T> = <<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Pump;
 
 /// A group endpoint read into what its joins are opened from, once, at the session's open
-/// ([`TransportState::plan_group`]): the endpoint as written, whose text the group's fields are
+/// ([`GroupPlan::read`]): the endpoint as written, whose text the group's fields are
 /// views of, so the plan is the group's one copy of it, and the statement made for it
 /// (`link-settings`), so no join of the group reads its text again.
 #[cfg(feature = "group")]
@@ -295,6 +295,29 @@ pub struct GroupPlan {
 
 #[cfg(feature = "group")]
 impl GroupPlan {
+    /// Read the group endpoint `endpoint` into the plan its joins are opened from: the endpoint as
+    /// written, the one copy of its text, read once for every stack (`parse_group_locator`), what
+    /// the session states of the group beside it (`options`), and the statement made for it
+    /// (`link-settings`). A member's link is reported by the endpoint the group was joined by, in
+    /// a row of `GROUP_ROW_LEN` bytes, which holds the bound of every kind the build joins: the
+    /// reading refuses an endpoint past its kind's bound before the group is joined, so no row of
+    /// this engine is held on the heap. Refused with why; the caller, which knows which of the
+    /// session's groups it handed, names it.
+    pub fn read(
+        endpoint: &str,
+        options: crate::group_transport::GroupOptions,
+        #[cfg(feature = "link-settings")] stated: LinkSettings,
+    ) -> Result<Self, Refusal> {
+        let locator = parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
+            .map_err(Refusal::GroupEndpoint)?;
+        Ok(Self {
+            locator,
+            options,
+            #[cfg(feature = "link-settings")]
+            stated,
+        })
+    }
+
     /// The group's endpoint, read: its text as written is [`GroupLocator::endpoint`].
     pub fn locator(&self) -> &GroupLocator {
         &self.locator
@@ -467,19 +490,16 @@ pub struct PumpPlace<'p, T: TransportFaces> {
 /// Where a link's making places its actions and the gate its sends resolve the link through, in
 /// its owner's row ([`PumpPlace`], [`TransportState::place_actions`]): the word the link keeps
 /// its due in (`None`, its own), the place its session is written in and the row's gate.
-struct RowLend<'g, T: TransportFaces> {
-    due: Option<DueLend<DueWordOf<T>>>,
+pub struct RowLend<'g, T: TransportFaces> {
+    /// [`PumpPlace::due`].
+    pub due: Option<DueLend<DueWordOf<T>>>,
+    /// [`PumpPlace::promises`].
     #[cfg(wz_room_promises)]
-    promises: Option<wz_session_core::promise_word::PromiseLend>,
-    session: NonNull<RowSessionOf<T>>,
-    gate: &'g RowGate<DueWordOf<T>>,
-}
-
-/// The actions a link's making placed ([`TransportState::place_actions`]): the handle on them and
-/// the link's owner with the gate's place on it.
-struct PlacedActions<T: TransportFaces> {
-    actions: LinkHandle<T>,
-    held: HeldOf<T>,
+    pub promises: Option<wz_session_core::promise_word::PromiseLend>,
+    /// [`PumpPlace::session`].
+    pub session: NonNull<RowSessionOf<T>>,
+    /// [`PumpPlace::gate`].
+    pub gate: &'g RowGate<DueWordOf<T>>,
 }
 
 /// Write at `at` the actions of a link over the transport of `T` that send through `place`,
@@ -745,16 +765,18 @@ impl<T: TransportFaces> TransportState<T> {
     /// role's link (`dial_role`, of the pair `(role, dial_role)`) is refused, and only by an
     /// established link to its node; each other link that ends its handshake is a face of its own,
     /// as without the feature, where no link is asked about.
-    // Always inlined: its one caller held these values in its own frame.
-    #[inline(always)]
-    fn place_actions(
+    // Always inlined where a link's making is its one caller, which held these values in its own
+    // frame; one body where a group's join is the other.
+    #[cfg_attr(not(feature = "group"), inline(always))]
+    #[cfg_attr(feature = "group", inline(never))]
+    pub fn place_actions(
         &self,
         sink: PlacedOf<T>,
         (params, made_in): (SessionInitParams, MadeIn),
         clock: LinkTime<T>,
         (role, dial_role): (SessionRole, bool),
         row: RowLend<'_, T>,
-    ) -> PlacedActions<T> {
+    ) -> (HeldOf<T>, LinkHandle<T>) {
         let RowLend {
             due,
             #[cfg(wz_room_promises)]
@@ -777,30 +799,23 @@ impl<T: TransportFaces> TransportState<T> {
         // (`PumpPlace::session`), so the actions and their halves are written whole there; the
         // handle is a reference to their field, which the owner keeps where it lies, and drops,
         // only once every handle on the actions is let go of.
-        let handle = unsafe {
+        let actions = unsafe {
             write_actions::<T>(at, place, (params, made_in), clock, due);
             CoopActions::of_place(NonNull::new_unchecked(core::ptr::addr_of_mut!(
                 (*at).cell.actions
             )))
         };
-        let placed = PlacedActions {
-            actions: handle,
-            held: RowLink { place, body: sink },
-        };
+        let held = RowLink { place, body: sink };
         // Every link has its row, the policy off included: the dial role's is refused by the
         // links the admission holds rows of, whichever way they went.
         #[cfg(feature = "link-admission")]
         {
             let dialled = matches!(role, SessionRole::Initiator);
-            placed.actions.install_placed_link_admission(
-                self.admission,
-                dialled,
-                dial_role && dialled,
-            );
+            actions.install_placed_link_admission(self.admission, dialled, dial_role && dialled);
         }
         #[cfg(not(feature = "link-admission"))]
         let _ = (role, dial_role);
-        placed
+        (held, actions)
     }
 
     /// The key-wire form of a link dialled to or taken on `endpoint`: the one stated for the
@@ -921,32 +936,8 @@ impl<T: TransportFaces> TransportState<T> {
         place_record_with_router(place, fields, stage)
     }
 
-    /// Read the group endpoint `endpoint` into the plan its joins are opened from
-    /// ([`GroupPlan`]): the endpoint as written, the one copy of its text, read once for every
-    /// stack (`parse_group_locator`), what the session states of the group beside it
-    /// (`options`), and the statement made for it (`link-settings`). A member's
-    /// link is reported by the endpoint the group was joined by, in a row of `GROUP_ROW_LEN` bytes,
-    /// which holds the bound of every kind the build joins: the reading refuses an endpoint past
-    /// its kind's bound before the group is joined, so no row of this engine is held on the heap.
-    /// Refused with why; the caller, which knows which of the config's groups it handed, names it.
-    #[cfg(feature = "group")]
-    pub fn plan_group(
-        &self,
-        endpoint: &str,
-        options: crate::group_transport::GroupOptions,
-    ) -> Result<GroupPlan, Refusal> {
-        let locator = parse_group_locator(endpoint, PairRule::OF_THE_BUILD)
-            .map_err(Refusal::GroupEndpoint)?;
-        Ok(GroupPlan {
-            locator,
-            options,
-            #[cfg(feature = "link-settings")]
-            stated: self.link_settings.of(Some(endpoint)),
-        })
-    }
-
     /// Open the link of the group `plan` names, read once at the session's open
-    /// ([`Self::plan_group`]): no join reads the endpoint's text again. The stack's refusal is
+    /// ([`GroupPlan::read`]): no join reads the endpoint's text again. The stack's refusal is
     /// answered as the stack gave it, so the halves reach the join that holds them in the one
     /// result the stack made them in.
     #[cfg(feature = "group")]
@@ -984,22 +975,13 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Whether the session holds a transport, as zenoh-pico's `_z_transport_get_common` finds
-    /// one: a face that stands, `faces_standing` being how many do as the session counts them
-    /// (its link up and the session over it not seen to end), a port it listens on (a peer's
-    /// unicast transport stands before any peer comes; a port whose open is still under way does
-    /// not listen yet), or a group it joined (a group whose join is still under way is not joined
-    /// yet, `GroupRecord::joined`). A client whose router went away holds none until a dial of it
-    /// succeeds again, nor does one whose router's session ended over a link not yet let go of:
+    /// one: a face that stands, `faces_standing` being how many do as the session counts them (a
+    /// link up and the session over it not seen to end, or a group joined), or a port it listens
+    /// on (a peer's unicast transport stands before any peer comes; a port whose open is still
+    /// under way does not listen yet). A client whose router went away holds none until a dial of
+    /// it succeeds again, nor does one whose router's session ended over a link not yet let go of:
     /// what it sends there reaches no session.
-    pub fn holds_transport<#[cfg(feature = "group")] 'g>(
-        &self,
-        faces_standing: usize,
-        #[cfg(feature = "group")] groups: impl IntoIterator<Item = &'g GroupOf<T>>,
-    ) -> bool {
-        #[cfg(feature = "group")]
-        if groups.into_iter().any(GroupRecord::joined) {
-            return true;
-        }
+    pub fn holds_transport(&self, faces_standing: usize) -> bool {
         faces_standing != 0 || self.links.ports_listening()
     }
 
@@ -1257,7 +1239,7 @@ impl<T: TransportFaces> TransportState<T> {
         };
         // Bound hold first, so a refusal below drops the actions' handle before the link's hold,
         // whose retire reads the gate, and both before what was written in the row goes.
-        let PlacedActions { held, actions } = self.place_actions(
+        let (held, actions) = self.place_actions(
             sink,
             (params, made_in),
             clock.clone(),

@@ -292,6 +292,31 @@ pub trait DatagramSocket: Sized {
         (false, 0)
     }
 
+    /// Whether a link over the socket asks [`Self::wait_to_send`] for the room of each message it
+    /// sends, with the wait its sender may spend: a socket over a transport that refuses a
+    /// datagram at once then knows, as it sends, whether its sender waits. A constant, so the link
+    /// of a socket that holds its sender in the send, the provided answer, asks nothing.
+    const ROOM_IS_ASKED: bool = false;
+
+    /// Wait up to `timeout_us` microseconds for the socket to take another datagram, and answer
+    /// whether it will, or would fail the send that follows, and how many microseconds the wait
+    /// took, measured on the socket's platform, as a stream's wait for its room does
+    /// (`StreamSocket::wait_writable`). Asked by a link that keeps a datagram the socket refused,
+    /// before its sender's next (`multicast-send-hold`), and where [`Self::ROOM_IS_ASKED`]. The
+    /// provided answer is room at once.
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        let _ = timeout_us;
+        (true, 0)
+    }
+
+    /// What a thread with nothing of the session held waits on for the room
+    /// [`Self::wait_to_send`] waits for; `None`, the provided answer, when the platform gives
+    /// none.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn send_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
     /// Whether `error`, from a receive, says the link over the socket ended, and why: what
     /// [`SessionDatagramLink::lost`] tells the session. A socket of the platform's has no
     /// connection to lose, so the provided answer is no and its peer's silence is the lease's to
@@ -367,9 +392,10 @@ pub trait DatagramSocket: Sized {
     const LENT_CAPACITY: Option<usize> = None;
 
     /// What a link over a socket of this type is ([`DatagramLink`]): a `udp/` link, the provided
-    /// answer, or one whose datagrams cross a layer of the socket's own (a `dtls/` link's
-    /// records), which names its kind and the longest frame one of its datagrams carries.
-    #[cfg(feature = "dtls")]
+    /// answer, or one whose datagrams are not UDP's alone (a `dtls/` link's records, the Ethernet
+    /// frames of a `reth/` group), which names its kind and the longest frame one of its datagrams
+    /// carries.
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     const LINK: DatagramLink = DatagramLink::UDP;
 
     /// Lend the oldest datagram queued to `f` where the socket holds it (a stack's own buffer,
@@ -782,7 +808,7 @@ fn ends_fit_within(
 /// holds, so its answer writes no end to measure it.
 pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>) -> bool {
     // A kind of a longer scheme than `udp` writes longer ends than every bound above admits.
-    #[cfg(feature = "dtls")]
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     if S::LINK.kind != wz_session_core::link::LinkKind::Udp {
         return peer.is_none_or(|peer| kind_ends_fit(S::LINK.kind, socket.local(), peer));
     }
@@ -810,7 +836,7 @@ pub(crate) fn datagram_fits(
 
 /// What a link over a datagram socket is ([`DatagramSocket::LINK`]): the kind it reports, which
 /// names its locators' scheme, and the longest frame one of its datagrams carries.
-#[cfg(feature = "dtls")]
+#[cfg(any(feature = "dtls", feature = "raweth"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatagramLink {
     /// The kind of link.
@@ -819,7 +845,7 @@ pub struct DatagramLink {
     pub mtu: usize,
 }
 
-#[cfg(feature = "dtls")]
+#[cfg(any(feature = "dtls", feature = "raweth"))]
 impl DatagramLink {
     /// A `udp/` link: a frame is one datagram of UDP's link MTU.
     pub const UDP: Self = Self {
@@ -830,7 +856,7 @@ impl DatagramLink {
 
 /// Whether a link of `kind` from `local` to `peer` names both its ends in the pair of locators a
 /// reader of the build keeps them in, each end written under the kind's scheme and measured.
-#[cfg(feature = "dtls")]
+#[cfg(any(feature = "dtls", feature = "raweth"))]
 pub(crate) fn kind_ends_fit(
     kind: wz_session_core::link::LinkKind,
     local: SocketAddr,
@@ -1733,7 +1759,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
 
     // A share's link is the port's socket's kind of link.
-    #[cfg(feature = "dtls")]
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     const LINK: DatagramLink = S::LINK;
 
     // A failure of the port's socket is the port's: read as that socket reads it.
@@ -1796,6 +1822,15 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
     #[cfg(feature = "fragment-pacing")]
     fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
         self.port.socket.hold_for(timeout_us)
+    }
+
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        self.port.socket.wait_to_send(timeout_us)
+    }
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn send_wait(&self) -> Option<WaitOn> {
+        self.port.socket.send_wait()
     }
 
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
@@ -1896,7 +1931,7 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
 
     // Either kind is a link of its socket's kind.
-    #[cfg(feature = "dtls")]
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     const LINK: DatagramLink = S::LINK;
 
     type Net = S::Net;
@@ -1980,6 +2015,21 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         match self {
             Self::Own(socket) => socket.hold_for(timeout_us),
             Self::Port(share) => share.hold_for(timeout_us),
+        }
+    }
+
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        match self {
+            Self::Own(socket) => socket.wait_to_send(timeout_us),
+            Self::Port(share) => share.wait_to_send(timeout_us),
+        }
+    }
+
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn send_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Own(socket) => socket.send_wait(),
+            Self::Port(share) => share.send_wait(),
         }
     }
 
@@ -3594,6 +3644,12 @@ mod tests {
         can_hold: bool,
         #[cfg(feature = "fragment-pacing")]
         holds: core::cell::RefCell<Vec<u64>>,
+        /// How many microseconds into a wait for its room (`wait_to_send`) the socket has some
+        /// again, `None` for never, and each wait it was asked for.
+        #[cfg(feature = "multicast-send-hold")]
+        drains_after_us: Cell<Option<u64>>,
+        #[cfg(feature = "multicast-send-hold")]
+        room_waits: core::cell::RefCell<Vec<u64>>,
     }
 
     impl<const CONNECTS: bool> From<LoopState> for LoopOf<CONNECTS> {
@@ -3741,6 +3797,19 @@ mod tests {
             }
             self.holds.borrow_mut().push(timeout_us);
             (true, timeout_us)
+        }
+
+        // As a hold's: a wait takes what the test said it would.
+        #[cfg(feature = "multicast-send-hold")]
+        fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+            self.room_waits.borrow_mut().push(timeout_us);
+            match self.drains_after_us.get() {
+                Some(after_us) if after_us <= timeout_us => {
+                    self.refusing.set(None);
+                    (true, after_us)
+                }
+                _ => (false, timeout_us),
+            }
         }
     }
 
@@ -4731,7 +4800,7 @@ mod tests {
                 64,
                 TxRegion::heap(records, 32),
             );
-            assert!(link.pace_fragments(FragmentPacer::new(burst, gap_us)));
+            assert!(link.pace_fragments(Some(FragmentPacer::new(burst, gap_us))));
             link.pace_to(10_000);
             link
         }
@@ -4948,6 +5017,111 @@ mod tests {
             );
         }
         over_each_place!(a_paced_links_kept_fragments_fill_its_ring_and_its_close_writes_them_all);
+
+        /// A link that keeps what its socket had no room for, pacing nothing, over a socket full
+        /// from the start, told the time 10 000 us.
+        #[cfg(feature = "multicast-send-hold")]
+        fn holding<P: LoopPlace>() -> LinkIn<P> {
+            let link = LinkIn::initiator_with_buffers(
+                dialled::<P>(LoopState::default()),
+                PEER,
+                64,
+                TxRegion::heap(4, 32),
+            );
+            assert!(
+                !link.pace_fragments(None),
+                "CONTROL: a link that keeps none"
+            );
+            link.hold_refused();
+            assert!(
+                link.pace_fragments(None),
+                "a link that keeps what is refused"
+            );
+            link.pace_to(10_000);
+            link.looped().refusing.set(Some(Refused::Full));
+            link
+        }
+
+        /// A datagram the socket has no room for is answered sent and kept, and is offered again at
+        /// the link's tick: still refused it stays, and once the socket has room it leaves. Turned
+        /// red by a link that drops the refused datagram (`keeps_refused`), or one that names no
+        /// due for it (`paced_due_us`).
+        #[cfg(feature = "multicast-send-hold")]
+        fn a_refused_datagram_is_kept_and_offered_again_at_the_tick<P: LoopPlace>() {
+            let tick_us = u64::from(SERVICE_WAIT_MS.unsigned_abs()) * 1_000;
+            let link = holding::<P>();
+            assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
+            assert!(tags(&link).is_empty());
+            assert_eq!(link.paced_due_us(), Some(10_000 + tick_us));
+            link.pace_to(10_000 + tick_us);
+            assert!(tags(&link).is_empty(), "the socket is full still");
+            assert_eq!(link.paced_due_us(), Some(10_000 + 2 * tick_us));
+            link.looped().refusing.set(None);
+            link.pace_to(10_000 + 2 * tick_us);
+            assert_eq!(tags(&link), [1]);
+            assert_eq!(link.paced_due_us(), None, "nothing kept");
+            assert_eq!(hand(&link, FRAME, 2), LinkSendOutcome::Sent);
+            assert_eq!(tags(&link), [1, 2], "the next leaves at once");
+        }
+        #[cfg(feature = "multicast-send-hold")]
+        over_each_place!(a_refused_datagram_is_kept_and_offered_again_at_the_tick);
+
+        /// A sender behind a refused datagram waits on the socket for its whole wait, though the
+        /// ring has room, and is answered congestion; one whose socket has room within its wait is
+        /// answered room, the kept datagram written ahead of its own. With no wait it asks the
+        /// socket for none. Turned red by a link that answers the ring's room (`wait_paced`'s test
+        /// of `refused`).
+        #[cfg(feature = "multicast-send-hold")]
+        fn a_sender_behind_a_refused_datagram_waits_on_the_socket<P: LoopPlace>() {
+            let link = holding::<P>();
+            let free = link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: 400 });
+            assert_eq!(
+                free,
+                RoomAnswer::at_once(LinkRoom::Free),
+                "nothing kept yet"
+            );
+            assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
+            for wait_us in [0, 400] {
+                let answer = link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us });
+                let congested = RoomAnswer {
+                    room: LinkRoom::Congested,
+                    waited_us: wait_us,
+                };
+                assert_eq!(answer, congested);
+            }
+            assert_eq!(*link.looped().room_waits.borrow(), [400]);
+            link.looped().drains_after_us.set(Some(150));
+            let answer = link.wait_for_room(Priority::Data, RoomWait::Drop { wait_us: 400 });
+            let drained = RoomAnswer {
+                room: LinkRoom::Free,
+                waited_us: 150,
+            };
+            assert_eq!(answer, drained);
+            assert_eq!(hand(&link, FRAME, 2), LinkSendOutcome::Sent);
+            assert_eq!(tags(&link), [1, 2], "in the order they were handed");
+        }
+        #[cfg(feature = "multicast-send-hold")]
+        over_each_place!(a_sender_behind_a_refused_datagram_waits_on_the_socket);
+
+        /// The close offers what the link keeps once more, and lets go of what the socket still has
+        /// no room for with the link, its record given back. Turned red by a close that keeps
+        /// offering it, or leaves the record lent (`write_kept_now`).
+        #[cfg(feature = "multicast-send-hold")]
+        fn a_close_lets_go_of_what_the_socket_still_refuses<P: LoopPlace>() {
+            let link = holding::<P>();
+            assert_eq!(hand(&link, FRAME, 1), LinkSendOutcome::Sent);
+            assert_eq!(hand(&link, FRAME, 2), LinkSendOutcome::Sent);
+            link.write_kept_now();
+            link.looped().refusing.set(None);
+            link.pace_to(1_000_000);
+            assert!(tags(&link).is_empty());
+            let slots =
+                |of: &LinkIn<P>| core::iter::from_fn(|| of.tx_lend(32, Priority::Data)).count();
+            assert!(slots(&holding::<P>()) > 1, "CONTROL: a link holds more");
+            assert_eq!(slots(&link), slots(&holding::<P>()), "every record is free");
+        }
+        #[cfg(feature = "multicast-send-hold")]
+        over_each_place!(a_close_lets_go_of_what_the_socket_still_refuses);
     }
 
     /// A datagram handed over as bytes is copied into a slot the link lends and sent from there:

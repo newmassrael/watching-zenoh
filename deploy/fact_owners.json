@@ -625,14 +625,6 @@
       ]
     },
     {
-      "module": "wz-capi-coop::engine",
-      "fact": "process-pools",
-      "to": "docs/c-abi-architecture.md section 5 step 5",
-      "sites": [
-        "CoopConfig.groups"
-      ]
-    },
-    {
       "module": "wz-capi-coop::engine::aggregation",
       "fact": "entities",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
@@ -911,8 +903,7 @@
       "to": "docs/c-abi-engine-and-memory.md P5",
       "sites": [
         "KeyIdPlan.connect",
-        "KeyIdPlan.listen",
-        "NamedRows.rows"
+        "KeyIdPlan.listen"
       ]
     },
     {
@@ -1117,6 +1108,7 @@
     "wz-capi-coop::arena::PlaceTables.handle",
     "wz-capi-coop::arena::PlaceTables.lookup",
     "wz-capi-coop::arena::TransportTables.cells",
+    "wz-capi-coop::engine::CoopConfig.groups",
     "wz-capi-coop::engine::ToPublish::DroppedOn.faces",
     "wz-capi-coop::engine::open::region::FormBeside.cells",
     "wz-capi-coop::engine::open::region::StateTables.cache",
@@ -1139,6 +1131,7 @@
     "wz-capi-coop::engine::router_role::RoutedTokens.subscribers",
     "wz-capi-coop::engine::router_role::RoutedTokensGet.told",
     "wz-capi-coop::engine::router_role::RouterRole.advertised",
+    "wz-capi-core::faces::NamedRows.rows",
     "wz-capi-pico::connectivity::Connectivity.kept",
     "wz-capi-pico::connectivity::Table.rows",
     "wz-runtime-coop::link_region::RxBytes::Pool.pool",
@@ -1511,7 +1504,6 @@
     {"kind": "name", "types": ["wz-capi-coop::engine::LinkSession", "wz-runtime-coop::session_drive::LinkSession"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::Session", "wz-runtime-tokio::session::Session", "wz-tls-mbedtls::channel::Session", "wz-tls-mbedtls::ffi::Session", "wz-tls-rustls::channel::Session", "wz-zenoh::api::session::Session"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::direct::Column", "wz-capi-port::column::Column"]},
-    {"kind": "name", "types": ["wz-capi-coop::engine::direct::PlacedActions", "wz-runtime-coop::transport::state::PlacedActions"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::group::GroupRow", "wz-capi-pico::session_groups::GroupRow"]},
     {"kind": "name", "types": ["wz-capi-coop::engine::open::Lent", "wz-capi-pico-ext::lent::Lent", "wz-capi-pico::link_cause::Lent", "wz-capi-pico::publisher_record::Lent", "wz-capi-port::lent::Lent", "wz-capi-port::lodge::Lent", "wz-ext-pubsub::advanced_subscriber::state::Lent", "wz-host-sync::windows::Lent", "wz-link-lwip::tx_pool::Lent", "wz-runtime-tokio::stream_link::Lent", "wz-runtime-tokio::zero_copy::Lent", "wz-session-core::bounded::Lent", "wz-session-core::serde_format::Lent", "wz-session-core::transport_tx::link_place::Lent", "wz-session-mcu::group_drive::driver::Lent", "wz-tls-mbedtls::datagram::Lent"]},
     {"kind": "name", "types": ["wz-capi-core::drive::SessionState", "wz-session-core::session_state::SessionState"]},

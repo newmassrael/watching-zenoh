@@ -1729,7 +1729,7 @@ mod stalled_link {
         fn a_retried_publish_no_link_took_is_sent_where_a_subscriber_of_the_session_took_it() {
             use std::sync::atomic::AtomicUsize;
             use std::sync::Arc;
-            use wz_capi_port::{EntityOrder, SubscriberSink};
+            use wz_capi_port::{ListenerAsk, SubscriberSink};
             use wz_session_core::policy::LocalSubscriber;
             use wz_session_core::sink::SampleRef;
             each_seed(|seed| {
@@ -1761,7 +1761,7 @@ mod stalled_link {
                         "demo/retry",
                         WireKey::literal(),
                         None,
-                        EntityOrder::subscriber(
+                        ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                 count.fetch_add(1, Ordering::SeqCst);
@@ -2514,7 +2514,7 @@ mod stalled_link {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     wz_capi_port::SubscriberSink::shared(
                         |_: &wz_session_core::sink::SampleRef<'_>| {},
@@ -3499,6 +3499,10 @@ mod stalled_link {
         closed: bool,
     }
 
+    /// How far into a droppable publish's wait its peer reads again, in microseconds: within
+    /// zenoh's `wait_before_drop` of a millisecond.
+    const CHAIN_READ_US: u64 = 100;
+
     /// A client publisher whose queue is `tx_queue`, each lane two batches long, dials a
     /// stand-in on TCP and publishes [`DROPPABLE_CHAIN`] droppable. Unless the link has room
     /// throughout, it takes nothing more from before the publish, so the chain fills the lane and
@@ -3521,11 +3525,11 @@ mod stalled_link {
         if room != ChainRoom::Always {
             sim.withhold_room(STAND_IN_AT);
         }
-        if room == ChainRoom::Back {
-            sim.beside_withheld_room(|| super::super::sim::room_again(STAND_IN_AT));
-        }
         let clock = sim.clock();
         let started = clock.now_us();
+        if room == ChainRoom::Back {
+            sim.room_again_at(STAND_IN_AT, started + CHAIN_READ_US);
+        }
         let answer = publisher.publish_on_wire_all(
             "demo/chain",
             &WireKey::literal(),
@@ -4198,7 +4202,7 @@ mod stalled_link {
     fn under_the_pico_profile_a_dropped_put_reaches_no_subscriber_of_the_session() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
-        use wz_capi_port::{EntityOrder, SubscriberSink};
+        use wz_capi_port::{ListenerAsk, SubscriberSink};
         use wz_session_core::sink::SampleRef;
 
         each_seed(|seed| {
@@ -4220,7 +4224,7 @@ mod stalled_link {
                             "own/**",
                             WireKey::literal(),
                             None,
-                            EntityOrder::subscriber(
+                            ListenerAsk::subscriber(
                                 Locality::Any,
                                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                     into.fetch_add(1, Ordering::SeqCst);

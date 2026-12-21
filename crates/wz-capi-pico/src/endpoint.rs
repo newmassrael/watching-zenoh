@@ -11,27 +11,6 @@ use wz_session_core::caps::MAX_LOCATOR_LEN;
 use wz_session_core::endpoint::{read_endpoint, Scheme};
 use wz_session_core::locator_directory::LocatorText;
 
-/// Whether a unicast endpoint the program wrote can be handed to a session of the cooperative
-/// engine: a scheme this build has no link for is refused first, with pico's
-/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a config or a metadata the reading
-/// refuses with `_Z_ERR_CONFIG_LOCATOR_INVALID`, the code pico's open and its listen answer for any
-/// endpoint their reading refuses (`vendor/zenoh-pico/src/link/link.c` @
-/// `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`), and a text the engine is handed past the build's
-/// `MAX_LOCATOR_LEN`, the bound every locator text of a session is held to, with pico's
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, what its reading of a config answers when it has no memory to
-/// hold a value in (`vendor/zenoh-pico/src/protocol/config.c` @
-/// `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`).
-///
-/// An address pico's validators of a `tcp/`, `tls/`, `ws/` or `udp/` link refuse
-/// (`wz_session_core::endpoint::EndpointView::host_port`) names no link of the side either,
-/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` as pico's open and listen answer it
-/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of
-/// 0 among them: a listen locator takes one under `listen-port-zero` on
-/// ([`Side::Listen`]).
-pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
-    checked(endpoint, Side::Dial)
-}
-
 /// What an open asks a locator for, which tells its refusals apart ([`checked`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
@@ -62,9 +41,26 @@ pub(crate) enum Side {
     },
 }
 
-/// Whether the locator `endpoint` can be handed to the engine for `side`, or the code pico's open
-/// refuses it with, read as [`checked_endpoint`] says: the one judgement of every locator of an
-/// open, so the side a locator is asked for is all its judgements differ by.
+/// Whether a unicast endpoint the program wrote can be handed to a session of the cooperative
+/// engine for `side`, or the code pico's open refuses it with: the one judgement of every locator
+/// of an open, so the side a locator is asked for is all its judgements differ by.
+///
+/// A scheme this build has no link for is refused first, with pico's
+/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` ([`link_built`]), a config or a metadata the reading
+/// refuses with `_Z_ERR_CONFIG_LOCATOR_INVALID`, the code pico's open and its listen answer for any
+/// endpoint their reading refuses (`vendor/zenoh-pico/src/link/link.c` @
+/// `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`), and a text the engine is handed past the build's
+/// `MAX_LOCATOR_LEN`, the bound every locator text of a session is held to, with pico's
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY`, what its reading of a config answers when it has no memory to
+/// hold a value in (`vendor/zenoh-pico/src/protocol/config.c` @
+/// `ret = _Z_ERR_SYSTEM_OUT_OF_MEMORY;`).
+///
+/// An address pico's validators of a `tcp/`, `tls/`, `ws/` or `udp/` link refuse
+/// (`wz_session_core::endpoint::EndpointView::host_port`) names no link of the side either,
+/// `_Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN` as pico's open and listen answer it
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN;`), a port of
+/// 0 among them: a listen locator takes one under `listen-port-zero` on
+/// ([`Side::Listen`]).
 // Out of line: an open judges each endpoint it was handed through it, and each judgement
 // inlined carried the reading of the scheme of its own.
 #[inline(never)]
@@ -170,6 +166,12 @@ fn link_built(scheme: Scheme) -> bool {
         #[cfg(wz_core_dtls)]
         Scheme::Dtls => cfg!(feature = "link-dtls"),
     }
+}
+
+/// [`checked`] of an endpoint asked for as a locator to dial, as the tests of the reading ask it.
+#[cfg(test)]
+pub(crate) fn checked_endpoint(endpoint: &str) -> Result<(), crate::result::ZResult> {
+    checked(endpoint, Side::Dial)
 }
 
 #[cfg(test)]
@@ -533,14 +535,11 @@ mod tests {
             "tls/127.0.0.1:9000#root_ca_certificate={path};enable_mtls=1;\
              connect_private_key={path};connect_certificate={path};verify_name_on_connect=0"
         );
-        for side in [
-            Side::Dial,
-            Side::Peer,
-            Side::Listen {
-                port_zero: false,
-                udp: false,
-            },
-        ] {
+        let listen = Side::Listen {
+            port_zero: false,
+            udp: false,
+        };
+        for side in [Side::Dial, Side::Peer, listen] {
             assert_eq!(checked(&long, side), Ok(()), "{side:?}");
         }
         let host = "h".repeat(MAX_LOCATOR_LEN);

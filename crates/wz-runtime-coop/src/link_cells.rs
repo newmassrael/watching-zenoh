@@ -103,14 +103,14 @@ pub trait CountKind: Sized + 'static {
     #[cfg(feature = "udp-listen")]
     type Ports: crate::udp_link::PortSource<Self::Flag>;
 
-    /// Where the receive buffers of the groups a stack of this kind joins come from, which a
-    /// session hands the stack once
-    /// ([`SessionLinks::lend_groups`](crate::session_drive::SessionLinks::lend_groups)): a table
-    /// a session lent, for a kind whose sessions lend their links tables; the length of a buffer
-    /// of each group's own on the heap, the session's group batch, for [`OnHeap`]'s. A lent
+    /// Where the buffers of the groups a stack of this kind joins come from, each group's receive
+    /// buffer and its link's ring, which a session hands the stack once
+    /// ([`SessionLinks::lend_groups`](crate::session_drive::SessionLinks::lend_groups)): tables
+    /// a session lent, for a kind whose sessions lend their links tables; the lengths of buffers
+    /// of each group's own on the heap, by the session's group batch, for [`OnHeap`]'s. A lent
     /// table is flagged as the kind's cells are ([`Self::Flag`]), so a build claims every table
     /// it lends by one form.
-    type Groups: crate::group_transport::GroupSource;
+    type Groups: crate::group_transport::GroupSource<Self::Flag>;
 
     /// Whether a link of this kind may be refused for want of memory
     /// ([`LinkOpenError::NoMemory`]): where its cell or its buffers may be taken of the heap.
@@ -156,7 +156,7 @@ impl CountKind for OneTask {
     type Buffers = Option<LinkTables<Cell<bool>>>;
     #[cfg(feature = "udp-listen")]
     type Ports = Option<crate::udp_link::LentPorts<Cell<bool>>>;
-    type Groups = Option<LentByteCells<Cell<bool>>>;
+    type Groups = Option<(LentByteCells<Cell<bool>>, LentByteCells<Cell<bool>>)>;
 
     #[inline]
     fn read(word: &CountWord) -> usize {
@@ -206,7 +206,7 @@ impl CountKind for Atomic {
     type Buffers = Option<LinkTables<AtomicBool>>;
     #[cfg(feature = "udp-listen")]
     type Ports = Option<crate::udp_link::LentPorts<AtomicBool>>;
-    type Groups = Option<LentByteCells<AtomicBool>>;
+    type Groups = Option<(LentByteCells<AtomicBool>, LentByteCells<AtomicBool>)>;
 
     #[inline]
     fn read(word: &CountWord) -> usize {
@@ -288,7 +288,7 @@ impl CountKind for OneFace {
     type Buffers = Option<LinkTables<AtomicBool>>;
     #[cfg(feature = "udp-listen")]
     type Ports = Option<crate::udp_link::LentPorts<AtomicBool>>;
-    type Groups = Option<LentByteCells<AtomicBool>>;
+    type Groups = Option<(LentByteCells<AtomicBool>, LentByteCells<AtomicBool>)>;
 
     #[inline]
     fn read(word: &CountWord) -> usize {

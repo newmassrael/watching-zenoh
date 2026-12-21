@@ -58,7 +58,7 @@ wz-session-mcu = { path = "../../../crates/wz-session-mcu", default-features = f
     # The client asks: the GETs of the verbs through its session (`query-get`).
     "query-get",
 ] }
-wz-runtime-coop = { path = "../../../crates/wz-runtime-coop", default-features = false, features = ["session-slot"] }
+wz-runtime-coop = { path = "../../../crates/wz-runtime-coop", default-features = false, features = ["session-slot", "keeps-rest"] }
 wz-runtime-zephyr = { path = "../../../crates/wz-runtime-zephyr", default-features = false, features = ["session-slot"] }
 wz-session-core = { path = "../../../crates/wz-session-core", default-features = false, features = [
     "session-unicast",

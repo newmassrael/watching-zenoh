@@ -241,8 +241,9 @@ mod tests {
     fn the_single_threaded_arm_starts_no_thread_of_the_host() {
         let witness = std::sync::Arc::new(());
         let held = witness.clone();
-        assert!(
-            wz_host_sync::spawn_fn(move || drop(held)).is_none(),
+        assert_eq!(
+            wz_host_sync::spawn_fn(move || drop(held)).err(),
+            Some(wz_host_sync::ThreadRefused::NoThread),
             "a library of one thread starts no thread"
         );
         assert_eq!(

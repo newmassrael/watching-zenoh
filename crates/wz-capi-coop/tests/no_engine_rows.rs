@@ -13,8 +13,8 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_capi_coop::arena::{
-    admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenRegion,
-    OpenStorage, PlanFrom, PlanShape,
+    admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenStorage,
+    PlanFrom, PlanShape, ShapeRegion,
 };
 use wz_capi_coop::open_source::{Counted, OpenInput};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenKeyIds, Session};
@@ -24,7 +24,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::session_zid::WireZid;
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -66,7 +66,7 @@ fn config() -> CoopConfig {
         dial_set: wz_capi_coop::DialSet::FirstAnswering,
         persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
-        zid: Some(WireZid::from_array([0xe2; 4])),
+        zid: Some(SessionZid::from_array([0xe2; 4])),
         owned_address: None,
         batch_size: 1024,
         lease_ms: 10_000,
@@ -83,7 +83,7 @@ fn config() -> CoopConfig {
         listen: Counted::default(),
         accept_pending: admitted_handshakes(&limits).expect("the build admits its own value"),
         max_faces: admitted_faces(&limits).expect("the build admits its own value"),
-        groups: Vec::new(),
+        groups: 0,
         clock_moves: None,
         node_clock: None,
         limits,
@@ -113,7 +113,7 @@ fn config() -> CoopConfig {
 }
 
 /// The engine of [`config`] made by `region`, its arena from [`Counting`], held and not dialled.
-fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
+fn assembled(region: &'static ShapeRegion) -> EngineHold<Engine> {
     Engine::assemble(
         host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
             .counted_by::<wz_capi_coop::LinkCount>()
@@ -142,9 +142,9 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
 /// engine that keeps its arena past its drop.
 #[test]
 fn engines_past_the_builds_rows_are_held_at_once_where_no_table_keeps_them() {
-    let rows = ArenaRegion::of(PlanShape::of(&config()), SessionLimits::defaults())
+    let rows = ArenaRegion::of(PlanShape::of(&config(), &[]), SessionLimits::defaults())
         .expect("the build lays the config out");
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         Engine::open_region(rows, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
     let held: Vec<EngineHold<Engine>> =

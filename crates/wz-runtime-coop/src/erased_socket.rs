@@ -355,6 +355,14 @@ impl SocketFault {
         lost_datagram: None,
     };
 
+    /// A stream that took nothing of a frame for its link's whole wait (`stream_link::in_call`):
+    /// the link ends for it.
+    #[cfg(not(feature = "keeps-rest"))]
+    pub const TAKES_NOTHING: Self = Self {
+        lost: Some(LostCause::Timeout),
+        lost_datagram: None,
+    };
+
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
     /// the host's unnamed failure where it named none.
     pub fn cause(self) -> LostCause {
@@ -448,15 +456,21 @@ pub struct SocketOps {
     peer_common_name: PeerCommonName,
     writes_now: bool,
     close_with_unread_resets: bool,
+    #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
+    takes_uncounted: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     room_wait: unsafe fn(&SocketPlace) -> Option<WaitOn>,
     // A datagram socket's.
+    /// Whether the socket is asked for the room of each message (`DatagramSocket::ROOM_IS_ASKED`),
+    /// which a program's transport alone may say.
+    #[cfg(feature = "app-link")]
+    room_is_asked: bool,
     /// Whether the socket's stack has IPv6 (`DatagramSocket::IPV6`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     ipv6: bool,
     /// What a link over the socket is (`DatagramSocket::LINK`): `udp/` for a stream's, which no
     /// datagram link is made over.
-    #[cfg(feature = "dtls")]
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     link: crate::udp_link::DatagramLink,
     local: unsafe fn(&SocketPlace) -> Option<SocketAddr>,
     #[cfg(feature = "link-interfaces")]
@@ -635,11 +649,13 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             peer_common_name: stream_peer_common_name::<S>,
             writes_now: S::WRITES_NOW,
             close_with_unread_resets: S::CLOSE_WITH_UNREAD_RESETS,
+            #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
+            takes_uncounted: S::TAKES_UNCOUNTED,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             room_wait: stream_room_wait::<S>,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             ipv6: false,
-            #[cfg(feature = "dtls")]
+            #[cfg(any(feature = "dtls", feature = "raweth"))]
             link: crate::udp_link::DatagramLink::UDP,
             local: no_local,
             #[cfg(feature = "link-interfaces")]
@@ -661,6 +677,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             can_set_receive_timeout: false,
             lent_capacity: 0,
             lend_recv: no_lend,
+            #[cfg(feature = "app-link")]
+            room_is_asked: false,
         }
     };
 }
@@ -719,6 +737,9 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             step_due_ms: no_ms,
             #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
             expiry_left_ms: no_expiry,
+            #[cfg(any(feature = "app-link", feature = "multicast-send-hold"))]
+            wait_writable: datagram_wait_to_send::<S>,
+            #[cfg(not(any(feature = "app-link", feature = "multicast-send-hold")))]
             wait_writable: no_room,
             set_send_low_water: no_low_water,
             try_read: no_read,
@@ -743,11 +764,23 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             peer_common_name: no_common_name,
             writes_now: false,
             close_with_unread_resets: false,
-            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
+            takes_uncounted: false,
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                any(feature = "app-link", feature = "multicast-send-hold")
+            ))]
+            room_wait: datagram_send_wait::<S>,
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "session-slot"),
+                not(any(feature = "app-link", feature = "multicast-send-hold"))
+            ))]
             room_wait: no_wait,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             ipv6: S::IPV6,
-            #[cfg(feature = "dtls")]
+            #[cfg(any(feature = "dtls", feature = "raweth"))]
             link: S::LINK,
             local: datagram_local::<S>,
             #[cfg(feature = "link-interfaces")]
@@ -777,6 +810,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
                 Some(_) => datagram_lend_recv::<S>,
                 None => no_lend,
             },
+            #[cfg(feature = "app-link")]
+            room_is_asked: S::ROOM_IS_ASKED,
         }
     };
 }
@@ -857,11 +892,13 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         writes_now: true,
         // A line has no connection to reset: what was written stays on it whatever is unread.
         close_with_unread_resets: false,
+        #[cfg(all(feature = "secure-stream", not(feature = "keeps-rest")))]
+        takes_uncounted: false,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         room_wait: line_room_wait::<S>,
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         ipv6: false,
-        #[cfg(feature = "dtls")]
+        #[cfg(any(feature = "dtls", feature = "raweth"))]
         link: crate::udp_link::DatagramLink::UDP,
         local: no_local,
         #[cfg(feature = "link-interfaces")]
@@ -883,6 +920,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         can_set_receive_timeout: false,
         lent_capacity: 0,
         lend_recv: no_lend,
+        #[cfg(feature = "app-link")]
+        room_is_asked: false,
     };
 }
 
@@ -1012,6 +1051,15 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
     where
         F: HoldsSocket<S>,
     {
+        const { assert!(W::DATAGRAMS, "a holder of streams holds no datagram socket") }
+        Self::hold::<S, DatagramSide>(socket, SocketOps::datagram::<S>())
+    }
+
+    /// [`Self::datagram`] of a socket that moves and is shared between threads, which a holder of
+    /// either form of flag may hold (`HoldsSocket`): for a maker that names the socket's type
+    /// and not the form.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub(crate) fn shared_datagram<S: DatagramSocket + Send + Sync + 'static>(socket: S) -> Self {
         const { assert!(W::DATAGRAMS, "a holder of streams holds no datagram socket") }
         Self::hold::<S, DatagramSide>(socket, SocketOps::datagram::<S>())
     }
@@ -1268,10 +1316,18 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         unsafe { (self.table().expiry_left_ms)(self.place()) }
     }
 
-    /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`).
+    /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`), or for the
+    /// datagram socket a group sends by to take another (`DatagramSocket::wait_to_send`).
     pub fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.table().wait_writable)(self.place(), timeout_us) }
+    }
+
+    /// Whether a link over the socket asks it for the room of each message
+    /// (`DatagramSocket::ROOM_IS_ASKED`); a stream's link asks its own ring.
+    #[cfg(feature = "app-link")]
+    pub fn room_is_asked(&self) -> bool {
+        self.table().room_is_asked
     }
 
     /// Have the stream answer room only while it can take `bytes` more
@@ -1391,7 +1447,17 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         self.table().close_with_unread_resets
     }
 
-    /// What another thread waits on for room on the stream.
+    /// Whether a write that answers nothing taken may have begun its bytes
+    /// (`StreamSocket::TAKES_UNCOUNTED`): only a secure channel's does.
+    #[cfg(not(feature = "keeps-rest"))]
+    pub fn takes_uncounted(&self) -> bool {
+        #[cfg(feature = "secure-stream")]
+        return self.table().takes_uncounted;
+        #[cfg(not(feature = "secure-stream"))]
+        false
+    }
+
+    /// What another thread waits on for the room [`Self::wait_writable`] waits for.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub fn room_wait(&self) -> Option<WaitOn> {
         // SAFETY: as in `Self::wait_readable`.
@@ -1423,7 +1489,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
                 .unwrap_or(SocketAddr::new(core::net::Ipv4Addr::UNSPECIFIED.into(), 0))
         };
         // A kind of a longer scheme than `udp` writes longer ends than `udp`'s bounds admit.
-        #[cfg(feature = "dtls")]
+        #[cfg(any(feature = "dtls", feature = "raweth"))]
         if self.datagram_link().kind != wz_session_core::link::LinkKind::Udp {
             return peer.is_none_or(|peer| {
                 crate::udp_link::kind_ends_fit(self.datagram_link().kind, local(), peer)
@@ -1434,7 +1500,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// What a link over the socket is (`DatagramSocket::LINK`): its kind and the longest frame
     /// one of its datagrams carries.
-    #[cfg(feature = "dtls")]
+    #[cfg(any(feature = "dtls", feature = "raweth"))]
     pub(crate) fn datagram_link(&self) -> crate::udp_link::DatagramLink {
         self.table().link
     }
@@ -1962,6 +2028,25 @@ unsafe fn datagram_times_out<S: DatagramSocket>(place: &SocketPlace) -> bool {
     unsafe { socket::<S>(place) }.times_out()
 }
 
+#[cfg(any(feature = "app-link", feature = "multicast-send-hold"))]
+unsafe fn datagram_wait_to_send<S: DatagramSocket>(
+    place: &SocketPlace,
+    timeout_us: u64,
+) -> (bool, u64) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_to_send(timeout_us)
+}
+
+#[cfg(all(
+    feature = "alloc",
+    not(feature = "session-slot"),
+    any(feature = "app-link", feature = "multicast-send-hold")
+))]
+unsafe fn datagram_send_wait<S: DatagramSocket>(place: &SocketPlace) -> Option<WaitOn> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.send_wait()
+}
+
 #[cfg(feature = "fragment-pacing")]
 unsafe fn datagram_hold_for<S: DatagramSocket>(
     place: &SocketPlace,
@@ -2094,6 +2179,7 @@ unsafe fn no_expiry(_: &SocketPlace) -> Option<u64> {
     None
 }
 
+#[cfg(not(any(feature = "app-link", feature = "multicast-send-hold")))]
 unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
 }
@@ -2151,7 +2237,11 @@ unsafe fn no_tcp_connection(_: &SocketPlace) -> Option<TcpConnection> {
 ))]
 unsafe fn no_common_name(_: &SocketPlace, _: &mut dyn FnMut(&str)) {}
 
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[cfg(all(
+    feature = "alloc",
+    not(feature = "session-slot"),
+    not(any(feature = "app-link", feature = "multicast-send-hold"))
+))]
 unsafe fn no_wait(_: &SocketPlace) -> Option<WaitOn> {
     None
 }

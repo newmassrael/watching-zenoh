@@ -16,8 +16,8 @@ use wz_session_core::sink::SampleRef;
 use super::{open, until, CatchAll, Router};
 
 /// A subscriber whose callback does nothing.
-fn quiet() -> wz_capi_port::EntityOrder {
-    wz_capi_port::EntityOrder::subscriber(
+fn quiet() -> wz_capi_port::ListenerAsk<wz_capi_port::OrderCallback> {
+    wz_capi_port::ListenerAsk::subscriber(
         Locality::Any,
         SubscriberSink::shared(|_: &SampleRef<'_>| {}),
     )
@@ -201,7 +201,7 @@ mod listener {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.fetch_add(1, Ordering::SeqCst);
@@ -302,7 +302,7 @@ mod group {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.fetch_add(1, Ordering::SeqCst);
@@ -324,7 +324,7 @@ mod group {
     }
 
     /// A member whose program puts without pause learns a member that joins after it, answers its
-    /// JOIN and is heard by it, and hears it: the group's read (`group_look`), its answer to a
+    /// JOIN and is heard by it, and hears it: the group's read (`Session::group_turn`), its answer to a
     /// member (`answer_member`) and every send on the group's row (`Session::group_row_place`)
     /// take the send lock beside the program's sends. The CONTROL is each member hearing the
     /// other. Turned red, by name within the stall, by a path that takes the send lock again on
@@ -528,7 +528,7 @@ mod prepared {
                     "demo/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             // The peer's read stops here while the gate is shut.
@@ -803,7 +803,7 @@ mod runs {
 
     use wz_capi_port::{BatchStep, SessionDrive, WireKey};
     #[cfg(wz_push_runs)]
-    use wz_capi_port::{EntityOrder, EntityRow, SubscriberSink};
+    use wz_capi_port::{EntityRow, ListenerAsk, SubscriberSink};
     #[cfg(wz_push_runs)]
     use wz_runtime_coop::sync::{HoldRank, RankHeld};
     use wz_session_core::locality::Locality;
@@ -947,7 +947,7 @@ mod runs {
                 "demo/run",
                 WireKey::literal(),
                 None,
-                EntityOrder::subscriber(Locality::Any, SubscriberSink::shared(call)),
+                ListenerAsk::subscriber(Locality::Any, SubscriberSink::shared(call)),
             )
             .expect("the listener declares the subscriber")
             .id

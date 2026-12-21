@@ -331,9 +331,11 @@ no code: each item of its row is in the tree, held by the test named.
 | one past the quota dropped and counted once | `ReplySlots::keep` | `a_reply_past_the_slots_is_dropped_and_counted_once` |
 | the batch window through each row's place | `on_group_rows` | `a_batch_step_on_a_group_holds_the_group_rows_send_place` |
 | counters as words of the runtime's kind | `GroupTxCounts<R>` holds `R::Count` and `R::Flag` (`wz-session-mcu/src/group_drive/tx_state.rs`) | the counters' readers in `tests::group_congested` |
-| the `Rc` pace | gone: `PaceRef`, a handle counting nothing on the session's one pace | `a_join_waits_with_the_sessions_one_pace` |
+| the `Rc` pace | gone: a group's send waits as a link's does, in its link's own room | `a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing` |
 
-G4's row, item by item:
+G4's row, item by item (the group's own look and its own life went with step 1 of ONE-group,
+`docs/size/steps/group-by-the-links-bodies.md` section 4: `Session::look` is the one look of every
+row's life, a group's joins walked by the link's):
 
 | G4 names | state | |
 |---|---|---|

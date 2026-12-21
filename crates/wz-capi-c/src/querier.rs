@@ -1182,7 +1182,7 @@ mod engine_tests {
     fn matched_only_where_it_asks(mode: &str) {
         use crate::matching::{z_matching_status_t, z_querier_get_matching_status};
         use crate::session::quiet_peer::open_as;
-        use wz_capi_port::{EntityOrder, QueryableSink, WireKey};
+        use wz_capi_port::{ListenerAsk, QueryableSink, WireKey};
         use wz_session_core::link_restriction::LinkRestriction;
         use wz_session_core::locality::Locality;
 
@@ -1198,7 +1198,7 @@ mod engine_tests {
                     WireKey::literal(),
                     LinkRestriction::Any,
                     None,
-                    EntityOrder::queryable(
+                    ListenerAsk::queryable(
                         Locality::Any,
                         true,
                         false,

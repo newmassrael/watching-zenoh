@@ -25,14 +25,14 @@ use crate::ClockSource;
 // Documented in its own `//!`.
 #[cfg(feature = "reassembly")]
 mod state;
-#[cfg(all(feature = "reassembly", feature = "group"))]
-pub use state::GroupPlan;
 #[cfg(feature = "reassembly")]
 pub use state::{
     ActionsCell, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
     RowSession, RowSessionOf, StackLinkOf, TransportFaces, TransportRouter, TransportState,
     WireMaking,
 };
+#[cfg(all(feature = "reassembly", feature = "group"))]
+pub use state::{GroupPlan, RowLend};
 
 /// Bind the actions of the session at `at` to the kernel of the session at `face`, in the
 /// place of the one they hold: the kernel of a face a second link to the face joins, so the
@@ -144,13 +144,6 @@ pub trait GroupRecord {
     /// Ask the group's session to stop: at its next step it tells the group it leaves and lets the
     /// group's link go.
     fn stop(&self);
-
-    /// Whether the group is joined, so the session holds a transport on it: not while its stack
-    /// has not said whether it joined, nor once it refused the join. The provided answer is a
-    /// group joined as its transport was.
-    fn joined(&self) -> bool {
-        true
-    }
 
     /// Where an answer to a query that came in on the group under `generation` goes, while its
     /// session runs: `None` for a query that came in elsewhere.

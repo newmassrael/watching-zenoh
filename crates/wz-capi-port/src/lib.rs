@@ -120,9 +120,8 @@ pub mod test_groups;
 pub use abi_places::{AbiPlaces, KindRows, Orphan, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, writer_kind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
-    FilterOrder, FilteredRequest, HeldDeclaration, InterestRule, OrderCallback, OrderCallbacks,
-    OrderKind, OwnDeclaration, OwnKeyStep, OwnPrefix,
+    non_wild_prefix, DeclareRefusal, FilterOrder, HeldDeclaration, ListenerAsk, OrderCallback,
+    OrderCallbacks, OwnPrefix,
 };
 pub use deliveries::DeferredLetGo;
 pub use drive::{
@@ -1788,13 +1787,6 @@ pub struct WireKey {
     pub mapping_id: wz_session_core::wire_id::ExprId,
     /// What follows the declared prefix ([`Self::names_in`]).
     suffix: KeyPart<Suffix>,
-    /// The declaration of the key of the entity this key announces, when the declaring ABI made
-    /// one besides the one the wire names, id `0` for none: the record of the entity holds it too
-    /// ([`Self::with_own`], [`Self::handing_own`]). Named with the row its holder holds it at, so
-    /// an engine reads it there rather than search the declarations for the id.
-    own: wz_session_core::session_tables::KeyexprRef,
-    /// Whether the caller hands the record the hold it took of `own` ([`Self::handing_own`]).
-    own_handed: bool,
     /// The row of the session's tables the declaration `mapping_id` was found at, by the holder
     /// that made the key ([`Self::at_row`]): an engine reads the declaration there while the row
     /// still holds the id, and searches for the id otherwise.
@@ -1841,8 +1833,6 @@ impl core::fmt::Debug for WireKey {
         let mut key = f.debug_struct("WireKey");
         key.field("mapping_id", &self.mapping_id)
             .field("suffix", self.rest())
-            .field("own", &self.own)
-            .field("own_handed", &self.own_handed)
             .field("row", &self.row)
             .finish()
     }
@@ -1936,6 +1926,14 @@ impl EntityRow {
     /// The engine's word.
     pub const fn bits(self) -> u64 {
         self.0
+    }
+
+    /// The row's 32-bit name, which an engine names a write filter by ([`FilterId`]): the low half
+    /// of its word, where the cooperative engine keeps the row's place and the low half of its
+    /// generation, the bits of its handle (`Handle::to_word`); `0`, which names no row, for a word
+    /// of none.
+    pub const fn row_id(self) -> FilterId {
+        self.0 as FilterId
     }
 
     /// The row of the entity `id` names, on an engine that names its entities by their ids.
@@ -2040,8 +2038,6 @@ impl WireKey {
         Self {
             mapping_id,
             suffix: ManuallyDrop::new(suffix.map_or(Suffix::None, Suffix::Owned)),
-            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
-            own_handed: false,
             row: None,
         }
     }
@@ -2066,8 +2062,6 @@ impl WireKey {
             suffix: ManuallyDrop::new(suffix),
             #[cfg(not(feature = "owned-key-rests"))]
             suffix,
-            own: wz_session_core::session_tables::KeyexprRef::by_id(0),
-            own_handed: false,
             row: None,
         }
     }
@@ -2098,69 +2092,11 @@ impl WireKey {
         }
     }
 
-    /// This key, naming besides what goes on the wire `mapping_id`, the declaration of the key of
-    /// the entity it announces, which the entity's record holds for as long as it stands, as
-    /// zenoh-pico's subscription keeps its own declared key: the key takes no hold of it itself,
-    /// and the record takes one of its own. `own` names it with the row its holder holds it at,
-    /// or by its id alone where none knows one.
-    pub fn with_own(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
-        self.own_in_place(own, false);
-        self
-    }
-
-    /// This key, naming as the declaration of the key of the entity it announces the one `hold`
-    /// holds, and handing the entity's record that hold: an engine whose declaration of the entity
-    /// answers `Ok` counts it as the record's own, taking none of its own, and the caller lets go
-    /// of it unreturned ([`KeyHold::handed_over`]); a refusal leaves it with the caller, who gives
-    /// it back. A hold that holds nothing names no declaration and hands nothing.
-    ///
-    /// # Safety
-    /// As [`KeyHold::mapping_id`]: the session `hold` was taken of stands.
-    pub unsafe fn handing_own(self, hold: &KeyHold) -> Self {
-        self.handing_own_at(wz_session_core::session_tables::KeyexprRef {
-            // SAFETY: the caller's.
-            id: unsafe { hold.mapping_id() },
-            row: hold.row(),
-        })
-    }
-
-    /// This key, naming `own` as the declaration of the key of the entity it announces and
-    /// handing the entity's record the hold its declarer took of it at its row, as
-    /// [`Self::handing_own`] hands a [`KeyHold`]'s: what an engine that declares the key and the
-    /// entity under one take of its session names, holding no `KeyHold` between the two. A
-    /// declaration named at no row hands nothing.
-    pub fn handing_own_at(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
-        self.own_in_place(own, true);
-        self
-    }
-
-    /// Name `own` as the declaration of the key of the entity this key announces, in the key's
-    /// place: handing the entity's record the hold its declarer took where `handed`, as
-    /// [`Self::handing_own_at`] does, or else naming it as [`Self::with_own`] does. A key in a
-    /// row's order is named where it lies, not moved out and back.
-    pub fn own_in_place(&mut self, own: wz_session_core::session_tables::KeyexprRef, handed: bool) {
-        self.own = own;
-        self.own_handed = handed && own.row.is_some();
-    }
-
     /// This key, naming its declaration at `row`, the row of the session's tables the holder of
     /// the declaration took its hold in ([`KeyHold::row`]); `None` for a holder that knows none.
     pub fn at_row(mut self, row: Option<wz_session_core::session_tables::KeyexprHandle>) -> Self {
         self.row = row;
         self
-    }
-
-    /// `keyexpr` as the caller's declaration `held` names it, its id and the rest of the key at
-    /// its row, as pico names a subscriber's key on the wire by the caller's declaration
-    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_declare_subscriber`); the literal where
-    /// the caller holds none, or one longer than the key.
-    pub fn on_held(keyexpr: &str, held: Option<HeldDeclaration>) -> Self {
-        match held.and_then(|held| Some((held, keyexpr.len().checked_sub(held.prefix_len)?))) {
-            Some((held, rest)) => {
-                Self::aliased_tail(held.declaration.id, rest).at_row(held.declaration.row)
-            }
-            None => Self::literal(),
-        }
     }
 
     /// The declaration the wire names, with the row the holder found it at ([`Self::at_row`]).
@@ -2169,24 +2105,6 @@ impl WireKey {
             id: self.mapping_id,
             row: self.row,
         }
-    }
-
-    /// The id of the declaration of the key of the entity this key announces
-    /// ([`Self::with_own`]), `0` for none.
-    pub fn own_declaration(&self) -> wz_session_core::wire_id::ExprId {
-        self.own.id
-    }
-
-    /// The declaration of the key of the entity this key announces, with the row its holder
-    /// holds it at ([`Self::with_own`]): what an engine reads it by.
-    pub fn own_declared(&self) -> wz_session_core::session_tables::KeyexprRef {
-        self.own
-    }
-
-    /// Whether the caller hands the entity's record the hold it took of the declaration of the
-    /// entity's own key ([`Self::handing_own`]).
-    pub fn hands_own(&self) -> bool {
-        self.own_handed
     }
 
     /// Whether the key goes on the wire as its literal, naming no declaration.
@@ -3420,96 +3338,7 @@ mod tests {
         assert!(!WireKey::aliased_whole(3).is_literal());
     }
 
-    /// A key names the declaration of its entity's own key apart from what goes on the wire.
-    /// Turned red by a `with_own` that writes the wire's id.
-    #[test]
-    fn a_key_names_its_entitys_own_declaration_apart_from_the_wire() {
-        use wz_session_core::session_tables::KeyexprRef;
-        let row = wz_session_core::slot_map::Handle::from_bits(
-            core::num::NonZeroU32::new(0x0004_0001).expect("not zero"),
-        );
-        assert_eq!(WireKey::literal().own_declaration(), 0);
-        assert_eq!(WireKey::literal().own_declared(), KeyexprRef::default());
-        let key = WireKey::literal().with_own(KeyexprRef { id: 5, row });
-        assert!(key.is_literal(), "the wire still names no declaration");
-        assert_eq!(key.own_declaration(), 5);
-        assert_eq!(key.own_declared(), KeyexprRef { id: 5, row });
-    }
-
-    /// A key that hands its entity's record a hold names the hold's declaration at its row and
-    /// says it hands it; one named by `with_own` hands nothing, and neither does a hold that holds
-    /// nothing.
-    ///
-    /// # Control
-    ///
-    /// A `handing_own` that leaves `own_handed` unset reds the first `hands_own`; a `with_own`
-    /// after it that keeps the mark reds the second; one that marks a hold of no row reds the last.
-    #[test]
-    fn a_key_hands_its_record_the_hold_it_names_and_only_a_hold_that_holds() {
-        use wz_session_core::session_tables::KeyexprRef;
-        let row = wz_session_core::slot_map::Handle::from_bits(
-            core::num::NonZeroU32::new(0x0003_0002).expect("not zero"),
-        )
-        .expect("a row's bits");
-        // SAFETY: the parts name no count, so no count is reached.
-        let hold = unsafe { KeyHold::from_parts(Some(row), None) };
-        // SAFETY: the hold names no count, so no row is reached.
-        let key = unsafe { WireKey::literal().handing_own(&hold) };
-        assert!(key.hands_own(), "the hold is handed");
-        // The id is the row's, read at its count; a hold that names none names the row alone.
-        assert_eq!(
-            key.own_declared(),
-            KeyexprRef {
-                id: 0,
-                row: Some(row)
-            }
-        );
-        let named = key.with_own(KeyexprRef::by_id(5));
-        assert!(
-            !named.hands_own(),
-            "a declaration named alone is not handed"
-        );
-        hold.outlived_its_session();
-        let empty = KeyHold::NONE;
-        // SAFETY: the hold names no count, so no row is reached.
-        let unheld = unsafe { WireKey::literal().handing_own(&empty) };
-        assert!(!unheld.hands_own());
-        assert_eq!(unheld.own_declared(), KeyexprRef::by_id(0));
-    }
-
-    /// A key named in its place states the declaration as `with_own` and `handing_own_at` do:
-    /// handed only where asked and named at a row, and a later naming replaces the earlier.
-    ///
-    /// # Control
-    ///
-    /// An `own_in_place` that ignores `handed` reds the second `hands_own`; one that hands a
-    /// declaration of no row reds the third; one that leaves `own` unwritten reds the first
-    /// `own_declared`.
-    #[test]
-    fn a_key_named_in_place_hands_only_a_declaration_at_a_row_when_asked() {
-        use wz_session_core::session_tables::KeyexprRef;
-        let row = wz_session_core::slot_map::Handle::from_bits(
-            core::num::NonZeroU32::new(0x0002_0003).expect("not zero"),
-        )
-        .expect("a row's bits");
-        let at_row = KeyexprRef {
-            id: 7,
-            row: Some(row),
-        };
-        let mut key = WireKey::literal();
-        key.own_in_place(at_row, true);
-        assert_eq!(key.own_declared(), at_row);
-        assert!(key.hands_own(), "asked, at a row: handed");
-        key.own_in_place(at_row, false);
-        assert!(!key.hands_own(), "not asked: named alone");
-        key.own_in_place(KeyexprRef::by_id(8), true);
-        assert!(!key.hands_own(), "no row: nothing to hand");
-        assert_eq!(key.own_declared(), KeyexprRef::by_id(8));
-        assert!(key.is_literal(), "the wire still names no declaration");
-    }
-
-    /// A key names its declaration with the row its holder gave, kept through `with_own`, and with
-    /// none when no holder gave one. Turned red by a key that drops the row
+    /// A key names its declaration with the row its holder gave, and with none when no holder gave one. Turned red by a key that drops the row
     /// it was given, or by a `declared` that names another id than the wire's.
     #[test]
     fn a_key_names_its_declaration_with_the_row_its_holder_gave() {
@@ -3519,9 +3348,7 @@ mod tests {
         );
         assert_eq!(WireKey::literal().declared(), KeyexprRef::default());
         assert_eq!(WireKey::aliased_whole(7).declared(), KeyexprRef::by_id(7));
-        let key = WireKey::aliased_tail(7, 0)
-            .at_row(row)
-            .with_own(KeyexprRef::by_id(5));
+        let key = WireKey::aliased_tail(7, 0).at_row(row);
         assert_eq!(key.declared(), KeyexprRef { id: 7, row });
     }
 

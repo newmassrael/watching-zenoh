@@ -45,7 +45,7 @@ fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -144,7 +144,7 @@ fn a_put_to_a_set_of_nodes_reaches_each_of_them_once_or_none() {
                 heard[1].load(Ordering::SeqCst),
             ]
         };
-        let id = |byte| padded(config_zid(byte).expect("the config's id").zid());
+        let id = |byte| padded(config_zid(byte).expect("the config's id"));
         let (me, x, y) = (id(0xa1), id(0xc1), id(0xc2));
         let nobody = [0xee; MAX_PEER_ID_BYTES];
 
@@ -243,7 +243,7 @@ fn a_put_to_a_list_of_nodes_goes_to_each_of_them_reached_once() {
                 heard[1].load(Ordering::SeqCst),
             ]
         };
-        let id = |byte| padded(config_zid(byte).expect("the config's id").zid());
+        let id = |byte| padded(config_zid(byte).expect("the config's id"));
         let (x, nobody) = (id(0xc1), [0xee; MAX_PEER_ID_BYTES]);
 
         assert_eq!(
@@ -330,7 +330,7 @@ fn hearing(session: &IpEngine) -> Keys {
             "demo/set/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -373,7 +373,10 @@ impl TwoClients {
                 // its link once the lease is out, and upstream's expiry closes the session, either
                 // of which the put would find as a lost face rather than one short of room. Each
                 // message is written as it is sent, so a link whose room is withheld owes its
-                // stream, and a put waits on that stream's room.
+                // stream, and a put waits on that stream's room. A lane holds one batch, as a link
+                // of the arena does whatever its queue says, so the puts find no room where a link
+                // has lanes of its own (`link-pipeline`) too.
+                config.tx_queue.sizes = [1; wz_session_core::qos::Priority::NUM];
                 config.tx_queue.wait_before_close_us = WAIT_US;
                 config.tx_queue.expiry_keeps_session = true;
                 config.tx_queue.no_progress_us = None;
@@ -429,7 +432,7 @@ impl TwoClients {
         key: &str,
         options: PublishOptions<'_>,
     ) -> Result<usize, FanoutError> {
-        let id = |byte| padded(config_zid(byte).expect("the config's id").zid());
+        let id = |byte| padded(config_zid(byte).expect("the config's id"));
         let list = [id(0xc1), id(0xc2)];
         let nodes = TargetNodes::reached(&list).expect("a list of nodes");
         self.listener.publish_on_wire_all(
@@ -450,7 +453,7 @@ impl TwoClients {
         congestion: CongestionControl,
         payload: &[u8],
     ) -> Result<usize, FanoutError> {
-        let id = |byte| padded(config_zid(byte).expect("the config's id").zid());
+        let id = |byte| padded(config_zid(byte).expect("the config's id"));
         let set = [id(0xc1), id(0xc2)];
         let nodes = TargetNodes::new(&set).expect("a set of nodes");
         self.listener.publish_on_wire_all(
@@ -790,7 +793,7 @@ impl wz_session_core::link_report::LinkReport for Noted {
 impl Noted {
     /// What became of the one send to the client whose zid is `byte`.
     fn of(&self, byte: u8) -> wz_session_core::link_report::LinkOutcome {
-        let zid = config_zid(byte).expect("the config's id").zid();
+        let zid = config_zid(byte).expect("the config's id");
         let entries = self.0.lock().unwrap();
         assert_eq!(entries.len(), 2, "one entry for each node: {entries:?}");
         entries

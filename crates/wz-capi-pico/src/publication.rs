@@ -3877,6 +3877,7 @@ mod tests {
     feature = "app-transport",
     feature = "session-step",
     feature = "config-drive",
+    feature = "multi-thread",
     feature = "connectivity",
     feature = "time-base"
 ))]
@@ -5182,7 +5183,7 @@ mod sessions {
     /// own is refused, and so is a change of its locality, which reads back as remote. A session
     /// whose `targeted-publication` is off declares no such publisher, nor does an engine that
     /// cannot address one. Turned red by a declaration whose node does not reach the write filter
-    /// (`FilteredRequest::node`), a put that does not read it (`Reach::of_row`), or a matching
+    /// (`RowAsk::WriteFilter`'s `node`), a put that does not read it (`Reach::of_row`), or a matching
     /// status that counts every face (`declares_at`).
     #[test]
     fn a_publisher_declared_for_one_node_writes_to_it_alone() {

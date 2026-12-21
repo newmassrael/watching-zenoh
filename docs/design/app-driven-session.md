@@ -176,8 +176,8 @@ In `crates/wz-runtime-coop/src/app_link.rs`:
 
 The engine's own send paths (`CoopEngine::live_to_publish`, `send_through`, `live_on_link` in
 `crates/wz-capi-coop/src/engine.rs`) are unchanged: they write to the link as today, and the link
-decides whether the program is called now. The tokio engine's app link
-(`crates/wz-runtime-tokio/src/app_link.rs`) is unchanged: that engine refuses the mode (3).
+decides whether the program is called now. The tokio engine carries no
+program's transport, so it has no app link and refuses the mode (3).
 
 ### 5.4 Over the host's sockets
 
@@ -225,10 +225,10 @@ this mode no call of the library waits for a program event, on any thread:
   the report inside the open.
 - **The open does not wait for a group's join.** A join (`ZEXT_LINK_GROUP`) the program answers
   `ZEXT_LINK_WOULD_BLOCK` is kept under way the same way (`AppGroupTransport::join_bounded`); its
-  receive answers `GroupReceive::opening` with `GroupOpen::UnderWay`, and the join's
-  caller opens no session on it (`open_group_join`), the group's face is due at no time and
-  changes no send place, so nothing is sent to the group, and it is no transport
-  (`GroupRecord::joined`, `CoopEngine::has_transport`), until the program reports it. After
+  receive answers `GroupReceive::opening` with `GroupOpen::UnderWay`, and the group's life waits
+  for it as for a dial under way (`join_answered`): no session is opened on it, the group's face
+  is due at no time and changes no send place, so nothing is sent to the group, and it is no
+  transport (`Session::has_transport`), until the program reports it. After
   `CONNECTED` the next step builds the session, which sends its first JOIN.
 - **A listener and a group refused are judged by one rule: the open's listen persistence.**
   zenoh-pico opens a multicast group as a listen locator, under the same

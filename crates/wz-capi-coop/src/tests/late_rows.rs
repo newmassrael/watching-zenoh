@@ -23,8 +23,7 @@ use super::entity_tables::{declare_subscriber, lowered};
 use super::sim::{opened_on, IpEngine, Sim, SESSION_HOST};
 use super::CatchAll;
 use crate::arena::{
-    ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenRegion, OpenStorage, PlanFrom,
-    PlanShape,
+    ArenaMemory, ArenaRefused, ArenaRegion, HeldPlaces, OpenStorage, PlanFrom, ShapeRegion,
 };
 use crate::{CoopConfig, EngineHold, OpenError};
 
@@ -134,16 +133,16 @@ static GUARDED: Guarded = Guarded;
 /// A session of `sim` opened under `limits` in a block of [`GUARDED`]'s.
 fn open(sim: &Sim, limits: SessionLimits) -> Result<EngineHold<IpEngine>, OpenError> {
     let config = || sim.config().with(|config| CoopConfig { limits, ..config });
-    let region = ArenaRegion::of(PlanShape::of(&config()), limits)
-        .expect("the client's limits lay a region out");
-    let region: &'static OpenRegion = Box::leak(Box::new(
+    let region =
+        ArenaRegion::of(config().shape(), limits).expect("the client's limits lay a region out");
+    let region: &'static ShapeRegion = Box::leak(Box::new(
         IpEngine::open_region(region, HeldPlaces::NONE).expect("the engine's places lay out"),
     ));
     let engine = IpEngine::open_made_in(
         sim.ip_links(SESSION_HOST),
         sim.clock(),
         sim.entropy(),
-        config,
+        config(),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),
         OpenStorage {

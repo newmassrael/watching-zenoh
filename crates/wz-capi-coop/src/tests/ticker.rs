@@ -81,31 +81,16 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 /// A read with no job due takes the session's lock only as its form's pass takes it, the jobs
 /// taking none of their own: the step looks for a due job under the take that serves the session's
 /// own entry, by its own reading of the clock. Where the session keeps its own entries in the
-/// reader's seat (`threads` with `listen` or `group`: `Session::seat_wait`), a read on a quiet
-/// world waits on the seat and takes nothing (`ReaderOwn::kept_ms`); where one thread makes every call (no `threads`, with
-/// `listen` or `group`), its wait takes one, the face's look one and the session's own entry
-/// (`Session::end_pass`) one more; elsewhere its wait takes one and its step one. The CONTROL
-/// is a read that runs a due job: two takes more than the pass that found it due, one to take the
+/// reader's seat (`listen` or `group`: `Session::seat_wait`), a read on a quiet world waits on
+/// the seat and takes nothing (`ReaderOwn::kept_ms`); elsewhere its wait takes one and its step
+/// one. The CONTROL is a read that runs a due job: two takes more than the pass that found it due, one to take the
 /// job and one to put it back and look for the next. On the seat that pass takes one,
 /// its entry's: the job's start moved the session's due and nothing its wait names, so the wait is
 /// put as the one before left it.
 #[test]
 fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
-    let waits_on_seat = cfg!(all(
-        feature = "threads",
-        any(feature = "listen", feature = "group")
-    ));
-    let one_thread_turns_faces = cfg!(all(
-        not(feature = "threads"),
-        any(feature = "listen", feature = "group")
-    ));
-    let (quiet, found_due) = if waits_on_seat {
-        (0, 1)
-    } else if one_thread_turns_faces {
-        (3, 3)
-    } else {
-        (2, 2)
-    };
+    let waits_on_seat = cfg!(any(feature = "listen", feature = "group"));
+    let (quiet, found_due) = if waits_on_seat { (0, 1) } else { (2, 2) };
     let sim = Sim::new(SEED);
     let _router = sim.stand_in(CatchAll::None);
     let engine = sim.open(sim.config());

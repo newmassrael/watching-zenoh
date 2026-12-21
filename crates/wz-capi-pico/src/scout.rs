@@ -71,7 +71,7 @@ use wz_session_core::scouting_host::{
 };
 
 use wz_session_core::policy::SessionPolicy;
-use wz_session_core::session_zid::{SessionZid, WireZid};
+use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::{z_loaned_string_t, z_view_string_t};
 #[cfg(test)]
@@ -154,9 +154,14 @@ mod window {
     pub(super) type Clock = crate::coop_host::Clock;
 
     /// See the tokio engine's twin.
+    ///
+    /// # Safety
+    ///
+    /// As `TimeBaseClock::of`, for the time base `cfg` names.
     #[cfg(feature = "time-base")]
-    pub(super) fn clock_of(cfg: Option<&ConfigState>) -> Clock {
-        crate::time_base::session_clock(cfg.and_then(|cfg| cfg.time_base.as_ref()))
+    pub(super) unsafe fn clock_of(cfg: Option<&ConfigState>) -> Clock {
+        // SAFETY: the caller's.
+        unsafe { crate::time_base::session_clock(cfg.and_then(|cfg| cfg.time_base.as_ref())) }
     }
 
     /// See the tokio engine's twin.
@@ -718,8 +723,7 @@ impl<'a> ScoutConfig<'a> {
                 .and_then(read_u32)
                 .map_or(SCOUTING_TIMEOUT_DEFAULT_MS, u64::from),
             locator: get(Z_CONFIG_MULTICAST_LOCATOR_KEY).unwrap_or(MULTICAST_LOCATOR_DEFAULT),
-            zid: crate::session::stated_zid(cfg.and_then(|c| c.get(Z_CONFIG_SESSION_ZID_KEY)))?
-                .map(WireZid::zid),
+            zid: crate::session::stated_zid(cfg.and_then(|c| c.get(Z_CONFIG_SESSION_ZID_KEY)))?,
         })
     }
 }
@@ -1000,6 +1004,11 @@ unsafe fn scout_for(
     }
     // The window's clock: the time base the config names, which `cfg` holds and the caller
     // keeps for the window, or the system's.
+    // SAFETY: the window and every copy of its clock end within this call, while `cfg`, which
+    // holds the time base, is borrowed.
+    #[cfg(feature = "time-base")]
+    let clock = unsafe { window::clock_of(cfg) };
+    #[cfg(not(feature = "time-base"))]
     let clock = window::clock_of(cfg);
     // The program's options name the roles the Scout asks for and the window's budget, over the
     // config's, as pico's `z_scout` reads them (`vendor/zenoh-pico/src/api/api.c` @

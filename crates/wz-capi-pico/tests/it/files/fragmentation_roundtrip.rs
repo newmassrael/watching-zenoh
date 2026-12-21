@@ -43,7 +43,8 @@
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 use std::collections::HashMap;
@@ -84,8 +85,8 @@ const PAST: usize = CEILING + 1;
 /// The put after the dropped one, which shows the session survived the drop.
 const AFTER: usize = 300;
 
-/// The puts of a chain past the link's bound, each made after the world turned, by which the
-/// link has taken it whole: each places a bound's worth of it at the least.
+/// The puts of a chain past what one put places on the link, each made after the world turned, by
+/// which the link has taken it whole: each places a frame of it at the least.
 const PUTS_PAST_THE_LINKS_BOUND: usize = 16;
 
 /// The fixture's sizes are what it claims of them, for the numbers this build
@@ -184,10 +185,9 @@ fn holds(delivered: &Delivered, size: usize) -> bool {
 /// The put on `key` of the bytes `bytes` makes, made again after the world turned until the link
 /// has taken it whole, and answering `Z_OK` then.
 ///
-/// A chain past what one put places on the link (its bound, `APP_LINK_QUEUE_BYTES`, and its slot)
-/// is the link's to refuse, with `Z_ERR_TRANSPORT_TX_FAILED`, and goes on from where it was cut
-/// when the put is made again: a host profile's ceiling of 300,000 bytes is past the bound of
-/// 262,144. No put is refused for its size, and one within the bound is taken by its first put.
+/// A chain past what one put places on the link (its send ring and one send of the program) is the
+/// link's to refuse, with `Z_ERR_TRANSPORT_TX_FAILED`, and goes on from where it was cut when the
+/// put is made again. No put is refused for its size.
 unsafe fn put_whole(
     world: &World,
     session: &z_owned_session_t,

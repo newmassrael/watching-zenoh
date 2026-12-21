@@ -34,7 +34,9 @@ use crate::erased_socket::StackSockets;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::erased_socket::{ErasedSocket, HoldsSocket, PlacedSockets};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::group_transport::{GroupJoiner, GroupLent, GroupOptions, GroupSource, NoGroups};
+use crate::group_transport::{
+    GroupJoiner, GroupLent, GroupOptions, GroupSocket, GroupSource, NoGroups, OverGroup,
+};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
 use crate::link_body::LinkBody;
@@ -42,10 +44,12 @@ use crate::link_body::LinkBody;
 use crate::link_body::NoLink;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
+use crate::link_storage::RxRegion;
+#[cfg(feature = "session-slot")]
+use crate::link_storage::TxRegion;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxAsk, TxOf};
-#[cfg(feature = "session-slot")]
-use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
@@ -270,9 +274,9 @@ pub struct IpLinks<
     /// lent, or the heap's memory counted to what it stated. Links given nothing open no port.
     #[cfg(feature = "udp-listen")]
     ports: Option<crate::udp_link::SharedBook<N::Shared, N::Ports>>,
-    /// Where the receive buffers of the groups these links join come from, as the session gave it
-    /// ([`SessionLinks::lend_groups`]): a table it lent, or the length of each group's own; a
-    /// group of links given none has the transport's own buffer.
+    /// Where the buffers of the groups these links join come from, each group's receive buffer and
+    /// its link's ring, as the session gave it ([`SessionLinks::lend_groups`]): tables it lent, or
+    /// the lengths of each group's own; a group of links given none has the transport's own buffer.
     group_rx: N::Groups,
     datagrams: core::marker::PhantomData<fn() -> U>,
     /// The kind the composer holds, the place the links' sockets are held in, and the entropy
@@ -612,6 +616,7 @@ where
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner<GroupLent<N>>,
+    G::Transport: GroupSocket<U>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -933,6 +938,7 @@ where
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner<GroupLent<N>>,
+    G::Transport: GroupSocket<U>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -1201,8 +1207,69 @@ where
         self.groups.join(group, options, rx)
     }
 
+    /// The group's send socket as a dial's is held, so a group's link is the `udp/` link every
+    /// other face's is. It claims no receive buffer: the group's datagrams arrive on the joined
+    /// socket.
+    fn group_link_in(
+        &self,
+        sender: G::Transport,
+        holds: bool,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        sender.open_link(
+            holds,
+            GroupLinkIn {
+                shape: &self.shape,
+                groups: &self.group_rx,
+                holds,
+                place,
+            },
+        )
+    }
+
     fn tells_groups_apart(&self) -> bool {
         self.groups.tells_groups_apart()
+    }
+}
+
+/// A group's link as a stack of these links writes it in `place`, over whichever socket the group's
+/// datagrams leave by.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+struct GroupLinkIn<'a, N: CountKind, P: PlacedSockets, X: HeldKind> {
+    shape: &'a LinkShape<N>,
+    groups: &'a N::Groups,
+    holds: bool,
+    place: &'a mut dyn BodyPlace<IpLink<N, P, X>>,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<N: CountKind, P: PlacedSockets, X: HeldKind> GroupLinkIn<'_, N, P, X> {
+    fn over(self, opening: Opening<P, N::Flag>) -> Result<(), LinkOpenError> {
+        self.shape.place.link::<P, X>(
+            opening.of_group(self.holds),
+            RxRegion::absent(),
+            self.shape.lent.group_ring(self.groups)?,
+            self.place,
+        )
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<U, N: CountKind, P: PlacedSockets, X: HeldKind> OverGroup<U> for GroupLinkIn<'_, N, P, X>
+where
+    U: DatagramSocket + 'static,
+    N::Flag: HoldsDatagram<U, N>,
+{
+    fn stack(self, socket: U, group: SocketAddr) -> Result<(), LinkOpenError> {
+        self.over(over_own::<U, N, P>(socket, Some(group)))
+    }
+
+    fn other<S: DatagramSocket + Send + Sync + 'static>(
+        self,
+        socket: S,
+        group: SocketAddr,
+    ) -> Result<(), LinkOpenError> {
+        self.over(Opening::shared_datagram(socket, Some(group)))
     }
 }
 
@@ -1263,6 +1330,7 @@ where
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner<GroupLent<N>>,
+    G::Transport: GroupSocket<U>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -1304,6 +1372,7 @@ where
     L::Listener: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner<GroupLent<N>>,
+    G::Transport: GroupSocket<U>,
     X: HeldKind,
     P: PlacedSockets,
 {
@@ -3494,6 +3563,15 @@ mod tests {
                 false
             }
         }
+        impl<U, L: RxBytes> GroupSocket<U> for Held<L> {
+            fn open_link<O: OverGroup<U>>(
+                self,
+                _holds: bool,
+                _over: O,
+            ) -> Result<(), LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
+            }
+        }
         impl<L: RxBytes> crate::group_transport::SplitGroup for Held<L> {
             type Receive = NoInput;
         }
@@ -3550,7 +3628,7 @@ mod tests {
         struct Block([u8; ARENA_ALIGN]);
 
         let group_len = 48;
-        let bytes = Arena::byte_cells_bytes(group_len, 1).expect("within the address space");
+        let bytes = 2 * Arena::byte_cells_bytes(group_len, 1).expect("within the address space");
         let region: &'static mut [Block] =
             alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
@@ -3560,11 +3638,14 @@ mod tests {
         let groups = arena
             .lend_byte_cells_of::<AtomicBool>(group_len, 1)
             .expect("the group table");
+        let rings = arena
+            .lend_byte_cells_of::<AtomicBool>(group_len, 1)
+            .expect("the groups' rings");
 
         let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
             .with_groups(joiner())
             .counted_by::<Atomic>();
-        links.lend_groups(Some(groups));
+        links.lend_groups(Some((groups, rings)));
         assert!(
             links.group_rx.lends(),
             "the links hold the table their groups claim of"
@@ -3636,6 +3717,15 @@ mod tests {
                 false
             }
         }
+        impl<U> GroupSocket<U> for Quiet {
+            fn open_link<O: OverGroup<U>>(
+                self,
+                _holds: bool,
+                _over: O,
+            ) -> Result<(), LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
+            }
+        }
         impl crate::group_transport::SplitGroup for Quiet {
             type Receive = NoInput;
         }
@@ -3680,7 +3770,7 @@ mod tests {
                 crate::group_transport::GroupOptions::default(),
             )
             .expect("CONTROL: a group given no length");
-        links.lend_groups(HeapGroups::sized(48));
+        links.lend_groups(HeapGroups::sized(48, 48));
         let _sized = links
             .open_group(
                 GROUP,
@@ -3715,6 +3805,15 @@ mod tests {
             fn send_to_group(&mut self, _datagram: &[u8]) {}
             fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
                 false
+            }
+        }
+        impl<U> GroupSocket<U> for Quiet {
+            fn open_link<O: OverGroup<U>>(
+                self,
+                _holds: bool,
+                _over: O,
+            ) -> Result<(), LinkOpenError> {
+                Err(LinkOpenError::Unsupported)
             }
         }
         impl crate::group_transport::SplitGroup for Quiet {

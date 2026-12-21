@@ -25,7 +25,6 @@ use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
-use wz_session_core::key_gate::EntityKind;
 use wz_session_core::link_restriction::{EntityLinks, LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 // The plain way's facts reach the port only where it pushes.
@@ -40,9 +39,7 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::TokenRef;
-use crate::declare_request::{
-    DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
-};
+use crate::declare_request::{FilterOrder, ListenerAsk, OrderCallback};
 use crate::peers::PeerIdentity;
 use crate::{
     BatchStep, Declared, EntityRow, FilterId, FilterPlane, KeyHold, LinksNotHonoured, MatchId,
@@ -253,8 +250,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// a kind the engine keeps no row of in this build.
     ///
     /// Declared, it answers its row ([`EntityRow`]); the record lends the entity's key from its
-    /// making on ([`Self::entity_key_loan`]). The record holds the declarations `wire` and `retraction`
-    /// name until the entity is retracted, so the entity keeps none of its own. A callback the
+    /// making on ([`Self::entity_key_loan`]). The record holds the declaration `wire` names until the
+    /// entity is retracted, so the entity keeps none of its own; an engine that names the
+    /// retraction by the declaration `retraction` states holds that one too, and one that names it
+    /// as the entity was announced reads its own row. A callback the
     /// order hands is let go of by the engine once it is done with it, after its last call has
     /// returned; a queryable's is called with the holder of the face each query came in on, and
     /// a liveliness subscriber with `history` is handed the tokens already alive first.
@@ -263,7 +262,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         keyexpr: &str,
         wire: WireKey,
         retraction: Option<RetractionKey>,
-        order: EntityOrder<Self::Callbacks>,
+        order: ListenerAsk<OrderCallback<Self::Callbacks>>,
     ) -> Result<Declared<EntityRow>, Refusal>;
 
     // The operations below that state a set of links (policy `entity-link-restriction`) are each
@@ -282,7 +281,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         wire: WireKey,
         links: LinkRestriction,
         retraction: Option<RetractionKey>,
-        order: EntityOrder<Self::Callbacks>,
+        order: ListenerAsk<OrderCallback<Self::Callbacks>>,
     ) -> Result<Declared<EntityRow>, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.declare_entity_on_wire(keyexpr, wire, retraction, order)
@@ -299,7 +298,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         wire: WireKey,
         links: EntityLinks,
         retraction: Option<RetractionKey>,
-        order: EntityOrder<Self::Callbacks>,
+        order: ListenerAsk<OrderCallback<Self::Callbacks>>,
     ) -> Result<Declared<EntityRow>, Refusal> {
         LinksNotHonoured::unless_unruled(links)?;
         self.declare_entity_on_link_set(keyexpr, wire, links.set(), retraction, order)
@@ -394,10 +393,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// copy of its key and lends it from the record, as the declaration answers it with the id
     /// ([`Declared::key`]), its text and the declaration the record holds that the key is named
     /// by, when it holds one. The caller holds that declaration through the call; a count with no
-    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]). A caller that hands
-    /// the record the hold it took of that declaration ([`WireKey::handing_own`] of the
-    /// declaration `wire` names) has the record keep it as its own, taking none and refusing no
-    /// full count for it; a refused filter leaves the hold with the caller.
+    /// room for the record refuses the filter ([`Refusal::KeyHoldsFull`]).
     ///
     /// The record keeps `schema` too, the schema of the encoding the filter's entity is declared
     /// with, as given and for as long as the filter stands ([`Self::filter_schema`]); a schema
@@ -498,22 +494,8 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         ))
     }
 
-    /// Address every write of the entity holding write filter `filter` (a publisher) to the node
-    /// `node` names alone (policy `targeted-publication`, which the entry point admitted): the
-    /// filter's record keeps it, each write of the entity that names no node of its own is sent on
-    /// that node's link alone, to no group and to none of the session's own subscribers, and the
-    /// filter's answer and its matching listeners count what that node declared alone. The
-    /// provided answer is an engine's that keeps no such filter: refused as that statement
-    /// ([`Refusal::NotHonoured`]), the record left as it was.
-    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Refusal> {
-        let _ = (filter, node);
-        Err(Refusal::NotHonoured(
-            crate::StatementNotHonoured::TargetPeer,
-        ))
-    }
-
     /// [`Self::declare_write_filter`] of a filter whose entity is limited to `links`, by an engine
-    /// that asks a filter's Interest of a set ([`Self::asks_write_filters_on_link_set`]): its
+    /// that asks a filter's Interest of a set: its
     /// record keeps the set from the declaration, as [`Self::limit_write_filter_links`] keeps it,
     /// and its Interest is asked of the nodes behind those links only, as an entity declared on a
     /// set is declared to them ([`SessionApi::declare_entity_on_link_set`]). A set the engine cannot
@@ -546,15 +528,6 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     ) -> Result<Declared<FilterId>, Refusal> {
         LinksNotHonoured::unless_unruled(links)?;
         self.declare_write_filter_on_link_set(filter, links.set())
-    }
-
-    /// Whether this engine asks the Interest of a write filter whose entity is limited to a set of
-    /// the set's links alone ([`Self::declare_write_filter_on_link_set`]), so the declaration its
-    /// key is named by is told to those links alone too. The provided answer is `false`: an engine
-    /// that asks every link, the declaration told to every link, keeps the set after the filter is
-    /// declared ([`Self::limit_write_filter_links`]).
-    fn asks_write_filters_on_link_set(&self) -> bool {
-        false
     }
 
     /// What write filter `filter` answers link by link ([`FilterLinks`]): on which of the links
@@ -806,7 +779,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
 
     /// Publish what an entity holding write filter `filter` writes: the one entry a declared
     /// entity's put and delete go through. The filter's record keeps the entity's key and how the
-    /// wire names it, as the entity was declared with them ([`SessionApi::declare_filtered`]), so the
+    /// wire names it, as the entity was declared with them, so the
     /// caller keeps neither. Nothing is sent when the filter holds the write back
     /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
     /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
@@ -1196,82 +1169,11 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// condition under which a peer-mode session sends Interests at all.
     fn has_router_peer(&self) -> bool;
 
-    /// Declare the entity `request` names on its own key, in one body for every kind: the key's
-    /// own declaration first, whole or up to its non-wild prefix as the request states (none for
-    /// an empty prefix, and the caller's own when its key is that declaration already), then the
-    /// entity, announced and recorded by [`SessionApi::declare_entity_on_wire`], its row taking over the
-    /// hold the key's declaration took, so no hold is taken twice and none is given back while the
-    /// entity stands.
-    ///
-    /// Refused with nothing held and nothing left declared, the request's callback let go of: at
-    /// the key ([`DeclareRefusal::Key`]) for a key longer than a row of the session holds, checked
-    /// before anything is sent, or a declaration the session refuses; at the entity
-    /// ([`DeclareRefusal::Entity`]) as [`SessionApi::declare_entity_on_wire`] refuses it, the key's
-    /// declaration given back. This body takes the key's declaration and the entity's under two
-    /// takes of the session, with a [`KeyHold`](crate::KeyHold) between them; an engine whose
-    /// session can make both under one take overrides it, reading the request's key step as this
-    /// body does ([`OwnKeyStep`](crate::OwnKeyStep), [`OwnDeclaration`](crate::OwnDeclaration)),
-    /// so the two hold no key between them and a refused entity gives back no hold.
-    ///
-    /// Out of line: every declaring door of an ABI calls it with its own kind, and each copy
-    /// inlined there would carry the key step again.
-    #[inline(never)]
-    fn declare_entity(
-        &self,
-        request: DeclareRequest<'_, Self::Callbacks>,
-    ) -> Result<Declared<EntityRow>, DeclareRefusal> {
-        crate::declare_request::declare(self, request)
-    }
-
-    /// Declare the entity that writes through a write filter `request` names (a publisher, a
-    /// querier), in zenoh-pico's order: the declaration of its whole key, as
-    /// [`Self::declare_entity`] makes it, then its own id ([`SessionApi::next_entity_id`]), then its
-    /// write filter ([`SessionApi::declare_write_filter`]), named by that declaration, asking the peers
-    /// as the request's [`InterestRule`](crate::InterestRule) says on this session now, and whose
-    /// record takes over the hold the key's declaration took.
-    ///
-    /// Refused with nothing held and nothing left declared: at the key
-    /// ([`DeclareRefusal::Key`]) as [`Self::declare_entity`] is; for want of an id
-    /// ([`DeclareRefusal::Id`]); at the filter ([`DeclareRefusal::Entity`]) as
-    /// [`SessionApi::declare_write_filter`] refuses it, the key's declaration given back. An engine
-    /// that declares the key, takes the id and declares the filter under one take of its session
-    /// overrides it, as it does [`Self::declare_entity`].
-    ///
-    /// Before it answers, the filter's record keeps the entity's id in its facts
-    /// ([`wz_session_core::session_tables::FilterFacts`]) and its plain way where the request states one and a
-    /// declaration names the key ([`SessionApi::keep_write_filter_plain`]); the answer names the
-    /// words the door writes the loan of the key in ([`SessionApi::filter_key_loan`]). A filter
-    /// whose record lends no key or no words refuses the entity as a closed session's
-    /// ([`DeclareRefusal::Entity`] of [`crate::Refusal::Closed`]), the filter undeclared.
-    ///
-    /// Out of line, as [`Self::declare_entity`] is.
-    #[inline(never)]
-    fn declare_filtered(
-        &self,
-        request: FilteredRequest<'_>,
-    ) -> Result<DeclaredFiltered, DeclareRefusal> {
-        crate::declare_request::declare_filtered(self, request)
-    }
-
-    /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
-    /// (`wz_session_core::key_gate`), asked before anything of the entity is declared or told:
-    /// [`Refusal::KeyOutsideSet`] or [`Refusal::KeyRoleUndeclared`] for a key a closed gate does
-    /// not admit in that role, counted by the gate. Every engine answers it, so none declares past a closed key set; one that holds no
-    /// gate, and every engine of a closed session, admits, its declaration refused by what follows.
-    /// Asked only in a build with the closed key set compiled in
-    /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.
-    fn admit_declared(&self, keyexpr: &str, kind: EntityKind) -> Result<(), Refusal>;
-
     /// Hold a declaration of `keyexpr`, declaring it if no one holds it yet: the hold, which
     /// names its mapping id and its row. Refused when the session has no id left to give
     /// ([`Refusal::NoEntityId`]), no row or key room left, or is closed; and with
     /// [`Refusal::NotBuilt`] by an engine that names every key whole and holds no declaration.
     fn acquire_keyexpr(&self, keyexpr: &str) -> Result<KeyHold, Refusal>;
-
-    /// The longest key, in bytes, a row of the session holds: the session's `MAX_KEYEXPR_BYTES`,
-    /// as its open resolved it. A declaration refuses a longer key with [`Refusal::KeyTooLong`]
-    /// before anything is declared.
-    fn longest_key(&self) -> wz_session_core::limit_binding::Quota;
 
     /// Where the C ABI's objects keep their keys when the session keeps a key arena: each text
     /// once, in a block every holder counts, shared with any key of the same text the arena keeps.
@@ -1293,19 +1195,6 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     ) -> Result<KeyHold, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.acquire_keyexpr(keyexpr)
-    }
-
-    /// [`Self::acquire_keyexpr_on`] for the key step of an entity whose statement may read its set
-    /// by a rule (`entity-link-rules`): the key is told to the faces the entity's row admits, as
-    /// the rule reads the set. The provided answer refuses a rule, and makes the set's call for
-    /// none.
-    fn acquire_keyexpr_on_links(
-        &self,
-        keyexpr: &str,
-        links: EntityLinks,
-    ) -> Result<KeyHold, Refusal> {
-        LinksNotHonoured::unless_unruled(links)?;
-        self.acquire_keyexpr_on(keyexpr, links.set())
     }
 }
 

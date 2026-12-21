@@ -22,6 +22,7 @@ wz-fuzz-ingress-common = { path = "../ingress-common" }
 # critical-section's std implementation.
 critical-section = { version = "1", features = ["std"] }
 wz-runtime-coop = { path = "../../wz-runtime-coop", default-features = false, features = [
+    "keeps-rest",
     "session-slot",
 ] }
 wz-session-core = { path = "../../wz-session-core", default-features = false, features = [

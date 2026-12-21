@@ -6,7 +6,7 @@
 //! serializer, and a hello the program keeps. A subscriber, a queryable, a liveliness token, a liveliness subscriber, a matching
 //! listener and a declaration watch have none: their handles are their engine and their row
 //! (`crate::entity_handle`); nor have a publisher and a querier, whose handles are their engine
-//! and their write filter's row (`crate::pubsub::PublisherHandle`, `crate::querier::QuerierHandle`),
+//! and their write filter's row (`crate::write_filter::FilterHandle`),
 //! nor a transport or a link events listener, whose handle is its engine and its id on its
 //! session's face plane (`crate::connectivity::ListenerHandle`).
 //!
@@ -37,7 +37,7 @@ use crate::prelude::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     // 1 was a publisher's, whose handle is its engine and its write filter, whose row keeps the
-    // rest of it (`crate::pubsub::PublisherHandle`).
+    // rest of it (`crate::write_filter::FilterHandle`).
     // 2 to 5 were a subscriber's, a queryable's, a liveliness token's and a liveliness
     // subscriber's, whose handles are their rows (`crate::entity_handle::EntityHandle`).
     Sample = 6,
@@ -50,8 +50,8 @@ pub(crate) enum Kind {
     // Without the pools a kept hello is the heap's copy (`crate::scout`).
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
     Hello = 11,
-    // 12 was a querier's, whose handle is its engine, its write filter and what its gets inherit
-    // (`crate::querier::QuerierHandle`).
+    // 12 was a querier's, whose handle is its engine and its write filter, whose row keeps the
+    // rest of it (`crate::write_filter::FilterHandle`).
     // 13 was a declared key expression's, which is the six words of the program's own
     // `z_owned_keyexpr_t` (`crate::keyexpr::DeclaredKeyexpr`).
     /// An encoding the program holds (`z_owned_encoding_t`), its schema in the slot.
@@ -1556,17 +1556,10 @@ mod tests {
         assert!(!placed, "a pending get keeps no place");
         #[cfg(any(feature = "query", feature = "advanced"))]
         {
-            use crate::session::{opening_limits, pico_unicast_batch};
-            use wz_capi_coop::arena::{ArenaPlan, PlanShape};
+            use crate::session::opening_limits;
+            use wz_capi_coop::arena::entity_rows;
             let limits = opening_limits();
-            let shape = PlanShape::dial_only(
-                wz_session_core::caps::MAX_STATIC_CONNECT,
-                pico_unicast_batch(&limits),
-                &wz_session_core::policy::SessionPolicy::defaults(),
-            );
-            let rows = ArenaPlan::planned(shape, &limits)
-                .expect("a client of the opening limits lays out")
-                .entities();
+            let rows = entity_rows(&limits).expect("the opening limits are the build's");
             assert!(
                 rows.of_kind(EntityKind::PendingGet) >= 1,
                 "CONTROL: the build's gets have rows"
@@ -1575,23 +1568,17 @@ mod tests {
     }
 
     /// Every kind of entity the build has, whose door it exports, is laid at least one place in
-    /// the arena of a session that opens under the opening limits and states nothing, a client of
-    /// as many endpoints as the build dials; and queriers and liveliness subscribers are laid as
-    /// many as the build's value, what the session opens with, so a program holds a second of each. Turned red by a kind left out of the rows (`entity_rows` in `wz-capi-coop`) or a
-    /// session laid out under counts below the build's bound.
+    /// the arena of a session that opens under the opening limits and states nothing; and queriers
+    /// and liveliness subscribers are laid as many as the build's value, what the session opens
+    /// with, so a program holds a second of each. Turned red by a kind left out of the rows
+    /// (`entity_rows` in `wz-capi-coop`) or a session laid out under counts below the build's
+    /// bound.
     #[test]
     fn every_built_kind_is_laid_a_place_by_the_open_of_a_session_that_states_nothing() {
-        use crate::session::{opening_limits, pico_unicast_batch};
-        use wz_capi_coop::arena::{ArenaPlan, PlanShape};
+        use crate::session::opening_limits;
+        use wz_capi_coop::arena::entity_rows;
         let limits = opening_limits();
-        let shape = PlanShape::dial_only(
-            wz_session_core::caps::MAX_STATIC_CONNECT,
-            pico_unicast_batch(&limits),
-            &wz_session_core::policy::SessionPolicy::defaults(),
-        );
-        let rows = ArenaPlan::planned(shape, &limits)
-            .expect("a client of the opening limits lays out")
-            .entities();
+        let rows = entity_rows(&limits).expect("the opening limits are the build's");
         let built: Vec<(Kind, wz_session_core::session_tables::EntityKind)> = BUILT_KINDS
             .into_iter()
             .flatten()

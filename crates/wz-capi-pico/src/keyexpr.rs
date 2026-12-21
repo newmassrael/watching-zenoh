@@ -424,8 +424,8 @@ impl DeclaredKeyexpr {
         self.declared_on(shared) && self.covers() == self.literal().len()
     }
 
-    /// This key's declaration on `engine` as a declaring request names the caller's
-    /// ([`wz_capi_port::DeclareRequest::held`]): its id, its row and how many bytes of the key it
+    /// This key's declaration on `engine` as a declaration names the caller's
+    /// (`KeyStated`'s `held`): its id, its row and how many bytes of the key it
     /// covers; `None` as [`Self::declared_for`] answers none. The key holds it through the call,
     /// so the engine takes no hold of it for the request.
     pub(crate) fn held_on(
@@ -3992,22 +3992,33 @@ mod arena_key_tests {
     )]
     fn a_publishers_request_leaves_its_filter_the_one_hold_of_its_whole_key() {
         use wz_capi_port::SessionApi as _;
+        use wz_session_core::session_tables::own_key::{KeyStated, OwnPrefix};
         let (session, engine) = listening();
-        let request = |held| wz_capi_port::FilteredRequest {
-            keyexpr: "demo/hand/pub",
-            held,
-            plane: wz_capi_port::FilterPlane::Subscribers,
-            interest: wz_capi_port::InterestRule::WhileRouterPeer,
-            destination: wz_session_core::locality::Locality::Remote,
-            schema: None,
-            links: wz_session_core::link_restriction::EntityLinks::ANY,
-            node: None,
-            plain: None,
+        let declare = |held| {
+            let key = KeyStated {
+                cut: OwnPrefix::Whole,
+                held,
+                retracts: false,
+                announced: false,
+                gated: true,
+            };
+            let ask = crate::write_filter::filter_ask(
+                wz_session_core::WhatAmI::Peer,
+                wz_session_core::session_tables::Plane::Subscribers,
+                (0, 0),
+                None,
+                None,
+                false,
+            );
+            let links = wz_session_core::link_restriction::EntityLinks::ANY;
+            engine
+                .declare_row("demo/hand/pub", key, links, ask)
+                .expect("declared")
         };
-        let declared = engine.declare_filtered(request(None)).expect("declared");
+        let (row, loan) = declare(None);
         // SAFETY: the words are the filter's record's loan, laid out as a key's, written as the
         // record was made, and read before the filter is undeclared below.
-        let lent = unsafe { &*declared.loan.as_ptr().cast::<DeclaredKeyexpr>() };
+        let lent = unsafe { &*loan.as_ptr().cast::<DeclaredKeyexpr>() };
         let mapping = lent
             .facts()
             .expect("the record holds its own declaration")
@@ -4017,7 +4028,7 @@ mod arena_key_tests {
         // filter is undeclared below, after the last read of the count.
         let count = unsafe { lent.row_address().expect("its row").as_ref() }.count();
         assert_eq!(count.holds(), 1, "the record's one hold, the key step's");
-        engine.undeclare_write_filter(declared.filter);
+        engine.undeclare_entity(row);
         let again = engine
             .acquire_keyexpr("demo/hand/pub")
             .expect("room for a declaration");
@@ -4033,11 +4044,9 @@ mod arena_key_tests {
         // SAFETY: the declaration's row stands while `program` holds it, to the end of the test.
         let count = unsafe { program.row_address().expect("its row").as_ref() }.count();
         let holds = count.holds();
-        let named = engine
-            .declare_filtered(request(Some(held)))
-            .expect("declared");
+        let (row, loan) = declare(Some(held));
         // SAFETY: as above: the record's loan, read while the filter stands.
-        let named_lent = unsafe { &*named.loan.as_ptr().cast::<DeclaredKeyexpr>() };
+        let named_lent = unsafe { &*loan.as_ptr().cast::<DeclaredKeyexpr>() };
         assert_eq!(
             named_lent.facts().map(|facts| facts.id()),
             Some(held.declaration.id),
@@ -4048,7 +4057,7 @@ mod arena_key_tests {
             holds + 1,
             "the record's hold beside the caller's"
         );
-        engine.undeclare_write_filter(named.filter);
+        engine.undeclare_entity(row);
         assert_eq!(count.holds(), holds, "the record's hold given back");
         drop(program);
         drop(engine);
@@ -4103,23 +4112,23 @@ mod arena_key_tests {
         let (session, engine) = listening();
         let closure = crate::ffi::CClosure::uncounted(core::ptr::null_mut(), None, None);
         let sink = crate::pubsub::subscriber_sink(closure, None);
-        let subscriber = engine
-            .declare_entity(wz_capi_port::DeclareRequest {
-                keyexpr: "demo/hand/**",
-                own: wz_capi_port::OwnPrefix::NonWild,
-                held: None,
-                announced: true,
-                retracts_naming_key: true,
-                links: wz_session_core::link_restriction::EntityLinks::ANY,
-                order: wz_capi_port::EntityOrder::subscriber(
-                    wz_session_core::locality::Locality::Any,
-                    sink,
-                ),
-            })
+        let key = wz_session_core::session_tables::own_key::KeyStated {
+            cut: wz_capi_port::OwnPrefix::NonWild,
+            held: None,
+            retracts: true,
+            announced: true,
+            gated: true,
+        };
+        let origin = wz_session_core::locality::Locality::Any;
+        let mut order = Some(crate::session::Order::subscriber(origin, sink));
+        let (subscriber, loan) = engine
+            .declare_row(
+                "demo/hand/**",
+                key,
+                wz_session_core::link_restriction::EntityLinks::ANY,
+                crate::session::RowAsk::Listener(&mut order),
+            )
             .expect("declared");
-        let loan = engine
-            .entity_key_loan(subscriber.id)
-            .expect("the record's words");
         // SAFETY: the words are the record's loan, laid out as a key's, written as the record was
         // made, and read before the subscriber is undeclared below.
         let lent = unsafe { &*loan.as_ptr().cast::<DeclaredKeyexpr>() };
@@ -4132,7 +4141,7 @@ mod arena_key_tests {
         // subscriber is undeclared below, after the last read of the count.
         let count = unsafe { lent.row_address().expect("its row").as_ref() }.count();
         assert_eq!(count.holds(), 1, "the record's one hold, the key step's");
-        engine.undeclare_entity(subscriber.id);
+        engine.undeclare_entity(subscriber);
         let again = engine
             .acquire_keyexpr("demo/hand")
             .expect("room for a declaration");

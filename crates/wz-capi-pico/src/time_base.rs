@@ -343,8 +343,13 @@ pub(crate) type SessionClock = wz_capi_coop::time_base::TimeBaseClock<crate::coo
 
 /// The clock of a cooperative session the config gave `time_base`, or the host's when it gave
 /// none.
-pub(crate) fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
-    SessionClock::of(time_base, crate::coop_host::clock())
+///
+/// # Safety
+///
+/// As `TimeBaseClock::of`.
+pub(crate) unsafe fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
+    // SAFETY: the caller's.
+    unsafe { SessionClock::of(time_base, crate::coop_host::clock()) }
 }
 
 /// What tells a read of a cooperative session on a time base that its clock moved on.
@@ -744,7 +749,8 @@ mod tests {
         let boxed = crate::test_heap::allocations(|| {
             let waker = core::task::Waker::from(second.clone());
             let mut cx = core::task::Context::from_waker(&waker);
-            let mut sleep = Box::pin(time_base.time().sleep_until(u64::MAX));
+            // SAFETY: the sleep is polled and dropped here, while `time_base` stands.
+            let mut sleep = Box::pin(unsafe { time_base.time() }.sleep_until(u64::MAX));
             assert!(core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending());
         });
         assert!(boxed > 0, "CONTROL: a sleep made for an open takes memory");

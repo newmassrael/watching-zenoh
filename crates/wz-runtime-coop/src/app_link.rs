@@ -18,36 +18,17 @@
 //! the sources apart, so a datagram link it accepted is one source's alone: each of its datagrams
 //! is read as that source's, whatever the program names with it.
 //!
-//! # The remainder
+//! # What the program does not take
 //!
-//! The program may take part of what it is offered or none (would-block). Part of them taken is
-//! not a would-block: the program takes bytes now and will say nothing more, so the rest is
-//! offered again at once, until it has taken all of it or takes none. What it would not take is
-//! held in the transport's table
-//! ([`AppLinkTable::hold_remainder_within`](wz_session_core::app_link_table::AppLinkTable::hold_remainder_within)),
-//! behind anything held before, and offered to the program again at the start of every send and
-//! every turn of the link's loop (each read and wait), so the stream's bytes leave in order once
-//! the program is writable. The remainder is bounded by the link's queue bound, the
-//! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]): a write takes
-//! what the program takes and what the bound leaves room for behind what is held, and a write past
-//! that room takes less, as a socket's send does when its buffer is full. The link then owes the
-//! rest and writes it once the stream has room ([`StreamSocket::wait_writable`]), so a program
-//! slower to take bytes than the session sends them holds the writer back and does not end the
-//! link. Only on a transport bound to a drive thread does nothing wait, since the program's events
-//! come on that thread after the call: there a write is held whole up to the bound and refused
-//! past it (zext.h, THE DRIVE OF A SESSION). Only this
-//! engine copies a remainder: the tokio engine's writer keeps its own offset.
-//!
-//! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
-//! frame has room while the remainder leaves room for one frame of the link's within the bound,
-//! whether or not the program takes bytes this moment, as a socket is writable while its send
-//! buffer has room ([`AppLinkTable::poll_stream_room`](wz_session_core::app_link_table::AppLinkTable::poll_stream_room)).
-//! A frame is the most one frame of the session's negotiated batch takes, which the link tells
-//! the stream once the session is established ([`StreamSocket::set_send_low_water`]), and the
-//! largest a stream carries before; a sender that waits for room from outside the link's loop
-//! ([`AppWaits`]) waits for the same room.
-//! A message that may be dropped is dropped only once that room is gone for its wait, and a
-//! blocking one waits only then, as zenoh drops and waits only on a queue that is full.
+//! The program may take part of what it is offered or none (would-block). A stream's write offers
+//! it once and answers what it took; the rest of the frame stays in the link's send ring, the one
+//! place it is kept, and is written on by the next step that finds the program taking bytes
+//! (`stream_link`'s `rest`). Until then the link has no room for another frame, as a socket
+//! whose send buffer is full has none, so a program slower to take bytes than the session sends
+//! them holds the writer back and does not end the link. On a transport bound to a drive thread
+//! a write from another thread takes nothing and leaves the frame for the drive thread's next
+//! step (zext.h, THE DRIVE OF A SESSION). A sender that waits for room from outside the link's
+//! loop ([`AppWaits`]) waits for the program to take bytes again, as the link does.
 //!
 //! # Waiting
 //!
@@ -66,23 +47,24 @@
 //! the session's lock, so a thread that takes the session for a call (a get, a declaration) finds
 //! it held nearly always, and the read task, which takes it again at once, keeps it.
 
-use alloc::rc::Rc;
 use alloc::sync::Arc;
+use core::cell::Cell;
 use core::ffi::c_int;
 use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
-    OpenProgress, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, AppLinkTable, DatagramFacts, DatagramRead, LinkHandle, LinkInterest,
+    OpenProgress, ReadyRows, StreamRead, DATAGRAM_MAX,
 };
-use wz_session_core::app_transport::{AppTransport, Offered, RowsLease, Sent, SessionTransport};
+use wz_session_core::app_transport::{AppTransport, ReadyAt, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
 use wz_session_core::text_out::FixedText;
 
+use crate::atomic::{AtomicBool, Ordering};
 use crate::datagram_loss::DatagramLoss;
 use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
 use crate::group_transport::{
@@ -93,7 +75,7 @@ use crate::ip_link::BodyOf;
 use crate::ip_stack::{IpPump, LinkPlace};
 use crate::kept::KeptHold;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::{BufferSource, LinkBuffers};
+use crate::link_storage::{BufferSource, LinkBuffers, RxRegion};
 use crate::session_drive::{
     BodyPlace, DialBegun, IpLocator, LentRows, LinkListener, LinkProto, LinkWait, LinkWaits,
     Locator, NoWaits, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn, LONGEST_LOCATOR_LEN,
@@ -118,9 +100,6 @@ pub enum AppLinkError {
     Failed,
     /// The program could not take a datagram now; it was not sent.
     WouldBlock,
-    /// On a transport bound to a drive thread, where nothing waits for the program, the remainder
-    /// held for it would pass the link's queue bound.
-    Full,
     /// A socket of this kind is opened through [`AppLinks`], never bound on its own.
     NotCarried,
     /// The link ended, for the cause the event that ended it decided, or the one the program
@@ -143,73 +122,219 @@ use wait_turns as wait;
 /// variable are the host's (`wz-host-sync`), with `std` or without, which take no memory either.
 #[cfg(any(unix, windows))]
 mod wait_parked {
-    use crate::atomic::{AtomicBool, Ordering};
-    use alloc::sync::Arc;
-    use alloc::task::Wake;
-    use core::task::Waker;
+    use crate::atomic::{AtomicBool, AtomicU32, Ordering};
+    use crate::kept::Shared;
+    use crate::session_drive::WakePlace;
+    use core::alloc::Layout;
+    use core::marker::PhantomData;
+    use core::ptr::NonNull;
+    use core::task::{RawWaker, RawWakerVTable, Waker};
     use core::time::Duration;
 
-    use wz_host_sync::{Condvar, Mutex, MutexGuard};
+    use wz_host_sync::{Condvar, Mutex};
 
-    /// The count of the wakes a link has had, the condition variable its waiters wait on,
-    /// whether the stack's wake was woken since a wait last took it, and the wake of another
-    /// stack's that each of these wakes as well ([`Waits::wake_beside`]).
-    struct LinkWake {
-        wakes: Mutex<u64>,
+    /// The orders of the four accesses that keep a wake from passing a waiter by: the wake raises
+    /// the count (`COUNT`) and then reads the waiters (`LOOK`); a waiter counts itself (`RAISE`)
+    /// and then reads the count again (`AGAIN`). Each side is a store and then a load of the other
+    /// side's location, the shape of Dekker's mutual exclusion, and only one total order of the
+    /// four keeps both loads from reading the value before the other side's store (store
+    /// buffering): `Release` and `Acquire` order no store before a later load of another
+    /// location. With all four `SeqCst`, either the wake reads the waiter and takes the lock to
+    /// notify it, or the waiter's second read finds the raised count and it does not sleep. The
+    /// model checker's tests lower one of them at a time, or take the second read away
+    /// (`RECHECKS`), and each finds the waiter left asleep.
+    trait Orders {
+        const COUNT: Ordering = Ordering::SeqCst;
+        const LOOK: Ordering = Ordering::SeqCst;
+        const RAISE: Ordering = Ordering::SeqCst;
+        const AGAIN: Ordering = Ordering::SeqCst;
+        const RECHECKS: bool = true;
+    }
+
+    /// The orders a build runs with: every one above.
+    impl Orders for () {}
+
+    /// The bit of a gate's word of waiters that says a wake beside is named
+    /// ([`Waits::wake_beside`]), so a wake reads in one load whether anything waits on it.
+    const BESIDE: u32 = 1 << 31;
+
+    /// The count of a link's wakes and the threads that sleep until it moves. A wake that finds no
+    /// waiter counted raises the count and takes no lock; one that finds a waiter takes the lock
+    /// the waiters sleep under, so a waiter between its count and its sleep has gone to sleep
+    /// before the notification, and notifies them.
+    struct Gate<O: Orders = ()> {
+        wakes: AtomicU32,
+        /// The waiters counted, in the bits below [`BESIDE`], and that bit.
+        waiting: AtomicU32,
+        lock: Mutex<()>,
         changed: Condvar,
+        orders: PhantomData<O>,
+    }
+
+    impl<O: Orders> Gate<O> {
+        fn new() -> Self {
+            Self {
+                wakes: AtomicU32::new(0),
+                waiting: AtomicU32::new(0),
+                lock: Mutex::new(()),
+                changed: Condvar::new(),
+                orders: PhantomData,
+            }
+        }
+
+        /// The count, read before a waiter looks at what it waits for: a wake after the look is
+        /// a change of it, and what a wake marked before it was counted is what the look finds.
+        fn seen(&self) -> u32 {
+            self.wakes.load(Ordering::SeqCst)
+        }
+
+        /// Count a wake, and notify the waiters where any is counted: the word of waiters as the
+        /// wake read it, whose [`BESIDE`] the caller reads.
+        fn wake(&self) -> u32 {
+            self.wakes.fetch_add(1, O::COUNT);
+            let waiting = self.waiting.load(O::LOOK);
+            if waiting & !BESIDE != 0 {
+                drop(self.lock.lock());
+                self.changed.notify_all();
+            }
+            waiting
+        }
+
+        /// Sleep until the count is no longer `seen`, or `left` has passed when it is given.
+        fn wait_past(&self, seen: u32, left: Option<Duration>) {
+            let guard = self.lock.lock();
+            self.waiting.fetch_add(1, O::RAISE);
+            // The count read again after the waiter is counted, under the lock: a wake that read
+            // no waiter was counted before this read, which then finds it.
+            let mut assumed = !O::RECHECKS;
+            let mut unchanged =
+                |_: &mut ()| core::mem::take(&mut assumed) || self.wakes.load(O::AGAIN) == seen;
+            match left {
+                Some(left) => drop(self.changed.wait_timeout_while(guard, left, unchanged)),
+                None => {
+                    let mut guard = guard;
+                    while unchanged(&mut guard) {
+                        guard = self.changed.wait(guard);
+                    }
+                }
+            }
+            // A wake that still reads this waiter takes the lock and notifies nobody: a cost, not
+            // a wake lost, so the order is the least.
+            self.waiting.fetch_sub(1, Ordering::Relaxed);
+        }
+
+        /// Mark a wake beside named, for every wake from now on.
+        fn name_beside(&self) {
+            // What a wake that reads the mark wakes is read under the lock of the wake beside,
+            // which the naming took and let go of before it: the mark orders nothing of its own.
+            self.waiting.fetch_or(BESIDE, Ordering::Relaxed);
+        }
+    }
+
+    /// The count of the wakes a link has had and its waiters ([`Gate`]), whether the stack's wake
+    /// was woken since a wait last took it, the wake of another stack's that each of these wakes
+    /// as well ([`Waits::wake_beside`]), and whether that wake was written since the wait over it
+    /// last ended ([`Waits::beside_waited`]).
+    struct LinkWake {
+        gate: Gate,
         woken: AtomicBool,
         beside: Mutex<Option<Waker>>,
+        beside_written: AtomicBool,
     }
 
-    /// The stack's wake ([`Waits::stack_waker`]): it marks itself woken before it wakes the
-    /// link's waiters, so a wait that begins after the wake still finds it, as a descriptor
-    /// stays readable until it is read.
-    struct StackWoken(Arc<LinkWake>);
-
-    impl Wake for StackWoken {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
+    impl LinkWake {
+        fn new() -> Self {
+            Self {
+                gate: Gate::new(),
+                woken: AtomicBool::new(false),
+                beside: Mutex::new(None),
+                beside_written: AtomicBool::new(false),
+            }
         }
 
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.0.woken.store(true, Ordering::Release);
-            Wake::wake_by_ref(&self.0);
-        }
-    }
-
-    impl Wake for LinkWake {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
-            let mut wakes = lock(&self.wakes);
-            *wakes = wakes.wrapping_add(1);
-            drop(wakes);
-            self.changed.notify_all();
+        /// Wake every waiter, and the wake beside these unless it was written since the wait over
+        /// it last ended: what that wake is for is looked at after the wait ends, so a second
+        /// write before then tells nothing new. With no waiter counted and the wake beside
+        /// written or none named, no lock is taken.
+        fn wake(&self) {
+            // A swap, not a compare: one left out still publishes what its caller marked before
+            // it to the wait's own swap in `Waits::beside_waited`. Made before the lock, so a
+            // wake that finds the wake beside written takes none.
+            if self.gate.wake() & BESIDE == 0 || self.beside_written.swap(true, Ordering::AcqRel) {
+                return;
+            }
             if let Some(beside) = self.beside.lock().as_ref() {
                 beside.wake_by_ref();
             }
         }
     }
 
-    /// The lock, taken as a panic left it: a count has no state a panic can leave half made.
-    fn lock(wakes: &Mutex<u64>) -> MutexGuard<'_, u64> {
-        wakes.lock()
+    /// The table of a wake's wakers: each holds a count of the wake, as `Arc`'s waker holds its
+    /// value, so a waker the program keeps past the session keeps the wake and the memory it lies
+    /// in. The stack's waker is a word of the same wake with [`STACK_BIT`] set, which marks the
+    /// wake woken before it wakes the waiters: one table, and one body of each call, for both.
+    const WAKER: RawWakerVTable =
+        RawWakerVTable::new(clone_word, wake_word, wake_word_by_ref, let_go);
+
+    /// The bit of a waker's word that makes it the stack's: clear in every wake's place, which is
+    /// aligned past it.
+    const STACK_BIT: usize = 1;
+
+    const _: () = assert!(core::mem::align_of::<LinkWake>() > STACK_BIT);
+
+    /// A waker of `wake`, the stack's where `stack`, which takes the count `wake` is.
+    fn waker_of(wake: Shared<LinkWake>, stack: bool) -> Waker {
+        let at = Shared::into_raw(wake).as_ptr().cast_const().cast::<()>();
+        let word = if stack {
+            at.map_addr(|addr| addr | STACK_BIT)
+        } else {
+            at
+        };
+        // SAFETY: the word is a wake's place, its stack bit aside, with a count of it handed over,
+        // which each call of the table reads as such and gives back once.
+        unsafe { Waker::from_raw(RawWaker::new(word, &WAKER)) }
     }
 
-    /// Wait, with `guard` held, until the count is no longer `seen`, or `left` has passed when
-    /// it is given.
-    fn wait_past(changed: &Condvar, guard: MutexGuard<'_, u64>, seen: u64, left: Option<Duration>) {
-        match left {
-            Some(left) => drop(changed.wait_timeout_while(guard, left, |wakes| *wakes == seen)),
-            None => {
-                let mut guard = guard;
-                while *guard == seen {
-                    guard = changed.wait(guard);
-                }
-            }
+    /// The wake a waker's word names.
+    ///
+    /// # Safety
+    /// `word` is a word [`waker_of`] made, whose count is still held.
+    unsafe fn wake_at(word: *const ()) -> NonNull<LinkWake> {
+        let at = word.map_addr(|addr| addr & !STACK_BIT);
+        // SAFETY: the caller's: the word is a wake's place, which is not null, its stack bit cleared.
+        unsafe { NonNull::new_unchecked(at.cast_mut().cast::<LinkWake>()) }
+    }
+
+    unsafe fn clone_word(word: *const ()) -> RawWaker {
+        // SAFETY: the waker being cloned holds a count for this call; the count taken here is the
+        // clone's, which names the same wake by the same word.
+        let held = unsafe { Shared::another_of(wake_at(word)) };
+        let _ = Shared::into_raw(held);
+        RawWaker::new(word, &WAKER)
+    }
+
+    // Out of line, so the call that consumes its waker wakes by this one body.
+    #[inline(never)]
+    unsafe fn wake_word_by_ref(word: *const ()) {
+        // SAFETY: the waker's count holds the wake for this call.
+        let wake = unsafe { wake_at(word).as_ref() };
+        if word.addr() & STACK_BIT != 0 {
+            wake.woken.store(true, Ordering::Release);
         }
+        wake.wake();
+    }
+
+    unsafe fn wake_word(word: *const ()) {
+        // SAFETY: the waker is consumed: woken under its count, then the count given back.
+        unsafe {
+            wake_word_by_ref(word);
+            let_go(word);
+        }
+    }
+
+    unsafe fn let_go(word: *const ()) {
+        // SAFETY: the waker's count, handed out by `waker_of` or `clone_word`, is taken back once.
+        drop(unsafe { Shared::from_raw(wake_at(word)) });
     }
 
     /// The bound of a look ([`super::LOOK_US`]) as a wait counts it.
@@ -251,39 +376,91 @@ mod wait_parked {
         }
     }
 
-    /// The waits of one link: its wake and the waker made of it, once, when the link is opened.
-    /// A clone is a second reference to the same wake, for a wait on the link made from outside
-    /// the loop that owns it.
+    /// The waits of the links: the waker of their wake, made once in the place the session lends
+    /// it ([`Self::lend`]), which every wait hands the program's calls; its word names the wake and
+    /// its count holds it, so the waker is all the waits hold of it. A clone is a second reference
+    /// to the same wake, for a wait on a link made from outside the loop that owns it. Waits that
+    /// were lent no wake park on none: each wait looks once and returns, as an image's waits do.
     #[derive(Clone)]
     pub(super) struct Waits {
-        wake: Arc<LinkWake>,
-        waker: Waker,
+        waker: Option<Waker>,
         /// The session's clock every bounded wait counts on, when it is one the program moves.
         /// Held here and not in the wake: the clock's watch holds the wake's waker.
         clock: Option<super::SharedClock>,
     }
 
     impl Waits {
-        /// The waits of a new link, sharing one wake.
-        pub(super) fn new() -> Self {
-            let wake = Arc::new(LinkWake {
-                wakes: Mutex::new(0),
-                changed: Condvar::new(),
-                woken: AtomicBool::new(false),
-                beside: Mutex::new(None),
-            });
-            let waker = Waker::from(Arc::clone(&wake));
+        /// The place a wake takes ([`Self::lend`]).
+        pub(super) const LAYOUT: Layout = Shared::<LinkWake>::layout();
+
+        /// The waits of new links, which have no wake until one is lent them.
+        pub(super) const fn new() -> Self {
             Self {
-                wake,
-                waker,
+                waker: None,
                 clock: None,
             }
+        }
+
+        /// The waits of new links, with a wake of the heap: the waits of links no session lends a
+        /// wake, as an `Arc` would make it, a heap with no room for it ending the program.
+        #[cfg(test)]
+        pub(super) fn heap() -> Self {
+            let mut waits = Self::new();
+            if waits.lend_heap().is_err() {
+                alloc::alloc::handle_alloc_error(Self::LAYOUT);
+            }
+            waits
+        }
+
+        /// Make the wake in `place`, which the waits and each clone made of them from now on wait
+        /// on. Waits that have a wake keep it, and leave the place as it was.
+        ///
+        /// # Safety
+        /// `place.at` is aligned and valid for writes of [`Self::LAYOUT`], and used by nothing
+        /// else while a count of its memory is held.
+        pub(super) unsafe fn lend(&mut self, place: WakePlace) {
+            if self.waker.is_none() {
+                // SAFETY: the caller's.
+                let wake = unsafe { Shared::placed(place.at, LinkWake::new(), &place.memory) };
+                self.keep(wake);
+            }
+        }
+
+        /// Make the wake of the heap, as [`Self::lend`] makes it in a place: `Err` with the bytes
+        /// it takes when the heap has no room for it, the waits as they were. Waits that have a
+        /// wake keep it: a second of the heap would be the same wake.
+        pub(super) fn lend_heap(&mut self) -> Result<(), usize> {
+            if self.waker.is_none() {
+                let wake = Shared::try_boxed(LinkWake::new()).map_err(|_| Self::LAYOUT.size())?;
+                self.keep(wake);
+            }
+            Ok(())
+        }
+
+        /// Wait on `wake` from now on, its moves of the session's clock among what wakes it.
+        fn keep(&mut self, wake: Shared<LinkWake>) {
+            let waker = waker_of(wake, false);
+            if let Some(clock) = &self.clock {
+                clock.watch_moves(waker.clone());
+            }
+            self.waker = Some(waker);
+        }
+
+        /// The waker of the wake lent, and the wake it names.
+        fn lent(&self) -> Option<(&Waker, &LinkWake)> {
+            self.waker.as_ref().map(|waker| {
+                // SAFETY: every waker held here is one `waker_of` made, whose count holds the wake
+                // for as long as the waker is held.
+                (waker, unsafe { wake_at(waker.data()).as_ref() })
+            })
         }
 
         /// Count every bounded wait on these longer than a look ([`Deadline`]), and on each clone
         /// made of them from now on, on `clock`, the session's, whose every move wakes them.
         pub(super) fn count_on(&mut self, clock: super::SharedClock) {
-            clock.watch_moves(self.waker.clone());
+            if let Some(waker) = &self.waker {
+                clock.watch_moves(waker.clone());
+            }
             self.clock = Some(clock);
         }
     }
@@ -292,50 +469,265 @@ mod wait_parked {
         /// The stack's wake of these: a waker of its own, made when asked, that ends a wait on
         /// them from any thread, and is taken by the wait that finds it ([`Self::take_woken`]).
         pub(super) fn stack_waker(&self) -> Option<Waker> {
-            Some(Waker::from(Arc::new(StackWoken(Arc::clone(&self.wake)))))
+            self.waker.as_ref().map(|waker| {
+                // SAFETY: the held waker's count holds the wake while the stack's takes its own.
+                waker_of(unsafe { Shared::another_of(wake_at(waker.data())) }, true)
+            })
         }
 
         /// Whether the stack's wake was woken since a wait last took it; taking it makes it quiet.
         pub(super) fn take_woken(&self) -> bool {
-            self.wake.woken.swap(false, Ordering::AcqRel)
+            self.lent()
+                .is_some_and(|(_, wake)| wake.woken.swap(false, Ordering::AcqRel))
         }
 
         /// The waker every wait on these hands the program's calls.
         pub(super) fn waker(&self) -> Option<&Waker> {
-            Some(&self.waker)
+            self.waker.as_ref()
         }
 
         /// Wake `waker` as well at every wake of these from now on, in place of any named before.
         pub(super) fn wake_beside(&self, waker: &Waker) -> bool {
-            *self.wake.beside.lock() = Some(waker.clone());
+            let Some((_, wake)) = self.lent() else {
+                return false;
+            };
+            *wake.beside.lock() = Some(waker.clone());
+            wake.gate.name_beside();
             true
         }
 
-        /// How many wakes the link has had: read before a look is made, so a wake that comes between
-        /// its answer and the wait ends the wait at once.
-        fn seen(&self) -> u64 {
-            *lock(&self.wake.wakes)
+        /// The wait over the wake beside these ended, after it drained that wake where it found it
+        /// written: the next wake of these writes it again. Lowered after the drain and before
+        /// anything is looked at again, so a wake left out between the two marked what that look
+        /// finds; lowered after the look, it would be lost.
+        pub(super) fn beside_waited(&self) {
+            if let Some((_, wake)) = self.lent() {
+                wake.beside_written.swap(false, Ordering::AcqRel);
+            }
         }
 
         /// Wait up to `timeout_ms` while `look` answers that what it looks for is pending, handing
-        /// it the waker the program's calls wake the link's waiters by.
+        /// it the waker the program's calls wake the link's waiters by. Waits lent no wake look
+        /// once.
         pub(super) fn wait_while(&self, timeout_ms: u64, look: &mut dyn super::Look) {
+            let Some((waker, wake)) = self.lent() else {
+                let _ = look.pending(None);
+                return;
+            };
             // A wait of no time is a look: it makes no deadline and reads no clock.
             if timeout_ms == 0 {
-                let _ = look.pending(Some(&self.waker));
+                let _ = look.pending(Some(waker));
                 return;
             }
             let deadline = Deadline::after_ms(self.clock.as_ref(), timeout_ms);
             loop {
-                let seen = self.seen();
-                if !look.pending(Some(&self.waker)) {
+                // The wakes counted before the look, so a wake between its answer and the wait
+                // ends the wait at once.
+                let seen = wake.gate.seen();
+                if !look.pending(Some(waker)) {
                     return;
                 }
                 let Some(left) = deadline.left() else {
                     return;
                 };
-                wait_past(&self.wake.changed, lock(&self.wake.wakes), seen, left);
+                wake.gate.wait_past(seen, left);
             }
+        }
+    }
+
+    /// The wake's gate under the model checker: a wake and a waiter on two threads, every schedule
+    /// of them up to the checker's bound and every value the memory model lets each load read; and
+    /// a wake on the thread that holds the wake's locks, which a take of either leaves waiting on
+    /// itself, reported as a deadlock.
+    #[cfg(all(test, feature = "model"))]
+    mod searches {
+        extern crate std;
+
+        use super::*;
+        use alloc::sync::Arc;
+        use std::sync::atomic::AtomicUsize;
+        use wz_host_sync::model::{check, scope};
+
+        /// A waker that counts the times it was woken.
+        struct Count(AtomicUsize);
+
+        impl alloc::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        /// A clock of the session's as a time base the program moves is one: each move wakes the
+        /// waker its moves are watched with, as the time base's batch wakes its sleepers.
+        #[derive(Default)]
+        struct Moves(std::sync::Mutex<Option<Waker>>);
+
+        impl Moves {
+            fn step(&self) {
+                let watched = self.0.lock().expect("no holder of the test's lock panics");
+                if let Some(waker) = watched.as_ref() {
+                    waker.wake_by_ref();
+                }
+            }
+        }
+
+        impl super::super::LinkClock for Moves {
+            fn now_ns(&self) -> u64 {
+                0
+            }
+
+            fn watch_moves(&self, waker: Waker) {
+                *self.0.lock().expect("no holder of the test's lock panics") = Some(waker);
+            }
+        }
+
+        /// Run `wakes` while this thread holds both locks of `wake`.
+        fn with_locks_held(wake: &LinkWake, wakes: impl FnOnce()) {
+            let _gate = wake.gate.lock.lock();
+            let _beside = wake.beside.lock();
+            wakes();
+        }
+
+        /// A wake that finds no waiter counted takes no lock: five moves of the session's clock,
+        /// as a time base's moves wake the links' waits, the links' waker and the stack's all end
+        /// while their thread holds the wake's locks, with no waker beside named, and with one
+        /// named once the first wake has written it. CONTROL: the first wake writes the waker
+        /// beside. Turned red by a wake that takes its waiters' lock with none counted (the test
+        /// of the count in `Gate::wake`), or the lock of the waker beside once it was written (the
+        /// swap ahead of it in `LinkWake::wake`).
+        #[test]
+        fn a_wake_with_no_waiter_counted_takes_no_lock() {
+            check(|| {
+                let mut waits = Waits::heap();
+                let clock = Arc::new(Moves::default());
+                waits.count_on(Arc::clone(&clock) as super::super::SharedClock);
+                let stack = waits.stack_waker().expect("the stack's waker");
+                let (links, wake) = waits.lent().expect("a wake of the heap");
+                let every = || {
+                    for _ in 0..5 {
+                        clock.step();
+                    }
+                    links.wake_by_ref();
+                    stack.wake_by_ref();
+                };
+                with_locks_held(wake, every);
+
+                let written = Arc::new(Count(AtomicUsize::new(0)));
+                let writes = || written.0.load(std::sync::atomic::Ordering::SeqCst);
+                assert!(waits.wake_beside(&Waker::from(Arc::clone(&written))));
+                links.wake_by_ref();
+                assert_eq!(
+                    writes(),
+                    1,
+                    "CONTROL: the first wake writes the waker beside"
+                );
+                with_locks_held(wake, every);
+                assert_eq!(writes(), 1, "written once until the wait over it ends");
+            });
+        }
+
+        /// CONTROL of the one above: with a waiter counted, the wake takes the lock, which its
+        /// own thread holds.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_wake_with_a_waiter_counted_takes_the_lock() {
+            check(|| {
+                let waits = Waits::heap();
+                let (links, wake) = waits.lent().expect("a wake of the heap");
+                wake.gate.waiting.fetch_add(1, Ordering::SeqCst);
+                with_locks_held(wake, || links.wake_by_ref());
+            });
+        }
+
+        /// A waiter that read the count before the wake was counted sleeps past it, the wake made
+        /// on a thread of its own: a wake that passes the waiter by leaves it asleep with nothing
+        /// to wake it, which the checker reports as a deadlock.
+        fn a_wake_ends_the_wait<O: Orders + Send + Sync + 'static>(_orders: O) {
+            check(|| {
+                let gate = Gate::<O>::new();
+                let seen = gate.seen();
+                scope(|threads| {
+                    threads.spawn(|| {
+                        gate.wake();
+                    });
+                    gate.wait_past(seen, None);
+                });
+            });
+        }
+
+        struct CountRelaxed;
+
+        impl Orders for CountRelaxed {
+            const COUNT: Ordering = Ordering::Relaxed;
+        }
+
+        struct LookRelaxed;
+
+        impl Orders for LookRelaxed {
+            const LOOK: Ordering = Ordering::Relaxed;
+        }
+
+        struct RaiseRelaxed;
+
+        impl Orders for RaiseRelaxed {
+            const RAISE: Ordering = Ordering::Relaxed;
+        }
+
+        struct AgainRelaxed;
+
+        impl Orders for AgainRelaxed {
+            const AGAIN: Ordering = Ordering::Relaxed;
+        }
+
+        struct NoRecheck;
+
+        impl Orders for NoRecheck {
+            const RECHECKS: bool = false;
+        }
+
+        /// With the orders a build runs with, no schedule leaves the waiter asleep. Turned red by
+        /// any of the faults the tests below make.
+        #[test]
+        fn no_wake_passes_a_waiter_by_in_any_schedule() {
+            a_wake_ends_the_wait(());
+        }
+
+        /// The count raised `Relaxed`: the waiter's second read may miss it while the wake reads
+        /// no waiter yet.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_count_raised_relaxed_passes_a_waiter_by() {
+            a_wake_ends_the_wait(CountRelaxed);
+        }
+
+        /// The waiters read `Relaxed`: the wake may miss the waiter its count came after.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn waiters_read_relaxed_pass_a_waiter_by() {
+            a_wake_ends_the_wait(LookRelaxed);
+        }
+
+        /// The waiter counted `Relaxed`: the wake may read no waiter after the waiter's second
+        /// read missed its count.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_waiter_counted_relaxed_is_passed_by() {
+            a_wake_ends_the_wait(RaiseRelaxed);
+        }
+
+        /// The count read again `Relaxed`: the read may miss a wake that read no waiter.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_count_read_again_relaxed_passes_a_waiter_by() {
+            a_wake_ends_the_wait(AgainRelaxed);
+        }
+
+        /// No second read after the waiter is counted: a wake counted before it, which read no
+        /// waiter, leaves the waiter asleep.
+        #[test]
+        #[should_panic(expected = "deadlock")]
+        fn a_waiter_that_does_not_read_again_is_passed_by() {
+            a_wake_ends_the_wait(NoRecheck);
         }
     }
 }
@@ -355,6 +747,26 @@ mod wait_turns {
         /// The waits of a new link: nothing to make.
         pub(super) const fn new() -> Self {
             Self
+        }
+
+        /// No place: an image's waits make no wake.
+        pub(super) const LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
+
+        /// The waits of new links: nothing to make.
+        #[cfg(test)]
+        pub(super) const fn heap() -> Self {
+            Self
+        }
+
+        /// Nothing to make: an image's waits park on no wake.
+        ///
+        /// # Safety
+        /// None: the place is not written.
+        pub(super) unsafe fn lend(&mut self, _place: crate::session_drive::WakePlace) {}
+
+        /// Nothing to make, of the heap or anywhere: an image's waits park on no wake.
+        pub(super) fn lend_heap(&mut self) -> Result<(), usize> {
+            Ok(())
         }
 
         /// Nothing to count: an image's wait is bounded by its turns, never by a clock.
@@ -379,6 +791,9 @@ mod wait_turns {
         pub(super) fn wake_beside(&self, _waker: &Waker) -> bool {
             false
         }
+
+        /// Nothing chained, so nothing to lower.
+        pub(super) fn beside_waited(&self) {}
 
         /// Look while what `look` looks for is pending, for a bounded number of turns whatever the
         /// clock: an image's loop comes back, and an open's own deadline on the session's clock is
@@ -610,7 +1025,6 @@ impl Held {
                 &self.waits,
                 OPEN_WAIT_MS,
                 Awaited::Opened,
-                None,
             );
         }
         let under_way = match self.open_answer() {
@@ -669,7 +1083,7 @@ impl Held {
     /// Offer the program `bytes` once, as far as it takes them now: how many it took, 0 when it
     /// would block (or the link is not writable yet).
     /// Off the drive thread of a bound transport the program is not called and nothing of the
-    /// link is marked: it took nothing, and the drive thread's next step offers what is held.
+    /// link is marked: it took nothing, and the drive thread's next step writes the frame on.
     fn send_once(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
         if bytes.is_empty() {
             return Ok(0);
@@ -685,76 +1099,6 @@ impl Held {
             Sent::Closed => Err(self.ended(AppLinkError::Closed)),
             Sent::Failed => Err(self.ended(AppLinkError::Failed)),
         }
-    }
-
-    /// Offer the program what is held for it, until it takes none of it (it would block, or
-    /// another send is out) or has taken all of it: each run lent in place by the transport
-    /// ([`AppTransport::offer_remainder`]) and offered with no lock held, nothing copied. A run
-    /// taken in part is offered on from where the program stopped, since nothing it does would
-    /// announce that it takes the rest. Another writer offering the link's remainder now offers
-    /// it for this one.
-    ///
-    /// Whether bytes are still held for the program once it stops, which a send behind them goes
-    /// behind: told by the offer itself, so the writer needs no look of its own.
-    fn flush(&self) -> Result<bool, AppLinkError> {
-        // What a thread that may not call the program left due is made first, on the drive thread.
-        self.transport.settle();
-        loop {
-            let mut sent = Ok(0);
-            match self.transport.offer_remainder(self.handle, |bytes| {
-                sent = self.send_once(bytes);
-                sent.as_ref().map_or(0, |taken| *taken)
-            }) {
-                Offered::Run { taken, .. } => {
-                    sent?;
-                    if taken == 0 {
-                        return Ok(true);
-                    }
-                }
-                Offered::Lent => return Ok(true),
-                Offered::Empty => return Ok(false),
-            }
-        }
-    }
-
-    /// Send `bytes` behind what is held, offered on from where the program stopped while it
-    /// takes part of them, and hold for it what it takes none of as far as the link's bound leaves
-    /// room: how many of `bytes` were taken, sent or held. What is held is the stream's send
-    /// buffer, and a send past its room takes less, as a socket's send does when its buffer is
-    /// full: the writer waits for room ([`Awaited::Room`]) and sends the rest. On a transport
-    /// bound to a drive thread nothing waits for the program, whose events come on that thread
-    /// after this call: there the rest is held whole up to the bound and refused past it
-    /// ([`AppLinkError::Full`]), as zext.h states of a session the application drives.
-    fn send_all(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        let held = self.flush()?;
-        let mut rest = bytes;
-        if !held {
-            while !rest.is_empty() {
-                let taken = self.send_once(rest)?;
-                if taken == 0 {
-                    break;
-                }
-                // The table refuses a count past what was offered, so `taken` is within `rest`.
-                rest = rest.get(taken..).unwrap_or_default();
-            }
-        }
-        if rest.is_empty() {
-            return Ok(bytes.len());
-        }
-        if self.transport.waits_are_looks() {
-            self.transport
-                .with(|table| table.hold_remainder(self.handle, rest))
-                .map_err(|_| AppLinkError::Full)?;
-            return Ok(bytes.len());
-        }
-        let kept = self
-            .transport
-            .with(|table| table.hold_remainder_within(self.handle, rest))
-            .map_err(|refusal| match refusal {
-                InboundRefusal::Full => AppLinkError::Full,
-                _ => self.ended(AppLinkError::Closed),
-            })?;
-        Ok(bytes.len().saturating_sub(rest.len()).saturating_add(kept))
     }
 
     /// Offer the program one datagram, whole or not at all, as [`Self::send_once`] does. A datagram
@@ -773,9 +1117,27 @@ impl Held {
         }
     }
 
-    /// Wait up to `timeout_ms` for input, offering what is held first.
+    /// [`Self::send_datagram`], answered as a datagram socket's send is: a datagram goes whole or
+    /// not at all, and one the program cannot take now is dropped, as a socket whose buffer is
+    /// full drops it.
+    fn send_whole(&self, datagram: &[u8]) -> Result<(), AppLinkError> {
+        match self.send_datagram(datagram)? {
+            taken if taken == datagram.len() => Ok(()),
+            0 => Err(AppLinkError::WouldBlock),
+            _ => Err(AppLinkError::Failed),
+        }
+    }
+
+    /// Wait up to `timeout_us` until the program takes bytes again: the link is open and its last
+    /// send was not answered with a would-block since the program said it is writable. Whether it
+    /// does, and what the wait took, which keeps no clock: all of it where no room came.
+    fn room_within(&self, timeout_us: u64) -> (bool, u64) {
+        let room = self.wait_for(timeout_us.div_ceil(1_000), Awaited::Writable);
+        (room, if room { 0 } else { timeout_us })
+    }
+
+    /// Wait up to `timeout_ms` for input.
     fn wait_readable(&self, timeout_ms: c_int) {
-        let _ = self.flush();
         let timeout_ms = u64::try_from(timeout_ms).unwrap_or(0);
         let _ = until(
             &self.transport,
@@ -783,20 +1145,17 @@ impl Held {
             &self.waits,
             timeout_ms,
             Awaited::Input,
-            None,
         );
     }
 
-    /// Wait up to `timeout_ms` for `awaited`, offering what is held before each look: whether it
-    /// came.
-    fn wait_offering(&self, timeout_ms: u64, awaited: Awaited) -> bool {
+    /// Wait up to `timeout_ms` for `awaited`: whether it came.
+    fn wait_for(&self, timeout_ms: u64, awaited: Awaited) -> bool {
         until(
             &self.transport,
             self.handle,
             &self.waits,
             timeout_ms,
             awaited,
-            Some(self),
         )
     }
 
@@ -835,13 +1194,9 @@ enum Awaited {
     Opened,
     /// Something the link's next read finds: bytes, a datagram, a link accepted or the end.
     Input,
-    /// The program takes bytes again: the link open and holding nothing for it, or ended, which
-    /// the send that follows reports.
+    /// The program takes bytes again: the link open and not blocked, or ended, which the send
+    /// that follows reports.
     Writable,
-    /// Room for a frame of the link's behind what it holds, within its bound
-    /// (`AppLinkTable::poll_stream_room`); a link that is not a stream once it is writable, and any
-    /// once it ended.
-    Room,
 }
 
 /// A look for what one link is waited on for ([`until`]).
@@ -849,30 +1204,24 @@ struct LinkLook<'a> {
     transport: &'a AppTransport,
     handle: LinkHandle,
     awaited: Awaited,
-    /// The link whose held bytes the program is offered before each look, where the wait offers.
-    offers: Option<&'a Held>,
     /// Whether it came, at the last look.
     came: bool,
 }
 
 impl Look for LinkLook<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
-        if let Some(held) = self.offers {
-            let _ = held.flush();
-        }
         let (handle, awaited) = (self.handle, self.awaited);
         self.came = self.transport.with(|table| match awaited {
             Awaited::Opened => table.poll_open(handle, waker) != OpenProgress::Opening,
             Awaited::Input => table.poll_readable(handle, waker),
             Awaited::Writable => table.poll_writable(handle, waker),
-            Awaited::Room => table.poll_stream_room(handle, waker),
         });
         !self.came
     }
 }
 
-/// Wait up to `timeout_ms` for `awaited` on `handle`, offering what `offers` holds before each look:
-/// whether it came. Every wait on one link is this one, its own loop's and one from outside.
+/// Wait up to `timeout_ms` for `awaited` on `handle`: whether it came. Every wait on one link is
+/// this one, its own loop's and one from outside.
 #[inline(never)]
 fn until(
     transport: &AppTransport,
@@ -880,13 +1229,11 @@ fn until(
     waits: &wait::Waits,
     timeout_ms: u64,
     awaited: Awaited,
-    offers: Option<&Held>,
 ) -> bool {
     let mut look = LinkLook {
         transport,
         handle,
         awaited,
-        offers,
         came: false,
     };
     waits.wait_while(looked(transport, timeout_ms), &mut look);
@@ -902,24 +1249,86 @@ fn until(
 pub struct AppWaits {
     transport: Arc<AppTransport>,
     wake: wait::Waits,
+    /// The word the session's lent rows are marked in (`SessionLinks::lend_program_queues`):
+    /// `None` where it lent none, each of its links then in a row of the heap. It lies in the
+    /// storage the session lent its rows of, in the session's block, and every holder of the
+    /// session's waits lies in that block too, so it stands for as long as they reach it.
+    ready: Option<ReadyAt>,
 }
 
 impl AppWaits {
-    /// The waits of the links of `transport`, with a wake of their own.
-    pub fn new(transport: Arc<AppTransport>) -> Self {
+    /// The waits of the links of `transport`, with a wake of their own: the waits a test makes
+    /// of links no session lends a wake.
+    #[cfg(test)]
+    fn new(transport: Arc<AppTransport>) -> Self {
         Self {
             transport,
-            wake: wait::Waits::new(),
+            wake: wait::Waits::heap(),
+            ready: None,
         }
     }
 
+    /// The waits of the links of `transport`, whose wake the session lends them at its open
+    /// (`SessionLinks::lend_wake`): until then each wait looks once.
+    fn unwoken(transport: Arc<AppTransport>) -> Self {
+        Self {
+            transport,
+            wake: wait::Waits::new(),
+            ready: None,
+        }
+    }
+
+    /// The faces whose link had something come since the session last took them: input, room, a
+    /// link accepted, the answer to an open or the end, each told by the row of its link
+    /// (`ReadyRows::holds`). Every face where the session lent the transport no rows, whose
+    /// links no word marks. Taken before the step reads its links, with no hold of the session's;
+    /// what comes with time alone is not in it.
+    pub fn take_ready(&self) -> ReadyRows {
+        self.ready.map_or(ReadyRows::ALL, |at| {
+            // SAFETY: the word stands while these waits reach it (`Self::ready`).
+            unsafe { at.take() }
+        })
+    }
+
+    /// Mark `ready` again: faces the step took ([`Self::take_ready`]) and did not read, so its
+    /// next step reads them.
+    pub fn ready_again(&self, ready: ReadyRows) {
+        if let Some(at) = self.ready {
+            // SAFETY: as in `Self::take_ready`.
+            unsafe { at.ready_again(ready) };
+        }
+    }
+
+    /// The bound of a wait over `on` in the transport's milliseconds: `None` for an empty `on`,
+    /// which waits for nothing. An entry another stack names bounds it at a look ([`LOOK_US`]).
+    /// What the drive thread owes the program is made by the step the wait is made in, which
+    /// begins by making it.
+    fn bound(&self, on: &[LinkWait], timeout_us: u64) -> Option<u64> {
+        if on.is_empty() {
+            return None;
+        }
+        let foreign = on
+            .iter()
+            .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
+        let timeout_us = if foreign {
+            timeout_us.min(LOOK_US)
+        } else {
+            timeout_us
+        };
+        // The transport's wait counts milliseconds: rounded up, so it never ends short of the due.
+        Some(looked(&self.transport, timeout_us.div_ceil(1_000)))
+    }
+
     /// Whether `wait` already has what it waits for, keeping `waker` for each side it asks when it
-    /// has not: input, room when it asks for it, a link whose handle names none any more, or bytes
-    /// the link holds for a program that takes bytes again (it said it is writable, or another
-    /// send was out when they were held), which a step offers and no later call of the program's
-    /// announces, once no other writer is offering them. A handle of another stack's is never
-    /// ready here; [`LinkWaits::wait`] bounds the wait at a look for it.
-    fn ready(&self, wait: LinkWait, waker: Option<&core::task::Waker>) -> bool {
+    /// has not: input, room when it asks for it, or a link whose handle names none any more. A
+    /// handle of another stack's is never ready here; [`LinkWaits::wait`] bounds the wait at a
+    /// look for it. Asked in the hold of the transport's `table` that asks every entry of a look.
+    fn ready(
+        &self,
+        table: &mut AppLinkTable,
+        wait: LinkWait,
+        waker: Option<&core::task::Waker>,
+    ) -> bool {
         let handle = match wait.on {
             WaitOn::AppLink(handle) => handle,
             WaitOn::Wake(_) => return self.wake.take_woken(),
@@ -931,9 +1340,36 @@ impl AppWaits {
             input: wait.input,
             room: wait.room,
         };
-        self.transport.with(|table| {
-            table.owes_program(handle, waker) || table.wait_link(handle, interest, waker)
-        })
+        table.wait_link(handle, interest, waker)
+    }
+}
+
+/// A look for which of several waits of the transport's are ready ([`AppWaits::ready`]): each
+/// look asks every entry once and moves those ready to the front of `on`, `ready` of them, so the
+/// wait's last look leaves its answers there. The entries are the caller's, seen through cells.
+struct Found<'a> {
+    waits: &'a AppWaits,
+    on: &'a [Cell<LinkWait>],
+    ready: usize,
+}
+
+impl Look for Found<'_> {
+    fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
+        let (waits, on) = (self.waits, self.on);
+        let ready = waits.transport.with(|table| {
+            let mut ready = 0usize;
+            for entry in on {
+                if waits.ready(table, entry.get(), waker) {
+                    if let Some(front) = on.get(ready) {
+                        entry.swap(front);
+                    }
+                    ready = ready.saturating_add(1);
+                }
+            }
+            ready
+        });
+        self.ready = ready;
+        ready == 0
     }
 }
 
@@ -947,36 +1383,53 @@ impl Look for AnyReady<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
         // `any` stops at the first that is ready, whose wait then ends: only a wait that goes on
         // needs every waker kept, and it has asked every entry.
-        !self.on.iter().any(|wait| self.waits.ready(*wait, waker))
+        let (waits, on) = (self.waits, self.on);
+        !waits
+            .transport
+            .with(|table| on.iter().any(|wait| waits.ready(table, *wait, waker)))
     }
 }
 
 impl LinkWaits for AppWaits {
     type Wake = StackWake;
 
+    // A wait is made by a step, which begins by making what a thread that may not call the
+    // program left due (the drive thread's step), so the wait owes the program nothing first.
     fn wait(&self, on: &[LinkWait], timeout_us: u64) {
-        // A wait is made by a step: what a thread that may not call the program left due is made
-        // first, on the drive thread.
-        self.transport.settle();
-        if on.is_empty() {
-            return;
+        if let Some(timeout_ms) = self.bound(on, timeout_us) {
+            self.wake
+                .wait_while(timeout_ms, &mut AnyReady { waits: self, on });
         }
-        let foreign = on
-            .iter()
-            .any(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Event(_)));
-        let timeout_us = if foreign {
-            timeout_us.min(LOOK_US)
-        } else {
-            timeout_us
-        };
-        // The transport's wait counts milliseconds: rounded up, so it never ends short of the due.
-        let timeout_ms = looked(&self.transport, timeout_us.div_ceil(1_000));
-        self.wake
-            .wait_while(timeout_ms, &mut AnyReady { waits: self, on });
     }
 
-    // The room a sender outside the link's loop waits for is the room the link's own write asks
-    // for (`Awaited::Room`): a frame behind what the link holds, not an empty remainder.
+    // The entries the wait's own looks found ready, each link asked once a look and its last
+    // look's answers kept: the step then reads only those, and asks only those ports for a
+    // connection. A socket or an event is not this transport's, so the wait cannot tell it ready,
+    // and it is answered ready, as a stack that cannot tell answers every entry.
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        let Some(timeout_ms) = self.bound(on, timeout_us) else {
+            return 0;
+        };
+        let mut found = Found {
+            waits: self,
+            on: Cell::from_mut(on).as_slice_of_cells(),
+            ready: 0,
+        };
+        self.wake.wait_while(timeout_ms, &mut found);
+        let Found { on, mut ready, .. } = found;
+        for entry in on {
+            if matches!(entry.get().on, WaitOn::Socket(_) | WaitOn::Event(_)) {
+                if let Some(front) = on.get(ready) {
+                    entry.swap(front);
+                }
+                ready = ready.saturating_add(1);
+            }
+        }
+        ready
+    }
+
+    // The room a sender outside the link's loop waits for is the room the link's own write waits
+    // for (`Awaited::Writable`): the program takes bytes again.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let WaitOn::AppLink(handle) = on else {
             return true;
@@ -986,8 +1439,7 @@ impl LinkWaits for AppWaits {
             handle,
             &self.wake,
             timeout_us.div_ceil(1_000),
-            Awaited::Room,
-            None,
+            Awaited::Writable,
         )
     }
 
@@ -1006,14 +1458,19 @@ impl LinkWaits for AppWaits {
         self.wake.wake_beside(waker)
     }
 
-    // Asked as a wait is (`LinkWaits::wait`): what the drive thread owes the program is made
-    // first, and each link asked that has nothing keeps the transport's waker.
+    fn beside_waited(&self) {
+        self.wake.beside_waited();
+    }
+
+    // Asked as a wait is (`LinkWaits::wait`): each link asked that has nothing keeps the
+    // transport's waker.
     fn any_ready(&self, on: &[LinkWait]) -> bool {
-        self.transport.settle();
         let waker = self.wake.waker();
-        on.iter()
-            .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
-            .any(|wait| self.ready(*wait, waker))
+        self.transport.with(|table| {
+            on.iter()
+                .filter(|wait| matches!(wait.on, WaitOn::AppLink(_)))
+                .any(|wait| self.ready(table, *wait, waker))
+        })
     }
 }
 
@@ -1044,50 +1501,34 @@ impl StreamSocket for AppStreamSocket {
         }
     }
 
-    // What the program does not take now is held for it as far as the link's bound leaves room,
-    // and a write past that room takes less: the caller waits for room (`wait_writable`) and
-    // writes the rest, as it does over a socket whose send buffer is full. The write itself never
-    // waits. A link that asks for room before every frame (`WRITES_NOW` left false: what the
-    // write took into the remainder says nothing of the program taking bytes) meets a short take
-    // only when another writer filled the remainder after the question.
+    // What the program takes now, and 0 when it takes nothing: the link keeps the rest of the
+    // frame in its send ring and writes it on once the program takes bytes again
+    // (`stream_link`'s `rest`). The write never waits.
+    const WRITES_NOW: bool = true;
+
     fn write(&self, bytes: &[u8]) -> Result<usize, AppLinkError> {
-        self.held.send_all(bytes)
+        self.held.send_once(bytes)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
         self.held.wait_readable(timeout_ms);
     }
 
-    // The remainder is the stream's send buffer: a frame has room while it leaves room for one
-    // within the link's bound, whether or not the program takes bytes now. The wait keeps no
-    // clock.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-        let room = self
-            .held
-            .wait_offering(timeout_us.div_ceil(1_000), Awaited::Room);
-        (room, if room { 0 } else { timeout_us })
-    }
-
-    // The mark is kept in the link's row, beside the bound it is judged against, so a sender that
-    // waits for room from outside the link's loop (`AppWaits`) reads it too.
-    fn set_send_low_water(&self, bytes: usize) {
-        let handle = self.held.handle;
-        self.held
-            .transport
-            .with(|table| table.set_send_low_water(handle, bytes));
+        self.held.room_within(timeout_us)
     }
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, AppLinkError> {
-        // A turn of the link's loop: what is held for the program is offered again.
-        self.held.flush()?;
         let handle = self.held.handle;
-        // The read, its end and the links it read down that the program refused are one hold.
+        // The read, its end and the links it read down that the program refused are one hold. The
+        // end's cause is looked up only for a read that met the end, so a read finds the link once.
         let (read, end, drained) = self.held.transport.with(|table| {
-            (
-                table.read_stream(handle, buf, None),
-                table.end_cause(handle),
-                table.take_drained(),
-            )
+            let read = table.read_stream(handle, buf, None);
+            let end = match read {
+                StreamRead::End => table.end_cause(handle),
+                StreamRead::Bytes(_) | StreamRead::Empty => None,
+            };
+            (read, end, table.take_drained())
         });
         self.held.transport.perform(drained);
         match (read, end) {
@@ -1116,6 +1557,18 @@ impl StreamSocket for AppStreamSocket {
 /// A dial of [`AppLinks`] ([`SessionLinks::begin_initiator`]): a link the program was asked to
 /// open and has not reported up.
 pub struct AppDial<N: CountKind = OneTask, P: PlacedSockets = AppSockets>(PendingAppLink<N, P>);
+
+impl<N: CountKind, P: PlacedSockets> AppDial<N, P> {
+    /// Whether the program answered the dial since its session took `ready`
+    /// ([`AppWaits::take_ready`]): up, refused or closed, each marks the link's row, so its step
+    /// asks the dial then and passes it over otherwise. A dial already answered is in none.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        self.0
+            .asked
+            .as_ref()
+            .is_some_and(|(held, _)| ready.holds(held.handle))
+    }
+}
 
 /// A link of [`AppLinks`] as its session's pump reads it: a reference that counts nothing on the
 /// link its session's sink owns, the type of a host's links that hold their sockets in the place
@@ -1306,13 +1759,7 @@ impl DatagramSocket for AppDatagramSocket {
     }
 
     fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
-        // A datagram goes whole or not at all: one the program cannot take now is dropped, as a
-        // socket whose buffer is full drops it.
-        match self.held.send_datagram(bytes)? {
-            taken if taken == bytes.len() => Ok(()),
-            0 => Err(AppLinkError::WouldBlock),
-            _ => Err(AppLinkError::Failed),
-        }
+        self.held.send_whole(bytes)
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -1343,14 +1790,14 @@ impl DatagramSocket for AppDatagramSocket {
 /// reply its reader answers) reaches the program. `L` is the buffer its session lends, which its
 /// receive half holds (`GroupRx`).
 pub struct AppGroupTransport<L: RxBytes = ByteBuf> {
-    held: Option<Rc<Held>>,
+    held: Option<Arc<Held>>,
     /// The buffer its receive half holds.
     rx: PhantomData<fn() -> L>,
 }
 
 /// The half of an [`AppGroupTransport`] that receives.
 pub struct AppGroupReceive<L: RxBytes = ByteBuf> {
-    held: Option<Rc<Held>>,
+    held: Option<Arc<Held>>,
     /// Whether the join was kept under way by its open ([`Held::opened`]): asked of the program
     /// until it said how it went.
     under_way: bool,
@@ -1390,10 +1837,10 @@ impl<L: RxBytes> AppGroupTransport<L> {
         // is seated on the group until its receive says it joined (`GroupReceive::opening`).
         let Port { held, under_way } =
             begin_link(transport, waits, AppLinkKind::Group, locator)?.opened()?;
-        let held = Rc::new(held);
+        let held = Arc::new(held);
         Ok(GroupHalves {
             transport: Self {
-                held: Some(Rc::clone(&held)),
+                held: Some(Arc::clone(&held)),
                 rx: PhantomData,
             },
             receive: AppGroupReceive {
@@ -1517,7 +1964,7 @@ impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
     // send that follows fails.
     fn wait_for_room(&self, timeout_us: u64) -> bool {
         match &self.held {
-            Some(held) => held.wait_offering(timeout_us.div_ceil(1_000), Awaited::Writable),
+            Some(held) => held.wait_for(timeout_us.div_ceil(1_000), Awaited::Writable),
             None => true,
         }
     }
@@ -1530,6 +1977,102 @@ impl<L: RxBytes> GroupTransport for AppGroupTransport<L> {
     // The half that receives reads the group ([`AppGroupReceive`]).
     fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         false
+    }
+}
+
+/// The socket a group the program joined sends by: what the group's one datagram link is over
+/// ([`SessionLinks::group_link_in`]). It reads nothing, as the group's receive half does.
+struct AppGroupSocket {
+    held: Arc<Held>,
+    /// Whether the link keeps a datagram the program had no room for, and waits for the room
+    /// itself: the socket then holds no send.
+    holds: bool,
+    /// Whether the next send waits until the program takes its datagram, as zenoh-pico's group
+    /// send blocks on its socket: its sender said, as it asked for room, that it may wait. A send
+    /// nobody asked room for (a JOIN, a keep-alive) does not.
+    waits: AtomicBool,
+}
+
+impl AppGroupSocket {
+    fn new(held: Arc<Held>, holds: bool) -> Self {
+        Self {
+            held,
+            holds,
+            waits: AtomicBool::new(false),
+        }
+    }
+}
+
+/// How long one wait of a blocking send for the program's room lasts before it is made again.
+const GROUP_ROOM_WAIT_MS: u64 = 1_000;
+
+impl DatagramSocket for AppGroupSocket {
+    type Error = AppLinkError;
+    type Carried = crate::erased_socket::Present;
+    type Waits = NoWaits;
+    type Net = ();
+
+    fn lost_cause_of(error: &AppLinkError) -> Option<LostCause> {
+        AppDatagramSocket::lost_cause_of(error)
+    }
+
+    fn lost_datagram(error: &AppLinkError) -> Option<DatagramLoss> {
+        AppDatagramSocket::lost_datagram(error)
+    }
+
+    // A group's socket is made by its join.
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, AppLinkError> {
+        Err(AppLinkError::NotCarried)
+    }
+
+    fn local(&self) -> SocketAddr {
+        UNNAMED
+    }
+
+    // The program refuses a datagram rather than hold its sender, so a sender's wait is asked for
+    // here, before its datagram.
+    const ROOM_IS_ASKED: bool = true;
+
+    // A wait on a transport bound to a drive thread is a look: a send that waited there would
+    // wait for an event only its own return lets the program hand in.
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        let waits = !self.holds && timeout_us > 0 && !self.held.transport.waits_are_looks();
+        self.waits.store(waits, Ordering::Relaxed);
+        if waits {
+            return (true, 0);
+        }
+        self.held.room_within(timeout_us)
+    }
+
+    fn send_wait(&self) -> Option<WaitOn> {
+        Some(WaitOn::AppLink(self.held.handle))
+    }
+
+    fn send_to(&self, _to: SocketAddr, bytes: &[u8]) -> Result<(), AppLinkError> {
+        let waits = self.waits.swap(false, Ordering::Relaxed);
+        loop {
+            match self.held.send_whole(bytes) {
+                // Ended while it waits, the link answers the next offer with its end.
+                Err(AppLinkError::WouldBlock) if waits => {
+                    self.held.wait_for(GROUP_ROOM_WAIT_MS, Awaited::Writable);
+                }
+                sent => return sent,
+            }
+        }
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {}
+
+    fn times_out(&self) -> bool {
+        false
+    }
+
+    fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+        Ok(None)
+    }
+
+    fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
+        Ok(None)
     }
 }
 
@@ -1621,9 +2164,9 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets, E = NoEntropy> {
     /// Where every link is placed ([`SessionLinks::lend_cells`]) and how it is set where it lies
     /// ([`Self::waited_by_owner`]), as a host's links are ([`LinkPlace`]).
     place: LinkPlace<N>,
-    /// Where the receive buffers of the groups the links join come from, as the session gave it
-    /// ([`SessionLinks::lend_groups`]): a table it lent, or the length of each group's own; a
-    /// group of links given none has the transport's own buffer.
+    /// Where the buffers of the groups the links join come from, each group's receive buffer and
+    /// its link's ring, as the session gave it ([`SessionLinks::lend_groups`]): tables it lent, or
+    /// the lengths of each group's own; a group of links given none has the transport's own buffer.
     group_rx: N::Groups,
     /// The port of each group the links joined, which a group on another's port is refused by:
     /// the program tells no datagram's destination. A place for each group a session joins at
@@ -1634,7 +2177,20 @@ pub struct AppLinks<N: CountKind = OneTask, P = AppSockets, E = NoEntropy> {
     sockets: PhantomData<fn() -> (P, E)>,
     /// The session's lend of rows to the transport's table ([`SessionLinks::lend_program_queues`]),
     /// given back as the links are dropped, and a count of the memory the rows lie in after them.
-    rows: Option<RowsLease<KeptHold>>,
+    rows: Option<RowsLease>,
+}
+
+/// A count of the memory a session's rows lie in, kept by the program's table with the rows until
+/// the last of their links is done: given back on whatever thread retires them, as a count may be.
+impl wz_session_core::app_link_table::KeepsStorage for KeptHold {
+    fn into_word(self) -> Option<NonNull<()>> {
+        Some(self.into_raw().cast())
+    }
+
+    unsafe fn let_go(word: NonNull<()>) {
+        // SAFETY: the word is a count `into_word` handed over, given back once, by the caller.
+        drop(unsafe { KeptHold::of(word.cast()) });
+    }
 }
 
 /// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
@@ -1644,7 +2200,7 @@ pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
 impl AppLinks {
     /// Links over `transport`, as the session whose bound it carries opens them.
     pub fn new(transport: SessionTransport) -> Self {
-        let waits = AppWaits::new(Arc::clone(&transport.transport));
+        let waits = AppWaits::unwoken(Arc::clone(&transport.transport));
         Self {
             transport,
             waits,
@@ -1745,7 +2301,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             owner_waits,
             clock,
         } = making;
-        let mut waits = AppWaits::new(Arc::clone(&transport.transport));
+        let mut waits = AppWaits::unwoken(Arc::clone(&transport.transport));
         if let Some(clock) = clock {
             waits.wake.count_on(clock);
         }
@@ -1953,10 +2509,25 @@ where
     /// accepts on a listener, takes a row of `queues` in the transport's table and none of the
     /// heap; the rows go back as the links are dropped.
     fn lend_program_queues(&mut self, queues: LentRows) {
-        // The rows a lend before took go back first: the table holds one lend of the session's.
+        // The rows a lend before took go back first, and with them the word the waits read: the
+        // table holds one lend of the session's. The session takes its waits after this.
         self.rows = None;
         self.transport.rows = None;
         self.rows = self.transport.lend_rows(queues);
+        self.waits.ready = self.rows.as_ref().map(RowsLease::ready);
+    }
+
+    // The links' one wake, which every link they open and every waiter on them waits on.
+    const WAKE_LAYOUT: core::alloc::Layout = wait::Waits::LAYOUT;
+
+    unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
+        // SAFETY: the caller's, which is the waits' own.
+        unsafe { self.waits.wake.lend(place) };
+        Ok(())
+    }
+
+    fn lend_heap_wake(&mut self) -> Result<(), usize> {
+        self.waits.wake.lend_heap()
     }
 
     /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
@@ -2025,6 +2596,21 @@ where
         }
         Ok(joined)
     }
+
+    // The group's send half as a dial's datagram link is held. It claims no receive buffer: the
+    // group's datagrams are read by its receive half.
+    fn group_link_in(
+        &self,
+        sender: Self::Group,
+        holds: bool,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        let held = sender.held.ok_or(LinkOpenError::Unsupported)?;
+        let tx = self.lent.group_ring(&self.group_rx)?;
+        let over = Opening::shared_datagram(AppGroupSocket::new(held, holds), Some(UNNAMED));
+        self.place
+            .link(over.of_group(holds), RxRegion::absent(), tx, place)
+    }
 }
 
 /// A port [`AppLinks`] listens on, a `tcp/` or a `udp/` one as its locator named: one type for
@@ -2042,6 +2628,14 @@ pub struct AppListener<N: CountKind, P> {
     place: LinkPlace<N>,
     /// The place each accepted link holds its socket in, as its links' do.
     sockets: PhantomData<fn() -> P>,
+}
+
+impl<N: CountKind, P> AppListener<N, P> {
+    /// Whether the port is among `ready`, the rows its session took ([`AppWaits::take_ready`]):
+    /// a link the program accepted on it, its open's answer or its end came, so its step asks it.
+    pub fn ready_in(&self, ready: ReadyRows) -> bool {
+        ready.holds(self.port.held.handle)
+    }
 }
 
 impl<N: CountKind, P: PlacedSockets> LinkListener<BodyOf<N, P>, N> for AppListener<N, P>
@@ -2105,9 +2699,10 @@ mod tests {
     extern crate std;
 
     use super::*;
-    use crate::session_drive::HeldDial;
+    use crate::session_drive::{HeldDial, WakePlace};
     use alloc::boxed::Box;
     use alloc::vec::Vec;
+    use wz_session_core::app_link_table::InboundRefusal;
 
     /// The program is handed a locator's own text, written in place, and one longer than the
     /// bound names no link, a refusal no retry changes. The CONTROL is the widest IPv6 dial against
@@ -2158,16 +2753,6 @@ mod tests {
         .expect("a group endpoint")
     }
 
-    /// What `link` holds for the program, read through the offer a writer makes, with nothing
-    /// taken: the front run, which is all of it while it has not wrapped.
-    fn held(transport: &AppTransport, link: LinkHandle) -> Vec<u8> {
-        let mut seen = Vec::new();
-        let _ = transport.offer_remainder(link, |bytes| {
-            seen = bytes.to_vec();
-            0
-        });
-        seen
-    }
     use alloc::string::String;
     use alloc::vec;
     use std::sync::Mutex;
@@ -2237,6 +2822,15 @@ mod tests {
             transport: Arc::clone(transport),
             queue: wz_session_core::limit_binding::Quota::at_most(bound),
             rows: None,
+        }
+    }
+
+    impl AppLinks {
+        /// The links with a wake of the heap, as a session whose tables take their memory on use
+        /// lends them at its open: what the links a test drives with no session park on.
+        fn woken(mut self) -> Self {
+            assert_eq!(self.lend_heap_wake(), Ok(()));
+            self
         }
     }
 
@@ -2322,204 +2916,46 @@ mod tests {
         );
     }
 
+    /// A stream's write offers the program the bytes once and answers what it took, 0 when it
+    /// would block, and keeps nothing of its own: a turn of the link's loop offers nothing, so the
+    /// link's ring is the one place the rest is kept. The program's would-block is no room, from
+    /// the link's loop and from outside it alike, until it says it is writable. The CONTROL is
+    /// the write taken whole once it is. Turned red by a write that answers bytes it kept for the
+    /// program, a read that offers them, and a room that reads past the program's would-block.
     #[test]
-    fn what_the_program_does_not_take_is_held_and_leaves_in_order_once_writable() {
+    fn a_write_answers_what_the_program_took_and_the_socket_keeps_nothing() {
         let (script, transport) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
-        // The seam takes every byte: two leave, the rest is held.
-        assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"ab");
-        assert_eq!(held(&transport, stream.held.handle), b"cdef");
-        // A later send queues behind the remainder rather than overtaking it.
-        assert_eq!(stream.write(b"gh"), Ok(2));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"ab");
-        transport
-            .event(stream.held.handle, ProgramEvent::Writable)
-            .unwrap();
-        // The next turn of the loop offers it again.
-        let mut buf = [0u8; 4];
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
-        assert!(!transport.with(|table| table.holds_remainder(stream.held.handle)));
-    }
-
-    /// A program that takes part of what it is offered is offered the rest at once, from where it
-    /// stopped, until it has taken all of it: nothing is held for it, as nothing it does would
-    /// announce that it takes more. Turned red by a send that holds the rest after a part taken.
-    #[test]
-    fn a_part_taken_is_followed_by_the_rest_at_once() {
-        let (script, transport) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(2), ProgramSend::Wrote(1)];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
-        assert_eq!(stream.write(b"abcdef"), Ok(6));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
-        assert!(
-            !transport.with(|table| table.holds_remainder(stream.held.handle)),
-            "nothing is held for a program that takes bytes"
-        );
-    }
-
-    /// What is held across a would-block is offered on, once the program is writable, through
-    /// every part it takes, in one turn of the link's loop. The CONTROL is the turn before the
-    /// writable, which offers nothing. Turned red by a flush that stops at the first part taken.
-    #[test]
-    fn a_held_remainder_is_offered_on_through_every_part_the_program_takes() {
-        let (script, transport) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
-        assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-        let mut buf = [0u8; 4];
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert!(
-            script.sent.lock().unwrap().is_empty(),
-            "CONTROL: a program that would block is offered nothing"
-        );
-        *script.answers.lock().unwrap() = vec![ProgramSend::Wrote(1), ProgramSend::Wrote(2)];
-        transport
-            .event(stream.held.handle, ProgramEvent::Writable)
-            .unwrap();
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
-        assert!(!transport.with(|table| table.holds_remainder(stream.held.handle)));
-    }
-
-    /// A write made while another writer has the held bytes lent to offer goes behind them, told by
-    /// that offer that they are held, and leaves after them in order. Turned red by a write that
-    /// reads a lent remainder as none held and offers its bytes ahead of it.
-    #[test]
-    fn a_write_while_the_held_bytes_are_lent_goes_behind_them() {
-        let (script, transport) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 64),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
         let handle = stream.held.handle;
-        assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-        transport.event(handle, ProgramEvent::Writable).unwrap();
-        let offered = transport.offer_remainder(handle, |bytes| {
-            assert_eq!(bytes, b"abcdef");
-            assert_eq!(stream.write(b"gh"), Ok(2), "held behind the lent run");
-            0
-        });
-        assert_eq!(offered, Offered::Run { taken: 0, len: 6 });
-        assert!(
-            script.sent.lock().unwrap().is_empty(),
-            "nothing overtook the held bytes"
-        );
-        let mut buf = [0u8; 4];
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
-    }
-
-    /// A stream whose program would block has room for the next frame while what it holds leaves
-    /// room for one within the link's bound: the frame is held behind the rest and leaves in order
-    /// once the program is writable. The CONTROL is a link whose bound holds no whole frame, which
-    /// has no room while it holds anything. Turned red by a room that reads the program's
-    /// would-block as a full stream.
-    #[test]
-    fn a_stream_whose_program_would_block_has_room_while_its_remainder_leaves_a_frame() {
-        let (small_script, small_over) = transport();
-        *small_script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let small = AppStreamSocket::dial(
-            &session(&small_over, 64),
-            &AppWaits::new(Arc::clone(&small_over)),
-            PEER,
-        )
-        .unwrap();
-        assert_eq!(small.write(b"abc"), Ok(3), "held, not failed");
+        let outside = WaitOn::AppLink(handle);
+        const { assert!(<AppStreamSocket as StreamSocket>::WRITES_NOW) };
+        assert_eq!(stream.write(b"abcdef"), Ok(2), "what the program took");
         assert_eq!(
-            small.wait_writable(0),
-            (false, 0),
-            "CONTROL: a bound below a frame has no room behind what is held"
+            stream.write(b"cdef"),
+            Ok(0),
+            "a program that would block takes nothing"
         );
-
-        let (script, over) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&over, 2 * wz_session_core::app_link_table::STREAM_FRAME_MAX),
-            &AppWaits::new(Arc::clone(&over)),
-            PEER,
-        )
-        .unwrap();
-        assert_eq!(stream.write(b"abc"), Ok(3), "held, not failed");
-        assert_eq!(
-            stream.wait_writable(0),
-            (true, 0),
-            "room for a frame behind what is held"
-        );
-        assert_eq!(stream.write(b"def"), Ok(3));
-        assert!(
-            script.sent.lock().unwrap().is_empty(),
-            "nothing is offered to a program that would block"
-        );
-        over.event(stream.held.handle, ProgramEvent::Writable)
-            .unwrap();
-        let mut buf = [0u8; 4];
-        assert_eq!(stream.try_read(&mut buf), Ok(None));
-        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
-    }
-
-    /// A stream told the frame of its session's batch has room for one behind what it holds while
-    /// its bound leaves room for it, where the largest frame a stream carries finds none, and a
-    /// sender that waits for room from outside the link's loop finds the same room. The CONTROL
-    /// is the stream before it is told, under the same bound and with the same bytes held, which
-    /// has none either way. Turned red by a room asked for the largest frame after the link told
-    /// its own, or a wait from outside that asks for an empty remainder.
-    #[test]
-    fn a_stream_has_room_for_a_frame_of_the_batch_its_link_states() {
-        const BATCH: usize = 1024;
-        let (script, over) = transport();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let waits = AppWaits::new(Arc::clone(&over));
-        let stream =
-            AppStreamSocket::dial(&session(&over, 4 * BATCH), &waits.clone(), PEER).unwrap();
-        let outside = WaitOn::AppLink(stream.held.handle);
-        assert_eq!(stream.write(&[0x5a; BATCH]), Ok(BATCH), "held, not failed");
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"ab");
         assert_eq!(
             stream.wait_writable(0),
             (false, 0),
-            "CONTROL: no room behind what is held for the largest frame"
-        );
-        assert!(!waits.wait_room(outside, 0), "CONTROL: nor from outside");
-        stream.set_send_low_water(BATCH);
-        assert_eq!(
-            stream.wait_writable(0),
-            (true, 0),
-            "room for a frame of the batch"
-        );
-        assert!(waits.wait_room(outside, 0), "and from outside");
-        assert_eq!(stream.write(&[0x5a; 2 * BATCH]), Ok(2 * BATCH));
-        assert_eq!(
-            stream.wait_writable(0),
-            (true, 0),
-            "three held, room for the fourth"
-        );
-        assert_eq!(stream.write(&[0x5a; 1]), Ok(1));
-        assert_eq!(
-            stream.wait_writable(0),
-            (false, 0),
-            "no room for a whole frame more"
+            "no room while it would block"
         );
         assert!(!waits.wait_room(outside, 0), "nor from outside");
+        transport.event(handle, ProgramEvent::Writable).unwrap();
+        let mut buf = [0u8; 4];
+        assert_eq!(stream.try_read(&mut buf), Ok(None));
+        assert_eq!(
+            script.sent.lock().unwrap().as_slice(),
+            b"ab",
+            "the socket keeps no byte to offer on its own"
+        );
+        assert_eq!(stream.wait_writable(0), (true, 0), "room once writable");
+        assert!(waits.wait_room(outside, 0), "and from outside");
+        assert_eq!(stream.write(b"cdef"), Ok(4), "CONTROL: taken whole");
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
     }
 
     #[test]
@@ -2737,6 +3173,7 @@ mod tests {
         let (script, pending) = transport();
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
         let begun = AppLinks::new(session(&pending, 64))
+            .woken()
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
         let opening = script.opens.lock().unwrap()[0].0;
@@ -3071,10 +3508,104 @@ mod tests {
         );
     }
 
+    /// The socket a group's link sends by refuses at once a datagram the program has no room for
+    /// where its sender asked for no wait, or asked for one before the send before it. One whose
+    /// link keeps what is refused waits in the ask alone, for as long as it was given. Turned red by
+    /// a send that waits for a sender who may not, or a wait asked once that holds for the send
+    /// after it. The wait itself is
+    /// `searches::a_groups_socket_waits_in_its_send_until_the_program_takes_the_datagram`.
+    #[test]
+    fn a_groups_socket_refuses_at_once_a_sender_that_may_not_wait() {
+        let (script, transport) = transport();
+        let held = || {
+            joined(
+                &session(&transport, 64),
+                &AppWaits::new(Arc::clone(&transport)),
+            )
+            .transport
+            .held
+            .expect("the joined link")
+        };
+        let blocked = || *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let socket = AppGroupSocket::new(held(), false);
+
+        assert_eq!(socket.wait_to_send(1), (true, 0), "the send is the wait");
+        assert_eq!(socket.send_to(UNNAMED, b"waited"), Ok(()));
+
+        blocked();
+        assert_eq!(
+            socket.send_to(UNNAMED, b"unasked"),
+            Err(AppLinkError::WouldBlock),
+            "the wait asked before was the send's before"
+        );
+        assert_eq!(socket.wait_to_send(0), (false, 0));
+        assert_eq!(
+            socket.send_to(UNNAMED, b"at once"),
+            Err(AppLinkError::WouldBlock)
+        );
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"waited");
+
+        let socket = AppGroupSocket::new(held(), true);
+        blocked();
+        assert_eq!(socket.wait_to_send(2_000), (true, 0), "room to begin with");
+        assert_eq!(
+            socket.send_to(UNNAMED, b"kept"),
+            Err(AppLinkError::WouldBlock)
+        );
+        assert_eq!(socket.wait_to_send(2_000), (false, 2_000));
+        transport
+            .event(socket.held.handle, ProgramEvent::Writable)
+            .unwrap();
+        assert_eq!(socket.wait_to_send(0), (true, 0));
+        assert_eq!(
+            AppGroupSocket::lost_datagram(&AppLinkError::WouldBlock),
+            Some(DatagramLoss::NoRoom),
+            "what the link keeps where it holds"
+        );
+    }
+
+    /// A joined group's send half is a datagram link of the stack, one that was left is none, and
+    /// the link goes to the program as the group's own datagrams do. Turned red by a link made
+    /// over a group already left, or one whose batch is a stream's.
+    #[test]
+    fn a_joined_group_is_sent_by_a_datagram_link_of_the_stack() {
+        use crate::session_drive::LinkBody as Body;
+        type Made = <AppLinks as SessionLinks>::Body;
+        let (script, transport) = transport();
+        let links = AppLinks::new(session(&transport, 64)).woken();
+        let halves = || joined(&session(&transport, 64), &links.waits());
+        let link = <Made as Body<OneTask>>::made(&links.link_cells(), |place| {
+            links.group_link_in(halves().transport, false, place)
+        })
+        .expect("a link");
+        let driver = &**link.sink();
+        assert!(!wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(driver));
+        #[cfg(feature = "group")]
+        assert!(
+            wz_session_core::link::BoxedLinkDriver::link_rx_capacity(driver)
+                >= wz_session_core::link::BoxedLinkDriver::link_mtu(driver),
+            "a link that reads nothing bounds no batch by what it reads"
+        );
+        let sent = wz_session_core::link::BoxedLinkDriver::send_blocking(
+            driver,
+            b"member",
+            wz_session_core::reliability::Reliability::BestEffort,
+        );
+        assert_eq!(sent, wz_session_core::link::LinkSendOutcome::Sent);
+        assert_eq!(script.sent.lock().unwrap().as_slice(), b"member");
+
+        let mut left = halves().transport;
+        GroupTransport::close(&mut left);
+        let refused = <Made as Body<OneTask>>::made(&links.link_cells(), |place| {
+            links.group_link_in(left, false, place)
+        });
+        assert_eq!(refused.err(), Some(LinkOpenError::Unsupported));
+    }
+
     #[test]
     fn the_links_open_a_stream_and_a_datagram_link_and_refuse_tls() {
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let tcp = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         assert!(wz_session_core::link::BoxedLinkDriver::batch_length_prefixed(&**tcp.sink()));
         let udp = links
@@ -3129,7 +3660,7 @@ mod tests {
     #[test]
     fn a_begun_dial_waits_for_no_open_and_is_made_once_the_program_reports_it_up() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut pending = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -3168,7 +3699,7 @@ mod tests {
         }
 
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let waits = AppWaits::new(Arc::clone(&transport));
         let mut made = links
             .begin_initiator(Locator::tcp(PEER))
@@ -3194,8 +3725,9 @@ mod tests {
         let waker = core::task::Waker::from(Arc::clone(&woken));
         let answer = |handle| LinkWait::room(WaitOn::AppLink(handle));
         let wakes = || woken.0.load(std::sync::atomic::Ordering::SeqCst);
+        let ready = |wait, waker| transport.with(|table| waits.ready(table, wait, waker));
         assert!(
-            !waits.ready(answer(first), Some(&waker)) && !waits.ready(answer(second), Some(&waker)),
+            !ready(answer(first), Some(&waker)) && !ready(answer(second), Some(&waker)),
             "CONTROL: nothing answered before the program's word"
         );
         assert_eq!(
@@ -3205,18 +3737,15 @@ mod tests {
         );
         transport.event(first, ProgramEvent::Connected).unwrap();
         assert!(wakes() >= 1, "the word that the link is up wakes the wait");
-        assert!(waits.ready(answer(first), None), "up: its answer is ready");
-        assert!(!waits.ready(answer(second), Some(&waker)));
+        assert!(ready(answer(first), None), "up: its answer is ready");
+        assert!(!ready(answer(second), Some(&waker)));
         let before = wakes();
         transport.event(second, ProgramEvent::Closed).unwrap();
         assert!(
             wakes() > before,
             "the word that the link is refused wakes the wait"
         );
-        assert!(
-            waits.ready(answer(second), None),
-            "refused: its answer is ready"
-        );
+        assert!(ready(answer(second), None), "refused: its answer is ready");
         assert!(matches!(made.poll(), Some(Ok(_))));
         assert!(matches!(refused.poll(), Some(Err(LinkOpenError::Refused))));
         assert_eq!(names(&made), None, "an answered dial names nothing");
@@ -3232,7 +3761,7 @@ mod tests {
     #[test]
     fn a_dial_that_came_up_and_ended_before_it_was_asked_is_made() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut late = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -3268,7 +3797,7 @@ mod tests {
     #[test]
     fn a_begun_dial_the_program_closes_is_refused_and_one_given_up_is_closed() {
         let (script, transport) = deferred();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut refused = links
             .begin_initiator(Locator::udp(PEER))
             .expect("the program is asked");
@@ -3301,7 +3830,7 @@ mod tests {
     #[test]
     fn a_listener_hands_out_the_streams_the_program_accepts() {
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
         assert!(matches!(listener.accepted(), Ok(None)));
         let listening = listener.port.held.handle;
@@ -3327,7 +3856,7 @@ mod tests {
     #[test]
     fn a_datagram_listener_hands_out_each_source_the_program_accepts_as_a_datagram_link() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links
             .open_listener(Locator::udp(PEER))
             .expect("a udp/ listen is carried");
@@ -3366,7 +3895,7 @@ mod tests {
     #[test]
     fn a_listener_is_asked_when_ready_unless_its_transport_is_bound_to_a_drive_thread() {
         let (_script, transport) = bindable();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let stream = links.open_listener(Locator::tcp(PEER)).expect("listening");
         let datagram = links
             .open_listener(Locator::udp(PEER))
@@ -3391,7 +3920,7 @@ mod tests {
     #[test]
     fn an_accepted_source_reads_every_datagram_as_its_own() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let _listener = links.open_listener(Locator::udp(PEER)).unwrap();
         let (listening, _) = datagram_listener_of(&script);
         transport
@@ -3404,7 +3933,7 @@ mod tests {
         }) else {
             panic!("the accepted source waits on the listener");
         };
-        let held = Held::accepted(&transport, &wait::Waits::new(), handle);
+        let held = Held::accepted(&transport, &wait::Waits::heap(), handle);
         let socket = AppDatagramSocket {
             held,
             peer,
@@ -3443,6 +3972,62 @@ mod tests {
                 SocketAddr::from(([203, 0, 113, 7], 9))
             )))
         );
+    }
+
+    /// A wait that tells which entries are ready moves to the front the link whose input is there
+    /// and a socket another stack names, which it cannot tell, and leaves a quiet link behind, so
+    /// the step reads only what has something. The CONTROL is the same wait before any input: the
+    /// socket alone. Turned red by an answer of every entry ready, the trait's own body.
+    #[test]
+    fn a_wait_that_tells_ready_moves_only_the_links_with_input_to_the_front() {
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let quiet = joined(&session(&transport, 64), &waits).receive;
+        let fed = joined(&session(&transport, 64), &waits).receive;
+        let (quiet, fed) = (
+            quiet.held.as_ref().unwrap().handle,
+            fed.held.as_ref().unwrap().handle,
+        );
+        let input = |handle| LinkWait::input(WaitOn::AppLink(handle));
+        let socket = LinkWait::input(WaitOn::Socket(3));
+        let mut on = [input(quiet), input(fed), socket];
+        assert_eq!(waits.wait_ready(&mut on, 0), 1, "CONTROL: the socket alone");
+        assert_eq!(on[0], socket);
+        transport
+            .received(fed, b"ten bytes!", Some("udp/198.51.100.20:7447"))
+            .unwrap();
+        let mut on = [input(quiet), input(fed), socket];
+        assert_eq!(waits.wait_ready(&mut on, 0), 2);
+        assert!(on[..2].contains(&input(fed)) && on[..2].contains(&socket));
+        assert_eq!(on[2], input(quiet), "the quiet link is left behind");
+    }
+
+    /// A wait over several links ends on the input of any of them, the last one asked included,
+    /// as the question whether any is ready answers. The CONTROL is the same question before any
+    /// input. Turned red by a look that stops short of the last entry (`AnyReady`,
+    /// `LinkWaits::any_ready`).
+    #[test]
+    fn a_wait_over_several_links_ends_on_the_input_of_the_last() {
+        let (_script, transport) = transport();
+        let waits = AppWaits::new(Arc::clone(&transport));
+        let quiet = joined(&session(&transport, 64), &waits).receive;
+        let fed = joined(&session(&transport, 64), &waits).receive;
+        let (quiet, fed) = (
+            quiet.held.as_ref().unwrap().handle,
+            fed.held.as_ref().unwrap().handle,
+        );
+        let input = |handle| LinkWait::input(WaitOn::AppLink(handle));
+        let on = [input(quiet), input(fed)];
+        assert!(!waits.any_ready(&on), "CONTROL: nothing came");
+        transport
+            .received(fed, b"in", Some("udp/198.51.100.20:7447"))
+            .unwrap();
+        assert!(waits.any_ready(&on), "the last link's input");
+        let mut look = AnyReady {
+            waits: &waits,
+            on: &on,
+        };
+        assert!(!look.pending(None), "the wait's look ends on it");
     }
 
     /// A group joined over a buffer the session lent reads each datagram into it, where it lies
@@ -3529,7 +4114,7 @@ mod tests {
         struct Block([u8; ARENA_ALIGN]);
 
         let group_len = 48;
-        let bytes = Arena::byte_cells_bytes(group_len, 1).expect("within the address space");
+        let bytes = 2 * Arena::byte_cells_bytes(group_len, 1).expect("within the address space");
         let region: &'static mut [Block] =
             alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
         // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
@@ -3539,10 +4124,13 @@ mod tests {
         let groups = arena
             .lend_byte_cells(group_len, 1)
             .expect("the group table");
+        let rings = arena
+            .lend_byte_cells(group_len, 1)
+            .expect("the groups' rings");
 
         let (script, transport) = transport();
-        let mut links = AppLinks::new(session(&transport, 64));
-        links.lend_groups(Some(groups));
+        let mut links = AppLinks::new(session(&transport, 64)).woken();
+        links.lend_groups(Some((groups, rings)));
         let group = group_of(GROUP);
         let mut first = links
             .open_group(
@@ -3592,7 +4180,7 @@ mod tests {
             let (_script, transport) = transport();
             let facts = DatagramFacts::from_bits(facts).expect("facts this build reads");
             transport.with(|table| table.state_datagram_facts(facts));
-            let links = AppLinks::new(session(&transport, 64));
+            let links = AppLinks::new(session(&transport, 64)).woken();
             let apart = links.tells_groups_apart();
             let _first = links
                 .open_group(FIRST, &group_of(FIRST), GroupOptions::default())
@@ -3624,7 +4212,7 @@ mod tests {
     #[test]
     fn the_links_join_a_group_through_the_program_and_refuse_what_names_none() {
         let (script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         // A group that names no interface is a datagram listen on the group's address, not a
         // group the program joins: refused, with nothing asked of the program.
         let unpinned = "udp/239.7.7.7:7447";
@@ -3763,7 +4351,7 @@ mod tests {
     #[test]
     fn a_look_reads_no_clock() {
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         let mut asked = 0;
         waits.wait_while(0, &mut |_: Option<&core::task::Waker>| {
@@ -3792,7 +4380,7 @@ mod tests {
         // The looks after which a wait still going has missed its bound.
         const STALL: usize = 64;
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         assert!(
             until.moves.lock().is_some(),
@@ -3832,7 +4420,7 @@ mod tests {
         // A due of the session's, past a look, which ends on the host's time.
         const BOUND_MS: u64 = 60_000;
         let until = Arc::new(Until::default());
-        let mut waits = wait::Waits::new();
+        let mut waits = wait::Waits::heap();
         waits.count_on(Arc::clone(&until) as SharedClock);
         let mut looks = 0;
         waits.wait_while(BOUND_MS, &mut |_: Option<&core::task::Waker>| {
@@ -3866,8 +4454,9 @@ mod tests {
         let until = Arc::new(Until::default());
         // The clock has passed every bound already, so each open is given up at once.
         until.pass();
-        let links =
-            AppLinks::new(session(&transport, 64)).counted_on(Arc::clone(&until) as SharedClock);
+        let links = AppLinks::new(session(&transport, 64))
+            .woken()
+            .counted_on(Arc::clone(&until) as SharedClock);
         for round in 0..ROUNDS {
             assert!(
                 links.open_initiator(Locator::udp(PEER)).is_err(),
@@ -3902,12 +4491,13 @@ mod tests {
         let until = Arc::new(Until::default());
         until.pass();
         let built = AppLinks::new(session(&transport, 64))
+            .woken()
             .with_rx_capacity(usize::MAX)
             .waited_by_owner()
             .counted_on(Arc::clone(&until) as SharedClock);
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
-        let made = unsafe {
+        let mut made = unsafe {
             <AppLinks>::make_in(
                 NonNull::from(&mut place).cast(),
                 session(&transport, 64),
@@ -3919,6 +4509,8 @@ mod tests {
             );
             place.assume_init()
         };
+        // The wake a session lends links made where they lie at its open.
+        assert_eq!(made.lend_heap_wake(), Ok(()));
         assert_eq!(made.datagram_rx, DEFAULT_LINK_MTU);
         assert_eq!(made.datagram_rx, built.datagram_rx);
         assert!(made.place.owner_waits && built.place.owner_waits);
@@ -3944,7 +4536,7 @@ mod tests {
     #[test]
     fn links_made_where_they_lie_with_nothing_asked_are_the_new_ones() {
         let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
-        let fresh = AppLinks::new(session(&transport, 64));
+        let fresh = AppLinks::new(session(&transport, 64)).woken();
         let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
         // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
         let made = unsafe {
@@ -3963,6 +4555,200 @@ mod tests {
         assert!(!made.place.owner_waits && !fresh.place.owner_waits);
     }
 
+    /// The count of the memory a test lends a wake in: how many holders it has, read by the last
+    /// run of none (the memory is the test's).
+    #[cfg(any(unix, windows))]
+    unsafe fn memory_kept(_memory: NonNull<crate::kept::Kept>) {}
+
+    /// Links made where they lie park on no wake until the session lends them one, and a wake lent
+    /// at a place of the session's image lies there, its wakers and the waits each holding a count
+    /// of the image's memory: a waker the program keeps past the links keeps the memory, and the
+    /// last one gives it back. Turned red by links made with a wake of their own (the heap's,
+    /// `AppWaits::new`), by a lent wake made elsewhere than its place, or by a waker that holds no
+    /// count of it.
+    /// The links' wakes write the waker beside them once until the wait over it ends
+    /// (`LinkWaits::beside_waited`), and once more after it; the stack's waker writes it the same
+    /// way. Turned red by a wake that writes the waker beside at every wake, or by a mark the end of
+    /// the wait leaves up, after which nothing writes it.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_waker_beside_the_links_is_written_once_until_a_wait_ends() {
+        struct Count(std::sync::atomic::AtomicUsize);
+
+        impl alloc::task::Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let waits = AppWaits::new(transport);
+        let written = Arc::new(Count(std::sync::atomic::AtomicUsize::new(0)));
+        assert!(waits.wake_beside(&core::task::Waker::from(Arc::clone(&written))));
+        let writes = || written.0.load(std::sync::atomic::Ordering::SeqCst);
+        let links = waits.wake.waker().expect("the waits' wake").clone();
+        let stack = LinkWaits::wake(&waits).expect("the stack's wake").waker;
+        links.wake_by_ref();
+        links.wake_by_ref();
+        stack.wake_by_ref();
+        assert_eq!(writes(), 1, "once until a wait ends");
+        waits.beside_waited();
+        stack.wake_by_ref();
+        links.wake_by_ref();
+        assert_eq!(writes(), 2, "once more after it");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn links_made_where_they_lie_wait_on_the_wake_the_session_lends() {
+        let transport = Arc::new(AppTransport::new(AppLinkTable::new(), Box::new(Unanswered)));
+        let mut place = core::mem::MaybeUninit::<AppLinks>::uninit();
+        // SAFETY: the place is an `AppLinks`'s, aligned for it, and read once made.
+        let mut made = unsafe {
+            <AppLinks>::make_in(
+                NonNull::from(&mut place).cast(),
+                session(&transport, 64),
+                AppMaking {
+                    rx_capacity: 0,
+                    owner_waits: false,
+                    clock: None,
+                },
+            );
+            place.assume_init()
+        };
+        assert!(made.waits.wake.waker().is_none(), "no wake before the lend");
+        assert!(made.waits.wake.stack_waker().is_none());
+        let memory = NonNull::from(Box::leak(Box::new(crate::kept::Kept::new(memory_kept))));
+        // SAFETY: the count of one holder made just above is the test's, handed over once.
+        let hold = unsafe { crate::kept::KeptHold::of(memory) };
+        let holders = || {
+            // SAFETY: the test leaks the memory's count, so its place stands.
+            unsafe { memory.as_ref() }.holders()
+        };
+        let mut room = core::mem::MaybeUninit::<[u64; 32]>::uninit();
+        const { assert!(wait::Waits::LAYOUT.size() <= core::mem::size_of::<[u64; 32]>()) };
+        const { assert!(wait::Waits::LAYOUT.align() <= core::mem::align_of::<[u64; 32]>()) };
+        let at = NonNull::from(&mut room).cast::<u8>();
+        // SAFETY: the room is aligned and large enough for the wake, the test's alone, and stands
+        // past every holder of the wake, dropped below before it.
+        let lent = unsafe {
+            made.lend_wake(WakePlace {
+                at,
+                memory: hold.clone(),
+            })
+        };
+        assert_eq!(lent, Ok(()));
+        let waker = made.waits.wake.waker().expect("the lent wake").clone();
+        let range = at.as_ptr() as usize..at.as_ptr() as usize + wait::Waits::LAYOUT.size();
+        assert!(
+            range.contains(&(waker.data() as usize)),
+            "the wake lies in its place"
+        );
+        assert_eq!(holders(), 2, "the wake holds a count of the memory");
+        let stack = made.waits.wake.stack_waker().expect("the stack's waker");
+        assert!(!made.waits.wake.take_woken());
+        stack.wake_by_ref();
+        assert!(made.waits.wake.take_woken(), "the stack's waker marks it");
+        waker.wake_by_ref();
+        assert!(
+            !made.waits.wake.take_woken(),
+            "the links' waker marks nothing"
+        );
+        let again = stack.clone();
+        drop(stack);
+        again.wake();
+        assert!(
+            made.waits.wake.take_woken(),
+            "a clone of the stack's is the stack's"
+        );
+        assert_eq!(
+            holders(),
+            2,
+            "the wakers count the wake, which counts the memory once"
+        );
+        drop(made);
+        assert_eq!(holders(), 2, "a waker kept past the links keeps the wake");
+        waker.wake();
+        assert_eq!(holders(), 1, "the last waker gives the memory's count back");
+        drop(hold);
+    }
+
+    /// Storage a test lends a session's rows in, aligned as an arena's span.
+    #[cfg(any(unix, windows))]
+    #[repr(C, align(16))]
+    struct RowRoom([u8; 16]);
+
+    /// Zero storage for `rows` rows of queues held to `queue`, and its lend, keeping a count of a
+    /// memory of the test's: the storage stands while the caller keeps it, past every table lent it.
+    #[cfg(any(unix, windows))]
+    fn lent_rows(
+        rows: usize,
+        queue: wz_session_core::limit_binding::Quota,
+    ) -> (Vec<RowRoom>, LentRows) {
+        use wz_session_core::app_link_table::LentQueues;
+        const { assert!(core::mem::align_of::<RowRoom>() >= wz_session_core::bounded::ARENA_ALIGN) };
+        let bytes = LentQueues::bytes(rows, 0, queue).expect("within the address space");
+        let mut room: Vec<RowRoom> = (0..bytes.div_ceil(16).max(1))
+            .map(|_| RowRoom([0; 16]))
+            .collect();
+        let memory = NonNull::from(Box::leak(Box::new(crate::kept::Kept::new(memory_kept))));
+        // SAFETY: the count of one holder made just above is the test's, handed over once.
+        let hold = unsafe { crate::kept::KeptHold::of(memory) };
+        let at = NonNull::from(room.as_mut_slice()).cast::<u8>();
+        // SAFETY: the storage is aligned as an arena's, of the bytes the lend reaches, zero, and
+        // kept by the caller past every table it is lent to; its heap block does not move with it.
+        let lent = unsafe { LentQueues::over(at, rows, 0, queue).kept_by(hold) };
+        (room, lent)
+    }
+
+    /// The session's waits, taken after its rows are lent, take the rows of its links that had
+    /// something come, with no hold of the session's, and mark again what the step left; a lend
+    /// again that lends nothing leaves waits that take every face, as links that lent none do.
+    /// Turned red by waits that do not carry the lend's word (`AppLinks::lend_program_queues`),
+    /// by a lend again that leaves the word of the rows it gave back, or by a take that does not
+    /// clear the word or a mark again that is lost (`AppWaits::take_ready`, `ready_again`).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_session_waits_take_the_rows_of_its_lend_and_every_face_without_one() {
+        let queue = wz_session_core::limit_binding::Quota::at_most(64);
+        let (_first_room, first) = lent_rows(2, queue);
+        let (_none_room, none) = lent_rows(0, queue);
+        let (_script, transport) = transport();
+        let mut links = AppLinks::new(session(&transport, 64)).woken();
+        assert_eq!(
+            links.waits().take_ready(),
+            ReadyRows::ALL,
+            "no rows lent: every face"
+        );
+        links.lend_program_queues(first);
+        let waits = links.waits();
+        let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
+        let listening = listener.port.held.handle;
+        let _ = waits.take_ready();
+        assert_eq!(waits.take_ready(), ReadyRows::NONE, "nothing came");
+        transport
+            .accepted(listening, "tcp/198.51.100.3:50000")
+            .expect("accepted");
+        let ready = waits.take_ready();
+        assert!(ready.holds(listening), "{ready:?}");
+        assert_ne!(ready, ReadyRows::ALL, "the row alone");
+        assert_eq!(waits.take_ready(), ReadyRows::NONE, "the take cleared it");
+        waits.ready_again(ready);
+        assert_eq!(
+            links.waits().take_ready(),
+            ready,
+            "left unread, taken again"
+        );
+
+        links.lend_program_queues(none);
+        assert_eq!(
+            links.waits().take_ready(),
+            ReadyRows::ALL,
+            "a lend of none: every face"
+        );
+        drop(listener);
+    }
+
     /// The links open each link held by its session's sink, the one owner, and read by its pump
     /// through a reference on that very link: a dialled stream and datagram link, and a begun dial
     /// once the program reports it up. Turned red by links that hand a counted handle on, or a
@@ -3973,7 +4759,7 @@ mod tests {
         use crate::session_drive::SessionDatagramLink;
 
         let (_script, transport) = transport();
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let stream = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
         let datagram = links
             .open_initiator(Locator::udp(PEER))
@@ -4027,50 +4813,67 @@ mod tests {
         .expect("the program answers up")
     }
 
-    /// On a transport bound to a drive thread nothing waits for the program, whose events come on
-    /// that thread after the call: a write is held whole up to the link's bound and refused past
-    /// it, as zext.h states of a session the application drives. The CONTROL is a write on the same
-    /// link before the transport is bound, which takes what fits. Turned red by a bound transport's
-    /// write that takes part, which its writer would retry on the drive thread with no event able
-    /// to come.
+    /// On a transport bound to a drive thread, a frame its link is handed on another thread is
+    /// handed over and offered to no program: the program is not called, and the frame is owed in
+    /// the link's send ring, the one place it is kept. The drive thread's next turn of the link
+    /// writes it, whole and once. The CONTROL is the turn on the other thread, which writes
+    /// nothing. Turned red by a turn that does not write on what the ring owes
+    /// (`StreamFlow::service` without its writes of what is owed), and by a socket that keeps
+    /// the frame somewhere of its own.
     #[test]
-    fn a_write_past_the_bound_of_a_bound_transport_is_refused() {
+    fn a_frame_left_off_the_drive_thread_is_written_by_the_drive_threads_turn() {
+        use crate::session_drive::SessionDatagramLink as _;
+        use wz_session_core::link::{BoxedLinkDriver as _, LinkSendOutcome};
+        use wz_session_core::reliability::Reliability;
         let (script, transport) = bindable();
-        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-        let stream = AppStreamSocket::dial(
-            &session(&transport, 4),
-            &AppWaits::new(Arc::clone(&transport)),
-            PEER,
-        )
-        .unwrap();
+        let links = AppLinks::new(session(&transport, 64));
+        let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
+        // The drive thread's word, which no thread's mark is (`this_thread`): the test's thread
+        // is another thread until it binds.
+        let elsewhere = usize::MAX;
+        transport
+            .with(|table| table.bind_drive(elsewhere))
+            .expect("the other thread binds");
         assert_eq!(
-            stream.write(b"abcdef"),
-            Ok(4),
-            "CONTROL: unbound, the bound's room is taken"
+            link.pump().send_blocking(b"frame", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "handed over: the frame is the link's"
         );
+        link.pump().service();
+        assert!(
+            script.sent.lock().unwrap().is_empty(),
+            "CONTROL: nothing is offered off the drive thread"
+        );
+        transport.release_drive(elsewhere);
         let word = transport.bind_drive().expect("the test's thread binds");
-        assert_eq!(stream.write(b"g"), Err(AppLinkError::Full));
-        assert_eq!(held(&transport, stream.held.handle), b"abcd");
+        link.pump().service();
+        let sent = script.sent.lock().unwrap().clone();
+        assert_eq!(
+            sent.len(),
+            b"frame".len() + 2,
+            "the frame and its length, once: {sent:?}"
+        );
+        assert!(sent.ends_with(b"frame"), "{sent:?}");
+        link.pump().service();
+        assert_eq!(
+            script.sent.lock().unwrap().len(),
+            sent.len(),
+            "nothing written twice"
+        );
         transport.release_drive(word);
     }
 
     /// The build's bound of a program's link carries whole the widest unit its own batches let a
     /// peer send at once: a group's datagram of one whole multicast batch, handed in by one call
-    /// and read back whole, and a stream's frame of one whole unicast batch with its two length
-    /// bytes, which a writer on a transport bound to a drive thread holds whole when the program
-    /// takes none of it. The CONTROL is the same two at a bound short of each, zenoh-pico's own of
+    /// and read back whole. The CONTROL is the same at a bound short of it, zenoh-pico's own of
     /// one 2,048-byte batch and its length where that is short of it, else one byte short: the
-    /// datagram is refused whole and the frame is refused, so the link closes under traffic its
-    /// own batches allow. Turned red by a build whose bound is under either batch.
+    /// datagram is refused whole. Turned red by a build whose bound is under the batch.
     #[test]
-    fn the_builds_bound_carries_a_whole_batch_of_either_kind() {
-        use wz_session_core::caps::{
-            APP_LINK_QUEUE_BYTES, PICO_MULTICAST_BATCH_BYTES, PICO_UNICAST_BATCH_BYTES,
-        };
+    fn the_builds_bound_carries_a_whole_batch_a_group_hands_in() {
+        use wz_session_core::caps::{APP_LINK_QUEUE_BYTES, PICO_MULTICAST_BATCH_BYTES};
         const PICO_OWN_BOUND: usize = 2050;
         const MEMBER: &str = "udp/198.51.100.20:7447";
         let datagram = vec![0x5a_u8; PICO_MULTICAST_BATCH_BYTES];
-        let frame = vec![0xa5_u8; PICO_UNICAST_BATCH_BYTES + 2];
         let short_of = |unit: usize| PICO_OWN_BOUND.min(unit - 1);
 
         let group_reads_whole = |bound: usize| -> bool {
@@ -4092,25 +4895,6 @@ mod tests {
             assert_eq!(seen.len(), usize::from(taken), "what is taken is read once");
             taken && seen == [datagram.len()]
         };
-        let bound_writer_holds = |bound: usize| -> bool {
-            let (script, transport) = bindable();
-            let stream = AppStreamSocket::dial(
-                &session(&transport, bound),
-                &AppWaits::new(Arc::clone(&transport)),
-                PEER,
-            )
-            .expect("the program answers up");
-            *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-            let word = transport.bind_drive().expect("the test's thread binds");
-            let written = stream.write(&frame);
-            let held_whole = held(&transport, stream.held.handle) == frame;
-            transport.release_drive(word);
-            match written {
-                Ok(len) => len == frame.len() && held_whole,
-                Err(AppLinkError::Full) => false,
-                Err(other) => panic!("a frame of one batch is refused otherwise: {other:?}"),
-            }
-        };
 
         assert!(
             group_reads_whole(APP_LINK_QUEUE_BYTES),
@@ -4118,18 +4902,8 @@ mod tests {
              at the build's bound ({APP_LINK_QUEUE_BYTES})"
         );
         assert!(
-            bound_writer_holds(APP_LINK_QUEUE_BYTES),
-            "a frame of one whole batch and its length ({} bytes) is held by a bound writer at \
-             the build's bound ({APP_LINK_QUEUE_BYTES})",
-            frame.len()
-        );
-        assert!(
             !group_reads_whole(short_of(datagram.len())),
             "CONTROL: under the batch the datagram is refused whole"
-        );
-        assert!(
-            !bound_writer_holds(short_of(frame.len())),
-            "CONTROL: under the batch and its length the bound writer's frame is refused"
         );
     }
 
@@ -4145,7 +4919,7 @@ mod tests {
             AppTransport::new(AppLinkTable::new(), Box::new(Deferred(Arc::clone(&script))))
                 .with_thread_reader(this_thread),
         );
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let mut pending = links
             .begin_initiator(Locator::tcp(PEER))
             .expect("the program is asked");
@@ -4184,14 +4958,14 @@ mod tests {
         let (script, transport) = bindable();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let stream = dialled(&transport);
-        assert_eq!(stream.write(b"abc"), Ok(3));
+        assert_eq!(stream.write(b"abc"), Ok(0));
         assert_eq!(
             transport.with(|table| table.state(stream.held.handle)),
             Some(wz_session_core::app_link::AppLinkState::Blocked),
             "CONTROL: the program blocked the link"
         );
         let word = transport.bind_drive().expect("the test's thread binds");
-        assert!(!stream.held.wait_offering(LONG_MS, Awaited::Writable));
+        assert!(!stream.held.wait_for(LONG_MS, Awaited::Writable));
         stream.held.wait_readable(c_int::MAX);
         let waits = AppWaits::new(Arc::clone(&transport));
         assert!(!waits.wait_room(WaitOn::AppLink(stream.held.handle), LONG_MS * 1_000));
@@ -4226,7 +5000,7 @@ mod tests {
         ] {
             let (script, transport) = bindable();
             let word = transport.bind_drive().expect("the test's thread binds");
-            let links = AppLinks::new(session(&transport, 64));
+            let links = AppLinks::new(session(&transport, 64)).woken();
             let up = links.open_listener(at).expect("CONTROL: a port up at once");
             assert_eq!(up.opening(), PortOpen::Listening, "CONTROL: {kind:?}");
             drop(up);
@@ -4260,7 +5034,7 @@ mod tests {
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Refused);
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         for at in [Locator::tcp(PEER), Locator::udp(PEER)] {
             assert!(matches!(
                 links.open_listener(at),
@@ -4278,7 +5052,7 @@ mod tests {
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
         *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         let listener = links.open_listener(Locator::tcp(PEER)).expect("under way");
         let port = port_of(&script, AppLinkKind::StreamListen);
         transport.event(port, ProgramEvent::Connected).unwrap();
@@ -4301,6 +5075,7 @@ mod tests {
         let endpoint = "udp/239.7.7.7:7447#iface=lan7";
         let (_, unbound) = transport();
         let joined = AppLinks::new(session(&unbound, 64))
+            .woken()
             .open_group(
                 endpoint,
                 &group_of(endpoint),
@@ -4311,7 +5086,7 @@ mod tests {
 
         let (script, transport) = bindable();
         let word = transport.bind_drive().expect("the test's thread binds");
-        let links = AppLinks::new(session(&transport, 64));
+        let links = AppLinks::new(session(&transport, 64)).woken();
         for (report, then, open) in [
             (ProgramEvent::Connected, GroupOpen::Joined, true),
             (ProgramEvent::Closed, GroupOpen::Refused, false),
@@ -4354,13 +5129,14 @@ mod tests {
             now_ns().saturating_sub(from) / 1_000_000
         }
 
-        /// A write past the room the link's bound leaves takes what fits and no more, and the link
-        /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
-        /// socket. `write_all` then writes every byte in order once the program is writable again. Turned red
-        /// by a write that fails past the bound, which ended a session over the program's transport
-        /// whenever its peer read more slowly than it sent.
+        /// A write the program would block takes nothing, and the link lives, blocked: the link's
+        /// ring keeps the frame and its writer waits for the program to take bytes again, as over a
+        /// socket whose send buffer is full. `write_all` then writes every byte in order once the
+        /// program is writable again. Turned red by a write that fails on a would-block, which
+        /// ended a session over the program's transport whenever its peer read more slowly than it
+        /// sent, and by a wait for room that the program's writable does not end.
         #[test]
-        fn a_write_past_the_bound_takes_what_fits_and_the_rest_waits_for_room() {
+        fn a_write_the_program_would_block_takes_nothing_and_the_rest_waits_for_writable() {
             check(|| {
                 let (script, transport) = transport();
                 *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
@@ -4371,70 +5147,62 @@ mod tests {
                 )
                 .unwrap();
                 let handle = stream.held.handle;
-                assert_eq!(
-                    stream.write(b"abcdef"),
-                    Ok(4),
-                    "the bound's room, not a failure"
-                );
-                assert_eq!(held(&transport, handle), b"abcd");
-                assert_eq!(
-                    stream.write(b"ef"),
-                    Ok(0),
-                    "no room behind a full remainder"
-                );
+                assert_eq!(stream.write(b"abcd"), Ok(0), "nothing taken, not a failure");
                 assert_eq!(
                     transport.with(|table| table.state(handle)),
                     Some(wz_session_core::app_link::AppLinkState::Blocked),
                     "the link lives, blocked"
                 );
                 let written = scope(|threads| {
-                    let writer = threads.spawn(|| stream.write_all(b"efgh"));
+                    let writer = threads.spawn(|| stream.write_all(b"abcdefgh"));
                     transport.event(handle, ProgramEvent::Writable).unwrap();
                     writer.join()
                 });
                 assert_eq!(written, Ok(()));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdefgh");
-                assert!(!transport.with(|table| table.holds_remainder(handle)));
             });
         }
 
-        /// A wait on a link whose held bytes another writer is offering the program does not answer
-        /// at once: it waits until that offer gives them back. The link's loop (a wait, then a read
-        /// that offers what is held) beside a writer stopped in the middle of its offer then waits
-        /// for the writer, instead of looking again and again while its turn holds the writer that
-        /// would give the bytes back. Turned red by a link that owes the program bytes lent to a
-        /// writer (the run passes the model's bound of points), and by a return of the lent bytes
-        /// that wakes no waiter while they are still owed.
+        /// The socket a group's link sends by, on a program that has no room: a sender that may wait
+        /// waits in its send until the program takes the datagram, and one whose link ends
+        /// meanwhile is answered the end. Turned red by a send that gives up before the program is
+        /// writable, or that waits on past the link's end.
         #[test]
-        fn a_wait_on_bytes_another_writer_offers_waits_for_the_offer_to_end() {
-            check(|| {
-                let (script, transport) = transport();
-                *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
-                let waits = AppWaits::new(Arc::clone(&transport));
-                let stream = AppStreamSocket::dial(&session(&transport, 64), &waits, PEER).unwrap();
-                let handle = stream.held.handle;
-                assert_eq!(stream.write(b"held"), Ok(4));
-                assert_eq!(
-                    held(&transport, handle),
-                    b"held",
-                    "CONTROL: held for the program"
-                );
-                transport.event(handle, ProgramEvent::Writable).unwrap();
-                let input = [LinkWait::input(WaitOn::AppLink(handle))];
-                let mut buf = [0u8; 8];
-                let offered = scope(|threads| {
-                    let writer = threads.spawn(|| stream.held.flush());
-                    while transport.with(|table| table.holds_remainder(handle)) {
-                        waits.wait(&input, 100_000);
-                        assert_eq!(stream.try_read(&mut buf), Ok(None));
+        fn a_groups_socket_waits_in_its_send_until_the_program_takes_the_datagram() {
+            for ends in [false, true] {
+                check(move || {
+                    let (script, transport) = transport();
+                    let waits = AppWaits::new(Arc::clone(&transport));
+                    let group = joined(&session(&transport, 64), &waits).transport;
+                    let socket = AppGroupSocket::new(group.held.expect("the joined link"), false);
+                    let handle = socket.held.handle;
+                    *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+                    assert_eq!(
+                        socket.send_to(UNNAMED, b"unasked"),
+                        Err(AppLinkError::WouldBlock),
+                        "the link is blocked from here on"
+                    );
+                    assert_eq!(socket.wait_to_send(1), (true, 0), "the send is the wait");
+                    let sent = scope(|threads| {
+                        let sender = threads.spawn(|| socket.send_to(UNNAMED, b"waited"));
+                        let event = if ends {
+                            ProgramEvent::Closed
+                        } else {
+                            ProgramEvent::Writable
+                        };
+                        transport.event(handle, event).unwrap();
+                        sender.join()
+                    });
+                    if ends {
+                        let ended = sent.expect_err("the end");
+                        assert!(AppGroupSocket::lost_cause_of(&ended).is_some(), "{ended:?}");
+                        assert!(script.sent.lock().unwrap().is_empty());
+                    } else {
+                        assert_eq!(sent, Ok(()));
+                        assert_eq!(script.sent.lock().unwrap().as_slice(), b"waited");
                     }
-                    writer.join()
                 });
-                // Whether the writer's flush found the bytes still held or lent to the read's offer
-                // is the interleaving's; either way it ends, and the bytes were sent once.
-                assert!(offered.is_ok(), "{offered:?}");
-                assert_eq!(script.sent.lock().unwrap().as_slice(), b"held");
-            });
+            }
         }
 
         /// A group's wait for input, made from outside the group's loop: it is waited out while nothing is queued, returns once the program
@@ -4540,7 +5308,9 @@ mod tests {
                     // The links stay on the thread that opens them, as a session's links stay behind
                     // its engine's lock: the buffers a session lends them are not `Send`. The clock is
                     // moved from another thread, as a program's time base moves it.
-                    let links = AppLinks::new(session(&transport, 64)).counted_on(clock);
+                    let links = AppLinks::new(session(&transport, 64))
+                        .woken()
+                        .counted_on(clock);
                     let ended = AtomicBool::new(false);
                     scope(|threads| {
                         let clock = threads.spawn(|| {
@@ -4588,7 +5358,7 @@ mod tests {
             check(|| {
                 use core::task::Waker;
 
-                let waits = wait::Waits::new();
+                let waits = wait::Waits::heap();
                 let ready = AtomicBool::new(false);
                 let held: wz_host_sync::Mutex<Option<Waker>> = wz_host_sync::Mutex::new(None);
                 let waited = spent_ms(|| {
@@ -4616,12 +5386,11 @@ mod tests {
         }
 
         /// The owner's wait on a stream link: waited out while nothing is queued, ended by bytes the
-        /// program hands in from another thread, at once while bytes are queued, and at once while the
-        /// link holds bytes for a program that said it is writable again, which the step after the
-        /// wait offers; while the program would block the wait is for its word that the link is
-        /// writable.
+        /// program hands in from another thread, at once while bytes are queued; and, asked for
+        /// room as well, waited out while the program would block and ended at once once it says
+        /// the link is writable again.
         #[test]
-        fn a_streams_wait_for_its_owner_ends_on_input_and_on_bytes_owed_to_the_program() {
+        fn a_streams_wait_for_its_owner_ends_on_input_and_on_room_the_program_gives() {
             check(|| {
                 let (script, transport) = transport();
                 let waits = AppWaits::new(Arc::clone(&transport));
@@ -4655,25 +5424,29 @@ mod tests {
                 let mut buf = [0u8; 8];
                 assert_eq!(stream.try_read(&mut buf), Ok(Some(2)));
 
-                // The program takes two bytes of six and then would block: the rest is held, and the wait
-                // is waited out until it says writable, then ends on the bytes owed to it, and the next
-                // offer leaves the rest.
+                // The program takes two bytes of six and then would block: the link owes the rest,
+                // and its owner waits for room as well as input. That wait is waited out until the
+                // program says writable, and then ends at once.
                 *script.answers.lock().unwrap() =
                     vec![ProgramSend::Wrote(2), ProgramSend::WouldBlock];
-                assert_eq!(stream.write(b"abcdef"), Ok(6), "held, not failed");
-                assert_eq!(held(&transport, handle), b"cdef");
+                assert_eq!(stream.write(b"abcdef"), Ok(2));
+                assert_eq!(stream.write(b"cdef"), Ok(0), "nothing taken, not a failure");
+                let owed = [LinkWait {
+                    room: true,
+                    ..ready[0]
+                }];
                 assert_eq!(
-                    spent_ms(|| waits.wait(&ready, 50_000)),
+                    spent_ms(|| waits.wait(&owed, 50_000)),
                     50,
                     "a program that would block is waited on"
                 );
                 transport.event(handle, ProgramEvent::Writable).unwrap();
                 assert_eq!(
-                    spent_ms(|| waits.wait(&ready, 10_000_000)),
+                    spent_ms(|| waits.wait(&owed, 10_000_000)),
                     0,
-                    "writable: the rest is offered"
+                    "writable: the rest may be written"
                 );
-                assert_eq!(stream.try_read(&mut buf), Ok(None));
+                assert_eq!(stream.write(b"cdef"), Ok(4));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
             });
         }
@@ -4684,7 +5457,9 @@ mod tests {
         fn a_listeners_wait_ends_on_an_accept_and_a_datagram_links_on_a_datagram() {
             check(|| {
                 let (_script, transport) = transport();
-                let links = AppLinks::new(session(&transport, 64)).waited_by_owner();
+                let links = AppLinks::new(session(&transport, 64))
+                    .woken()
+                    .waited_by_owner();
                 let waits = links.waits();
                 let listener = links.open_listener(Locator::tcp(PEER)).expect("listening");
                 let listening = listener.port.held.handle;
@@ -4991,7 +5766,7 @@ mod tests {
 
         /// A wait bounded at a look ends within it while the session's clock stands still, on a
         /// link's input and for its room alike: a send that looks for a room nothing announces (a
-        /// slot another sender's frame holds) looks again however long the program leaves its clock
+        /// program that took nothing and has not said it is writable) looks again however long the program leaves its clock
         /// where it is. Turned red by a look counted on the session's clock, which nothing here
         /// moves: the run then ends with no thread that can go on.
         #[test]
@@ -5004,7 +5779,7 @@ mod tests {
                 waits
                     .wake
                     .count_on(Arc::new(Until::default()) as SharedClock);
-                assert_eq!(stream.write(b"abcd"), Ok(4), "the link holds its bound");
+                assert_eq!(stream.write(b"abcd"), Ok(0), "the program takes nothing");
                 let on = WaitOn::AppLink(stream.held.handle);
                 assert_eq!(
                     spent_ms(|| waits.wait(&[LinkWait::input(on)], LOOK_US)),
@@ -5081,7 +5856,7 @@ mod tests {
                 }
 
                 let (_script, own_transport) = transport();
-                let own_loop = AppLinks::new(session(&own_transport, 64));
+                let own_loop = AppLinks::new(session(&own_transport, 64)).woken();
                 for (at, link) in opened(&own_transport, &own_loop).iter().enumerate() {
                     assert!(
                         link.pump().input_wait().is_none(),
@@ -5102,7 +5877,9 @@ mod tests {
                 );
 
                 let (_script, transport) = transport();
-                let owner = AppLinks::new(session(&transport, 64)).waited_by_owner();
+                let owner = AppLinks::new(session(&transport, 64))
+                    .woken()
+                    .waited_by_owner();
                 for (at, link) in opened(&transport, &owner).iter().enumerate() {
                     assert!(
                         link.pump().input_wait().is_some(),
@@ -5118,13 +5895,14 @@ mod tests {
             });
         }
 
-        /// On a transport bound to the test's thread, a write made on another thread calls the program
-        /// not at all and leaves the link open, its bytes held; the drive thread's next read offers
-        /// them, in order behind nothing. The CONTROL is the same write on the drive thread, which the
-        /// program takes at once. Turned red by a send made off the drive thread, and by a link marked
-        /// blocked by a send that never asked the program.
+        /// On a transport bound to the test's thread, a write made on another thread calls the
+        /// program not at all, takes nothing and leaves the link open, so its link keeps the frame
+        /// for the drive thread; the drive thread's write is taken. The CONTROL is the drive
+        /// thread's write before it. Turned red by a send made off the drive thread, a write that
+        /// answers bytes it kept of its own, and a link marked blocked by a send that never asked
+        /// the program.
         #[test]
-        fn a_write_off_the_drive_thread_is_held_and_leaves_at_the_drive_threads_next_read() {
+        fn a_write_off_the_drive_thread_takes_nothing_and_leaves_the_link_open() {
             check(|| {
                 let (script, transport) = bindable();
                 let stream = dialled(&transport);
@@ -5136,22 +5914,19 @@ mod tests {
                     "CONTROL: the drive thread's write is taken at once"
                 );
                 let written = scope(|threads| threads.spawn(|| stream.write(b"cde")).join());
-                assert_eq!(written, Ok(3), "held, not failed");
+                assert_eq!(written, Ok(0), "nothing taken off the drive thread");
                 assert_eq!(
                     script.sent.lock().unwrap().as_slice(),
                     b"ab",
                     "the program was not called off the drive thread"
                 );
-                assert_eq!(held(&transport, stream.held.handle), b"cde");
                 assert_eq!(
                     transport.with(|table| table.state(stream.held.handle)),
                     Some(wz_session_core::app_link::AppLinkState::Open),
                     "the link is not marked blocked"
                 );
-                let mut buf = [0u8; 8];
-                assert_eq!(stream.try_read(&mut buf), Ok(None), "nothing to read");
+                assert_eq!(stream.write(b"cde"), Ok(3));
                 assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcde");
-                assert!(held(&transport, stream.held.handle).is_empty());
                 transport.release_drive(word);
             });
         }

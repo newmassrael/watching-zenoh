@@ -345,7 +345,7 @@ fn sample_of<'s>(
     // wire-arrived sample whose source names this session is not fired.
     if let (Some(own), Some(info)) = (own, sample.source_info) {
         let prefix = info.zid_prefix();
-        if !prefix.is_empty() && prefix == own {
+        if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
             return None;
         }
     }
@@ -1610,11 +1610,14 @@ mod tests {
                 .expect("build");
         let wire = wire_of(&built);
         let push = view_of(&wire);
-        let own = |r: &mut SubscriberRegistry| {
-            assert!(r.set_own_zid(alloc::vec![0x51, 0x52, 0x53, 0x54]));
-        };
-        let (lent, owned, _) = both_ways(&push, "demo/a", own);
-        assert_eq!((lent.len(), owned.len()), (0, 0));
+        // Trailing zeros are no part of a zid, so it is the session's with one too.
+        for zid in [&[0x51, 0x52, 0x53, 0x54][..], &[0x51, 0x52, 0x53, 0x54, 0]] {
+            let own = |r: &mut SubscriberRegistry| {
+                assert!(r.set_own_zid(zid.to_vec()));
+            };
+            let (lent, owned, _) = both_ways(&push, "demo/a", own);
+            assert_eq!((lent.len(), owned.len()), (0, 0));
+        }
     }
 
     /// A Push lent to a caller that walks the subscribers itself is the sample the fan-out would

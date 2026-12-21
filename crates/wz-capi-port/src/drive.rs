@@ -33,6 +33,12 @@ pub enum ReadTaskStartRefused {
     /// (`vendor/zenoh-pico/src/system/unix/system.c` @ `_Z_CHECK_SYS_ERR(pthread_create(task, attr, fun, arg));`),
     /// and a session opened to start it is not opened.
     NoThread,
+    /// The heap has no room for what the task's thread runs from, as zenoh-pico answers
+    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` where it has none for its executor
+    /// (`vendor/zenoh-pico/src/runtime/background_executor.c` @
+    /// `z_result_t _z_background_executor_init_deferred(_z_background_executor_t *be) {`): the task
+    /// is not running, as with `NoThread`.
+    NoRoom,
     /// The host did not start a thread of the task with the attributes the program stated of it
     /// (its stack, its CPUs, its priority): the task is not running, as with `NoThread`.
     AttributesRefused(AttributeRefusal),

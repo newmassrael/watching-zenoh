@@ -14,13 +14,15 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "push")]
 use wz_capi_port::FilteredPut;
 use wz_capi_port::{FilterPlane, ReplyCallback, SessionApi, SubscriberSink, WireKey};
-use wz_session_core::declare_form::{InterestAsk, RetractionKey};
+use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{KeyWireForm, RetractionNaming, SessionPolicy};
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_sink::ReplyRef;
+use wz_session_core::session_tables::own_key::RowAsk;
+use wz_session_core::session_tables::{KeyexprRef, ListenerAsk};
 use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
@@ -152,7 +154,7 @@ fn hear(engine: &IpEngine, pattern: &str, wire: WireKey) -> Arc<Mutex<Vec<String
             pattern,
             wire,
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 let into = into.clone();
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -313,7 +315,7 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                 "lab/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -770,7 +772,7 @@ fn reply_key_under(
             "lab/q/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -1070,17 +1072,23 @@ fn subscriber_named_by(
         .expect("a session with ids left declares");
     let declared = crate::tests::held_mapping(&held);
     let row = engine
-        .declare_entity_on_wire(
+        .declare_row(
             ASKED,
-            WireKey::aliased(declared, None),
-            Some(RetractionKey::declared(declared, "")),
-            wz_capi_port::EntityOrder::subscriber(
+            super::own_key(
+                wz_capi_port::OwnPrefix::NonWild,
+                Some(wz_capi_port::HeldDeclaration {
+                    declaration: KeyexprRef::by_id(declared),
+                    prefix_len: ASKED.len(),
+                }),
+            ),
+            wz_session_core::link_restriction::EntityLinks::ANY,
+            RowAsk::Listener(&mut Some(ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
+            ))),
         )
         .expect("a session with ids left declares")
-        .id;
+        .0;
     sim.reads_until(&engine, "the peer to be declared the subscriber", || {
         router.seen(|seen| seen.subscribers.len()) == 1
     });
@@ -1179,7 +1187,7 @@ fn tokens_by(engine: &IpEngine, declared: ExprId) {
             ASKED,
             WireKey::aliased(declared, None),
             None,
-            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
+            wz_capi_port::ListenerAsk::liveliness_subscriber(false, sink),
         )
         .expect("the engine has liveliness");
 }

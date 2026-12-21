@@ -27,6 +27,12 @@ pub(super) type Engine = Session<AppLinks, host::Clock>;
 /// The group every member joins. Synthetic: no socket is opened for it.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
 
+/// What `Session::group_congestion_drops` answers once `drops` messages were dropped: nothing in a
+/// build whose links count none.
+pub(super) fn counted(drops: usize) -> Option<usize> {
+    cfg!(feature = "transport-stats").then_some(drops)
+}
+
 /// The address a member's datagrams come from.
 pub(super) fn source(member: u8) -> String {
     format!("udp/192.0.2.{member}:7447")
@@ -37,6 +43,10 @@ pub(super) fn source(member: u8) -> String {
 pub(super) struct Network {
     /// Each member's group link and its transport.
     pub(super) joined: Mutex<Vec<Joined>>,
+    /// The members whose stacks join no group, each from its [`Network::cut_off`].
+    pub(super) cut_off: Mutex<Vec<u8>>,
+    /// How many of the joins the stacks are asked next they refuse.
+    pub(super) refusals: AtomicUsize,
     /// How many times a member's stack was told to leave the group.
     pub(super) leaves: AtomicUsize,
     /// Each member whose stack was asked to join the group, once per join.
@@ -74,6 +84,14 @@ impl Network {
             .iter()
             .filter(|joined| **joined == member)
             .count()
+    }
+
+    /// [`Self::cut`], and `member`'s stack joins no group from then on, as one whose interface
+    /// stays down: its session's joins again are refused.
+    #[cfg(feature = "threads")]
+    pub(super) fn cut_off(&self, member: u8) {
+        self.cut_off.lock().unwrap().push(member);
+        self.cut(member);
     }
 
     /// `member`'s stack loses its group link, as an interface that goes down loses it: the stack
@@ -117,6 +135,16 @@ impl AppPort for MemberStack {
         if kind != AppLinkKind::Group
             || !locator.starts_with("udp/239.7.7.7:")
             || !locator.contains("#iface=lan7")
+            || self.network.cut_off.lock().unwrap().contains(&self.member)
+        {
+            return ProgramOpen::Refused;
+        }
+        let refuses = |left: usize| left.checked_sub(1);
+        if self
+            .network
+            .refusals
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, refuses)
+            .is_ok()
         {
             return ProgramOpen::Refused;
         }
@@ -193,19 +221,20 @@ pub(super) fn profile() -> GroupProfile {
 
 /// A peer's config that dials nothing and joins `endpoint`.
 pub(super) fn member_config(member: u8, endpoint: &str) -> crate::tests::Stated {
-    client_config().with(|config| CoopConfig {
-        whatami: WhatAmI::Peer,
-        zid: config_zid(member),
-        groups: vec![GroupJoin {
+    client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(member),
+            ..config
+        })
+        .joining(vec![GroupJoin {
             endpoint: endpoint.to_owned(),
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
             slot: wz_session_core::link_restriction::LinkSlot::group(0),
             loopback: None,
-        }],
-        ..config
-    })
+        }])
 }
 
 /// Open a session for `member` over a stack of `network`.

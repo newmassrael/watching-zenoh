@@ -93,23 +93,30 @@ pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource +
 }
 
 /// What the open asks of its lend beside where it lends from ([`lend_session`]): the config, the
-/// texts of its endpoints, the session's policy where the lend reads it, the groups' rows and the
-/// keys their members hash under, and the runtime's tables over the session's clock.
+/// texts of its endpoints, the session's policy where the lend reads it, what the groups' rows are
+/// made of beside their endpoints, and the runtime's tables over the session's clock.
 pub(in crate::engine) struct LendAsks<'a, C> {
     /// The config the session opens with.
     pub(in crate::engine) config: &'a CoopConfig,
-    /// The texts of the endpoints, written into the rows the plan laid out for them.
+    /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
+    /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
     /// The policy the faces' and the dial role's Routers are made under.
     #[cfg(feature = "reassembly-router")]
     pub(in crate::engine) policy: &'a SessionPolicy,
-    /// The rows of the groups the open makes a place for, and the keys their members hash under.
+    /// The keys the groups' members hash under.
     #[cfg(feature = "group")]
-    pub(in crate::engine) groups: (usize, group::MemberKeys),
+    pub(in crate::engine) member_keys: group::MemberKeys,
+    /// The statements of the links, each group's read beside its endpoint.
+    #[cfg(all(feature = "group", feature = "link-settings"))]
+    pub(in crate::engine) statements: &'a wz_session_core::link_settings::LinkStatements,
     /// The task and timer tables the session's runtime is made with.
     pub(in crate::engine) tables: RuntimeTables,
     /// The clock the runtime runs over.
     pub(in crate::engine) clock: &'a C,
+    /// The handles the session's links may hold at once, which the stack's waits keep for.
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(in crate::engine) handles: usize,
 }
 
 /// What the open's lend hands back ([`lend_session`]), the open's last refusal behind it: the
@@ -151,6 +158,49 @@ pub(in crate::engine) struct Lent<
     /// allocated.
     #[cfg(feature = "connectivity")]
     pub(in crate::engine) watchers: Placed<FacePlane<Abi>>,
+    /// The session's waits, taken once for its life once its links were lent their wake in the
+    /// image ([`session_waits`]).
+    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+    pub(in crate::engine) waits: L::Waits,
+}
+
+/// Lend `links` the one wake their waits park on, at `place` (`SessionLinks::lend_wake`): before
+/// the session's waits are taken, so the waits, the session's wake made of them and every waiter
+/// on the links park on it.
+///
+/// # Safety
+/// As `SessionLinks::lend_wake`'s, for `place`.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+#[inline(always)]
+pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
+    links: &mut L,
+    place: wz_runtime_coop::session_drive::WakePlace,
+) -> Result<(), OpenError> {
+    // SAFETY: the caller's.
+    unsafe { links.lend_wake(place) }.map_err(|bytes| OpenError::from(heap_refused(bytes)))
+}
+
+/// The session's waits, taken once for its life (`SessionLinks::waits`), after any wake its links
+/// are lent (`SessionLinks::lend_wake`): its wake is made of them, and its rooms wait with them, so a stack whose waits
+/// are made anew at each ask (a port of the session's own) wakes the waits the reader waits on.
+/// What the stack's waits keep for each of the `handles` the session's links may hold at once is
+/// kept now: a link placed, accepted or dialled after the open takes nothing of the heap for its
+/// wait.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+#[inline(always)]
+pub(in crate::engine) fn session_waits<L: CoopLinks>(
+    links: &L,
+    handles: usize,
+) -> Result<L::Waits, OpenError> {
+    let waits = links.waits();
+    waits.hold_links(handles).map_err(|refused| match refused {
+        wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
+            OpenError::from(ArenaRefused::NoMemory { bytes })
+        }
+        #[cfg(windows)]
+        wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => OpenError::NoWait { code },
+    })?;
+    Ok(waits)
 }
 
 /// The rows of the session's link admission where the tables take their memory on use, a row of
@@ -197,7 +247,7 @@ pub(in crate::engine) enum Written {
 /// drop (`Written::Whole`) and, where the tables take their memory on use, for an open refused
 /// after its lend (`Written::Lent`), which lets go
 /// of the parts the lend wrote in that same order and passes over the rest, which it never wrote:
-/// the state's cell drops none of it.
+/// the state's cell drops none of it. The session's hold of its time base goes after every part.
 ///
 /// # Safety
 /// `core` is the place of the session's state, the parts `written` names whole there and dropped
@@ -242,6 +292,25 @@ pub(in crate::engine) unsafe fn let_go_state<
         } = state;
     };
     let whole = written == Written::Whole;
+    // The session's hold of its time base, the room of the word that its clock moved on, is taken
+    // out of the config and let go of at the end of this body, after every part, each of which may
+    // hold a copy of the clock (`TimeBaseClock::of`). Its watch of the session's wake goes first: a
+    // later watch takes the place of the open's, whose drop returns once the time base holds no
+    // clone of that waker, so the wake, a field of the engine's half, closes its handles with no
+    // word of the program's left to wake them. The lend writes no config: an open refused after
+    // its lend lets go of the parts it wrote while the opener's config, which the lend borrowed
+    // (`LendAsks::config`), still holds the room.
+    #[cfg(feature = "time-base")]
+    let _clock_moves = if whole {
+        // SAFETY: the caller's, for the engine's half, which `Written::Whole` names whole.
+        let moves = unsafe { (*core).engine.config.clock_moves.take() };
+        if let Some(moves) = &moves {
+            moves.watch(core::task::Waker::noop().clone());
+        }
+        moves
+    } else {
+        None
+    };
     // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.
     unsafe {
         if whole {
@@ -307,7 +376,7 @@ unsafe fn drop_part<T: ?Sized>(part: *mut T) {
 impl<'h> OpenFrom<'h> {
     /// The plan the open reserves and lends by: a region's, read where the region keeps it, or
     /// (`runtime-plan`) the rows of the config's shape over the session's links
-    /// (`SessionPlan::shape`), under the config's limits, and after them those its holds name
+    /// ([`OpenFrom::Config`]), under the config's limits, among those its holds name
     /// (`lay_out_open`), laid out in `laid_out`, which the open's frame holds: the plan is read
     /// where it lies and never handed back by value.
     fn plan<'p>(
@@ -328,8 +397,7 @@ impl<'h> OpenFrom<'h> {
                 let mut open = OpenPlan::blank();
                 #[cfg(not(feature = "runtime-plan"))]
                 let mut open = ArenaPlan::vacant();
-                open.lay_out(shape, resolve_limits(config))?;
-                lay_out_open(&mut open, holds)?;
+                lay_out_open(&mut open, holds, shape, resolve_limits(config))?;
                 Ok(&*laid_out.write(open))
             }
         }

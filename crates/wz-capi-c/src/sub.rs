@@ -47,7 +47,7 @@ use crate::sample::MarshalCache;
 use crate::session::session_handle;
 
 use wz_capi_port::WireKey;
-use wz_capi_port::{EntityOrder, EntityRow, Refusal, SubscriberSink};
+use wz_capi_port::{EntityRow, ListenerAsk, Refusal, SubscriberSink};
 use wz_session_core::link_restriction::LinkRestriction;
 
 /// The Rust-side wrapper a subscription's per-face callbacks share.
@@ -433,7 +433,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::subscriber(allowed_origin, sink),
+            ListenerAsk::subscriber(allowed_origin, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,

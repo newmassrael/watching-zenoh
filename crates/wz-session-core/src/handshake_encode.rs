@@ -53,20 +53,8 @@ use crate::session_init_params::SessionInitParams;
     any(feature = "codec-init-body", feature = "codec-open-body")
 ))]
 use crate::transport_profile::ExtEntryOwned;
-// The `_into` encoders write through the buffer seam, which every one of them
-// reaches with `append_byte` and a sink over it. `TxBuf` is needed for the
-// method call only when `EncodeBuf` is a concrete type (no lending); on a
-// `dyn TxBuf` the methods resolve without the import.
-#[cfg(any(
-    feature = "codec-init-body",
-    feature = "codec-open-body",
-    feature = "codec-close"
-))]
-#[allow(unused_imports)]
-use crate::tx_buf::{TxBuf, TxSink};
-// Every handshake and close message is laid out over the session's one sink and stored by its one
-// store, so each writer is one body for the count and the store, and no transmit sink is made a
-// trait object.
+// Every handshake and close message is laid out over the one buffer of an outbound message, so
+// each writer is one body for the count and the store.
 #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
 use crate::lent_layout::Entry;
 #[cfg(any(
@@ -74,7 +62,7 @@ use crate::lent_layout::Entry;
     feature = "codec-open-body",
     feature = "codec-close"
 ))]
-use crate::lent_layout::{store_tx, Layout};
+use crate::lent_layout::Layout;
 // Every writer of an Init's chain is of an Init build; an Open's writer imports it in its body.
 #[cfg(feature = "codec-init-body")]
 use crate::lent_layout::EntryBody;
@@ -125,8 +113,8 @@ pub fn encode_init_with_caps(
     // be as long as upstream's u16 length lets it be. The vector grows to the
     // frame; a handshake is a few of these per session.
     let mut wire = Vec::new();
-    crate::tx_buf::over_vec(&mut wire, |buf| {
-        encode_init_into(buf, params, caps, is_ack, extensions, cookie_override)
+    crate::tx_buf::over_vec(&mut wire, |out| {
+        encode_init_into(out, params, caps, is_ack, extensions, cookie_override)
     })?;
     Ok(wire)
 }
@@ -165,16 +153,14 @@ impl InitCaps {
     }
 }
 
-/// `encode_init` into a buffer the caller chose: a heap `Vec` (what
+/// `encode_init` laid out next in `out`: the bytes of a heap `Vec` (what
 /// `encode_init` passes) or the slot a link lent, so the frame is written once
 /// where it will be sent and nothing is allocated to build it.
 ///
 /// The whole message is written from its fields (`InitMessage`): the parameters' own zid
 /// and cookie are read where they are, not copied, the extension chain is read where it is
-/// held, and the header's A, S and Z flags are derived from what is written. A
-/// buffer that cannot hold the frame refuses with `BufferOverflow` and keeps the
-/// bytes it was given; the caller discards the buffer, or rolls back with
-/// `TxBuf::truncate`.
+/// held, and the header's A, S and Z flags are derived from what is written. Whether the
+/// frame fitted is the layout's to answer (`Layout::stored`).
 ///
 /// `caps` is what the message advertises ([`InitCaps::of`] for an InitSyn, the
 /// peer-capped value for an InitAck). The cookie rules are those of
@@ -185,7 +171,7 @@ impl InitCaps {
 // send alike).
 #[inline(never)]
 pub fn encode_init_into(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
+    out: &mut Layout<'_>,
     params: &SessionInitParams,
     caps: InitCaps,
     is_ack: bool,
@@ -193,7 +179,8 @@ pub fn encode_init_into(
     cookie_override: Option<&[u8]>,
 ) -> Result<(), CodecError> {
     let message = init_message(params, caps, is_ack, cookie_override)?;
-    write_init(buf, &message, extensions, &[region_entry(params)])
+    message.lay(out, extensions, &[region_entry(params)]);
+    Ok(())
 }
 
 /// [`encode_init_into`] for a build that stages no handshake extension (`ext_chain`): the
@@ -219,7 +206,7 @@ pub fn encode_init_into(
     )
 ))]
 pub(crate) fn encode_init_patch_into(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
+    out: &mut Layout<'_>,
     params: &SessionInitParams,
     caps: InitCaps,
     is_ack: bool,
@@ -239,12 +226,12 @@ pub(crate) fn encode_init_patch_into(
     });
     #[cfg(not(feature = "static-key-ids"))]
     let table = None;
-    write_init(
-        buf,
-        &message,
+    message.lay(
+        out,
         ChainRef::Slice(&[]),
         &[Some(patch), table, region_entry(params)],
-    )
+    );
+    Ok(())
 }
 
 /// The region name this node is configured with as the entry that closes an Init's chain, none
@@ -257,22 +244,6 @@ fn region_entry(params: &SessionInitParams) -> Option<Entry<'_>> {
     params.region.as_ref().map(|name| Entry {
         header: crate::extregion::REGION_NAME_EXT_HEADER,
         body: EntryBody::Zbuf(name.as_str().as_bytes()),
-    })
-}
-
-/// The Init `message` with `chain` and then `after` as its extensions, written into `buf`.
-#[cfg(feature = "codec-init-body")]
-fn write_init(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
-    message: &InitMessage<'_>,
-    chain: ChainRef<'_>,
-    after: &[Option<Entry<'_>>],
-) -> Result<(), CodecError> {
-    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
-        '_,
-    >| {
-        message.lay(out, chain, after);
-        Ok(())
     })
 }
 
@@ -440,20 +411,21 @@ pub(crate) fn encode_open_chain(
     // No reservation up front, for the reason `encode_init_with_caps` gives: an
     // Open body has no largest frame at all, its cookie length being a `usize`.
     let mut wire = Vec::new();
-    crate::tx_buf::over_vec(&mut wire, |buf| {
+    crate::tx_buf::over_vec(&mut wire, |out| {
         encode_open_into(
-            buf,
+            out,
             params,
             params.initial_sn,
             is_ack,
             cookie_override,
             extensions,
-        )
+        );
+        Ok(())
     })?;
     Ok(wire)
 }
 
-/// `encode_open` into a buffer the caller chose, with the Open body's
+/// `encode_open` laid out next in `out`, with the Open body's
 /// `initial_sn` named instead of read from `params`.
 ///
 /// The ring origin is DERIVED at the Open seam (R311y816:
@@ -461,26 +433,21 @@ pub(crate) fn encode_open_chain(
 /// the negotiated mask), and a sender that had to put it into a clone of the
 /// parameter bundle to say so would copy the zid, the cookie and the signing key
 /// for one number. Taking it as an argument leaves the bundle where it is. See
-/// [`encode_init_into`] for the buffer contract; the whole message is written from its
+/// [`encode_init_into`] for where it is laid out; the whole message is written from its
 /// fields (`OpenMessage`).
 #[cfg(feature = "codec-open-body")]
 pub fn encode_open_into(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
+    out: &mut Layout<'_>,
     params: &SessionInitParams,
     initial_sn: u64,
     is_ack: bool,
     cookie_override: Option<&[u8]>,
     extensions: ChainRef<'_>,
-) -> Result<(), CodecError> {
+) {
     let message = open_message(params, initial_sn, is_ack, cookie_override);
-    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
-        '_,
-    >| {
-        out.byte(message.header(!extensions.is_empty()));
-        message.lay_body(out);
-        lay_chain(out, extensions, &[]);
-        Ok(())
-    })
+    out.byte(message.header(!extensions.is_empty()));
+    message.lay_body(out);
+    lay_chain(out, extensions, &[]);
 }
 
 /// What [`encode_open_into`] writes before the extension chain: the header byte,
@@ -513,7 +480,7 @@ pub fn encode_open_into(
 // Out of line: the lend-only Open writes its head from two arms (an echoed cookie and none).
 #[inline(never)]
 pub(crate) fn encode_open_head_into(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
+    out: &mut Layout<'_>,
     params: &SessionInitParams,
     // The lease of the node a taken link answers by its statement, in place of the session's;
     // a build that answers no node announces the session's and carries no argument for it.
@@ -522,7 +489,7 @@ pub(crate) fn encode_open_head_into(
     is_ack: bool,
     cookie_override: Option<&[u8]>,
     has_ext: bool,
-) -> Result<(), CodecError> {
+) {
     let message = open_message(params, initial_sn, is_ack, cookie_override);
     #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
     let message = {
@@ -533,13 +500,8 @@ pub(crate) fn encode_open_head_into(
             ..message
         }
     };
-    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
-        '_,
-    >| {
-        out.byte(message.header(has_ext));
-        message.lay_body(out);
-        Ok(())
-    })
+    out.byte(message.header(has_ext));
+    message.lay_body(out);
 }
 
 /// The extension chain of a held Open written after its head
@@ -560,16 +522,8 @@ pub(crate) fn encode_open_head_into(
         feature = "codec-open-body"
     )
 ))]
-pub(crate) fn encode_held_chain_into(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
-    entries: ChainRef<'_>,
-) -> Result<(), CodecError> {
-    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
-        '_,
-    >| {
-        lay_chain(out, entries, &[]);
-        Ok(())
-    })
+pub(crate) fn encode_held_chain_into(out: &mut Layout<'_>, entries: ChainRef<'_>) {
+    lay_chain(out, entries, &[]);
 }
 
 /// `encode_held_chain_into` for a build that stages no handshake extension (`ext_chain`): the
@@ -595,25 +549,17 @@ pub(crate) fn encode_held_chain_into(
         feature = "codec-open-body"
     )
 ))]
-pub(crate) fn encode_open_bound_into(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
-    bound: Option<crate::extbound::Bound>,
-) -> Result<(), CodecError> {
+pub(crate) fn encode_open_bound_into(out: &mut Layout<'_>, bound: Option<crate::extbound::Bound>) {
     use crate::lent_layout::EntryBody;
     let Some(bound) = bound else {
-        return Ok(());
+        return;
     };
     let entry = Entry {
         header: crate::extbound::REMOTE_BOUND_EXT_HEADER,
         body: EntryBody::Zint(u64::from(bound as u8)),
     };
-    store_tx(&mut TxSink::new(&mut *buf), true, &|out: &mut Layout<
-        '_,
-    >| {
-        // The chain's one entry, so its continuation bit is clear.
-        out.entry(entry, false);
-        Ok(())
-    })
+    // The chain's one entry, so its continuation bit is clear.
+    out.entry(entry, false);
 }
 
 /// The fields of an Open message, borrowed where the parameters hold them. The header presents
@@ -720,25 +666,8 @@ const fn close_bytes(reason: u8, session: bool) -> [u8; 2] {
     [header, reason]
 }
 
-/// `encode_close` into a buffer the caller chose: the slot a link lent, so a
-/// close is two bytes written where they will be sent and not a vector built to
-/// be copied. The same two bytes (header with the S flag, then the reason); a
-/// buffer with no room for them refuses with `BufferOverflow`.
-///
-/// Not `#[inline(never)]`: that attribute on `encode_close` gives the
-/// codec-elision gate a by-name witness in the heap profile, and this form is
-/// the lend-only profile's, which that gate does not build.
-#[cfg(feature = "codec-close")]
-pub fn encode_close_into(
-    buf: &mut crate::tx_buf::EncodeBuf<'_>,
-    reason: u8,
-    session: bool,
-) -> Result<(), CodecError> {
-    write_close(&mut TxSink::new(buf), reason, session)
-}
-
-/// The Close [`encode_close_into`] writes, through `sink`: a sender with a slot of its own
-/// opens the sink over the slot, and no second handle of it is made.
+/// `encode_close` laid out next in `out`: the bytes of a record or a slot, so a close is two bytes
+/// written where they will be sent and not a vector built to be copied.
 ///
 /// Out of line, as the codec's one body every Close of a session is written by: the
 /// codec-elision gate judges `codec-close` by this name (`CODEC_ELISION_WITNESS` in
@@ -746,15 +675,8 @@ pub fn encode_close_into(
 /// codec is off, and an inlined body would leave the name to its callers' inlining.
 #[cfg(feature = "codec-close")]
 #[inline(never)]
-pub(crate) fn write_close<B: crate::tx_buf::TxBuf<Error = CodecError>>(
-    sink: &mut TxSink<'_, B>,
-    reason: u8,
-    session: bool,
-) -> Result<(), CodecError> {
-    store_tx(sink, true, &|out: &mut Layout<'_>| {
-        out.bytes(&close_bytes(reason, session));
-        Ok(())
-    })
+pub fn write_close(out: &mut Layout<'_>, reason: u8, session: bool) {
+    out.bytes(&close_bytes(reason, session));
 }
 
 /// R311y782 — the wire bytes a multicast group member puts on the group when
@@ -982,9 +904,9 @@ mod tests {
             for params in [&bare, &named] {
                 let wire = super::encode_init(params, is_ack, &seeded, None).expect("encodes");
                 let mut direct = alloc::vec::Vec::new();
-                crate::tx_buf::over_vec(&mut direct, |buf| {
+                crate::tx_buf::over_vec(&mut direct, |out| {
                     super::encode_init_patch_into(
-                        buf,
+                        out,
                         params,
                         super::InitCaps::of(params),
                         is_ack,
@@ -1300,20 +1222,18 @@ mod tests {
     /// Each widest handshake message is counted as long as one pass writes it into room enough
     /// for it, and the vector the message encoders give, counted and then filled
     /// (`crate::tx_buf::over_vec`), holds that pass's bytes. Turned red by a field the count
-    /// measures at another width than the write stores it, or a fill that keeps a byte the write
-    /// gave back.
+    /// measures at another width than the write stores it.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-open-body",
-        feature = "transport-tx-lend",
         not(feature = "session-fixed-storage")
     ))]
     #[test]
     fn the_widest_handshake_messages_are_counted_as_long_as_they_are_written() {
         use crate::handshake_bound::HANDSHAKE_MESSAGE_MAX_BYTES;
-        use crate::tx_buf::{CountTxBuf, EncodeBuf, SliceTxBuf, TxBuf};
+        use crate::tx_buf::{over_slice, Layout};
         use sce_forge_runtime::codec::CodecError;
-        type Write<'w> = &'w dyn Fn(&mut EncodeBuf<'_>) -> Result<(), CodecError>;
+        type Write<'w> = &'w dyn Fn(&mut Layout<'_>) -> Result<(), CodecError>;
         let (params, cookie, [init_syn, init_ack, open_syn, open_ack]) = widest_handshakes();
         let caps = super::InitCaps::of(&params);
         let cookie = Some(cookie.as_slice());
@@ -1321,9 +1241,9 @@ mod tests {
         let writes: [(&str, Write<'_>, alloc::vec::Vec<u8>); 4] = [
             (
                 "InitSyn",
-                &|buf: &mut EncodeBuf<'_>| {
+                &|out: &mut Layout<'_>| {
                     super::encode_init_into(
-                        buf,
+                        out,
                         &params,
                         caps,
                         false,
@@ -1335,9 +1255,9 @@ mod tests {
             ),
             (
                 "InitAck",
-                &|buf: &mut EncodeBuf<'_>| {
+                &|out: &mut Layout<'_>| {
                     super::encode_init_into(
-                        buf,
+                        out,
                         &params,
                         caps,
                         true,
@@ -1349,47 +1269,48 @@ mod tests {
             ),
             (
                 "OpenSyn",
-                &|buf: &mut EncodeBuf<'_>| {
+                &|out: &mut Layout<'_>| {
                     super::encode_open_into(
-                        buf,
+                        out,
                         &params,
                         sn,
                         false,
                         cookie,
                         open_syn.as_slice().into(),
-                    )
+                    );
+                    Ok(())
                 },
                 super::encode_open(&params, false, cookie, &open_syn).expect("OpenSyn"),
             ),
             (
                 "OpenAck",
-                &|buf: &mut EncodeBuf<'_>| {
+                &|out: &mut Layout<'_>| {
                     super::encode_open_into(
-                        buf,
+                        out,
                         &params,
                         sn,
                         true,
                         None,
                         open_ack.as_slice().into(),
-                    )
+                    );
+                    Ok(())
                 },
                 super::encode_open(&params, true, None, &open_ack).expect("OpenAck"),
             ),
         ];
         for (name, write, made) in writes {
-            let mut count = CountTxBuf::new();
-            write(&mut EncodeBuf::from(&mut count)).expect(name);
+            let mut count = Layout::count();
+            write(&mut count).expect(name);
             let mut room = alloc::vec![0u8; HANDSHAKE_MESSAGE_MAX_BYTES];
-            let mut slot = SliceTxBuf::new(&mut room);
-            write(&mut EncodeBuf::from(&mut slot)).expect(name);
+            let len = over_slice(&mut room, write).expect(name);
             assert_eq!(
-                count.len(),
-                slot.len(),
+                count.counted(),
+                len,
                 "{name}: counted as long as it is written"
             );
             assert_eq!(
                 made.as_slice(),
-                slot.as_slice(),
+                &room[..len],
                 "{name}: the vector holds the pass's bytes"
             );
         }
@@ -1410,13 +1331,14 @@ mod tests {
                 let chain = &past[..len];
                 for cookie in [None, Some(&echoed[..])] {
                     let mut whole = alloc::vec::Vec::new();
-                    let whole_written = crate::tx_buf::over_vec(&mut whole, |buf| {
-                        super::encode_open_into(buf, &params, 1234, is_ack, cookie, chain.into())
+                    let whole_written = crate::tx_buf::over_vec(&mut whole, |out| {
+                        super::encode_open_into(out, &params, 1234, is_ack, cookie, chain.into());
+                        Ok(())
                     });
                     let mut split = alloc::vec::Vec::new();
-                    crate::tx_buf::over_vec(&mut split, |buf| {
+                    crate::tx_buf::over_vec(&mut split, |out| {
                         super::encode_open_head_into(
-                            buf,
+                            out,
                             &params,
                             #[cfg(all(
                                 feature = "link-settings",
@@ -1427,11 +1349,13 @@ mod tests {
                             is_ack,
                             cookie,
                             !chain.is_empty(),
-                        )
+                        );
+                        Ok(())
                     })
                     .expect("head");
-                    let chain_written = crate::tx_buf::over_vec(&mut split, |buf| {
-                        super::encode_held_chain_into(buf, chain.into())
+                    let chain_written = crate::tx_buf::over_vec(&mut split, |out| {
+                        super::encode_held_chain_into(out, chain.into());
+                        Ok(())
                     });
                     whole_written.expect("whole");
                     chain_written.expect("chain");
@@ -1454,13 +1378,17 @@ mod tests {
         ] {
             let held: alloc::vec::Vec<_> = bound.map(encode_remote_bound_ext).into_iter().collect();
             let mut staged = alloc::vec::Vec::new();
-            crate::tx_buf::over_vec(&mut staged, |buf| {
-                super::encode_held_chain_into(buf, held.as_slice().into())
+            crate::tx_buf::over_vec(&mut staged, |out| {
+                super::encode_held_chain_into(out, held.as_slice().into());
+                Ok(())
             })
             .expect("held");
             let mut direct = alloc::vec::Vec::new();
-            crate::tx_buf::over_vec(&mut direct, |buf| super::encode_open_bound_into(buf, bound))
-                .expect("direct");
+            crate::tx_buf::over_vec(&mut direct, |out| {
+                super::encode_open_bound_into(out, bound);
+                Ok(())
+            })
+            .expect("direct");
             assert_eq!(
                 direct, staged,
                 "bound {bound:?}: the held chain of its one entry"
@@ -1753,6 +1681,27 @@ mod codec_oracle {
         params
     }
 
+    /// An Init states a zid by its bytes up to the last non-zero one, and their length, whatever
+    /// zeros the zid was made with after it. Turned red by an Init that carries a zid's padding,
+    /// or whose length counts it.
+    #[test]
+    fn an_init_states_a_zid_by_its_bytes_up_to_the_last_non_zero_one() {
+        let stated = |zid: &[u8]| {
+            let mut params = params(1, 10_000, None);
+            params.zid = crate::session_zid::SessionZid::new(zid).expect("a zid");
+            encode_init(&params, false, &[], None).expect("an Init fits")
+        };
+        let short = stated(&[0x0a, 0x00, 0x0b]);
+        let cbyte = init_cbyte(params(1, 10_000, None).whatami, 3);
+        assert!(
+            short.windows(4).any(|at| at == [cbyte, 0x0a, 0x00, 0x0b]),
+            "the length and the zid's three bytes: {short:02x?}"
+        );
+        let mut padded = [0u8; crate::session_zid::ZID_MAX];
+        padded[..3].copy_from_slice(&[0x0a, 0x00, 0x0b]);
+        assert_eq!(stated(&padded), short);
+    }
+
     /// Every Init the hand writer writes is the codec writer's bytes for the same fields: each
     /// role, cookie, size statement, zid length, region and chain, the held entries' encoding and
     /// continuation bits stated again by where they stand. Turned red by a writer that keeps a held
@@ -1781,9 +1730,9 @@ mod codec_oracle {
                         for cookie in [None, Some(&[][..]), Some(&long_cookie[..])] {
                             for chain in chains() {
                                 let mut hand = Vec::new();
-                                crate::tx_buf::over_vec(&mut hand, |buf| {
+                                crate::tx_buf::over_vec(&mut hand, |out| {
                                     encode_init_into(
-                                        buf,
+                                        out,
                                         &params,
                                         caps,
                                         is_ack,
@@ -1824,15 +1773,16 @@ mod codec_oracle {
                     for cookie in [None, Some(&[][..]), Some(&[0x5a; 300][..])] {
                         for chain in chains() {
                             let mut hand = Vec::new();
-                            crate::tx_buf::over_vec(&mut hand, |buf| {
+                            crate::tx_buf::over_vec(&mut hand, |out| {
                                 encode_open_into(
-                                    buf,
+                                    out,
                                     &params,
                                     initial_sn,
                                     is_ack,
                                     cookie,
                                     chain.as_slice().into(),
-                                )
+                                );
+                                Ok(())
                             })
                             .expect("written");
                             assert_eq!(
@@ -1875,8 +1825,11 @@ mod codec_oracle {
                 );
                 assert_eq!(encode_close(reason, session), codec, "{reason} {session}");
                 let mut lent = Vec::new();
-                crate::tx_buf::over_vec(&mut lent, |buf| encode_close_into(buf, reason, session))
-                    .expect("written");
+                crate::tx_buf::over_vec(&mut lent, |out| {
+                    write_close(out, reason, session);
+                    Ok(())
+                })
+                .expect("written");
                 assert_eq!(lent, codec, "{reason} {session}: into a buffer");
             }
         }

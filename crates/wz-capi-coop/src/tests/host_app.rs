@@ -285,7 +285,7 @@ fn an_app_listener_s_read_waits_past_a_look_between_puts() {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -346,6 +346,7 @@ fn an_app_listener_s_read_waits_past_a_look_between_puts() {
     feature = "transport-shm"
 ))]
 mod beside_a_group {
+    use wz_session_core::driver_loop::RX_LENT_ONLY;
     use wz_shm_host::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
 
     use super::*;
@@ -364,9 +365,10 @@ mod beside_a_group {
     /// each write of the put: the put counts the group's leg only where the group's row says it
     /// sends the descriptor, so the group's leg, which sends the bytes, leaves no reference of the
     /// plan behind while the reader may read the buffer. The CONTROL is that the publisher joined
-    /// its group and the reader is handed the buffer as shared memory. Turned red by a count of
-    /// every group the session joined (the header then counts a reference for the group's leg
-    /// until the put returns).
+    /// its group and the reader is sent the buffer as its descriptor: it is handed shared memory, or,
+    /// where the build's receive hands on only what it can lend (`RX_LENT_ONLY`), it is handed
+    /// nothing and counts the descriptor refused. Turned red by a count of every group the session
+    /// joined (the header then counts a reference for the group's leg until the put returns).
     #[test]
     fn a_buffer_given_up_beside_a_group_not_of_shared_memory_is_held_by_its_reader_alone() {
         let bridge = Arc::new(Bridge::default());
@@ -400,7 +402,7 @@ mod beside_a_group {
                 "shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let shm = sample
@@ -447,6 +449,7 @@ mod beside_a_group {
                     .all(|state| *state == Some(ReferenceState::Held(1))),
             "the header at each write of the put: {seen:?}"
         );
+        let refused = || RX_LENT_ONLY && reader.in_place_fallbacks().sliced > 0;
         let stalled = Instant::now() + STALL;
         let handed = loop {
             let handed: Vec<bool> = kept
@@ -456,7 +459,7 @@ mod beside_a_group {
                 .filter(|(bytes, _)| bytes.as_slice() == IN_BUFFER)
                 .map(|(_, shm)| *shm)
                 .collect();
-            if !handed.is_empty() {
+            if !handed.is_empty() || refused() {
                 break handed;
             }
             assert!(
@@ -467,8 +470,8 @@ mod beside_a_group {
         };
         assert_eq!(
             (handed, bridge.groups_of(Side::Listener)),
-            (vec![true], 1),
-            "CONTROL: the reader handed the buffer as shared memory, the publisher its one group"
+            (if RX_LENT_ONLY { vec![] } else { vec![true] }, 1),
+            "CONTROL: the reader was sent the buffer's descriptor, the publisher its one group"
         );
         drop(reader);
         drop(publisher);
@@ -574,7 +577,7 @@ mod puts_beside_a_group {
                 KEY,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
@@ -615,9 +618,8 @@ mod puts_beside_a_group {
     #[cfg(feature = "admission-retry")]
     #[test]
     fn a_put_that_states_a_retry_goes_to_the_group_on_its_first_pass_alone() {
+        use wz_runtime_coop::group_transport::UDP_GROUP_DATAGRAM;
         use wz_session_core::admission_retry::AdmissionRetry;
-        use wz_session_core::app_link_table::STREAM_FRAME_MAX;
-        use wz_session_core::limit_binding::Quota;
         use wz_session_core::policy::PublisherAdmissionRetry;
         use wz_session_core::qos::Priority;
         use wz_session_core::session_init_params::TxQueueConf;
@@ -626,10 +628,13 @@ mod puts_beside_a_group {
             attempts: core::num::NonZeroU32::new(3).unwrap(),
             delay_us: 1_000,
         };
-        /// What each put carries: one Frame of the group's batch, and a fortieth of a link's.
-        static PAYLOAD: [u8; 1_500] = [b'r'; 1_500];
-        /// The most puts made before one finds the peer's link full: past the frame the link holds
-        /// for the program and the two batches of the lane behind it.
+        /// What each put carries: what one datagram of the group holds beside the Frame's head and
+        /// the key, so the group is sent a put as one Frame, which is what `Bridge` counts, and as
+        /// no chain of fragments.
+        const CARRIED: usize = UDP_GROUP_DATAGRAM as usize - 64;
+        static PAYLOAD: [u8; CARRIED] = [b'r'; CARRIED];
+        /// The most puts made before one finds the peer's link full: past the frames its send ring
+        /// holds and the two batches of the lane behind it.
         const FILL_AT_MOST: usize = 256;
 
         let bridge = Arc::new(Bridge::default());
@@ -647,11 +652,6 @@ mod puts_beside_a_group {
         // group's send place free.
         config.groups[0].profile.join_interval_ms = 600_000;
         config.groups[0].profile.lease_ms = 1_800_000;
-        // A link's queue of one frame, which any byte held for the program fills.
-        config
-            .limits
-            .select_app_link_queue_bytes(Quota::at_most(STREAM_FRAME_MAX))
-            .expect("a queue of one whole frame");
         let mut policy = crate::engine::resolve_policy(&config);
         policy
             .select_publisher_admission_retry(PublisherAdmissionRetry::On)
@@ -675,7 +675,7 @@ mod puts_beside_a_group {
                 KEY,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);

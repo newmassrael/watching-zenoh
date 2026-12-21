@@ -55,7 +55,7 @@ use wz_session_core::accept_cookie::{
 #[cfg(feature = "accept-cookie")]
 use wz_session_core::accept_state::NegotiatedExtensions;
 use wz_session_core::handshake_encode::{
-    encode_close, encode_close_into, encode_init, encode_init_into, encode_open, encode_open_into,
+    encode_close, encode_init, encode_init_into, encode_open, encode_open_into, write_close,
     ChainRef, InitCaps, STAGED_CHAIN_MAX,
 };
 use wz_session_core::session_init_params::{
@@ -64,7 +64,7 @@ use wz_session_core::session_init_params::{
 #[cfg(feature = "accept-cookie")]
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::signing_key::SigningKey;
-use wz_session_core::tx_buf::{EncodeBuf, SliceTxBuf, TxBuf};
+use wz_session_core::tx_buf::{over_slice, Layout};
 
 fn params(zid: &[u8], cookie: &[u8]) -> SessionInitParams {
     SessionInitParams {
@@ -212,12 +212,12 @@ fn oracle_open(
 /// success, the refusal otherwise.
 fn into_fixed(
     len: usize,
-    f: impl FnOnce(&mut EncodeBuf<'_>) -> Result<(), CodecError>,
+    f: impl FnOnce(&mut Layout<'_>) -> Result<(), CodecError>,
 ) -> Result<Vec<u8>, CodecError> {
     let mut storage = vec![0u8; len];
-    let mut buf = SliceTxBuf::new(&mut storage);
-    f(&mut EncodeBuf::from(&mut buf))?;
-    Ok(buf.as_slice().to_vec())
+    let written = over_slice(&mut storage, f)?;
+    storage.truncate(written);
+    Ok(storage)
 }
 
 /// Every buffer shorter than the message refuses it, and the one exactly its
@@ -225,7 +225,7 @@ fn into_fixed(
 fn assert_refuses_every_shorter_buffer(
     what: &str,
     expected: &[u8],
-    write: impl Fn(&mut EncodeBuf<'_>) -> Result<(), CodecError>,
+    write: impl Fn(&mut Layout<'_>) -> Result<(), CodecError>,
 ) {
     assert_eq!(
         into_fixed(expected.len(), &write),
@@ -330,7 +330,8 @@ fn an_open_message_written_into_a_buffer_is_the_message_the_heap_encoder_builds(
                         "{what}: the heap encoder is the oracle"
                     );
                     assert_refuses_every_shorter_buffer(&what, &expected, |buf| {
-                        encode_open_into(buf, &p, 1234, is_ack, cookie, exts.into())
+                        encode_open_into(buf, &p, 1234, is_ack, cookie, exts.into());
+                        Ok(())
                     });
                 }
             }
@@ -347,7 +348,10 @@ fn a_close_written_into_a_buffer_is_the_close_the_heap_encoder_builds() {
             assert_refuses_every_shorter_buffer(
                 &format!("close reason {reason} session {session}"),
                 &expected,
-                |buf| encode_close_into(buf, reason, session),
+                |buf| {
+                    write_close(buf, reason, session);
+                    Ok(())
+                },
             );
         }
     }

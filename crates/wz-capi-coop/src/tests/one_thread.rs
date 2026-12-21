@@ -129,7 +129,7 @@ where
                 pattern,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(read(sample));
@@ -949,7 +949,7 @@ mod group {
     /// A member of one thread that joins a group after another declared a keyexpr on it asks the
     /// group for its members' keyexprs as it comes up, from its own reads, and so takes a put named
     /// by that declaration, which it never heard declared. Turned red by a read that leaves a
-    /// join's ask owed (`Groups::ask_group` in `Session::group_look`). Twin of
+    /// join's ask owed (`Groups::ask_group` in `Session::look`). Twin of
     /// `group::mapped::a_put_by_a_declared_keyexpr_reaches_a_member_that_asked_for_it`.
     #[test]
     fn a_member_of_one_thread_that_joins_late_asks_the_group_for_its_keyexprs() {
@@ -1100,7 +1100,7 @@ mod group {
     /// refused join leaves the stack holding no link of it, so the same member opens again over
     /// the same stack and joins. The CONTROL is that open. Turned red by an open that answers
     /// with the session up and no group, or by a refused join that leaves its link with the stack
-    /// (`Groups::join_groups`).
+    /// (`GroupPump::drop_join`).
     #[cfg(not(feature = "multicast-beside-unicast"))]
     #[test]
     fn a_refused_join_leaves_no_carrier() {

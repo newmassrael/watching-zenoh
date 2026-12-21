@@ -1,11 +1,12 @@
 title = "the lends of a group's row's send part one body over an enum of what each lends it for"
 design = "docs/size/steps/group-one-face.md"
 section = "2.1"
-status = "not-started"
+status = "folded"
+into = ["ONE-group"]
 families = ["multicast"]
 cases = ["*"]
-# A step of ONE-group (docs/size/steps/one-owner.md 6.1): its lane stopped, its
-# branch is taken by cherry-pick.
+# Folded into ONE-group by the coordinating session's decision of 2026-12-20: its bodies are that
+# replacement's, whose design is docs/size/steps/group-by-the-links-bodies.md.
 owner = "group-join-open-1219"
 # The five copies of LendTx::new::call, 729 B over one body in api at 3123ff3d5f; the three reads
 # of the session through the place one read.

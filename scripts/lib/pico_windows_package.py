@@ -314,7 +314,8 @@ on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two
 process, which a session of one thread that dials cannot answer. It holds every DLL of the package
 to the imports and exports `--build` holds it to (`library_findings`) and to Control Flow Guard
 (`guard_findings`), and the DLLs of each build to
-the package's headers as MSVC's preprocessor reads them for a program (`header_probe`): every
+the package's headers as MSVC's preprocessor reads them for a program (`header_probe`, its own headers
+at the top of `include/` with zenoh-pico's and wz's: `package_own_headers`): every
 function of the package's own API they declare is exported by one of them, and every name one exports
 is declared there (`header_export_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
@@ -704,9 +705,10 @@ LAYOUT_ARMS = {
 # one arm its build statement states (`thread_arm_findings`).
 RELEASE_PROFILES = (wz_config.PACKAGE_PICO_PROFILE.stem, "host-peer-ext-admin-st")
 # The single-threaded arm of a profile of the release: the multi-threaded profile it is, with
-# `THREAD_SWITCH` off and what implies it left out, and nothing else (the selftest holds each pair
-# to that difference): the second release library, its like-for-like twin, and the single-threaded
-# arm of the build with every extension on (configs/profiles/host-peer-all.conf).
+# `THREAD_SWITCH` off and what implies it left out, and the doors of `THREAD_ARM_DOORS` with it, and
+# nothing else (the selftest holds each pair to that difference): the second release library, its
+# like-for-like twin, and the single-threaded arm of the build with every extension on
+# (configs/profiles/host-peer-all.conf).
 THREAD_ARMS = {
     "host-peer-ext-admin-st": "host-peer-ext-admin",
     "host-peer-admin-st": "host-peer-admin",
@@ -718,6 +720,10 @@ THREAD_ARMS = {
 # one file name, and a DLL of a Windows target carries no ABI stamp (wz-abi-stamp writes its note on
 # ELF targets alone), so its exports are what its bytes say of its arm.
 THREAD_SWITCH = "multi-thread"
+# The doors that step a session on the program's thread, which either arm carries
+# (deploy/wz-config.toml) and the single-threaded profiles leave out: their program steps every
+# session with zenoh-pico's own calls.
+THREAD_ARM_DOORS = frozenset({"session-step", "config-drive"})
 THREAD_MACRO = "Z_FEATURE_MULTI_THREAD"
 THREAD_EXPORTS = {True: "zp_start_read_task", False: "zp_spin_once"}
 THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
@@ -7421,12 +7427,25 @@ def guards_switch(guard: str, switch: str) -> bool:
                 or re.match(rf"#\s*if\s+{name}\s*==\s*1\b", guard))
 
 
-def header_probe(ext_header: str) -> str:
+def header_probe(ext_header: str, own: tuple[str, ...] = ()) -> str:
     """The C file whose preprocessing is every declaration a program of a package reads: the headers
     `CHECK_PROGRAM` includes, in its order, wz's own under the name `ext_header` the package gives it,
-    and after zenoh-pico's own those its programs include besides (`PROGRAM_HEADERS`)."""
+    after zenoh-pico's own those its programs include besides (`PROGRAM_HEADERS`), and last the
+    package's own headers beside them (`own`, `package_own_headers`)."""
     return ("#include <zenoh-pico.h>\n" + "".join(f"#include <{header}>\n" for header in PROGRAM_HEADERS)
-            + f'#include "{ext_header}"\n#include "{SPI_HEADER.name}"\n')
+            + f'#include "{ext_header}"\n#include "{SPI_HEADER.name}"\n'
+            + "".join(f'#include "{header}"\n' for header in own))
+
+
+def package_own_headers(include: pathlib.Path, ext_header: str) -> tuple[str, ...]:
+    """The headers at the top of a package's `include` (the directory `include`) other than
+    zenoh-pico's and wz's (`zenoh-pico.h`, `ext_header`, `SPI_HEADER`), by name: what a library
+    made of the package ships of its own beside them, a program including each by name as it includes
+    wz's, so a name its DLL exports is declared there. The headers under a directory of `include`
+    are reached through those at its top: the ones zenoh-pico's platforms other than the package's and
+    its templates are not headers a program includes."""
+    known = {"zenoh-pico.h", ext_header, SPI_HEADER.name}
+    return tuple(sorted(path.name for path in include.glob("*.h") if path.is_file() and path.name not in known))
 
 
 def upstream_disagreement_findings(tree: pathlib.Path) -> list[str]:
@@ -7649,7 +7668,8 @@ def headers_preprocessed(vs: pathlib.Path, vcvars: str, package: pathlib.Path,
     them (`header_probe`), its line markers kept, so each declaration is read with the file it is
     written in; None, with cl's words, when they do not preprocess."""
     probe = work / "header_probe.c"
-    probe.write_text(header_probe(ext_header), encoding="utf-8")
+    own = package_own_headers(package / "include", ext_header)
+    probe.write_text(header_probe(ext_header, own), encoding="utf-8")
     out = work / "header_probe.i"
     done, said = run_cl_said(vs, vcvars, work, "header-probe",
                              f'/I"{package / "include"}" /P /Fi:"{out}" "{probe}"')
@@ -7710,7 +7730,7 @@ def host_header_doors(include: pathlib.Path, ext_header: str, arch: str,
         (outside / name).parent.mkdir(parents=True, exist_ok=True)
         (outside / name).write_text("", encoding="utf-8")
     probe = work / "header_probe.c"
-    probe.write_text(header_probe(ext_header), encoding="utf-8")
+    probe.write_text(header_probe(ext_header, package_own_headers(include, ext_header)), encoding="utf-8")
     done = subprocess.run(host_cpp_command(include, outside, probe, arch), capture_output=True,
                           encoding="utf-8", errors="replace")
     if done.returncode != 0:
@@ -11066,6 +11086,9 @@ def selftest() -> int:
                '#include "zext_spi.h"\n')
            and all(f"#include {name}" in CHECK_PROGRAM.read_text(encoding="utf-8")
                    for name in ("<zenoh-pico.h>", '"zext.h"', '"zext_spi.h"')))
+    expect("a package's own headers are included last, by name, in the order given",
+           header_probe("checked_ext.h", ("a_layer.h", "b_layer.h")).endswith(
+               '#include "zext_spi.h"\n#include "a_layer.h"\n#include "b_layer.h"\n'))
     expect("a door upstream declares and defines nowhere, and one it exports and declares nowhere, are "
            "upstream's own and no finding; a door of wz's is",
            header_export_findings(declared | {"z_liveliness_token_clone", "zext_unexported"}, defined, {
@@ -11127,6 +11150,13 @@ def selftest() -> int:
         for name in (*PROGRAM_HEADERS, "checked_ext.h", SPI_HEADER.name):
             (include / name).parent.mkdir(parents=True, exist_ok=True)
             (include / name).write_text("", encoding="utf-8")
+        # A header a library made of the package ships of its own, at the top of include/ beside wz's:
+        # the names its DLL exports are declared there, and no header includes it.
+        (include / "own_layer.h").write_text('#include "checked_ext.h"\nint own_layer_send(void);\n',
+                                             encoding="utf-8")
+        expect("a package's own headers are those at the top of include/ past zenoh-pico's and wz's, none "
+               "under a directory of it",
+               package_own_headers(include, "checked_ext.h") == ("own_layer.h",))
         expect("the headers a package's headers include from outside it are the system's and the other "
                "platforms', a name in quotes found beside the file that names it and one in angle brackets not",
                outside_headers(include) == {"stdint.h", "zenoh_generic_platform.h", "windows.h", "marked_system.h"})
@@ -11138,8 +11168,8 @@ def selftest() -> int:
             expect(f"a package's headers are read on this host: {err}", False)
         expect(f"the host reads what the headers declare under their switches and each width's macros, an "
                f"empty system header and a static function of a header apart ({read})",
-               read == {"x64": ({"z_open", "z_wide", "printf", "z_marked"}, {"z_local"}),
-                        "x86": ({"z_open", "printf", "z_marked"}, {"z_local"})})
+               read == {"x64": ({"z_open", "z_wide", "printf", "z_marked", "own_layer_send"}, {"z_local"}),
+                        "x86": ({"z_open", "printf", "z_marked", "own_layer_send"}, {"z_local"})})
     expect("a width a package is made for is a width the host reads its headers for",
            set(HOST_CPP_DEFINES) == set(ARCHES))
     compared = [str(path) for path in sorted([*(PICO_TREE / "include").rglob("*.h"), *EXT_HEADER.parent.rglob("*.h")])
@@ -12171,31 +12201,66 @@ def selftest() -> int:
         # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at, or
         # where a limit is derived from those alone (`[limit.derived]`), whose number the resolver
         # computes from them and no profile states, or takes one of their numbers as its default
-        # (`default_from`), which it follows where no profile states it.
+        # (`default_from`), which it follows where no profile states it, or grows with one of them
+        # (`[limit.grows_with]`), which the two profiles then state apart by exactly the declared
+        # share of that switch's difference and by nothing else.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_ids = {lid for _, lid in wz_config.limit_rows(twin_decl)}
         value_ids |= {lim["id"] for lim in twin_decl["limits"]
                       if "derived" in lim and set(wz_config.derivation_sources(lim)) <= value_ids}
         value_ids |= {lim["id"] for lim in twin_decl["limits"] if lim.get("default_from") in value_ids}
         value_symbols = {symbols[lid] for lid in value_ids}
+        # The file of the session profiles a build declares goes with its numbers: a profile
+        # that opens a session at a bound past the defaults is declared where the bound is.
+        numbers = value_symbols | {wz_config.SESSION_PROFILES_SYMBOL}
+
+        def unexplained(env: dict[str, str], base_env: dict[str, str]) -> list[str]:
+            """What two environments state apart beyond the numbers of zenoh-pico's value switches
+            and the limits that grow with them by their declared share."""
+            differ = {key for key in set(env) | set(base_env) if env.get(key) != base_env.get(key)}
+            grown = wz_config.grown_apart(twin_decl, env, base_env)
+            followed = {key for key, finding in grown.items() if finding is None}
+            return sorted(differ - numbers - followed - set(grown)) + [
+                finding for finding in grown.values() if finding is not None]
+
         arm_values = {}
+        arm_envs = {}
         for arm, (base_profile, switch) in LAYOUT_ARMS.items():
             arm_plan, base_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, base_profile)
+            arm_envs[arm] = (arm_plan["env"], base_plan["env"])
             added = set(arm_plan["features"]) - set(base_plan["features"])
-            differ = {key for key in set(arm_plan["env"]) | set(base_plan["env"])
-                      if arm_plan["env"].get(key) != base_plan["env"].get(key)}
             arm_values[arm] = wz_config.pico_reference_values(
                 twin_decl, {lid: int(arm_plan["env"][symbols[lid]]) for lid in value_ids
                             if symbols[lid] in arm_plan["env"]})
-            # The file of the session profiles a build declares goes with its numbers: a profile
-            # that opens a session at a bound past the defaults is declared where the bound is.
-            numbers = value_symbols | {wz_config.SESSION_PROFILES_SYMBOL}
+            left = unexplained(arm_plan["env"], base_plan["env"])
             expect(f"{arm} is {base_profile} and {switch}, and nothing else but the numbers of zenoh-pico's "
-                   f"value switches ({sorted(differ - numbers)} differ otherwise)",
+                   f"value switches ({left} differ otherwise)",
                    switch in added
                    and added <= wz_config.closure(twin_decl["caps"], {switch})
                    and set(base_plan["features"]) <= set(arm_plan["features"])
-                   and differ <= numbers)
+                   and not left)
+        # A limit that grows with a value switch is held to its share: the arm's number changed
+        # alone, the switch changed alone, or the base's number changed alone is a finding, and
+        # the two changed together by the declared share is none.
+        grown = {lim["kconfig"]: (lim["grows_with"]["each"], symbols[lim["grows_with"]["per"]])
+                 for lim in twin_decl["limits"] if "grows_with" in lim}
+        expect("a layout arm's limits grow with a value switch only where the declaration says so",
+               bool(grown) and {per for _, per in grown.values()} <= value_symbols)
+        arm_env, base_env = arm_envs["host-peer-admin"]
+
+        def moved(env: dict[str, str], key: str, by: int) -> dict[str, str]:
+            return {**env, key: str(int(env[key]) + by)}
+
+        for held, (each, per) in grown.items():
+            for word, env, base in (
+                    ("the arm's number", moved(arm_env, held, 16), base_env),
+                    ("the switch", moved(arm_env, per, 1), base_env),
+                    ("the base's number", arm_env, moved(base_env, held, -16))):
+                found = unexplained(env, base)
+                expect(f"{word} moved alone leaves {held} apart by other than its share ({found})",
+                       len(found) == 1 and held.removeprefix("WZ_LIMIT_") in found[0])
+            expect(f"{held} and {per} moved together by the declared share are no finding",
+                   unexplained(moved(moved(arm_env, per, 3), held, 3 * each), base_env) == [])
         # The release may hold more than its twin of a limit a session opens under: what it
         # declares past the number a session opens at is its capacity, and the zenoh-pico each is
         # compared with is built at what their sessions open at.
@@ -12215,9 +12280,11 @@ def selftest() -> int:
         for arm, multi_profile in THREAD_ARMS.items():
             arm_plan, multi_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, multi_profile)
             of_the_arm = {feature for feature in multi_plan["features"] if feature in twin_decl["caps"]
-                          and THREAD_SWITCH in wz_config.closure(twin_decl["caps"], {feature})}
+                          and (feature in THREAD_ARM_DOORS
+                               or THREAD_SWITCH in wz_config.closure(twin_decl["caps"], {feature}))}
             differ = set(arm_plan["features"]) ^ (set(multi_plan["features"]) - of_the_arm)
-            expect(f"{arm} is {multi_profile} without {THREAD_SWITCH} and what implies it, and nothing else "
+            expect(f"{arm} is {multi_profile} without {THREAD_SWITCH}, what implies it and "
+                   f"{sorted(THREAD_ARM_DOORS)}, and nothing else "
                    f"({sorted(differ)} differ, the environment {'the same' if arm_plan['env'] == multi_plan['env'] else 'not'})",
                    THREAD_SWITCH in multi_plan["features"] and THREAD_SWITCH not in arm_plan["features"]
                    and not differ and arm_plan["env"] == multi_plan["env"])
@@ -12226,8 +12293,8 @@ def selftest() -> int:
                "and it leaves out the doors that step a session in place of the read task",
                THREAD_ARMS[RELEASE_PROFILES[1]] == RELEASE_PROFILES[0]
                and THREAD_ARMS.get(f"{LIKE_PROFILE}-st") == LIKE_PROFILE
-               and {"session-step", "config-drive"} <= set(release_mt)
-               and not {"session-step", "config-drive", THREAD_SWITCH} & set(release_st))
+               and THREAD_ARM_DOORS <= set(release_mt)
+               and not (THREAD_ARM_DOORS | {THREAD_SWITCH}) & set(release_st))
         release_plan = resolve_profile(twin_decl, wz_config.PACKAGE_PICO_PROFILE.stem)
         release_features = library_features(release_plan["features"], twin_table)
         # The config.h each width's package ships is rendered for that width's platform: a switch

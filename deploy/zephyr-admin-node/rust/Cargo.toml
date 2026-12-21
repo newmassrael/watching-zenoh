@@ -319,7 +319,7 @@ wz-link-lwip = { path = "../../../crates/wz-link-lwip", optional = true }
 # The held receive (`rx-pool`): the same crate the facade's `session-lwip`
 # links, with `rx-hold` turned on, and no default features, as the facade has.
 wz-session-lwip = { path = "../../../crates/wz-session-lwip", optional = true, default-features = false }
-wz-runtime-coop = { path = "../../../crates/wz-runtime-coop", optional = true, default-features = false }
+wz-runtime-coop = { path = "../../../crates/wz-runtime-coop", optional = true, default-features = false, features = ["keeps-rest"] }
 wz-runtime-zephyr = { path = "../../../crates/wz-runtime-zephyr", optional = true, default-features = false }
 # The secure channel (`tls`), on the slot profile, against the Mbed TLS the platform carries.
 wz-tls-mbedtls = { path = "../../../crates/wz-tls-mbedtls", optional = true, default-features = false, features = ["session-slot"] }

@@ -5,10 +5,9 @@
 //! ([`AppPort`]), the table of its links ([`AppLinkTable`]) behind the platform's lock
 //! ([`wz_platform::sync::Lock`]), and the calls the program makes into it.
 //!
-//! The object is the same whichever engine runs the session, so a C ABI makes one, hands its
-//! program a handle to it, and gives it to the engine the build has: the tokio engine's links
-//! (`wz_runtime_tokio::app_link`) and the cooperative engine's (`wz_runtime_coop::app_link`) both
-//! read it here.
+//! A C ABI makes one, hands its program a handle to it, and gives it to the cooperative engine,
+//! whose links (`wz_runtime_coop::app_link`) read it here; the tokio engine carries no program's
+//! transport.
 //!
 //! # Locks and calls
 //!
@@ -26,10 +25,11 @@
 //! A program whose stack must be called from one thread it owns opens its sessions driven by the
 //! application, and the transport is then bound to that thread ([`AppTransport::bind_drive`]):
 //! every call into the program is made on it. A call that would reach the program from another
-//! thread is not made there. A send answers that the program took nothing, so the link holds the
-//! bytes (the cooperative link's remainder); a close and a drained stay due in the table, which
-//! [`AppTransport::settle`] performs on the drive thread at the next step; an open is refused. The
-//! binding needs the ABI's reader of the calling thread ([`AppTransport::with_thread_reader`]), so
+//! thread is not made there. A send answers that the program took nothing, so the frame stays
+//! in the link's send ring for the drive thread's next step to write; a close and a drained stay
+//! due in the table, which [`AppTransport::settle`] performs on the drive thread at the next
+//! step; an open is refused. The binding needs the ABI's reader of the calling thread
+//! ([`AppTransport::with_thread_reader`]), so
 //! a transport made without one is never bound and calls the program from any thread, as before.
 
 use alloc::boxed::Box;
@@ -37,20 +37,25 @@ use alloc::boxed::Box;
 #[cfg(target_has_atomic = "ptr")]
 use alloc::sync::Arc;
 
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::task::Waker;
+
+use crate::atomic::AtomicU32;
 
 use wz_platform::sync::Lock;
 
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::{
     AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal, Lender,
-    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, SendGate, SendStep,
+    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, Retired, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::{KeptQueues, LentQueues};
+use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, ReadyRows, ReadyWord, RunKeep};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
+#[cfg(target_has_atomic = "ptr")]
+use core::ptr::NonNull;
 
 /// The program's side of a transport: what the session calls. Each call is made with no lock of
 /// the transport held, from a thread of the session's: the drive thread alone while the transport
@@ -70,36 +75,28 @@ pub trait AppPort: Send + Sync {
     }
 }
 
-/// A run of a link's remainder lent by [`AppTransport::offer_remainder`], given back when it is
-/// dropped, so a writer that unwinds out of its offer still gives it back.
-struct LentRemainder<'t> {
-    transport: &'t AppTransport,
-    link: LinkHandle,
-    taken: usize,
-}
-
-impl Drop for LentRemainder<'_> {
-    fn drop(&mut self) {
-        let effects = self
-            .transport
-            .with(|table| table.give_back_remainder(self.link, self.taken));
-        self.transport.perform(effects);
-    }
-}
-
 /// The mark of a call into the program under way ([`AppTransport::call`]), put back as it was when
 /// dropped, so a call that unwinds leaves no mark.
 struct CallMark<'t> {
-    transport: &'t AppTransport,
-    /// The mark to put back; `None` once the call's answer put it back under the same hold.
-    before: Option<usize>,
+    calling: &'t AtomicUsize,
+    /// The mark to put back.
+    before: usize,
+}
+
+impl<'t> CallMark<'t> {
+    /// Mark the thread whose word is `word` as inside a call into the program until the mark
+    /// drops. A load and a store, not one swap: only the drive thread of a bound transport calls
+    /// the program, and the mark is read on a bound one alone, by the thread that set it.
+    fn of(calling: &'t AtomicUsize, word: usize) -> Self {
+        let before = calling.load(Ordering::Relaxed);
+        calling.store(word, Ordering::Relaxed);
+        Self { calling, before }
+    }
 }
 
 impl Drop for CallMark<'_> {
     fn drop(&mut self) {
-        if let Some(before) = self.before {
-            self.transport.with(|table| table.leave_call(before));
-        }
+        self.calling.store(self.before, Ordering::Relaxed);
     }
 }
 
@@ -118,17 +115,6 @@ pub enum Sent {
     Failed,
 }
 
-/// What an offer of a link's held bytes came to ([`AppTransport::offer_remainder`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Offered {
-    /// The front run was offered: how many of its bytes the program took, and its length.
-    Run { taken: usize, len: usize },
-    /// Another writer is offering the link's bytes now, so they are still held.
-    Lent,
-    /// The link holds nothing for the program.
-    Empty,
-}
-
 /// A transport the program supplies: its port and the table of its links.
 pub struct AppTransport {
     table: Lock<AppLinkTable>,
@@ -136,6 +122,29 @@ pub struct AppTransport {
     /// The ABI's word for the calling thread, never 0, which names the drive thread; `None` for a
     /// transport that is never bound.
     thread: Option<fn() -> usize>,
+    /// Whether the table owes the program a close or a drained ([`AppLinkTable::owes_calls`]),
+    /// what [`Self::settle`] reads without the lock, so a step that owes nothing takes none.
+    /// Written at its two changes alone, each in the hold of the table that ends a
+    /// [`Self::perform`]: set by a thread that may not call the program and leaves a call due,
+    /// which every table method that queues one hands to `perform` as its effects, and cleared
+    /// by one that may once it made every call it could. A settle that reads it just before such
+    /// a hold sets it leaves the call to the next settle, as one made just before that hold would.
+    calls_owed: AtomicBool,
+    /// Datagram sends not made since this was last taken, their thread not allowed to call the
+    /// program: counted and taken with no hold of the table.
+    sends_not_made: AtomicU32,
+    /// The word of the thread inside a call into the program, 0 for none ([`CallMark`]).
+    calling: AtomicUsize,
+}
+
+/// What a hold of the table took of what is due ([`AppTransport::take_due`]).
+enum Taken {
+    /// Nothing is due: the perform ended in that hold.
+    Done,
+    /// The last thing due, a wake: the perform ended in that hold, and the wake is made after it.
+    Last(Waker),
+    /// A thing due, more of which may follow it.
+    Next(Due),
 }
 
 impl AppTransport {
@@ -145,6 +154,9 @@ impl AppTransport {
             table: Lock::new(table),
             port,
             thread: None,
+            calls_owed: AtomicBool::new(false),
+            sends_not_made: AtomicU32::new(0),
+            calling: AtomicUsize::new(0),
         }
     }
 
@@ -181,11 +193,7 @@ impl AppTransport {
         if self.thread.is_none() {
             return f(self.port.as_ref());
         }
-        let word = self.caller();
-        let _mark = CallMark {
-            transport: self,
-            before: Some(self.with(|table| table.enter_call(word))),
-        };
+        let _mark = CallMark::of(&self.calling, self.caller());
         f(self.port.as_ref())
     }
 
@@ -196,7 +204,8 @@ impl AppTransport {
             return false;
         }
         let word = self.caller();
-        self.with(|table| table.in_call(word))
+        // The mark is read first, so a step outside every call takes no hold.
+        word != 0 && self.calling.load(Ordering::Relaxed) == word && self.with(|t| t.is_bound())
     }
 
     /// Whether a wait for a program event must be a look of no time: on a bound transport the
@@ -207,12 +216,12 @@ impl AppTransport {
 
     /// Count a datagram send not made because the calling thread may not call the program.
     pub fn count_send_not_made(&self) {
-        self.with(AppLinkTable::count_send_not_made);
+        self.sends_not_made.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The datagram sends not made since the last take.
+    /// The datagram sends not made since the last take, counted anew from here.
     pub fn take_sends_not_made(&self) -> u32 {
-        self.with(AppLinkTable::take_sends_not_made)
+        self.sends_not_made.swap(0, Ordering::Relaxed)
     }
 
     /// What the program hands with every group datagram of this transport
@@ -240,13 +249,26 @@ impl AppTransport {
     /// Perform, on a thread that may call the program, the closes and drained that a thread that
     /// may not left due ([`Self::perform`]). The drive thread settles at each step; on any other
     /// thread, and on a transport that is never bound, this does nothing.
+    #[inline]
     pub fn settle(&self) {
-        if self.thread.is_none() {
-            return;
+        if self.calls_owed.load(Ordering::Acquire) {
+            self.settle_owed();
         }
+    }
+
+    /// [`Self::settle`] once the calls are owed: out of line, as a step that owes nothing does
+    /// not take it.
+    #[inline(never)]
+    fn settle_owed(&self) {
         let word = self.caller();
-        if self.with(|table| table.may_call(word) && table.owes_calls()) {
-            self.perform_due(word);
+        let mut retired = None;
+        let first = self.with(|table| {
+            table
+                .may_call(word)
+                .then(|| self.take_due(table, word, &mut retired))
+        });
+        if let Some(first) = first {
+            self.perform_from(word, first, retired);
         }
     }
 
@@ -272,28 +294,89 @@ impl AppTransport {
         if effects.is_empty() {
             return;
         }
-        self.perform_due(self.caller());
+        let word = self.caller();
+        let mut retired = None;
+        let first = self.with(|table| self.take_due(table, word, &mut retired));
+        self.perform_from(word, first, retired);
     }
 
-    /// [`Self::perform`] for the thread whose word is `word`.
-    fn perform_due(&self, word: usize) {
-        while let Some(due) = self.with(|table| {
-            let calls = table.may_call(word);
-            table.next_due_where(calls)
-        }) {
-            match due {
+    /// Run `f` on the table with the lock held and do what it left due ([`Self::perform`]), the
+    /// first of it taken in the same hold: a program's call that leaves one wake, or none, holds
+    /// the lock once.
+    fn held_then_performed<T>(&self, f: impl FnOnce(&mut AppLinkTable) -> (T, Effects)) -> T {
+        let mut retired = None;
+        let mut word = 0;
+        let (value, first) = self.with(|table| {
+            let (value, effects) = f(table);
+            if effects.is_empty() {
+                return (value, None);
+            }
+            word = self.caller();
+            (value, Some(self.take_due(table, word, &mut retired)))
+        });
+        if let Some(first) = first {
+            self.perform_from(word, first, retired);
+        }
+        value
+    }
+
+    /// Take the next thing due for the thread whose word is `word` in this hold of the table. The
+    /// hold that finds nothing past what it takes ends the perform: a thread that may not call
+    /// leaves what it queued for a settle, one that may leaves none but a call behind one out,
+    /// and the runs retired meanwhile go to `retired`, whose keeps go back once the hold is let go.
+    fn take_due(
+        &self,
+        table: &mut AppLinkTable,
+        word: usize,
+        retired: &mut Option<Retired>,
+    ) -> Taken {
+        let calls = table.may_call(word);
+        let taken = match table.next_due_where(calls) {
+            None => Taken::Done,
+            Some(Due::Wake(waker)) if !table.has_due_where(calls) => Taken::Last(waker),
+            Some(due) => return Taken::Next(due),
+        };
+        self.calls_owed.store(table.owes_calls(), Ordering::Release);
+        *retired = Some(table.take_retired());
+        taken
+    }
+
+    /// Do `first` and what is due after it, for the thread whose word is `word`, each with the
+    /// lock let go; the report of a call and the take of what follows it are one hold.
+    fn perform_from(&self, word: usize, first: Taken, mut retired: Option<Retired>) {
+        let mut next = first;
+        loop {
+            let due = match next {
+                Taken::Done => break,
+                Taken::Last(waker) => {
+                    waker.wake();
+                    break;
+                }
+                Taken::Next(due) => due,
+            };
+            next = match due {
                 Due::Close(link) => {
                     self.call(|port| port.close(link));
-                    // What the report makes due is the table's, and this loop takes it.
-                    let _ = self.with(|table| table.close_done(link));
+                    // What the report makes due is the table's, and the take that follows finds it.
+                    self.with(|table| {
+                        let _ = table.close_done(link);
+                        self.take_due(table, word, &mut retired)
+                    })
                 }
                 Due::Drained(link) => {
                     self.call(|port| port.drained(link));
-                    let _ = self.with(|table| table.drained_done(link));
+                    self.with(|table| {
+                        let _ = table.drained_done(link);
+                        self.take_due(table, word, &mut retired)
+                    })
                 }
-                Due::Wake(waker) => waker.wake(),
-            }
+                Due::Wake(waker) => {
+                    waker.wake();
+                    self.with(|table| self.take_due(table, word, &mut retired))
+                }
+            };
         }
+        drop(retired);
     }
 
     /// Whether what `interest` asks of `link` is there now, under the table's lock alone and never
@@ -303,81 +386,31 @@ impl AppTransport {
         self.with(|table| table.wait_link(link, interest, Some(waker)))
     }
 
-    /// Offer `offer` the bytes `link` holds for the program, in place, with no lock held: the
-    /// front run of its remainder, lent until `offer` answers how many of them the program took
-    /// (`AppLinkTable::lend_remainder`), which then leave it. Nothing is copied. What was taken
-    /// and the length of the run offered, which a writer that was given all of it asks again for
-    /// the rest; or, asked under the same hold, whether the bytes are lent to another writer now or
-    /// none are held, so a writer learns whether new bytes go behind held ones with no other look.
-    pub fn offer_remainder(&self, link: LinkHandle, offer: impl FnOnce(&[u8]) -> usize) -> Offered {
-        let lend = self.with(|table| {
-            table
-                .lend_remainder(link)
-                .ok_or_else(|| table.holds_remainder(link))
-        });
-        let (base, len) = match lend {
-            Ok(run) => run,
-            Err(true) => return Offered::Lent,
-            Err(false) => return Offered::Empty,
-        };
-        let mut lent = LentRemainder {
-            transport: self,
-            link,
-            taken: 0,
-        };
-        // SAFETY: `[base, base + len)` is the front run of the link's remainder, lent by the table
-        // until `give_back_remainder`, which the guard calls: until then the table writes no byte of
-        // it, frees neither its storage nor the row that holds it, and lends it to no one else
-        // (`AppLinkTable::lend_remainder`). The table outlives this call, which borrows `self`.
-        let bytes = unsafe { core::slice::from_raw_parts(base.as_ptr(), len) };
-        lent.taken = offer(bytes).min(len);
-        Offered::Run {
-            taken: lent.taken,
-            len,
-        }
-    }
-
     /// Offer the program `bytes` on `link` once, as far as it takes them now, a send the table
-    /// answers a retry of made again. The gate, the mark of the call under way and the thread's
-    /// leave to call are one hold of the table, and the answer and the mark put back another, so a
-    /// send is two crossings. On a thread that may not call the program nothing of the link is
+    /// answers a retry of made again. The gate and the thread's leave to call are one hold of the
+    /// table, and the answer another, so a send is two crossings; the call under way is marked
+    /// between them with no hold. On a thread that may not call the program nothing of the link is
     /// marked and the program is not called ([`Sent::NotHere`]).
     pub fn send_once(&self, link: LinkHandle, bytes: &[u8]) -> Sent {
         let word = self.caller();
         let marks = self.thread.is_some();
         loop {
-            let gate = self.with(|table| {
-                if !table.may_call(word) {
-                    return None;
-                }
-                let gate = table.begin_send(link, None);
-                let before = match gate {
-                    SendGate::Go(_) if marks => Some(table.enter_call(word)),
-                    _ => None,
-                };
-                Some((gate, before))
-            });
-            let (ticket, before) = match gate {
+            let gate =
+                self.with(|table| table.may_call(word).then(|| table.begin_send(link, None)));
+            let ticket = match gate {
                 None => return Sent::NotHere,
-                Some((SendGate::Go(ticket), before)) => (ticket, before),
-                Some((SendGate::Closed, _)) => return Sent::Closed,
-                Some((SendGate::Blocked | SendGate::Opening | SendGate::Busy, _)) => {
+                Some(SendGate::Go(ticket)) => ticket,
+                Some(SendGate::Closed) => return Sent::Closed,
+                Some(SendGate::Blocked | SendGate::Opening | SendGate::Busy) => {
                     return Sent::NotNow
                 }
             };
-            // Put back by the answer's hold, or by its drop where the program's send unwinds.
-            let mut mark = CallMark {
-                transport: self,
-                before,
-            };
+            // Put back before the answer's hold, or by its drop where the program's send unwinds.
+            let mark = marks.then(|| CallMark::of(&self.calling, word));
             let answer = self.port.send(link, bytes);
-            let (step, effects) = self.with(|table| {
-                if let Some(before) = mark.before.take() {
-                    table.leave_call(before);
-                }
-                table.send_answered(ticket, bytes.len(), answer)
-            });
-            self.perform(effects);
+            drop(mark);
+            let step =
+                self.held_then_performed(|table| table.send_answered(ticket, bytes.len(), answer));
             match step {
                 SendStep::Retry => {}
                 SendStep::Wrote(taken) => return Sent::Took(taken),
@@ -401,9 +434,7 @@ impl AppTransport {
         bytes: &[u8],
         source: Option<&str>,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.received(link, bytes, source))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.received(link, bytes, source)))
     }
 
     /// [`Self::received`] with what the program hands with the datagram: a group datagram with a
@@ -414,16 +445,12 @@ impl AppTransport {
         bytes: &[u8],
         meta: DatagramMeta<'_>,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.received_meta(link, bytes, meta))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.received_meta(link, bytes, meta)))
     }
 
     /// The program says `event` happened to `link`.
     pub fn event(&self, link: LinkHandle, event: ProgramEvent) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.event(link, event))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.event(link, event)))
     }
 
     /// The program says `link` failed for `cause`: stated and closed in one step under the
@@ -434,9 +461,7 @@ impl AppTransport {
         link: LinkHandle,
         cause: crate::link::LinkCause,
     ) -> Result<(), InboundRefusal> {
-        let effects = self.with(|table| table.fail(link, cause))?;
-        self.perform(effects);
-        Ok(())
+        self.held_then_performed(|table| answered(table.fail(link, cause)))
     }
 
     /// The program accepted a stream on `listener`, whose remote end it names `remote`: the
@@ -446,9 +471,10 @@ impl AppTransport {
         listener: LinkHandle,
         remote: &str,
     ) -> Result<LinkHandle, InboundRefusal> {
-        let (link, effects) = self.with(|table| table.accepted(listener, remote))?;
-        self.perform(effects);
-        Ok(link)
+        self.held_then_performed(|table| match table.accepted(listener, remote) {
+            Ok((link, effects)) => (Ok(link), effects),
+            Err(refusal) => (Err(refusal), Effects::default()),
+        })
     }
 
     /// Reserve a link of `kind` for `locator`, which queues at most `queue` bytes in each
@@ -481,15 +507,22 @@ impl AppTransport {
         } else {
             ProgramOpen::Refused
         };
-        let effects = self.with(|table| table.opened(handle, answer));
-        self.perform(effects);
+        self.held_then_performed(|table| ((), table.opened(handle, answer)));
         Some(handle)
     }
 
     /// The session lets `link` go: a link that is not closed is closed on the program.
     pub fn release(&self, link: LinkHandle) {
-        let effects = self.with(|table| table.release(link));
-        self.perform(effects);
+        self.held_then_performed(|table| ((), table.release(link)));
+    }
+}
+
+/// A program's call the table answered with `answer`, as [`AppTransport::held_then_performed`]
+/// takes it: nothing due where it was refused.
+fn answered(answer: Result<Effects, InboundRefusal>) -> (Result<(), InboundRefusal>, Effects) {
+    match answer {
+        Ok(effects) => (Ok(()), effects),
+        Err(refusal) => (Err(refusal), Effects::default()),
     }
 }
 
@@ -509,24 +542,89 @@ pub struct SessionTransport {
     pub rows: Option<Lender>,
 }
 
-/// A session's lend of rows to its transport's table ([`SessionTransport::lend_rows`]), given
-/// back when it drops, and with it `K`, what the storage the rows lie in stands by. The storage
-/// cannot go back before the rows do, whatever order the session's parts go in: an open that is
-/// refused lets go of its arena before the links it was handed. A lease forgotten keeps both.
+/// A session's lend of rows to its transport's table ([`SessionTransport::lend_rows`]), withdrawn
+/// when it drops. What the storage the rows lie in stands by is the table's, kept with the rows
+/// until the last of their links is done, so the storage cannot go back before the rows do,
+/// whatever order the session's parts go in: an open that is refused lets go of its arena before
+/// the links it was handed. A lease forgotten keeps the rows lent.
 #[cfg(target_has_atomic = "ptr")]
-pub struct RowsLease<K> {
+pub struct RowsLease {
     transport: Arc<AppTransport>,
     lender: Lender,
-    /// Held for its drop alone, which a field's is after the drop of what holds it: after the rows
-    /// are withdrawn.
-    _hold: K,
+    /// The word the rows are marked in as their links have something come, in the head of the
+    /// rows' run: it stays there until the run retires, which it does only after this lease's
+    /// drop withdrew it, and the table it lies in is the transport's, which this lease holds.
+    ready: ReadyAt,
+}
+
+/// The word a session's lent rows are marked in as their links have something come
+/// ([`RowsLease::ready`]), in the head of the rows' run in the storage the session lent: what
+/// the session's waits carry, so its step takes the rows with no hold of the session's own.
+#[cfg(target_has_atomic = "ptr")]
+#[derive(Clone, Copy)]
+pub struct ReadyAt(NonNull<ReadyWord>);
+
+// SAFETY: every reach of the word is an atomic one, and its place is the caller's to keep
+// standing (`ReadyAt::take`).
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Send for ReadyAt {}
+// SAFETY: as above.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Sync for ReadyAt {}
+
+#[cfg(target_has_atomic = "ptr")]
+impl ReadyAt {
+    /// The rows of the session's links that had something come since the last take, cleared,
+    /// taken before the step reads them. A read that leaves something in its row marks the row
+    /// again; a row the step takes and does not read is the step's to mark again
+    /// ([`Self::ready_again`]).
+    ///
+    /// # Safety
+    /// The storage the rows were lent of stands: the lease is held, or the storage's memory is.
+    pub unsafe fn take(self) -> ReadyRows {
+        // SAFETY: the caller's.
+        ReadyRows::of_bits(unsafe { self.0.as_ref() }.take())
+    }
+
+    /// Mark `rows` again: rows a step took and did not read, so the next step reads them.
+    ///
+    /// # Safety
+    /// As [`Self::take`]'s.
+    pub unsafe fn ready_again(self, rows: ReadyRows) {
+        if !rows.is_empty() {
+            // SAFETY: the caller's.
+            unsafe { self.0.as_ref() }.mark(rows.bits());
+        }
+    }
+}
+
+// SAFETY: the lease reaches the ready word alone beside its transport, and the word is atomic, so
+// any thread may take it or mark it; the rest is the transport's, which is shared across threads.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Send for RowsLease {}
+// SAFETY: as above: every reach of the word through `&RowsLease` is an atomic one.
+#[cfg(target_has_atomic = "ptr")]
+unsafe impl Sync for RowsLease {}
+
+#[cfg(target_has_atomic = "ptr")]
+impl RowsLease {
+    /// The word the rows are marked in, standing while this lease does, or past it while their
+    /// storage's memory does ([`ReadyAt::take`]).
+    pub fn ready(&self) -> ReadyAt {
+        self.ready
+    }
 }
 
 #[cfg(target_has_atomic = "ptr")]
-impl<K> Drop for RowsLease<K> {
+impl Drop for RowsLease {
     fn drop(&mut self) {
         let lender = self.lender;
-        self.transport.with(|table| table.withdraw(lender));
+        // A run no link holds retires at once; what it kept goes back after the lock.
+        let retired = self.transport.with(|table| {
+            table.withdraw(lender);
+            table.take_retired()
+        });
+        drop(retired);
     }
 }
 
@@ -550,10 +648,11 @@ impl SessionTransport {
     /// Lend the transport's table `queues`, storage of the session's, as the rows of its links:
     /// every link the session opens from now on, and every one the
     /// program accepts on its listeners, takes one of them and none past them. Storage of no row,
-    /// or rows held to a bound narrower than the session's, is lent nothing, and the session's
-    /// links take rows of the heap. The lease gives the rows back when it drops, and what they were
-    /// kept by after them.
-    pub fn lend_rows<K>(&mut self, lent: KeptQueues<K>) -> Option<RowsLease<K>> {
+    /// rows held to a bound narrower than the session's, or a lend while every tag of the table is
+    /// a linked run's, is lent nothing, and the session's links take rows of the heap; what kept
+    /// it goes back at once. The table keeps the rows' keep until the last of their links is done,
+    /// and the lease withdraws them when it drops.
+    pub fn lend_rows<K: KeepsStorage>(&mut self, lent: KeptQueues<K>) -> Option<RowsLease> {
         let KeptQueues { queues, hold } = lent;
         debug_assert_eq!(
             queues.queue(),
@@ -565,12 +664,17 @@ impl SessionTransport {
         {
             return None;
         }
-        let lender = self.transport.with(|table| table.lend_rows(queues));
+        // A keep the table does not take goes back as `hold` drops, after the lock.
+        let mut hold = Some(hold);
+        let (lender, ready) = self.transport.with(|table| {
+            let lender = table.lend_rows(queues, || hold.take().and_then(RunKeep::of))?;
+            Some((lender, table.ready_word(lender)?))
+        })?;
         self.rows = Some(lender);
         Some(RowsLease {
             transport: Arc::clone(&self.transport),
             lender,
-            _hold: hold,
+            ready: ReadyAt(ready),
         })
     }
 
@@ -598,6 +702,8 @@ mod tests {
         locators: Mutex<Vec<String>>,
         closes: Mutex<Vec<LinkHandle>>,
         drained: Mutex<Vec<LinkHandle>>,
+        /// What the program does inside its next close, once.
+        on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     struct Port(Arc<Calls>);
@@ -613,6 +719,10 @@ mod tests {
         }
         fn close(&self, link: LinkHandle) {
             self.0.closes.lock().unwrap().push(link);
+            let inside = self.0.on_close.lock().unwrap().take();
+            if let Some(inside) = inside {
+                inside();
+            }
         }
         fn drained(&self, link: LinkHandle) {
             self.0.drained.lock().unwrap().push(link);
@@ -635,6 +745,17 @@ mod tests {
         MARK.with(|mark| core::ptr::from_ref(mark) as usize)
     }
 
+    std::thread_local! {
+        /// The word the calling thread poses as (`posed`).
+        static POSED: core::cell::Cell<usize> = const { core::cell::Cell::new(1) };
+    }
+
+    /// The word the calling thread poses as, so one thread of a test is the drive thread and
+    /// another in turn, every hold of the table in the order the test makes it.
+    fn posed() -> usize {
+        POSED.get()
+    }
+
     /// A transport over `Port` that can be bound to a drive thread.
     fn bindable() -> (Arc<Calls>, AppTransport) {
         let (calls, transport) = transport();
@@ -651,12 +772,12 @@ mod tests {
     }
 
     /// A session that lent its transport rows opens its links in them alone: once every one holds
-    /// a link, an open is refused with the port never asked. Its lease gives the rows back when it
-    /// drops, and a link still in one then refuses what the program hands in. Turned red by an
-    /// open of a lent session that takes a row of the heap, or a lease whose drop leaves the rows
-    /// over storage that went back.
+    /// a link, an open is refused with the port never asked. Its lease withdraws the rows when it
+    /// drops: a link still in one reads in it until its close is done, when the rows leave the
+    /// table. Turned red by an open of a lent session that takes a row of the heap, a lease whose
+    /// drop takes the row from a link still in it, or rows that stay past their last link.
     #[test]
-    fn a_session_opens_in_the_rows_it_lent_and_its_lease_gives_them_back() {
+    fn a_session_opens_in_the_rows_it_lent_and_its_lease_withdraws_them() {
         let queue = Quota::at_most(64);
         let (storage, queues) = TestSpan::lend(1, 0, queue);
         let (calls, transport) = transport();
@@ -693,19 +814,30 @@ mod tests {
             "the bytes lie in the lent row"
         );
         drop(lease);
+        assert!(session
+            .transport
+            .with(|table| table.received(link, b"d", None))
+            .is_ok());
         assert_eq!(
-            session
-                .transport
-                .with(|table| table.received(link, b"d", None)),
-            Err(InboundRefusal::TooLarge),
-            "the row went back with the lease"
+            storage.queues().get(..4),
+            Some(&b"abcd"[..]),
+            "the link reads in its row past the lease"
+        );
+        session.transport.release(link);
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
+        assert_eq!(
+            session.transport.with(|table| table.lent_rows()),
+            0,
+            "the rows left with the link's close"
         );
     }
 
-    /// What a session's storage stands by goes after its rows left the table, and only then: the
-    /// storage itself is the hold here, given back as the lease drops. CONTROL: the lease standing,
-    /// the hold is not dropped and the table holds the row. Turned red by a lease that drops its
-    /// hold before it withdraws the rows, or one that keeps no hold.
+    /// What a session's storage stands by goes after its rows left the table, and only then, with
+    /// no lock of the table held: the storage itself is the hold here, which reads the table as it
+    /// goes. With no link in the rows it goes as the lease drops; with one, once that link's close
+    /// is done. CONTROL: the lease standing, the hold is not dropped and the table holds the row.
+    /// Turned red by a hold dropped before its rows left the table, one dropped under the table's
+    /// lock, which the hold's read then waits on, and one kept past the last link.
     #[test]
     fn a_lease_gives_the_storage_back_after_its_rows() {
         /// The storage of a lend, which notes the rows the table reaches as it goes.
@@ -713,6 +845,17 @@ mod tests {
             _storage: TestSpan,
             transport: Arc<AppTransport>,
             rows_left: Arc<Mutex<Option<usize>>>,
+        }
+
+        impl KeepsStorage for Noting {
+            fn into_word(self) -> Option<core::ptr::NonNull<()>> {
+                Some(core::ptr::NonNull::from(Box::leak(Box::new(self))).cast())
+            }
+
+            unsafe fn let_go(word: core::ptr::NonNull<()>) {
+                // SAFETY: the box `into_word` leaked, given back once.
+                drop(unsafe { Box::from_raw(word.as_ptr().cast::<Noting>()) });
+            }
         }
 
         impl Drop for Noting {
@@ -723,7 +866,6 @@ mod tests {
         }
 
         let queue = Quota::at_most(64);
-        let (storage, queues) = TestSpan::lend(1, 0, queue);
         let (_calls, transport) = transport();
         let transport = Arc::new(transport);
         let mut session = SessionTransport {
@@ -731,16 +873,22 @@ mod tests {
             queue,
             rows: None,
         };
-        let rows_left = Arc::new(Mutex::new(None));
-        let hold = Noting {
-            _storage: storage,
-            transport: Arc::clone(&transport),
-            rows_left: Arc::clone(&rows_left),
+        let lend = |session: &mut SessionTransport| {
+            let (storage, queues) = TestSpan::lend(1, 0, queue);
+            let rows_left = Arc::new(Mutex::new(None));
+            let hold = Noting {
+                _storage: storage,
+                transport: Arc::clone(&transport),
+                rows_left: Arc::clone(&rows_left),
+            };
+            // SAFETY: the hold owns the storage.
+            let lease = session
+                .lend_rows(unsafe { queues.kept_by(hold) })
+                .expect("one row lent");
+            (lease, rows_left)
         };
-        // SAFETY: the hold owns the storage.
-        let lease = session
-            .lend_rows(unsafe { queues.kept_by(hold) })
-            .expect("one row lent");
+
+        let (lease, rows_left) = lend(&mut session);
         assert_eq!(transport.with(|table| table.lent_rows()), 1, "CONTROL");
         assert_eq!(*rows_left.lock().unwrap(), None, "CONTROL: the hold stands");
         drop(lease);
@@ -749,15 +897,28 @@ mod tests {
             Some(0),
             "the rows left the table before the storage went back"
         );
+
+        let (lease, rows_left) = lend(&mut session);
+        let link = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("the lent row");
+        drop(lease);
+        assert_eq!(*rows_left.lock().unwrap(), None, "the link keeps the hold");
+        transport.release(link);
+        assert_eq!(
+            *rows_left.lock().unwrap(),
+            Some(0),
+            "the hold went with the link's close, after its rows"
+        );
     }
 
     /// Two sessions over one transport each open in the rows of their own storage, and the one
-    /// that closes first takes its rows back alone: its link refuses what the program hands in
-    /// and no link of the table, the other session's or a session's on the heap, writes into the
-    /// storage that went back, while the other session's link still lands in its own. Turned red
-    /// by a withdraw that keeps the closed session's rows under another session's links, gives the
-    /// other session's rows back with it, or lets a later link take a row over the storage that
-    /// went back.
+    /// that closes first, its link done, takes its rows back alone: its handle names nothing and
+    /// no link of the table, the other session's or a session's on the heap, writes into the
+    /// storage that went back, while the other session's link still lands in its own, past its
+    /// own lease until it is done. Turned red by a withdraw that keeps the closed session's rows
+    /// under another session's links, takes the other session's rows with it, or lets a later
+    /// link take a row over the storage that went back.
     #[test]
     fn a_session_that_closes_takes_back_its_rows_alone_from_a_shared_transport() {
         let queue = Quota::at_most(64);
@@ -786,12 +947,18 @@ mod tests {
         let kept = second
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447")
             .expect("the second session's row");
+        transport.release(gone);
         drop(first_lease);
+        assert_eq!(
+            transport.with(|table| table.lent_rows()),
+            1,
+            "its rows left"
+        );
         // Whatever the table still wrote into the storage that went back would show here.
         first_storage.fill(0xa5);
         assert_eq!(
             transport.with(|table| table.received(gone, b"x", None)),
-            Err(InboundRefusal::TooLarge),
+            Err(InboundRefusal::NoSuchLink),
             "the closed session's link holds no row"
         );
         assert!(transport
@@ -818,10 +985,17 @@ mod tests {
             "nothing writes into the storage that went back, its rows included"
         );
         drop(second_lease);
+        assert!(
+            transport
+                .with(|table| table.received(kept, b"g", None))
+                .is_ok(),
+            "the other session's link keeps its row past its own lease"
+        );
+        transport.release(kept);
         assert_eq!(
-            transport.with(|table| table.received(kept, b"g", None)),
-            Err(InboundRefusal::TooLarge),
-            "CONTROL: the other session's rows go back with its own lease"
+            transport.with(|table| table.lent_rows()),
+            0,
+            "CONTROL: the other session's rows go with its link's close"
         );
     }
 
@@ -844,6 +1018,47 @@ mod tests {
         assert!(session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
             .is_some());
+    }
+
+    /// A lease takes the rows of its session's links that had something come, cleared, and marks
+    /// again the rows its step took and did not read; marking none changes nothing. Turned red by
+    /// a lease whose word is not its run's (`SessionTransport::lend_rows`), or a mark again that
+    /// is lost (`ReadyAt::ready_again`).
+    #[test]
+    fn a_lease_takes_its_rows_and_marks_again_those_left_unread() {
+        let queue = Quota::at_most(64);
+        let (_storage, queues) = TestSpan::lend(2, 0, queue);
+        let (_calls, transport) = transport();
+        let mut session = SessionTransport {
+            transport: Arc::new(transport),
+            queue,
+            rows: None,
+        };
+        // SAFETY: the test holds the storage past the lease.
+        let lease = session
+            .lend_rows(unsafe { queues.kept_by(()) })
+            .expect("two rows lent");
+        let first = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+            .expect("a lent row");
+        let second = session
+            .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447")
+            .expect("a lent row");
+        let at = lease.ready();
+        // SAFETY: the lease stands past every take below.
+        let take = || unsafe { at.take() };
+        // SAFETY: as `take`'s.
+        let again = |rows| unsafe { at.ready_again(rows) };
+        let _ = take();
+        session.transport.received(first, b"abc", None).unwrap();
+        let ready = take();
+        assert!(ready.holds(first) && !ready.holds(second), "{ready:?}");
+        assert_eq!(take(), ReadyRows::NONE, "the take cleared it");
+        again(ReadyRows::NONE);
+        assert_eq!(take(), ReadyRows::NONE);
+        again(ready);
+        assert_eq!(take(), ready, "the rows left unread are taken again");
+        drop(lease);
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never
@@ -987,6 +1202,92 @@ mod tests {
         transport.release_drive(word);
     }
 
+    /// What a settle reads without the lock is set by the perform of a thread that left a close
+    /// due, so a settle that read it clear before leaves the close to the next settle, which makes
+    /// it, and clear once it is made. Turned red by a perform that leaves it unwritten, and by one
+    /// that writes it as anything but the table's due.
+    #[test]
+    fn the_unlocked_due_follows_the_table_at_each_hold() {
+        let (calls, transport) = bindable();
+        let link = open(&transport);
+        let word = transport
+            .bind_drive()
+            .expect("the opener binds the transport");
+        transport.settle();
+        assert!(
+            !transport.calls_owed.load(Ordering::Relaxed),
+            "CONTROL: nothing due"
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| transport.release(link));
+        });
+        assert!(
+            transport.calls_owed.load(Ordering::Relaxed),
+            "the hold that left the close due set it"
+        );
+        assert!(calls.closes.lock().unwrap().is_empty());
+        transport.settle();
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [link]);
+        assert!(
+            !transport.calls_owed.load(Ordering::Relaxed),
+            "clear once made"
+        );
+        transport.release_drive(word);
+    }
+
+    /// A close another thread queues is never left behind a clear bit, wherever it falls beside
+    /// the drive thread's settle: after a settle that found nothing due, the next settle of the
+    /// drive thread makes it, another thread's making none; while the drive thread's settle is
+    /// inside a call of the program, between its holds, that settle makes it before it ends; and
+    /// the bit is clear after each. Turned red by a perform that clears the bit on a thread that
+    /// may not call, or leaves it clear behind a close it could not make, and by a settle that
+    /// leaves it set once every close is made.
+    #[test]
+    fn a_close_queued_beside_a_settle_is_never_left_behind_a_clear_bit() {
+        const DRIVE: usize = 1;
+        const OTHER: usize = 2;
+        let (calls, transport) = transport();
+        let transport = Arc::new(transport.with_thread_reader(posed));
+        POSED.set(DRIVE);
+        let (first, second) = (open(&transport), open(&transport));
+        let word = transport.bind_drive().expect("the drive thread binds");
+        let owed = || transport.calls_owed.load(Ordering::Acquire);
+        transport.settle();
+        assert!(!owed(), "CONTROL: nothing due");
+
+        POSED.set(OTHER);
+        transport.release(first);
+        transport.settle();
+        assert!(
+            calls.closes.lock().unwrap().is_empty(),
+            "CONTROL: another thread makes no close"
+        );
+        assert!(owed(), "the close another thread queued is owed");
+        POSED.set(DRIVE);
+        transport.settle();
+        assert_eq!(calls.closes.lock().unwrap().as_slice(), [first]);
+        assert!(!owed(), "clear once made");
+
+        let beside = Arc::clone(&transport);
+        *calls.on_close.lock().unwrap() = Some(Box::new(move || {
+            POSED.set(OTHER);
+            beside.release(second);
+            POSED.set(DRIVE);
+        }));
+        let third = open(&transport);
+        POSED.set(OTHER);
+        transport.release(third);
+        POSED.set(DRIVE);
+        transport.settle();
+        assert_eq!(
+            calls.closes.lock().unwrap().as_slice(),
+            [first, third, second],
+            "the close queued inside the settle's call is made by that settle"
+        );
+        assert!(!owed(), "clear once every close is made");
+        transport.release_drive(word);
+    }
+
     /// The last binder's release makes what other threads left due, any thread being allowed to
     /// make it from then on. Turned red by a release that leaves a close due with no binder left.
     #[test]
@@ -1110,6 +1411,76 @@ mod tests {
         transport.release_drive(word);
     }
 
+    /// A waker that counts its wakes.
+    struct Counted(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Counted {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    fn counted() -> (Arc<Counted>, Waker) {
+        let count = Arc::new(Counted(std::sync::atomic::AtomicUsize::new(0)));
+        (Arc::clone(&count), Waker::from(count))
+    }
+
+    fn wakes(count: &Counted) -> usize {
+        count.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A program's call that leaves wakes and closes due does all of it before it returns: a
+    /// listener's end wakes the waiter of each stream accepted on it and not yet taken, and closes
+    /// each on the program, whose report is heard; nothing is left owed. One that leaves a single
+    /// wake makes it. Turned red by a perform that stops at the wake it took first
+    /// (`AppTransport::take_due` ending on a wake while more is due), one that drops the wake it
+    /// ended on, or a close whose report is not heard (`AppTransport::perform_from`).
+    #[test]
+    fn a_program_call_does_every_wake_and_close_it_leaves() {
+        use crate::app_link_table::StreamRead;
+        let (calls, transport) = transport();
+        let listener = transport.begin_open(
+            AppLinkKind::StreamListen,
+            "tcp/192.0.2.1:7447",
+            Quota::at_most(64),
+        );
+        let first = transport
+            .accepted(listener, "tcp/198.51.100.9:40001")
+            .expect("accepted");
+        let second = transport
+            .accepted(listener, "tcp/198.51.100.9:40002")
+            .expect("accepted");
+        let (on_first, first_waker) = counted();
+        let (on_second, second_waker) = counted();
+        let mut buf = [0u8; 8];
+        let wait = |link, waker: &Waker| {
+            let mut buf = [0u8; 8];
+            transport.with(|table| table.read_stream(link, &mut buf, Some(waker)))
+        };
+        assert_eq!(wait(first, &first_waker), StreamRead::Empty);
+        transport.received(first, b"abc", None).unwrap();
+        assert_eq!(wakes(&on_first), 1, "a single wake is made");
+        let _ = transport.with(|table| table.read_stream(first, &mut buf, None));
+
+        assert_eq!(wait(first, &first_waker), StreamRead::Empty);
+        assert_eq!(wait(second, &second_waker), StreamRead::Empty);
+        transport
+            .event(listener, ProgramEvent::Closed)
+            .expect("taken");
+        assert_eq!(wakes(&on_first), 2, "the first stream's waiter");
+        assert_eq!(wakes(&on_second), 1, "the second stream's waiter");
+        let closes = calls.closes.lock().unwrap().clone();
+        assert!(
+            closes.contains(&first) && closes.contains(&second),
+            "each stream is closed on the program: {closes:?}"
+        );
+        assert!(!transport.with(|table| table.owes_calls()), "nothing owed");
+        assert!(
+            transport.with(|table| table.next_due()).is_none(),
+            "nothing left due"
+        );
+    }
+
     /// Datagram sends not made are counted until taken, then counted anew. Turned red by a count
     /// that is lost or not reset.
     #[test]
@@ -1120,76 +1491,6 @@ mod tests {
         transport.count_send_not_made();
         assert_eq!(transport.take_sends_not_made(), 2);
         assert_eq!(transport.take_sends_not_made(), 0);
-    }
-
-    /// An open stream link of `transport` holding `held` for the program.
-    fn holding(transport: &AppTransport, held: &[u8]) -> LinkHandle {
-        let link = transport.begin_open(
-            AppLinkKind::StreamDial,
-            "tcp/192.0.2.1:7447",
-            Quota::at_most(64),
-        );
-        transport
-            .with(|table| table.hold_remainder(link, held))
-            .expect("an open link holds a remainder");
-        link
-    }
-
-    /// The bytes offered by an offer that takes nothing.
-    fn offered(transport: &AppTransport, link: LinkHandle) -> Option<Vec<u8>> {
-        let mut seen = None;
-        let _ = transport.offer_remainder(link, |bytes| {
-            seen = Some(bytes.to_vec());
-            0
-        });
-        seen
-    }
-
-    /// An offer lends the front run in place and takes what the program took from it; an offer
-    /// made while another is out is lent nothing, and the run comes back to the next. Turned red
-    /// by a run lent twice at once, or one not given back.
-    #[test]
-    fn an_offer_lends_the_front_run_to_one_writer_and_takes_what_was_taken() {
-        let (_, transport) = transport();
-        let link = holding(&transport, b"abcdef");
-        let nested = transport.offer_remainder(link, |bytes| {
-            assert_eq!(bytes, b"abcdef");
-            assert_eq!(
-                transport.offer_remainder(link, |_| 0),
-                Offered::Lent,
-                "a second writer is lent nothing while the run is out, and told it is held"
-            );
-            // Appended around the lent run, which stays as it was.
-            transport
-                .with(|table| table.hold_remainder(link, b"gh"))
-                .expect("room in the ring");
-            assert_eq!(bytes, b"abcdef");
-            4
-        });
-        assert_eq!(nested, Offered::Run { taken: 4, len: 6 });
-        assert_eq!(offered(&transport, link).as_deref(), Some(&b"efgh"[..]));
-        assert_eq!(
-            transport.offer_remainder(link, <[u8]>::len),
-            Offered::Run { taken: 4, len: 4 }
-        );
-        assert_eq!(
-            transport.offer_remainder(link, |_| panic!("nothing is held to offer")),
-            Offered::Empty,
-            "a link that holds nothing offers nothing and says so"
-        );
-    }
-
-    /// A writer that unwinds out of its offer still gives the run back, with nothing taken: the
-    /// next offer is lent it again. Turned red by a run that stays lent after an unwind.
-    #[test]
-    fn an_offer_that_unwinds_gives_the_run_back() {
-        let (_, transport) = transport();
-        let link = holding(&transport, b"abc");
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            transport.offer_remainder(link, |_| panic!("the writer fails mid-offer"))
-        }));
-        assert!(unwound.is_err());
-        assert_eq!(offered(&transport, link).as_deref(), Some(&b"abc"[..]));
     }
 
     #[test]

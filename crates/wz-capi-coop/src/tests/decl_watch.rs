@@ -219,7 +219,7 @@ mod watched {
                     "demo/w/push",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_: &SampleRef<'_>| {
                             into.lock().unwrap().push("sample".to_owned());
@@ -789,7 +789,7 @@ mod watched {
                     "demo/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                         let order = Arc::clone(&order);
                         SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                             order.lock().unwrap().push("sample");

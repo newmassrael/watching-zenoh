@@ -231,6 +231,15 @@ impl WindowsUdpSocket {
         Ok(())
     }
 
+    /// Make a send of this socket that finds no room wait for it again, and a read of it ask
+    /// before it reads.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn make_blocking(&self) -> Result<(), WindowsNetError> {
+        super::set_nonblocking(self.socket, false).map_err(WindowsNetError::NonBlocking)?;
+        self.nonblocking.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Whether this host's other members of a group observe what this socket sends:
     /// `IP_MULTICAST_LOOP` or `IPV6_MULTICAST_LOOP`, each a `DWORD` on Windows.
     #[cfg(feature = "host-multicast")]
@@ -472,6 +481,23 @@ impl DatagramSocket for WindowsUdpSocket {
     #[cfg(feature = "fragment-pacing")]
     fn hold_for(&self, timeout_us: u64) -> (bool, u64) {
         crate::hold_for(timeout_us)
+    }
+
+    #[cfg(feature = "multicast-send-hold")]
+    fn wait_to_send(&self, timeout_us: u64) -> (bool, u64) {
+        crate::measured(|| {
+            super::poll_writable(
+                self.socket,
+                i32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(i32::MAX),
+            )
+        })
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        #[cfg(feature = "multicast-send-hold")]
+        fn send_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
     }
 
     const CAN_SET_RECEIVE_TIMEOUT: bool = true;

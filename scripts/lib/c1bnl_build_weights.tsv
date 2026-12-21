@@ -449,7 +449,6 @@ wz-capi-core:b10f2e62 18
 wz-capi-core:drive:::67d9b8f3 55 wz-capi-core:511af954
 wz-capi-core:drive::multicast_face_tests:::a128c2a0 58 wz-capi-core:1b07ee88
 wz-capi-core:drive::router_node:::896e84c3 55 wz-capi-core:c0faa221
-wz-capi-core:drive::tests::two_groups_on_one_port_over_the_programs_transport_are_refused:50997a15 59 wz-capi-core:4db1f3a2
 wz-capi-core:faces:::1396b1d4 26 wz-capi-core:59a68b84
 wz-capi-core:faces::declared_key_put_tests:::ae7c9025 51 wz-capi-core:8abefe35
 wz-capi-core:faces::face_reception_tests:::e5734ccf 51 wz-capi-core:30903654
@@ -975,7 +974,6 @@ wz-session-core:b82c65f1 17
 wz-session-core:b975cc43 38
 wz-session-core:bd0825b8 23
 wz-session-core:byte_cells::tests:::d0d5d718 35 wz-session-core:bb8570cb
-wz-session-core:byte_run::tests:::2daa451b 43 wz-session-core:33a88451
 wz-session-core:c0c17e2a 47
 wz-session-core:c78072ac 40
 wz-session-core:cfeda31d 20
@@ -1019,7 +1017,6 @@ wz-session-core:inbound::control_read_tests:::b3e96542 47 wz-session-core:6919c0
 wz-session-core:initial_sn:::9843d809 35 wz-session-core:4c422fc9
 wz-session-core:lent_control::tests::a_relayed_declaration_reads_back_as_the_record_its_builder_makes:1a957813 47 wz-session-core:bb862b22
 wz-session-core:lent_response:::eba6f4e1 38 wz-session-core:6200454a
-wz-session-core:lent_response::tests::a_reply_whose_parts_lie_across_chunks_is_written_whole:8bc7c7a9 100 wz-session-core:476e051d
 wz-session-core:lifecycle_query::tests::sealed:::fb23acb7 44 wz-session-core:ea3c10e0
 wz-session-core:limits::enforcement:::46d5f62f 40 wz-session-core:937e2910
 wz-session-core:limits::tests::a_bound_an_open_counts_stops_at_the_builds_value_where_it_is_lent:b18f383b 33 wz-session-core:e0c48838

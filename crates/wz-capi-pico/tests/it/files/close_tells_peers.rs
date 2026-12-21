@@ -16,7 +16,8 @@
     feature = "app-transport",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 #[cfg(feature = "config-policy")]
@@ -75,7 +76,6 @@ fn batch_heads(bytes: &[u8]) -> Vec<u8> {
 /// otherwise the link carries no Close at all. The CONTROL is what the links carried before the
 /// close, the two handshakes, which names the links the close is read on.
 unsafe fn close_is_told(listener_config: &mut z_owned_config_t, tells: bool) {
-    let _program = crate::programs::admit();
     let world = World::new();
     let streams = Streams::new();
     streams.record_next();
@@ -145,6 +145,7 @@ unsafe fn close_is_told(listener_config: &mut z_owned_config_t, tells: bool) {
 /// that leaves a link held.
 #[test]
 fn a_session_that_states_nothing_closes_telling_no_link() {
+    let _program = crate::programs::admit();
     // SAFETY: a fresh config, which the open consumes.
     unsafe { close_is_told(&mut config(), false) };
 }
@@ -156,6 +157,7 @@ fn a_session_that_states_nothing_closes_telling_no_link() {
 #[cfg(all(feature = "config-policy", feature = "close-tells-peers"))]
 #[test]
 fn each_session_of_one_build_tells_its_close_as_its_own_policy_says() {
+    let _program = crate::programs::admit();
     // SAFETY: fresh configs, which the opens consume.
     unsafe {
         close_is_told(&mut config_stating(c"on", Z_OK), true);
@@ -169,6 +171,7 @@ fn each_session_of_one_build_tells_its_close_as_its_own_policy_says() {
 #[cfg(all(feature = "config-policy", not(feature = "close-tells-peers")))]
 #[test]
 fn a_build_without_the_capability_refuses_a_session_that_tells_its_close() {
+    let _program = crate::programs::admit();
     // SAFETY: a fresh config, which the open consumes.
     unsafe {
         close_is_told(

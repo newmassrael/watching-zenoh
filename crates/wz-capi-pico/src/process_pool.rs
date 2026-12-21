@@ -96,7 +96,7 @@ use core::alloc::Layout;
 use core::ptr::NonNull;
 
 use wz_capi_coop::arena::ArenaMemory;
-use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
+use wz_heap::chunks::{ChunkClass, ChunkId, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
 use wz_platform::sync::Lock;
@@ -722,7 +722,7 @@ impl Plan {
         // the process's would let one session's entities spend another's.
         // A publisher, a subscriber, a queryable, a liveliness token and a liveliness subscriber
         // keep no place: their handles are their engine and their row
-        // (`crate::entity_handle::EntityHandle`, `crate::pubsub::PublisherHandle`).
+        // (`crate::entity_handle::EntityHandle`, `crate::write_filter::FilterHandle`).
         plan = plan.with::<crate::pubsub::KeptSample>(Kind::Sample, objects.samples);
         #[cfg(feature = "query")]
         {
@@ -796,14 +796,29 @@ impl Plan {
         Ok(total)
     }
 
+    /// The bytes of the marks of every pool's slots ([`mark_bytes`]).
+    const fn mark_bytes(&self) -> usize {
+        let mut slots: usize = 0;
+        let mut pools: &[ChunkClass] = &self.classes;
+        while let [class, rest @ ..] = pools {
+            slots = slots.saturating_add(class.count);
+            pools = rest;
+        }
+        mark_bytes(slots)
+    }
+
     /// The bytes the pools take together: their slots, the span of the table of its classes
-    /// ([`ChunkTable::span`]), and the payload arena after them.
+    /// ([`ChunkTable::span`]), the marks of the slots ([`mark_bytes`]), and the payload arena
+    /// after them.
     pub(crate) const fn bytes(&self) -> Result<usize, Unplanned> {
         let slots = match self.slot_bytes() {
             Ok(slots) => slots,
             Err(unplanned) => return Err(unplanned),
         };
-        match slots.checked_add(self.arena_bytes()) {
+        let Some(bytes) = slots.checked_add(self.arena_bytes()) else {
+            return Err(Unplanned::TooLarge);
+        };
+        match bytes.checked_add(self.mark_bytes()) {
             Some(bytes) => Ok(bytes),
             None => Err(Unplanned::TooLarge),
         }
@@ -821,6 +836,52 @@ impl Plan {
     #[cfg(test)]
     fn sizes(&self) -> [usize; POOLS] {
         self.classes.map(|class| class.size)
+    }
+}
+
+/// The bytes of the marks of `slots` slots, one bit for each: whether it is out, held by an object
+/// of the program's; whole slots' alignments, as the arena lies after them.
+const fn mark_bytes(slots: usize) -> usize {
+    slots
+        .div_ceil(u8::BITS as usize)
+        .next_multiple_of(SLOT_ALIGN)
+}
+
+/// The byte of `marks` slot `id`'s mark lies in, and the mark's bit of it.
+///
+/// # Safety
+/// `marks` is the first byte of the marks of the table the slot is of ([`Pools::marks`]).
+unsafe fn mark_of(marks: NonNull<u8>, id: ChunkId) -> (NonNull<u8>, u8) {
+    let at = id.index();
+    // SAFETY: the caller's: every slot of the table has its bit among the marks.
+    (unsafe { marks.add(at / 8) }, 1 << (at % 8))
+}
+
+/// Mark slot `id` as out, held by an object of the program's.
+///
+/// # Safety
+/// As [`mark_of`]'s, the marks reached by no one else here.
+unsafe fn mark(marks: NonNull<u8>, id: ChunkId) {
+    // SAFETY: the caller's; the marks are zero from the laying ([`Pools::lay`]).
+    unsafe {
+        let (byte, bit) = mark_of(marks, id);
+        byte.write(byte.read() | bit);
+    }
+}
+
+/// Mark slot `id` as no longer out; whether it was. The one thing told of a slot that its holder
+/// cannot write, so a slot given back while it is free is known by it, and no byte of the slot is
+/// read.
+///
+/// # Safety
+/// As [`mark`]'s.
+unsafe fn unmark(marks: NonNull<u8>, id: ChunkId) -> bool {
+    // SAFETY: as [`mark`]'s.
+    unsafe {
+        let (byte, bit) = mark_of(marks, id);
+        let was = byte.read();
+        byte.write(was & !bit);
+        was & bit != 0
     }
 }
 
@@ -907,7 +968,8 @@ pub(crate) struct ClassReport {
 }
 
 /// Every pool, laid out over one memory as one table of chunks, a class for each pool, the kinds'
-/// first, each pool's slots after the one before, and the payload arena after the slots. A free
+/// first, each pool's slots after the one before, a bit for each slot after them, set while the
+/// slot is out ([`mark`]), and the payload arena last. A free
 /// slot links the next free one through its first bytes, written when the pools are laid over
 /// memory not said zero; the arena writes its control and one free block. The memory is lent: the
 /// context the pools lie in holds it and gives it back ([`Context`]).
@@ -1015,10 +1077,25 @@ impl Pools {
         let arena_bytes = plan.arena_bytes();
         self.arena_bytes = arena_bytes;
         if arena_bytes != 0 {
-            // SAFETY: the caller's: the plan's bytes from `base` are the table's span and the
-            // arena's after it, the pools' alone while they live.
-            self.arena = unsafe { PayloadArena::new(base.add(plan.table.bytes()), arena_bytes) };
+            // SAFETY: the caller's: the plan's bytes from `base` are the table's span, the marks and
+            // the arena's after them, the pools' alone while they live.
+            self.arena =
+                unsafe { PayloadArena::new(self.marks().add(plan.mark_bytes()), arena_bytes) };
         }
+        if !zeroed {
+            // SAFETY: the caller's: the marks lie among the plan's bytes from `base`, the pools'
+            // alone, and no slot is out.
+            unsafe { self.marks().write_bytes(0, plan.mark_bytes()) };
+        }
+    }
+
+    /// The first byte of the marks of the slots ([`mark_bytes`]), after the slots and before the
+    /// payload arena: the laying writes the arena's first bytes, so the marks take a host no page
+    /// of their own.
+    fn marks(&self) -> NonNull<u8> {
+        // SAFETY: the marks follow the table's span in the bytes the pools were laid over
+        // ([`Self::lay`]).
+        unsafe { self.table.base().add(self.table.bytes()) }
     }
 
     /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
@@ -1044,7 +1121,11 @@ impl Pools {
             "an object is taken from the pool of its own kind, whose slots hold it"
         );
         let size = self.table.size(pool);
-        let slot = self.table.take_place(pool);
+        let slot = self.table.take_place(pool).map(|(id, slot)| {
+            // SAFETY: a slot of this table, whose marks these are.
+            unsafe { mark(self.marks(), id) };
+            slot
+        });
         self.counted(Some(pool), size, slot)
     }
 
@@ -1145,16 +1226,19 @@ impl Pools {
     }
 
     /// Give `place` back to the pool or the arena it lies in; `false` when it lies in none of them.
-    /// A place the pools refuse (a slot given back already, as a handle copied and dropped twice
-    /// gives it, or no slot's start) is theirs all the same, so it is never handed to the heap, and
-    /// changes nothing.
+    /// A place in the pools that is no slot's start is theirs all the same, so it is never handed to
+    /// the heap, and changes nothing; nor does a slot that is not out, as a handle copied and
+    /// dropped twice gives it back ([`unmark`]).
     fn give_back(&mut self, place: NonNull<u8>) -> bool {
         let at = (place.as_ptr() as usize).wrapping_sub(self.table.base().as_ptr() as usize);
         if at >= self.table.bytes() {
             return self.give_back_payload(place);
         }
+        let marks = self.marks();
+        // SAFETY: a slot of this table, whose marks these are.
+        let out = |id| unsafe { unmark(marks, id) };
         // A refusal changes nothing; only a build that counts the slots in use reads the kind.
-        let given = self.table.give_place(place);
+        let given = self.table.give_place(place, out);
         #[cfg(not(any(test, feature = "object-pool")))]
         let _ = given;
         #[cfg(any(test, feature = "object-pool"))]
@@ -1805,7 +1889,12 @@ pub(crate) fn each_held_past(held: &Held, mut past: impl FnMut(&'static str, usi
 pub(crate) fn reserved_bytes() -> usize {
     RESERVED.with(|reserved| {
         reserved.region().map_or(0, |pools| {
-            pools.table.bytes().saturating_add(pools.arena_bytes)
+            let slots = (0..POOLS).map(|pool| pools.table.capacity(pool)).sum();
+            pools
+                .table
+                .bytes()
+                .saturating_add(pools.arena_bytes)
+                .saturating_add(mark_bytes(slots))
         })
     })
 }
@@ -2930,7 +3019,7 @@ mod tests {
         assert_eq!(plan.slots()[Kind::CancellationToken as usize], 3);
         assert_eq!(plan.sizes()[Kind::CancellationToken as usize], token);
         assert_eq!(plan.slots().iter().sum::<usize>(), 3, "no other pool");
-        assert_eq!(plan.bytes(), Ok(3 * token));
+        assert_eq!(plan.bytes(), Ok(3 * token + mark_bytes(3)));
         let built = BUILT_PLAN.expect("the build's counts make pools");
         assert_eq!(
             built.slots()[Kind::CancellationToken as usize],
@@ -3059,7 +3148,8 @@ mod tests {
         assert_eq!(plan.slots().iter().sum::<usize>(), 9);
         assert_eq!(
             plan.bytes(),
-            Ok(3 * sample_size + 2 * config_size + 4 * encoding_size)
+            Ok(3 * sample_size + 2 * config_size + 4 * encoding_size + SLOT_ALIGN),
+            "nine marks in one alignment of a slot"
         );
     }
 
@@ -3094,25 +3184,63 @@ mod tests {
     }
 
     /// A slot given back twice, as a handle copied and dropped twice gives it, stays the pools' and
-    /// is refused the second time: the pool's free list and its count are as the first give left
-    /// them, so the slot is handed out once and the pool is full after it. Turned red by a give
-    /// that links a free slot again (the slot is handed out twice), or by a refusal handed to the
-    /// heap.
+    /// is refused the second time, whether the pool was full before it, holds another slot or holds
+    /// none: its free list and its counts are as the first give left them, so each slot is handed
+    /// out once. What a holder wrote in its slot decides nothing. Turned red by a give that asks no
+    /// mark (the slot is handed out twice), a mark a give leaves set, one laid from memory not
+    /// cleared, or a refusal handed to the heap.
     #[test]
     fn a_slot_given_back_twice_is_refused_and_handed_out_once() {
-        let mut memory = Memory([0; 512]);
+        let mut memory = Memory([0xA5; 512]);
         let plan = plan_of(&[(Kind::Sample, 2, 16)]);
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
         let mut pools = unsafe { Pools::over(base, &plan, false) };
-        let first = pools.take(Kind::Sample, 16).expect("a free slot");
-        let _second = pools.take(Kind::Sample, 16).expect("a free slot");
-        assert!(pools.give_back(first));
-        assert!(pools.give_back(first), "the pools' place, never the heap's");
-        assert_eq!(pools.held(), 1, "the refusal counts nothing");
-        assert_eq!(pools.report(0).in_use, 1);
-        assert_eq!(pools.take(Kind::Sample, 16), Some(first));
-        assert_eq!(pools.take(Kind::Sample, 16), None, "both slots held");
+        assert!(pools.give_back(base), "the pools' place, never handed out");
+        assert_eq!(pools.held(), 0);
+        for byte in [0u8, 0xFF] {
+            let first = pools.take(Kind::Sample, 16).expect("a free slot");
+            let second = pools.take(Kind::Sample, 16).expect("a free slot");
+            assert_eq!(pools.take(Kind::Sample, 16), None, "the pool is full");
+            for slot in [first, second] {
+                // SAFETY: the slot is held here, of sixteen bytes.
+                unsafe { slot.write_bytes(byte, 16) };
+            }
+            assert!(pools.give_back(first));
+            assert!(pools.give_back(first), "the pools' place, never the heap's");
+            assert_eq!(pools.held(), 1, "the refusal counts nothing");
+            assert_eq!(pools.report(0).in_use, 1);
+            assert_eq!(pools.take(Kind::Sample, 16), Some(first));
+            assert_eq!(pools.take(Kind::Sample, 16), None, "both slots held");
+            assert!(pools.give_back(first) && pools.give_back(second));
+            assert!(pools.give_back(second), "refused with no slot held");
+            assert_eq!((pools.held(), pools.report(0).in_use), (0, 0));
+        }
+    }
+
+    /// A pool's slots are marked each in a bit of its own, past the first byte of the marks and
+    /// among the slots of the pools before it. Turned red by a mark found by the slot's place in
+    /// its pool alone, or a bit two slots share.
+    #[test]
+    fn each_slot_has_a_mark_of_its_own() {
+        let mut memory = Memory([0; 512]);
+        let plan = plan_of(&[(Kind::Config, 7, 16), (Kind::Sample, 10, 16)]);
+        assert_eq!(plan.mark_bytes(), SLOT_ALIGN, "three bytes of marks");
+        assert_eq!(mark_bytes(8 * SLOT_ALIGN), SLOT_ALIGN);
+        assert_eq!(mark_bytes(8 * SLOT_ALIGN + 1), 2 * SLOT_ALIGN);
+        assert_eq!(mark_bytes(0), 0);
+        let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
+        // SAFETY: the memory is aligned, long enough and used by nothing else.
+        let mut pools = unsafe { Pools::over(base, &plan, true) };
+        let mut held = alloc::vec::Vec::new();
+        for (kind, slots) in [(Kind::Config, 7), (Kind::Sample, 10)] {
+            held.extend((0..slots).map(|_| pools.take(kind, 16).expect("a free slot")));
+        }
+        for (gone, &slot) in held.iter().enumerate() {
+            assert!(pools.give_back(slot));
+            assert!(pools.give_back(slot));
+            assert_eq!(pools.held(), held.len() - gone - 1);
+        }
     }
 
     /// A place goes back to the pool it lies in, found by where the pools end: past a pool of no
@@ -3142,13 +3270,18 @@ mod tests {
     }
 
     /// The slots of a pool lie inside the memory, apart and aligned; a full pool refuses and
-    /// counts it; a slot given back is the next one taken; a place outside is not the pools'.
+    /// counts it; a slot given back is the next one taken; a place outside is not the pools', and
+    /// one inside a slot is theirs and gives nothing back.
     #[test]
     fn a_full_pool_refuses_and_a_slot_given_back_is_taken_again() {
         let mut memory = Memory([0; 512]);
         let plan = plan_of(&[(Kind::Config, 2, 16), (Kind::Sample, 3, 64)]);
         let bytes = plan.bytes().expect("small");
-        assert_eq!(bytes, 2 * 16 + 3 * 64);
+        assert_eq!(
+            bytes,
+            2 * 16 + 3 * 64 + SLOT_ALIGN,
+            "the slots and the marks"
+        );
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
         // SAFETY: the memory is aligned, long enough and used by nothing else.
         let mut pools = unsafe { Pools::over(base, &plan, false) };
@@ -3193,6 +3326,12 @@ mod tests {
         assert!(!pools.give_back(outside), "past the pools' memory");
         let mut elsewhere = 0u128;
         assert!(!pools.give_back(NonNull::from(&mut elsewhere).cast()));
+        // SAFETY: inside the slot.
+        let inside = unsafe { first.add(4) };
+        assert!(
+            pools.give_back(inside),
+            "the pools' memory, no slot's start"
+        );
         assert_eq!(pools.held(), 5);
         for slot in large {
             assert!(pools.give_back(slot));
@@ -3245,7 +3384,7 @@ mod tests {
         assert_eq!(pools.report(count_of(48)).in_use, 1);
     }
 
-    /// Laying the pools over memory not said zero writes the link of each slot and nothing else; a
+    /// Laying the pools over memory not said zero writes the link of each slot and the marks; a
     /// pool hands out its slots lowest first, a slot given back before any untouched one, and
     /// refuses, counted, once all are held.
     #[test]
@@ -3258,10 +3397,12 @@ mod tests {
         let mut pools = unsafe { Pools::over(base, &plan, false) };
         // SAFETY: the pools' memory, read through the pointer they were laid over.
         let laid = unsafe { core::slice::from_raw_parts(base.as_ptr(), bytes) };
-        for (at, &byte) in laid.iter().enumerate() {
+        let (slots, marks) = laid.split_at(3 * 16);
+        for (at, &byte) in slots.iter().enumerate() {
             let link = at % 16 < wz_heap::chunks::LINK_BYTES;
             assert_eq!(byte == 0, link, "byte {at}: a slot's link and nothing else");
         }
+        assert_eq!(marks, [0; SLOT_ALIGN], "no slot is out");
         let slot = |index: usize| {
             // SAFETY: the slots lie within the memory.
             NonNull::new(unsafe { base.as_ptr().add(index * 16) }).expect("in the array")
@@ -3331,7 +3472,10 @@ mod tests {
         let base = pools.table.base();
         assert_eq!(pools.table.bytes(), aside.table.bytes());
         assert_eq!(pools.arena_bytes, aside.arena_bytes);
-        assert_eq!(Ok(pools.table.bytes() + pools.arena_bytes), plan.bytes());
+        assert_eq!(
+            Ok(pools.table.bytes() + plan.mark_bytes() + pools.arena_bytes),
+            plan.bytes()
+        );
         for (pool, &slots) in plan.slots().iter().enumerate() {
             let laid = |pools: &Pools| {
                 (
@@ -3722,17 +3866,17 @@ mod tests {
         assert_eq!((report.in_use, report.high_water), (0, bytes));
     }
 
-    /// The payload arena lies after the kinds' slots, and a plan's bytes are every pool's slots and
-    /// the arena's; an arena alone is a plan. Turned red by a plan that leaves the arena out of its
-    /// bytes, or refuses an arena alone.
+    /// The payload arena lies after the kinds' slots, and a plan's bytes are every pool's slots,
+    /// their marks and the arena's; an arena alone is a plan. Turned red by a plan that leaves
+    /// the arena or the marks out of its bytes, or refuses an arena alone.
     #[test]
     fn the_payload_arena_lies_after_the_slots() {
         let mut plan = plan_of(&[(Kind::Sample, 2, 64)]);
         plan.payload_bytes = 1040;
         assert_eq!(
             plan.bytes(),
-            Ok(2 * 64 + 1040),
-            "the kinds' slots and the arena"
+            Ok(2 * 64 + SLOT_ALIGN + 1040),
+            "the kinds' slots, their marks and the arena"
         );
         assert_eq!(Plan::of(&Counts::default()), Err(Unplanned::Empty));
         let payloads_only = Counts {
@@ -3825,11 +3969,11 @@ mod tests {
             block + HEAD,
             "the pools start past the context's head"
         );
-        let laid = pools.table.bytes() + pools.arena_bytes;
+        let laid = pools.table.bytes() + plan.mark_bytes() + pools.arena_bytes;
         assert_eq!(
             Ok(laid),
             plan.bytes(),
-            "the slots and the payload arena after them"
+            "the slots, their marks and the payload arena after them"
         );
         let (_, end) = tail.placed(laid).expect("a tail");
         assert_eq!(

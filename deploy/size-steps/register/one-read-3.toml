@@ -1,0 +1,10 @@
+title = "one read, step 3: a row closed by the look, whose input is found in one place"
+design = "docs/design/one-read.md"
+section = "1"
+status = "withdrawn"
+reason = "built and taken back on the same branch: the look told to close cost the api 64 B more than close_row apart and no operation fewer instructions; what it is told goes with step 5 (section 1)"
+families = ["peers"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+deletes = ["Session::close_row", "Session::look's own reading of the causes"]
+after = ["one-drive-3b"]

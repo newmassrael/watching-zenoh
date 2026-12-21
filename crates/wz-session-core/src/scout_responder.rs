@@ -88,6 +88,7 @@ use wz_codecs::scouting_hello::{ScoutingHelloParts, ScoutingHelloWire};
 use wz_codecs::whatami::WhatAmI;
 use wz_codecs::wire_const;
 
+use crate::credential_identity::canonical_zid;
 use crate::ext_admit::{ExtAdmission, ScoutingExtRule};
 use crate::scouting_message::{parse_scouting, ScoutingFrame};
 
@@ -350,7 +351,7 @@ fn answer_scout_under(
     // are looking FOR, which routinely includes our own role, so the echo would
     // pass the `what` gate and be answered — to ourselves.
     if let Some(zid) = body.zid.as_option() {
-        if zid.as_ref() == identity.zid.as_slice() {
+        if canonical_zid(zid.as_ref()) == canonical_zid(&identity.zid) {
             return ScoutDecision::Ignored(ScoutIgnored::SelfEcho);
         }
     }
@@ -847,6 +848,14 @@ mod tests {
         let id = peer_identity();
         assert_eq!(
             answer_scout(&id, &scout_wire(0b011, Some(OUR_ZID))),
+            ScoutDecision::Ignored(ScoutIgnored::SelfEcho),
+        );
+        // Trailing zeros are no part of a zid, so our own with one is ours still.
+        assert_eq!(
+            answer_scout(
+                &id,
+                &scout_wire(0b011, Some(&[0xAA, 0xBB, 0xCC, 0xDD, 0x00]))
+            ),
             ScoutDecision::Ignored(ScoutIgnored::SelfEcho),
         );
         // CONTROL: the same shape from a DIFFERENT node is answered, so the

@@ -10,7 +10,9 @@
 //! A put of a buffer of shared memory (`SessionApi::publish_shm_on_wire_all`), plain, by passes
 //! of an admission retry or to all of its faces or none, and a get whose value is one (`SessionApi::get_shm_on_wire`),
 //! then go to a peer that negotiated it as the buffer's descriptor, which the peer reads the buffer
-//! through, and to any other as the bytes.
+//! through, and to any other as the bytes. The C library's form (`c-library-form`) receives only what
+//! it can lend (`wz-session-core/rx-lent-only`) and refuses a descriptor, counted, so a test whose
+//! session is handed a buffer is ignored there.
 //!
 //! The links are the world's streams (`tests::sim`): a listener handed to the world and a client
 //! that dials it. The segments are the host's, which both sessions of a test map.
@@ -240,7 +242,7 @@ impl Sends {
                     "shm/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::queryable(
+                    wz_capi_port::ListenerAsk::queryable(
                         Locality::Any,
                         false,
                         false,
@@ -259,7 +261,7 @@ impl Sends {
                 .expect("the listener declares");
             return;
         }
-        let order = wz_capi_port::EntityOrder::subscriber(
+        let order = wz_capi_port::ListenerAsk::subscriber(
             Locality::Any,
             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 into.lock()
@@ -375,6 +377,10 @@ fn unshared() -> [(crate::tests::Stated, crate::tests::Stated, &'static str); 3]
 /// sends the bytes to every peer (the owner then holds it alone), or by a descriptor the peer
 /// cannot read (nothing is heard).
 #[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
 fn a_buffer_put_to_a_peer_that_reads_shared_memory_goes_as_its_descriptor() {
     each_seed(|seed| {
         assert_eq!(
@@ -395,6 +401,10 @@ fn a_buffer_put_to_a_peer_that_reads_shared_memory_goes_as_its_descriptor() {
 /// put wrote its frame inside the call at all. Turned red by a leg that takes a reference of its
 /// own for the peer while the put still holds the owner's (the header then counts two).
 #[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
 fn a_buffer_given_up_to_one_peer_is_held_by_that_peer_alone_once_its_frame_is_written() {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -451,6 +461,10 @@ fn a_buffer_given_up_to_one_peer_is_held_by_that_peer_alone_once_its_frame_is_wr
 /// key does not reach (the CONTROL's frame would leave two).
 #[cfg(feature = "local-subscriber")]
 #[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
 fn a_buffer_given_up_to_a_peer_and_an_own_subscriber_is_held_by_the_two_alone() {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -472,7 +486,7 @@ fn a_buffer_given_up_to_a_peer_and_an_own_subscriber_is_held_by_the_two_alone() 
                 own_key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::SessionLocal,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         if sample.payload_shared.is_some() {
@@ -531,6 +545,10 @@ fn a_buffer_given_up_to_a_peer_and_an_own_subscriber_is_held_by_the_two_alone() 
 /// a count of every face the put reaches (the header then counts a reference for the face sent
 /// the bytes while the reader may read the buffer).
 #[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
 fn a_buffer_given_up_to_a_reader_and_a_peer_sent_its_bytes_is_held_by_the_reader_alone() {
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -620,6 +638,10 @@ fn a_buffer_put_to_a_peer_that_does_not_read_shared_memory_goes_as_its_bytes() {
 /// bytes to every peer (`LinkLeg::offer_shm` passed over: the owner then holds the buffer alone).
 #[cfg(feature = "admission-retry")]
 #[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
 fn a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads_it() {
     each_seed(|seed| {
         assert_eq!(
@@ -647,6 +669,10 @@ fn a_buffer_put_by_passes_of_a_retry_goes_as_its_descriptor_where_the_peer_reads
 /// owner then holds the buffer alone).
 #[cfg(wz_atomic_tx)]
 #[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
 fn a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_peer_reads_it() {
     each_seed(|seed| {
         assert_eq!(
@@ -671,6 +697,10 @@ fn a_buffer_put_to_all_of_its_faces_or_none_goes_as_its_descriptor_where_the_pee
 /// does not read it.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
 fn a_get_whose_value_is_a_buffer_goes_with_its_descriptor_where_the_peer_reads_it() {
     each_seed(|seed| {
         assert_eq!(
@@ -767,6 +797,10 @@ fn offering_over_clients(default_set: bool) -> crate::tests::Stated {
 /// descriptor. Turned red by an offer that lists POSIX whatever the storage maps (the first is
 /// then sent a descriptor it cannot read, and nothing is heard).
 #[test]
+#[cfg_attr(
+    feature = "c-library-form",
+    ignore = "the C library's form receives only what it lends"
+)]
 fn a_session_over_a_storage_of_its_own_lists_the_protocols_it_maps() {
     assert_eq!(
         send_buffer(

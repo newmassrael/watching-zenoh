@@ -30,7 +30,7 @@ fn a_push_read_in_place_reaches_the_subscriber() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                     let into = into.clone();
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
@@ -89,7 +89,7 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink),
             )
             .expect("the session declares the subscriber");
         sim.reads_until(&engine, "the router to see the subscriber", || {
@@ -138,7 +138,7 @@ fn a_turn_of_the_count_of_moves_forgets_the_plans_of_the_peers_aliases() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             into.lock().unwrap().push((mark, sample.payload.to_vec()));
@@ -231,7 +231,7 @@ fn a_batch_of_many_samples_reaches_the_subscriber_in_order() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let free = session.upgrade().map(|engine| engine.session_is_free());

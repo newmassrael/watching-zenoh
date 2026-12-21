@@ -145,9 +145,8 @@ pub(in crate::engine) struct PutKey<'p> {
     /// (`wz_capi_port::SessionApi::limit_write_filter_links`), which a put that states no set of its own goes
     /// by (`link_sets::of_put`): every link for a put no filter names.
     pub(in crate::engine) links: RowLinks,
-    /// The one node its publisher is addressed to, as the filter's row keeps it
-    /// (`wz_capi_port::SessionApi::address_write_filter`), which a put that names no node of its own goes to
-    /// alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
+    /// The one node its publisher is addressed to, as the filter's row keeps it, which a put that
+    /// names no node of its own goes to alone (`Reach::of_row`): `None` for every node, and for a put no filter names.
     pub(in crate::engine) node: Option<SessionZid>,
     /// What its publisher's gates read as the put was decided (`link-history-gate`), kept in
     /// their own table beside the filter's row: `None` for a publisher no gate holds, and for a
@@ -1466,11 +1465,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The faces' leg of a put the router speaks for the session on, which no face's leg above
         // sent (`Self::put_on_faces`).
         #[cfg(feature = "router")]
-        if let (true, Answer::Through(keyexpr), PutBy::Options(opts)) = (remote, answer, put.by) {
-            // A node the put's options name is the one it goes to; otherwise its publisher's.
+        if let (true, Answer::Through(keyexpr), PutBy::Options(opts), Some(router)) =
+            (remote, answer, put.by, self.router())
+        {
+            // A node the put's options name is the one it goes to; otherwise its publisher's, read
+            // by a take of its own, which a session that routes nothing is not asked.
             #[cfg(feature = "publish-target")]
             let node = opts.target_peer.or_else(|| self.row_node(put.filter()));
-            if let Err(error) = self.route_own_put(
+            if let Err(error) = Self::route_own_put(
+                router,
                 keyexpr,
                 put.payload,
                 put.shm,
@@ -1645,8 +1648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The key `put` is named by and its wire form, read under the take `core` is, `row` its
     /// filter's row as the take looked it up: the caller's, or, for a write of a filter's entity,
     /// the key the row keeps and the declaration it holds that names the whole key, the literal
-    /// where it holds none, as the entity was declared with them
-    /// (`wz_capi_port::SessionApi::declare_filtered`). `None` for a filter the tables hold no more.
+    /// where it holds none, as the entity was declared with them. `None` for a filter the tables hold no more.
     #[inline(always)]
     pub(in crate::engine) fn key_of<'p>(
         core: &EngineState<L, C, Abi>,
@@ -1683,7 +1685,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The key the write filter's `row` keeps for its entity and its wire form: the declaration
     /// the row holds that names the whole key, the literal where it holds none, as the entity was
-    /// declared with them (`wz_capi_port::SessionApi::declare_filtered`).
+    /// declared with them.
     ///
     /// # Safety
     /// The filter stands for `'p`: the key's text lies in the session's key arena, unmoved while
@@ -2358,85 +2360,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(wait.answer(sent))
     }
 
-    /// A put's leg `leg` written to each face of `reached` where every face shares the session's
-    /// send lock and every send ends in its call, under `held`, the caller's hold of that lock:
-    /// each face in the set's order by its one send, which waits for its link's room within the
-    /// message's own deadline (`FaceSend::Send`), its place held as every send after a take holds
-    /// it (`Self::lend_after_take`) and the face marked as the send's (`SendingOn`), as
-    /// zenoh-pico's put writes each peer under its transmit lock
-    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_z_transport_tx_send_n_msg(`). The one
-    /// walk of every put's legs in this form, a prepared put's and a take's alike
-    /// (`Self::put_by_passes`), with no trait object and no walk of a pass. A face whose place
-    /// holds no link by now, or one its take did not find, passes by, as the leg answers it
-    /// (`LegAfterTake::on_no_link`). What the last face that failed came to, else `Ok(0)`; `wait`
-    /// is told which links took it.
-    // Out of line: one body for both callers, each face's send inlined in it once.
-    #[cfg(all(wz_send_lock, wz_in_place))]
-    #[inline(never)]
-    fn write_lane(
-        &self,
-        leg: &LinkLeg<'_>,
-        reached: &DroppedOn,
-        wait: &SendWait,
-        held: SendHeld<'_>,
-    ) -> Result<usize, FanoutError> {
-        // Marked as a send's holder of the send lock between its faces' sends.
-        let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-        let mut outcome = Ok(0);
-        // A lane of one face, the most of them, reads its face off the set once; a lane of more is
-        // walked in the set's order.
-        if let Some(at) = reached.only() {
-            self.write_face(leg, at, reached, wait, &mut outcome);
-        } else {
-            let mut from = 0;
-            while let Some(at) = reached.next_from(from) {
-                from = at.saturating_add(1);
-                self.write_face(leg, at, reached, wait, &mut outcome);
-            }
-        }
-        drop(held);
-        outcome
-    }
-
-    /// The face at place `at` of a put's lane `reached` written `leg` (`Self::write_lane`): its
-    /// place held as every send after a take holds it, the face marked as the send's, its one send
-    /// waiting for its link's room within the message's deadline, and settled in the put's report
-    /// where it states one (`LegAfterTake::send_on`). A failure is kept in `outcome`; a face whose
-    /// place holds no link by now, or one its take did not find, is the leg's to answer.
-    #[cfg(all(wz_send_lock, wz_in_place))]
-    #[inline(always)]
-    fn write_face(
-        &self,
-        leg: &LinkLeg<'_>,
-        at: usize,
-        reached: &DroppedOn,
-        wait: &SendWait,
-        outcome: &mut Result<usize, FanoutError>,
-    ) {
-        let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-            #[cfg(all(test, feature = "std", feature = "push"))]
-            self.takes.face_marks.fetch_add(1, Ordering::Relaxed);
-            leg.send_on(at, actions, FaceSend::Send, 0)
-        };
-        let Some(sent) = self
-            .direct
-            .get(at)
-            .and_then(|face| self.lend_after_take(face, at, reached, step))
-        else {
-            <LinkLeg<'_> as LegAfterTake<C, SinkOf<L>>>::on_no_link(leg, at);
-            return;
-        };
-        #[cfg(all(test, feature = "push"))]
-        if sent.planned {
-            self.takes.planned.fetch_add(1, Ordering::Relaxed);
-        }
-        wait.made(sent.fate);
-        if sent.outcome.is_err() {
-            *outcome = sent.outcome;
-        }
-    }
-
     /// `put` sent to the session's groups as the take that last sent its filter's bare put to
     /// every group named it (`PreparedPuts::keep_group`), with nothing of the session taken: the
     /// key, the declaration the groups are told it by and the facts that take read, each group's
@@ -2993,7 +2916,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // A session whose transport is its group sends the put there alone.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        let to_group = !core.0.engine.config.groups.is_empty();
+        let to_group = core.0.engine.config.groups > 0;
         // The groups' members after the faces, read under the take, where the groups are sent it.
         #[cfg(all(feature = "group", wz_write_reports))]
         if let Some(report) = leg.report {
@@ -4200,7 +4123,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // the session's lock where the faces share it, and where they share its send lock,
             // under that lock alone once the session's is let go of (`Self::put_on_faces`).
             #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-            if !core.0.engine.config.groups.is_empty() {
+            if core.0.engine.config.groups > 0 {
                 #[cfg(not(wz_send_lock))]
                 return self
                     .put_on_group_rows_held(
@@ -4572,7 +4495,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group has no link to send the put on: the put is the
         // group's one write, on the group whose face lies at its fixed place.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if !core.engine.config.groups.is_empty() {
+        if core.engine.config.groups > 0 {
             let group_put = Self::group_put(
                 put,
                 leg.put.send,

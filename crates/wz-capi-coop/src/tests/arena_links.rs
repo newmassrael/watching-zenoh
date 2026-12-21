@@ -12,6 +12,7 @@
 use wz_capi_port::WireKey;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
+#[cfg(not(feature = "tx-lend-only"))]
 use wz_session_core::transport_tx::{BatchLendCounts, FrameLendCounts};
 
 use super::sim::{each_seed, Sim};
@@ -34,13 +35,15 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
 
     use super::client_config;
     use super::sim::{SimUdpSocket, SESSION_HOST, STAND_IN_AT};
-    use crate::arena::{AllocatorMemory, ArenaPlan, SessionArena};
+    use crate::arena::{AllocatorMemory, SessionArena};
 
     let config = client_config().with(|config| CoopConfig {
         max_faces: 0,
         ..config
     });
-    let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
+    let plan = config
+        .plan(&SessionLimits::defaults())
+        .expect("lays an arena out");
     each_seed(|seed| {
         let _sim = Sim::new(seed);
         let session =
@@ -81,7 +84,8 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
 /// A put leaves in a slot its link took from the session's arena: whether the session stages it
 /// in a batch frame or sends it as a frame of its own, the frame is written into the slot and
 /// none is built on the heap. The counts are read before and after the put, so the slot frame is
-/// the put's.
+/// the put's. The lend-only form builds no frame on the heap and counts nothing.
+#[cfg(not(feature = "tx-lend-only"))]
 #[test]
 fn a_put_is_encoded_into_a_slot_the_arena_lent() {
     each_seed(|seed| {
@@ -125,6 +129,7 @@ fn one_slot_a_link_carries_a_run_of_puts() {
         let router = sim.stand_in(CatchAll::Held);
         let engine = sim.open_ip(sim.config());
         sim.reads_until(&engine, "the link to be up", || engine.faces_up() == 1);
+        #[cfg(not(feature = "tx-lend-only"))]
         let before = engine.lend_counts().expect("the link is up");
         for n in 0..16u8 {
             engine
@@ -145,16 +150,19 @@ fn one_slot_a_link_carries_a_run_of_puts() {
                     == 16
             })
         });
-        let (batch, whole) = engine.lend_counts().expect("the link is up");
-        assert!(
-            batch.slot_frames + whole.slot_frames > before.0.slot_frames + before.1.slot_frames,
-            "the puts left from the slot: {batch:?} {whole:?}"
-        );
-        assert_eq!(
-            (batch.heap_no_slot, batch.heap_short_slot, whole.heap_frames),
-            (0, 0, 0),
-            "no frame was built on the heap for want of a second slot: {batch:?} {whole:?}"
-        );
+        #[cfg(not(feature = "tx-lend-only"))]
+        {
+            let (batch, whole) = engine.lend_counts().expect("the link is up");
+            assert!(
+                batch.slot_frames + whole.slot_frames > before.0.slot_frames + before.1.slot_frames,
+                "the puts left from the slot: {batch:?} {whole:?}"
+            );
+            assert_eq!(
+                (batch.heap_no_slot, batch.heap_short_slot, whole.heap_frames),
+                (0, 0, 0),
+                "no frame was built on the heap for want of a second slot: {batch:?} {whole:?}"
+            );
+        }
     });
 }
 

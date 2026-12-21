@@ -6,7 +6,8 @@
     feature = "link-tcp",
     feature = "time-base",
     feature = "session-step",
-    feature = "config-drive"
+    feature = "config-drive",
+    feature = "multi-thread"
 ))]
 
 //! The memory a program provides for its sessions (`zext_memory_provide`), reached through the

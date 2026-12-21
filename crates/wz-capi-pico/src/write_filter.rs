@@ -42,21 +42,23 @@
 //! the key they were held on, which a client's do not
 //! (`keyexpr::retraction_names_key`).
 
-use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, FilteredPut, FilteredRequest, InterestRule, Refusal,
-};
+use core::ptr::NonNull;
+
+use wz_capi_port::{EntityRow, FilterId, Refusal};
+use wz_session_core::session_tables::own_key::Asking;
+use wz_session_core::session_tables::{FilterFacts, Plane, KEY_LOAN_WORDS};
 use wz_session_core::WhatAmI;
 
-use crate::keyexpr::DeclaredKeyexpr;
+use crate::abi::z_loaned_keyexpr_t;
+use crate::entity_handle::{handle_at, BlockWord, EntityHandle};
 // A build of one engine calls the engine through its own type; the reads of a filter's links are
 // the port's trait's alone, which is in scope for them.
 #[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::prelude::*;
 #[cfg(wz_publisher_record)]
-use crate::refusal::refusal_code;
-use crate::refusal::{declare_refusal_code, Door};
-use crate::result::ZResult;
-use crate::session::{EngineHold, PicoSessionHandle};
+use crate::refusal::{refusal_code, Door};
+use crate::result::{ZResult, Z_ERR_NULL, Z_ERR_SESSION_CLOSED};
+use crate::session::{EngineHold, PicoSessionHandle, RowAsk};
 
 /// This session's own role: pico's `zn->_mode`, kept in the handle at open
 /// ([`crate::session_ext::PicoSessionExt`]) because nothing downstream of the
@@ -77,28 +79,25 @@ pub(crate) fn session_mode(handle: &PicoSessionHandle) -> WhatAmI {
 /// The registry is the port's [`Engine`], which is all the client surface (keys,
 /// publishers, subscribers, matching, write filters) and the advanced plane may
 /// name (`docs/capi-pico-on-coop-engine.md`).
+#[cfg(any(
+    feature = "advanced",
+    all(feature = "queryable", feature = "admin-space"),
+    all(test, feature = "peer", feature = "link-tcp")
+))]
 #[derive(Clone, Copy)]
 pub(crate) struct PicoSession<'a> {
     pub(crate) engine: &'a EngineHold,
     pub(crate) mode: WhatAmI,
     /// The session's `entity-key-declaration`, which an entity declared through it declares its
-    /// key by: kept in the builds whose composites declare a token or a queryable through it.
-    #[cfg(any(
-        all(
-            feature = "liveliness",
-            any(
-                feature = "advanced",
-                all(test, feature = "peer", feature = "link-tcp")
-            )
-        ),
-        all(
-            feature = "queryable",
-            any(feature = "advanced", feature = "admin-space")
-        )
-    ))]
+    /// key by.
     pub(crate) entity_keys: crate::session_ext::EntityKeys,
 }
 
+#[cfg(any(
+    feature = "advanced",
+    all(feature = "queryable", feature = "admin-space"),
+    all(test, feature = "peer", feature = "link-tcp")
+))]
 impl<'a> PicoSession<'a> {
     /// The session behind a borrowed handle: its drive's engine, its role and the rule its
     /// entities declare their keys by, where the handle keeps them.
@@ -106,156 +105,43 @@ impl<'a> PicoSession<'a> {
         Self {
             engine: crate::session::engine_held(handle),
             mode: handle.ext.mode,
-            #[cfg(any(
-                all(
-                    feature = "liveliness",
-                    any(
-                        feature = "advanced",
-                        all(test, feature = "peer", feature = "link-tcp")
-                    )
-                ),
-                all(
-                    feature = "queryable",
-                    any(feature = "advanced", feature = "admin-space")
-                )
-            ))]
             entity_keys: handle.ext.entity_keys(),
         }
     }
 }
 
-/// A filtered entity as its declaration left it ([`declare_filtered`]): its write filter and what
-/// the engine answered of it.
-pub(crate) struct Filtered {
-    /// The entity's write filter.
-    pub(crate) filter: WriteFilter,
-    /// What the engine answered of the entity: its id, its key as the record keeps it and as its
-    /// declaration names it, and the row's words the key is lent from, the loan written there.
-    pub(crate) declared: wz_capi_port::DeclaredFiltered,
-}
-
-/// Declare an entity's key `keyexpr` (`existing` when the caller's key is that declaration
-/// already), its id and its write filter on `plane`, by one request to the engine
-/// ([`wz_capi_port::SessionApi::declare_filtered`]), the filter's record keeping `schema`, the
-/// schema of the entity's encoding, its id and `plain`, the plain way a write of it that brings
-/// nothing of its own is sent (`None` for the general way); then the loan of its key written in
-/// the row's words the engine names, which are all its handle reads it by. An engine whose record
-/// lends no key or no words refuses the entity as a closed session's, `Z_ERR_GENERIC`; every
-/// refusal of the engine is answered by its cause ([`Door::WriteFilter`]). One body for the
-/// publisher and the querier; `destination` is where the entity sends, which says whose
-/// declarations its filter counts, as pico's takes its entity's locality
-/// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_create`);
-/// every write of the entity is limited to `links`, which its door admitted (`Any` for none),
-/// and addressed to `node` alone, which its door admitted too (`None` for every node); an engine
-/// that cannot honour a set or a node refuses the entity with `ZEXT_ERR_UNSUPPORTED`. The entity is
-/// declared on the text of `keyexpr` as it is held.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn declare_filtered(
-    session: PicoSession<'_>,
-    plane: FilterPlane,
-    keyexpr: &str,
-    existing: Option<&DeclaredKeyexpr>,
-    destination: wz_session_core::locality::Locality,
-    schema: Option<&[u8]>,
-    links: wz_session_core::link_restriction::EntityLinks,
+/// What the session's declaration is asked of the write filter of a publisher or a querier of a
+/// session whose role is `mode`: what it counts (`plane`), the word of what every write of the
+/// entity is sent with (`word`, [`FilterFacts::word`]), whose destination says whose declarations
+/// it counts, as pico's filter takes its entity's locality
+/// (`vendor/zenoh-pico/src/net/filtering.c` @ `_z_write_filter_create`), the timeout every get of
+/// a querier is asked with, the one node its writes are addressed to (`None` for every node), the
+/// schema of its encoding, and whether a write that brings nothing of its own may go the plain way
+/// (`plain`). Its Interest is asked by pico's rule of the session's role, see the module doc: a
+/// client always, aggregated; a peer only while a router is among its peers.
+pub(crate) fn filter_ask<'k>(
+    mode: WhatAmI,
+    plane: Plane,
+    (word, timeout_ms): (u32, u32),
     node: Option<wz_session_core::session_zid::SessionZid>,
-    plain: Option<wz_session_core::publish_options::QosLevels>,
-) -> Result<Filtered, ZResult> {
-    let engine = session.engine;
-    // The filter's Interest names the key by the caller's declaration, which must then be told to
-    // every link the Interest is asked of: the entity's set where the engine asks only the set's
-    // links, every link where it asks every link whatever set the writes go by.
-    let asked_on = if links.set().is_restricted() && engine.asks_write_filters_on_link_set() {
-        wz_session_core::link_restriction::RowLinks::keeping(links.set())
-    } else {
-        wz_session_core::link_restriction::RowLinks::ANY
-    };
-    let declared = engine
-        .declare_filtered(FilteredRequest {
-            keyexpr,
-            held: existing.and_then(|existing| existing.held_on(engine, asked_on)),
-            plane,
-            interest: interest_rule(session.mode),
-            destination,
-            schema,
-            links,
-            node,
-            plain,
-        })
-        .map_err(|refused| declare_refusal_code(refused, Door::WriteFilter))?;
-    // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
-    // it, and no one reads them before the entity's handle is handed out; that handle holds a
-    // count of the engine the loan names while the loan is lent.
-    unsafe { crate::keyexpr::write_row_owner(declared.loan, engine) };
-    Ok(Filtered {
-        filter: WriteFilter {
-            id: declared.filter,
+    schema: Option<&'k [u8]>,
+    plain: bool,
+) -> RowAsk<'k, 'static> {
+    let client = mode == WhatAmI::Client;
+    RowAsk::WriteFilter {
+        plane,
+        word,
+        timeout_ms,
+        node,
+        aggregate: client,
+        asks: if client {
+            Asking::Always
+        } else {
+            Asking::WhileRouterPeer
         },
-        declared,
-    })
-}
-
-/// What the door of a filtered entity reads before the entity is declared ([`door_entity`]).
-pub(crate) struct DoorEntity<'a> {
-    /// The session's handle, whose policy a publisher reads what its doors admit by.
-    #[cfg(any(
-        feature = "publish-retry",
-        feature = "publication-targets",
-        feature = "congestion-control-check"
-    ))]
-    pub(crate) handle: &'a PicoSessionHandle,
-    pub(crate) session: PicoSession<'a>,
-    pub(crate) key: &'a str,
-    /// The declaration the caller's key is, where it is one.
-    pub(crate) existing: Option<&'a DeclaredKeyexpr>,
-    /// The set of links the entity's writes are limited to.
-    pub(crate) links: wz_session_core::link_restriction::EntityLinks,
-}
-
-/// What the publisher's door and the querier's read before they declare their entity: the session
-/// and the key (`crate::session::declaration_prologue`, a closed session met by the declaration),
-/// and the set of links the door admitted (`links`), or, for a door that stated none, the one the
-/// entity's own row of the closed key set names, the row of `kind` on the key.
-///
-/// # Safety
-/// `zs` and `keyexpr` are null or live loans, which outlive the answer.
-#[inline(never)]
-pub(crate) unsafe fn door_entity<'a>(
-    zs: *const crate::session::z_loaned_session_t,
-    keyexpr: *const crate::abi::z_loaned_keyexpr_t,
-    kind: wz_session_core::key_gate::EntityKind,
-    links: wz_session_core::link_restriction::EntityLinks,
-) -> Result<DoorEntity<'a>, ZResult> {
-    #[cfg(feature = "entity-link-table")]
-    let mut set = links.set();
-    // SAFETY: the caller's.
-    let (handle, key) = unsafe {
-        crate::session::declaration_prologue(
-            zs,
-            keyexpr,
-            crate::session::OnClosed::Declare,
-            crate::session::Told::Filter,
-            #[cfg(feature = "entity-link-table")]
-            (Some(kind), &mut set),
-        )
-    }?;
-    #[cfg(feature = "entity-link-table")]
-    let links = links.with_set(set);
-    #[cfg(not(feature = "entity-link-table"))]
-    let _ = kind;
-    Ok(DoorEntity {
-        #[cfg(any(
-            feature = "publish-retry",
-            feature = "publication-targets",
-            feature = "congestion-control-check"
-        ))]
-        handle,
-        session: PicoSession::of(handle),
-        key,
-        // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
-        existing: unsafe { crate::keyexpr::declared_of(keyexpr) },
-        links,
-    })
+        schema,
+        plain,
+    }
 }
 
 #[cfg(test)]
@@ -288,25 +174,170 @@ fn row_read() {
 /// listener as a callback of the filter's row and retires it with the filter. A background
 /// listener, which has no handle, goes with it too.
 ///
-/// It names no engine: its owner reaches the engine of the session it is declared in (through its
-/// place's lender, for an entity a program holds) and hands it to each call, and retracts the
-/// filter with it ([`Self::retract`]) before it lets go of the filter, while the declaration the
-/// filter's Interest names still stands: upstream's order (`_z_undeclare_publisher` clears the
-/// filter, then the key).
-#[repr(transparent)]
+/// It is all a publisher and a querier are past their session: their row keeps the key and its
+/// declaration, how the wire names the key, the loan of it, the id, what every write or get is
+/// sent with and the set of links, and lets it all go with the filter. It names no engine: its
+/// owner reaches the engine of the session it is declared in and hands it to each call, and
+/// retracts the filter with it before it lets go of it, while the declaration the filter's Interest
+/// names still stands: upstream's order (`_z_undeclare_publisher` clears the filter, then the key).
+/// A program's block holds it with that engine ([`FilterHandle`]); a composite keeps it beside what
+/// it adds, as an advanced publisher is a `z_declare_publisher` and another one for its beacon
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+/// `_Z_RETURN_IF_ERR(z_declare_publisher(zs, &pub->_val._publisher, keyexpr, &opt.publisher_options));`).
+#[repr(C)]
 pub(crate) struct WriteFilter {
-    /// What the filter counts, on which key and whether the session's own entities count are the
-    /// engine's, kept with this id, and its listeners count the same.
-    id: FilterId,
+    /// Its row: what the filter counts, on which key and whether the session's own entities count
+    /// are the row's, and its listeners count the same.
+    row: BlockWord,
+    /// The loan of the entity's key, in the words of its row, written at its declaration, with the
+    /// facts of the entity beside it ([`FilterFacts::beside_loan`]): its id and the word of what it
+    /// sends every write with, which a write reads whole with no lock and a change of a publisher's
+    /// settings stores whole. A row stays where it was put while it stands under every storage
+    /// policy (`Storage::Rows`: a fixed or lent buffer, an on-use column taken whole at its first
+    /// row, a growable one's chunks only ever added), so the address holds while the filter does,
+    /// which is while its entity does.
+    loan: NonNull<[usize; KEY_LOAN_WORDS]>,
+}
+
+/// What a publisher's and a querier's owned C block holds: a weak hold of its session's engine, as
+/// zenoh-pico's publisher holds its session (`vendor/zenoh-pico/src/api/api.c` @
+/// `_z_session_rc_t sess_rc = _z_session_weak_upgrade_if_open(&pub->_zn);`), and its write filter.
+pub(crate) type FilterHandle = EntityHandle<WriteFilter>;
+
+/// The handle the owned or loaned block of a publisher or a querier at `block` holds; `None` for a
+/// null pointer and a null block.
+///
+/// # Safety
+/// `block` is null or a publisher's or a querier's owned or loaned block, whose handle stands while
+/// it is borrowed.
+pub(crate) unsafe fn filtered_at<'a>(block: *const core::ffi::c_void) -> Option<&'a FilterHandle> {
+    // SAFETY: the caller's.
+    unsafe { handle_at(block) }
+}
+
+/// `body` run on the write filter of the publisher or the querier whose block is `block`, on its
+/// session's engine held for the call: what a matching door reads the status of and declares a
+/// listener on. On `Z_ERR_NULL` for a null pointer or a null block, and `Z_ERR_SESSION_CLOSED` once
+/// its session is gone.
+///
+/// # Safety
+/// As [`filtered_at`]'s, for the call.
+pub(crate) unsafe fn with_filter<R>(
+    block: *const core::ffi::c_void,
+    body: impl FnOnce(Result<FilterOn<'_>, ZResult>) -> R,
+) -> R {
+    // SAFETY: the caller's.
+    let Some(handle) = (unsafe { filtered_at(block) }) else {
+        return body(Err(Z_ERR_NULL));
+    };
+    match handle.engine() {
+        Some(engine) => body(Ok(handle.entity().filter_on(&engine))),
+        None => body(Err(Z_ERR_SESSION_CLOSED)),
+    }
+}
+
+impl FilterHandle {
+    /// The loan `z_publisher_keyexpr` and `z_querier_keyexpr` hand back ([`WriteFilter::lend`]);
+    /// null once the entity's session is gone.
+    pub(crate) fn loaned_keyexpr(&self) -> *const z_loaned_keyexpr_t {
+        self.engine()
+            .map_or(core::ptr::null(), |engine| self.entity().lend(&engine))
+    }
+
+    /// What `z_publisher_id` and `z_querier_id` report: the `eid` the filter's row keeps, with the
+    /// engine whose session's zid it is said of; the null id's `eid`, `0`, once the session closed;
+    /// none once it is gone.
+    #[cfg(feature = "unstable-api")]
+    pub(crate) fn global_id(&self) -> Option<(EngineHold, wz_session_core::wire_id::EntityId)> {
+        let engine = self.engine()?;
+        let eid = self.entity().entity_id(&engine);
+        Some((engine, eid))
+    }
 }
 
 impl WriteFilter {
-    /// The engine's name of this filter, through which a get of the querier holding it is asked
-    /// ([`wz_capi_port::GetOrder::filter`]), and an advanced publisher's gate on
-    /// its links is stated on (`link-history-gate`).
-    #[cfg(any(feature = "query", feature = "link-history-gate"))]
+    /// The write filter the session of `engine` declared as `row`, whose key is lent in `loan`
+    /// ([`crate::door::declare_by`]), the engine written as the owner of that loan.
+    pub(crate) fn declared(
+        engine: &EngineHold,
+        (row, loan): (EntityRow, NonNull<[usize; KEY_LOAN_WORDS]>),
+    ) -> Self {
+        // SAFETY: the words lie in the filter's row, which stands until the entity's owner retracts
+        // it, and no one reads them before the entity's handle is handed out; that handle holds a
+        // count of the engine the loan names while the loan is lent.
+        unsafe { crate::keyexpr::write_row_owner(loan, engine) };
+        Self {
+            row: BlockWord::new(row.bits()),
+            loan,
+        }
+    }
+
+    /// The filter's row.
+    fn row(&self) -> EntityRow {
+        EntityRow::from_bits(self.row.get())
+    }
+
+    /// The engine's name of this filter, which a write or a get of its entity is asked through
+    /// ([`wz_capi_port::GetOrder::filter`]), and an advanced publisher's gate on its links is stated
+    /// on (`link-history-gate`).
     pub(crate) fn id(&self) -> FilterId {
-        self.id
+        self.row().row_id()
+    }
+
+    /// The filter on `engine`, its session's.
+    pub(crate) fn filter_on<'a>(&'a self, engine: &'a EngineHold) -> FilterOn<'a> {
+        FilterOn {
+            filter: self,
+            engine,
+        }
+    }
+
+    /// The loan of the entity's key, in the words of the filter's row, written as it was
+    /// declared; null once its session on `engine` is closed. Read where the entity keeps
+    /// it, with no lock of the session taken.
+    pub(crate) fn lend(&self, engine: &EngineHold) -> *const z_loaned_keyexpr_t {
+        if engine.is_closed() {
+            return core::ptr::null();
+        }
+        self.loan.as_ptr().cast_const().cast()
+    }
+
+    /// The words of the filter's row the entity's key is lent in, which stand while the entity
+    /// does.
+    #[cfg(feature = "query")]
+    pub(crate) fn key_words(&self) -> NonNull<[usize; KEY_LOAN_WORDS]> {
+        self.loan
+    }
+
+    /// The facts the filter's row keeps of the entity beside the loan of its key, read where they
+    /// lie with no lock of the session taken; `None` once its session on `engine` is closed, which
+    /// undeclares the row.
+    pub(crate) fn facts<'a>(&'a self, engine: &EngineHold) -> Option<&'a FilterFacts> {
+        if engine.is_closed() {
+            return None;
+        }
+        // SAFETY: the loan is the row's, which stands while the entity does on an open session: its
+        // owner retracts the filter only as it lets the entity go.
+        Some(unsafe { self.facts_standing() })
+    }
+
+    /// [`Self::facts`] of a row that stands.
+    ///
+    /// # Safety
+    /// The filter's row stands for `'a`: its session is open and held so, or the caller holds the
+    /// row.
+    pub(crate) unsafe fn facts_standing(&self) -> &FilterFacts {
+        // SAFETY: the caller's.
+        unsafe { FilterFacts::beside_loan(self.loan) }
+    }
+
+    /// The `eid` half of the global id of the entity, as the filter's row on `engine` keeps it;
+    /// `0`, the null id's, once its session closed.
+    #[cfg(any(feature = "advanced", feature = "unstable-api"))]
+    // Out of line: the id doors read it by this one body.
+    #[inline(never)]
+    pub(crate) fn entity_id(&self, engine: &EngineHold) -> wz_session_core::wire_id::EntityId {
+        self.facts(engine).map_or(0, FilterFacts::entity)
     }
 
     /// Declare a matching listener on this filter (pico `_z_matching_listener_register` on
@@ -320,13 +351,13 @@ impl WriteFilter {
         engine: &EngineHold,
         sink: crate::session::Matching,
     ) -> Result<EntityRow, Refusal> {
-        engine.declare_filter_matching_listener(self.id, sink)
+        engine.declare_filter_matching_listener(self.id(), sink)
     }
 
     /// pico `_z_write_filter_active`: `true` when nothing has said it matches,
     /// which is when the entity must send nothing.
     pub(crate) fn active(&self, engine: &EngineHold) -> bool {
-        engine.write_filter_active(self.id)
+        engine.write_filter_active(self.id())
     }
 
     /// Whether the filter keeps a get from being sent: [`Self::active`], unless the session
@@ -335,7 +366,7 @@ impl WriteFilter {
     /// a delete are judged by the engine in the step that sends them ([`Self::publish`]).
     #[cfg(feature = "query")]
     pub(crate) fn holds_back(&self, engine: &EngineHold) -> bool {
-        engine.write_filter_holds_back(self.id)
+        engine.write_filter_holds_back(self.id())
     }
 
     /// State again how a write of this filter's entity that brings nothing of its own goes the
@@ -350,7 +381,7 @@ impl WriteFilter {
             wz_session_core::session_tables::KeyexprRef,
         )>,
     ) {
-        engine.keep_write_filter_plain(self.id, plain);
+        engine.keep_write_filter_plain(self.id(), plain);
     }
 
     /// Change what this filter's entity sends with under one hold of its session: `change` is lent
@@ -366,14 +397,14 @@ impl WriteFilter {
             &crate::session::HeldFilter<'_>,
         ) -> (R, Option<wz_session_core::locality::Locality>),
     ) -> Option<R> {
-        engine.change_write_filter(self.id, change)
+        engine.change_write_filter(self.id(), change)
     }
 
     /// Whether every write of this filter's entity is addressed to one node, which is fixed when
     /// the entity is declared (`wz_capi_coop::Session::write_filter_addressed`).
     #[cfg(feature = "publication-targets")]
     pub(crate) fn addressed(&self, engine: &EngineHold) -> bool {
-        engine.write_filter_addressed(self.id)
+        engine.write_filter_addressed(self.id())
     }
 
     /// Keep `bytes` zero bytes with the filter's row under the hold `held` is lent under, or find
@@ -388,20 +419,6 @@ impl WriteFilter {
             .map_err(|refused| refusal_code(refused, Door::WriteFilter))
     }
 
-    /// A put or a delete of the entity this filter is for, unless the filter holds it back: the
-    /// engine's one entry for it (`publish_filtered`), on the key the engine's record of the filter
-    /// keeps and names. A write with no options of its own (`FilteredWrite::Bare`, the row's
-    /// facts) goes the plain way the row keeps from the declaration, and is answered `NotPlain`,
-    /// nothing sent, where it is not plain on the node.
-    pub(crate) fn publish(
-        &self,
-        engine: &EngineHold,
-        payload: &[u8],
-        write: wz_capi_port::FilteredWrite<'_>,
-    ) -> FilteredPut {
-        engine.publish_filtered(self.id, payload, write)
-    }
-
     /// The words the ABI keeps the loan of the entity's key in, where the filter's record on
     /// `engine` keeps them; `None` once the filter is gone or its session closed.
     // Read by the tests of a peer's lent keys alone, which reach a router over TCP.
@@ -411,14 +428,19 @@ impl WriteFilter {
         engine: &EngineHold,
     ) -> Option<core::ptr::NonNull<[usize; wz_session_core::session_tables::KEY_LOAN_WORDS]>> {
         row_read();
-        engine.filter_key_loan(self.id)
+        engine.filter_key_loan(self.id())
     }
 
     /// The schema the entity was declared with, where the filter's record on `engine` keeps it
     /// while the filter stands; `None` for none.
-    pub(crate) fn schema(&self, engine: &EngineHold) -> Option<wz_capi_port::BytesView> {
+    pub(crate) fn schema<'a>(&'a self, engine: &EngineHold) -> Option<&'a [u8]> {
         row_read();
-        engine.filter_schema(self.id)
+        // SAFETY: the filter's row keeps the schema while the filter stands, which it does while
+        // its entity does: its owner retracts it only as it lets the entity go, after whatever the
+        // schema is lent for.
+        engine
+            .filter_schema(self.id())
+            .map(|view| unsafe { view.bytes::<'a>() })
     }
 
     /// `bytes` zero bytes the filter's record on `engine` keeps for this ABI while the filter
@@ -431,7 +453,7 @@ impl WriteFilter {
         bytes: usize,
     ) -> Result<core::ptr::NonNull<[u8]>, ZResult> {
         engine
-            .keep_filter_room(self.id, bytes)
+            .keep_filter_room(self.id(), bytes)
             .map_err(|refused| refusal_code(refused, Door::WriteFilter))
     }
 
@@ -440,7 +462,7 @@ impl WriteFilter {
     #[cfg(wz_publisher_record)]
     pub(crate) fn room(&self, engine: &EngineHold) -> Option<core::ptr::NonNull<[u8]>> {
         row_read();
-        engine.filter_room(self.id)
+        engine.filter_room(self.id())
     }
 
     /// Reserve `count` of the session's matching listeners for this filter's entity
@@ -454,7 +476,7 @@ impl WriteFilter {
         // A session bounds its listeners below what a row counts.
         let count = u16::try_from(count).map_err(|_| crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
         engine
-            .reserve_matching_listeners(self.id, count)
+            .reserve_matching_listeners(self.id(), count)
             .map_err(|refused| refusal_code(refused, Door::WriteFilter))
     }
 
@@ -463,7 +485,7 @@ impl WriteFilter {
     #[cfg(feature = "publisher-metadata")]
     pub(crate) fn reserved_listeners(&self, engine: &EngineHold) -> u32 {
         row_read();
-        u32::from(engine.reserved_matching_listeners(self.id))
+        u32::from(engine.reserved_matching_listeners(self.id()))
     }
 
     /// Retract the filter from `engine`, the session it was declared in: the engine retires its
@@ -471,8 +493,13 @@ impl WriteFilter {
     /// inside a callback), then the filter, which releases the Interest it took. Its owner calls it
     /// once, on every path that lets go of the filter (`z_undeclare_*` and `z_*_drop` alike), and
     /// uses the filter no more.
+    #[cfg(any(
+        feature = "advanced",
+        feature = "publisher-metadata",
+        all(test, feature = "peer", feature = "link-tcp")
+    ))]
     pub(crate) fn retract(&self, engine: &crate::session::Engine) {
-        engine.undeclare_write_filter(self.id);
+        let _ = engine.undeclare_entity(self.row());
     }
 }
 
@@ -495,7 +522,7 @@ impl FilterOn<'_> {
     /// engine with no such answer in this build, and once the filter's session is closed.
     #[cfg(feature = "matching-links")]
     pub(crate) fn links(self) -> Option<wz_capi_port::FilterLinks> {
-        self.engine.write_filter_links(self.filter.id)
+        self.engine.write_filter_links(self.filter.id())
     }
 
     /// The set of links every write of the filter's entity is limited to
@@ -503,17 +530,7 @@ impl FilterOn<'_> {
     /// build, and once the filter's session is closed.
     #[cfg(feature = "link-set-reads")]
     pub(crate) fn link_set(self) -> Option<wz_session_core::link_restriction::LinkRestriction> {
-        self.engine.write_filter_link_set(self.filter.id)
-    }
-}
-
-/// When the entity's write filter asks the peers — pico's rule by the session's role, see the
-/// module doc: a client always, aggregated; a peer only while a router is among its peers.
-fn interest_rule(mode: WhatAmI) -> InterestRule {
-    if mode == WhatAmI::Client {
-        InterestRule::Aggregated
-    } else {
-        InterestRule::WhileRouterPeer
+        self.engine.write_filter_link_set(self.filter.id())
     }
 }
 
@@ -563,14 +580,20 @@ mod tests {
     /// read the other way round.
     #[test]
     fn a_clients_filter_asks_aggregated_and_a_peers_while_a_router_is_a_peer() {
-        assert_eq!(interest_rule(WhatAmI::Client), InterestRule::Aggregated);
-        assert_eq!(interest_rule(WhatAmI::Peer), InterestRule::WhileRouterPeer);
+        let asked = |mode| match filter_ask(mode, Plane::Subscribers, (0, 0), None, None, false) {
+            RowAsk::WriteFilter {
+                aggregate, asks, ..
+            } => (aggregate, asks),
+            RowAsk::Listener(_) => panic!("a write filter is asked"),
+        };
+        assert_eq!(asked(WhatAmI::Client), (true, Asking::Always));
+        assert_eq!(asked(WhatAmI::Peer), (false, Asking::WhileRouterPeer));
     }
 
     /// An entity's key is declared and named on the wire by its own declaration, its id comes off
     /// the session's counter, the loan of its key and its id lie in its filter's row's own words,
     /// and the filter it gets holds back what it sends while nothing on a session with no peer
-    /// matches. Turned red by a `declare_filtered` that answers the caller's key rather than the
+    /// matches. Turned red by a declaration that answers the caller's key rather than the
     /// record's, a loan or an id not written in the row (the session's loan and the facts' write
     /// there), or a filter declared matched.
     #[test]
@@ -586,25 +609,24 @@ mod tests {
         let handle = unsafe { session_handle(z_session_loan(&session)) }
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
-        let Filtered { filter, declared } = declare_filtered(
+        let filter = crate::pubsub::declare_publisher_part(
             pico,
-            FilterPlane::Subscribers,
             "demo/filtered",
-            None,
-            wz_session_core::locality::Locality::Remote,
-            None,
+            (crate::pubsub::PicoLevels::pico_default(), None),
             wz_session_core::link_restriction::EntityLinks::ANY,
-            None,
-            None,
         )
         .unwrap_or_else(|code| panic!("a session with room declares the key, not {code}"));
-        let loan = declared.loan;
+        let loan = filter.loan;
         // SAFETY: the engine lent the key in the record's words, which stand until the filter is
         // retracted below.
         let keyexpr = unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) };
         assert_eq!(keyexpr, "demo/filtered");
+        // SAFETY: the loan is the filter's row's, as above.
+        let named = unsafe { crate::keyexpr::declared_of(filter.lend(pico.engine)) }
+            .expect("a key of the session's")
+            .wire(EngineHold::as_ref(pico.engine));
         assert_ne!(
-            declared.own.id, 0,
+            named.mapping_id, 0,
             "the wire names the key's own declaration"
         );
         assert_eq!(
@@ -620,11 +642,7 @@ mod tests {
         }
         // SAFETY: the loan is the filter's row's, which stands until the retract.
         let facts = unsafe { wz_session_core::session_tables::FilterFacts::beside_loan(loan) };
-        assert_eq!(
-            facts.entity(),
-            declared.entity,
-            "the row keeps the entity's id"
-        );
+        assert_ne!(facts.entity(), 0, "the row keeps the entity's id");
         assert!(
             filter.active(pico.engine),
             "nothing matches on a session with no peer"
@@ -635,7 +653,7 @@ mod tests {
                 crate::session::EngineHold::as_ref(pico.engine),
             )
             .expect("the session has ids left");
-            assert!(next > declared.entity, "the entity's id was taken first");
+            assert!(next > facts.entity(), "the entity's id was taken first");
         }
         filter.retract(pico.engine);
         // SAFETY: the session is live and owned here, and given up by this call.

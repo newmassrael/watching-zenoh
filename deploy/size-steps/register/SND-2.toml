@@ -1,0 +1,12 @@
+title = "a message written into the link's record with no claim to answer for"
+design = "docs/size/steps/send-pico.md"
+section = "10"
+status = "not-started"
+families = ["transport", "publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "fold-codec"
+# What is left of the list this row held: the probes of its other bodies gave no gain (section 10).
+# Estimated: the place's share of the claim and the handing over by symbol, and half of it.
+estimate = [280, 570]
+deletes = ["RingLend::lend", "PushIo::claim", "PushIo::admit_chain"]
+after = ["SND-2c", "LNK-2"]

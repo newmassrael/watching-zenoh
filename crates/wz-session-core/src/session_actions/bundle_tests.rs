@@ -1927,14 +1927,14 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                 let (actions, sent) = (Arc::clone(&actions), Arc::clone(&sent));
                 spawn_fn(move || {
                     let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
-                    let holding = |sink: &mut crate::tx_buf::TxSink<'_>| {
+                    let holding = |out: &mut crate::tx_buf::Layout<'_>| {
                         switch_point();
                         crate::tx_buf::WireWrite::write_wire(
                             &crate::lent_control::ResponseFinalOf {
                                 request_id: 9,
                                 qos: blocking,
                             },
-                            sink,
+                            out,
                         )
                     };
                     let len = crate::transport_tx::size_hint(|| {
@@ -1943,10 +1943,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let dispatched = actions.dispatch_network_message_at(
                         super::DispatchStage::Fresh,
                         crate::transport_tx::OutboundMessage::response_final(
-                            blocking,
-                            true,
-                            len,
-                            super::as_encoder(&holding),
+                            blocking, true, len, &holding,
                         ),
                     );
                     sent.store(dispatched.is_ok(), Ordering::SeqCst);
@@ -11990,7 +11987,7 @@ mod group_tx_tests {
     use alloc::vec::Vec;
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use sce_forge_runtime::codec::{CodecError, SceSink};
+    use sce_forge_runtime::codec::CodecError;
 
     use super::PlainRuntime;
     use crate::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, SessionRuntime};
@@ -11999,7 +11996,6 @@ mod group_tx_tests {
     use crate::send_wire_error::SendWireError;
     use crate::session_init_params::{HeldDrop, TxQueueConf};
     use crate::transport_tx::{Conduit, GroupTx, GroupTxLimits, Outbound};
-    use crate::tx_buf::TxSink;
     use crate::tx_deadline::PushOutcome;
 
     /// A group's send socket that keeps each datagram it is handed, or, once its writer is gone,
@@ -12111,8 +12107,9 @@ mod group_tx_tests {
         size: 2,
     };
 
-    fn body(sink: &mut TxSink<'_>) -> Result<(), CodecError> {
-        sink.write_bytes(&[0xAA, 0xBB])
+    fn body(out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+        out.bytes(&[0xAA, 0xBB]);
+        Ok(())
     }
 
     /// A message leaves as one reliable frame of the group's first number on its one link, and
@@ -12257,7 +12254,10 @@ mod group_tx_tests {
     #[test]
     fn a_message_past_the_budget_leaves_as_a_chain_of_numbers() {
         let payload = [0x5a; 200];
-        let long = |sink: &mut TxSink<'_>| sink.write_bytes(&payload);
+        let long = |out: &mut crate::tx_buf::Layout<'_>| {
+            out.bytes(&payload);
+            Ok(())
+        };
         let (group, socket) = group_of(GroupTxLimits {
             frame_budget: 64,
             ..limits()
@@ -12292,7 +12292,10 @@ mod group_tx_tests {
     #[test]
     fn a_compressing_group_sends_each_frame_as_a_batch() {
         for (payload, shrinks) in [(&[0x5a; 600][..], true), (&[0x5a][..], false)] {
-            let write = |sink: &mut TxSink<'_>| sink.write_bytes(payload);
+            let write = |out: &mut crate::tx_buf::Layout<'_>| {
+                out.bytes(payload);
+                Ok(())
+            };
             let message = Outbound {
                 size: payload.len(),
                 ..PUT
@@ -12357,7 +12360,7 @@ mod group_tx_tests {
     #[test]
     fn a_message_its_body_refuses_is_answered_as_the_place_refused_it() {
         let (group, socket) = group();
-        let refuses = |_: &mut TxSink<'_>| Err(CodecError::InvalidUtf8);
+        let refuses = |_: &mut crate::tx_buf::Layout<'_>| Err(CodecError::InvalidUtf8);
         assert!(matches!(
             group.send(PUT, &refuses),
             Ok(PushOutcome::Refused(CodecError::InvalidUtf8))
@@ -12460,9 +12463,9 @@ mod group_tx_tests {
         let (group, _socket) = group();
         assert!(!group.sending(), "no sender at rest");
         let inside = core::cell::Cell::new(false);
-        let probe = |sink: &mut TxSink<'_>| {
+        let probe = |out: &mut crate::tx_buf::Layout<'_>| {
             inside.set(group.sending());
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &probe), Ok(PushOutcome::Pushed)));
         assert!(inside.get(), "the sender held its conduit while it wrote");
@@ -12635,11 +12638,11 @@ mod group_tx_tests {
         };
         let waited = core::cell::Cell::new(None);
         let at_once = core::cell::Cell::new(None);
-        let holding = |sink: &mut TxSink<'_>| {
+        let holding = |out: &mut crate::tx_buf::Layout<'_>| {
             link.full.store(true, Ordering::SeqCst);
             waited.set(group.send(droppable, &body).ok());
             at_once.set(group.send_at_once(droppable, &body).ok());
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
         (waited.take(), at_once.take())
@@ -12673,12 +12676,12 @@ mod group_tx_tests {
 
         let (group, link) = fillable_group(HeldDrop::WaitForRoom);
         let probed = core::cell::Cell::new(None);
-        let holding = |sink: &mut TxSink<'_>| {
+        let holding = |out: &mut crate::tx_buf::Layout<'_>| {
             link.full.store(true, Ordering::SeqCst);
             let written = core::cell::Cell::new(false);
-            let probe_body = |sink: &mut TxSink<'_>| {
+            let probe_body = |out: &mut crate::tx_buf::Layout<'_>| {
                 written.set(true);
-                body(sink)
+                body(out)
             };
             let pushed = group.route().push(
                 ConduitTake::Once,
@@ -12686,6 +12689,8 @@ mod group_tx_tests {
                     priority: Priority::DEFAULT,
                     held: false,
                     reserved: false,
+                    #[cfg(not(feature = "transport-qos"))]
+                    express: false,
                     #[cfg(feature = "link-loss-detail")]
                     control: false,
                     #[cfg(feature = "transport-lowlatency")]
@@ -12702,7 +12707,7 @@ mod group_tx_tests {
                 &probe_body,
             );
             probed.set(Some((matches!(pushed, Pushed::NotTaken), written.get())));
-            body(sink)
+            body(out)
         };
         assert!(matches!(group.send(PUT, &holding), Ok(PushOutcome::Pushed)));
         assert_eq!(
@@ -12906,12 +12911,13 @@ mod offered_push {
 mod room_ask {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use super::{params, PlainRuntime, StillClock};
     use crate::link::{
-        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot, TxSlotGrant,
+        BoxedLinkDriver, LinkDropCause, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot,
+        TxSlotGrant,
     };
     use crate::qos::Priority;
     use crate::reliability::Reliability;
@@ -12921,8 +12927,11 @@ mod room_ask {
     /// A link that has room while `room` is set or it took fewer than `free_frames` frames, and
     /// none otherwise but for an ask that may wait where `frees_on_wait` is set, which finds the
     /// room that came meanwhile; it notes the wait each ask for room was made with, lends its one
-    /// slot to every ask, and keeps each frame sent.
+    /// slot to every ask, and keeps each frame sent. While `untaken` is set its stream takes no byte
+    /// of a frame and the link lets each go, counted in `let_go`.
     struct RoomLink {
+        untaken: AtomicBool,
+        let_go: AtomicUsize,
         room: AtomicBool,
         free_frames: usize,
         frees_on_wait: bool,
@@ -12934,6 +12943,8 @@ mod room_ask {
     impl RoomLink {
         fn new(room: bool) -> Arc<Self> {
             Arc::new(Self {
+                untaken: AtomicBool::new(false),
+                let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(room),
                 free_frames: 0,
                 frees_on_wait: false,
@@ -12948,6 +12959,8 @@ mod room_ask {
         #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
         fn first_only(frees_on_wait: bool) -> Arc<Self> {
             Arc::new(Self {
+                untaken: AtomicBool::new(false),
+                let_go: AtomicUsize::new(0),
                 room: AtomicBool::new(false),
                 free_frames: 1,
                 frees_on_wait,
@@ -13027,6 +13040,10 @@ mod room_ask {
             _reliability: Reliability,
             _priority: Priority,
         ) -> LinkSendOutcome {
+            if self.untaken.load(Ordering::SeqCst) {
+                self.let_go.fetch_add(1, Ordering::SeqCst);
+                return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
+            }
             let written = self.slot.lock().expect("the slot")[start..start + len].to_vec();
             self.sent.lock().expect("the sends").push(written);
             LinkSendOutcome::Sent
@@ -13134,6 +13151,71 @@ mod room_ask {
                 "nothing is handed back ({named:?})"
             );
         }
+    }
+
+    /// A session whose sends end in their call, expiring as `keeps` says
+    /// (`tx-expiry-keeps-session`), over a link whose stream takes nothing.
+    fn untaken(
+        keeps: bool,
+    ) -> (
+        Arc<RoomLink>,
+        Arc<SessionLinkActions<PlainRuntime<true>, StillClock>>,
+    ) {
+        let link = RoomLink::new(true);
+        let mut params = params();
+        params.tx_queue.expiry_keeps_session = keeps;
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions = SessionLinkActions::<PlainRuntime<true>, StillClock>::new_generic(
+            sink, params, StillClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        link.untaken.store(true, Ordering::SeqCst);
+        (link, actions)
+    }
+
+    /// A put whose frame its link's stream took no byte of for the link's whole wait costs what one
+    /// its link had no room for costs, as the expiry policy says. Kept, the message is dropped and
+    /// its sender told, no close is ordered, and the next put leaves; its number is the one after
+    /// the dropped frame's, which is spent as zenoh-pico's is. Not kept, a close for congestion is
+    /// ordered. CONTROL: the put was handed over. Turned red by a put answered sent under the
+    /// policy that tells its sender, by a close it did not ask for, or by a number used twice.
+    #[test]
+    fn a_put_its_stream_took_nothing_of_is_settled_by_the_expiry_policy() {
+        for keeps in [true, false] {
+            let (link, actions) = untaken(keeps);
+            let put = || actions.send_plain_put_qos(key(), &[0x5a; 8], None, SEND);
+            let answer = put();
+            assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+            assert_eq!(actions.congestion_close_ordered(), !keeps);
+            if !keeps {
+                continue;
+            }
+            assert_eq!(answer, Some(Err(SendWireError::Expired)));
+            link.untaken.store(false, Ordering::SeqCst);
+            assert_eq!(put(), Some(Ok(())));
+            let sent = link.sent();
+            assert_eq!(sent.len(), 1, "the put behind it left");
+            // The second byte of a frame is its SN while it is below 128.
+            assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+        }
+    }
+
+    /// A chain of fragments ends at the first its stream took nothing of: none behind it is handed
+    /// to the link, as zenoh-pico's chain ends where its socket failed. CONTROL: the message is
+    /// longer than a frame, which the same put on a link that takes it shows. Turned red by a chain
+    /// that goes on behind a fragment its link let go.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_chain_ends_at_the_fragment_its_stream_took_nothing_of() {
+        let (link, actions) = untaken(true);
+        let put = || actions.send_plain_put_qos(key(), &[0x5a; 3000], None, SEND);
+        assert_eq!(put(), Some(Err(SendWireError::Expired)));
+        assert_eq!(link.let_go.load(Ordering::SeqCst), 1);
+        assert!(link.sent().is_empty());
+        link.untaken.store(false, Ordering::SeqCst);
+        assert_eq!(put(), Some(Ok(())));
+        assert!(link.sent().len() > 1, "CONTROL");
     }
 
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one
@@ -15342,7 +15424,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
             Reserved::Claimed
         );
         assert_eq!(
@@ -15401,7 +15483,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
             Reserved::Claimed,
             "CONTROL: room, and the slot claimed"
         );
@@ -15410,7 +15492,7 @@ mod link_place {
 
         link.full.store(true, Ordering::SeqCst);
         assert_eq!(
-            lend.reserve(&wire, 4, FRAME, &mut deadline()),
+            lend.reserve(&wire, 4, FRAME, Some(&mut deadline())),
             Reserved::NoRoom(LinkRoom::Congested)
         );
         assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
@@ -16757,9 +16839,8 @@ mod sent_whole_lend {
     }
 }
 
-/// A link's batch in its ring's one record (`RingLend`): reserved with the frame's room and
-/// recorded on the link, written where it lies, committed whole, and lost where the link no longer
-/// records it.
+/// A link's batch in its ring's one record (`RingLend`): reserved with the frame's room, written
+/// where it lies, committed whole, and lost where the link leaves.
 #[cfg(all(
     feature = "codec-push",
     feature = "codec-frame",
@@ -16900,11 +16981,10 @@ mod ring_lend {
         }
     }
 
-    /// A batch reserved with its room is recorded on its link, its bytes the record's past the
-    /// link's headroom and held to what it asked, and committed whole from that headroom, the
-    /// record let go on the link. Turned red by a lender whose bytes take in the headroom or run
-    /// past what the batch asked, one that sends from the record's first byte, or one that leaves
-    /// the record on the link after the commit.
+    /// A batch reserved with its room has the record's bytes past the link's headroom, held to what
+    /// it asked, and is committed whole from that headroom, the record no longer the lender's.
+    /// Turned red by a lender whose bytes take in the headroom or run past what the batch asked,
+    /// one that sends from the record's first byte, or one that keeps the record past the commit.
     #[test]
     fn a_batch_is_written_in_its_record_and_committed_from_it() {
         let link = Ring::new(LinkRoom::Free);
@@ -16914,12 +16994,8 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
+            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
             Reserved::Claimed
-        );
-        assert!(
-            route.own.batch_slots[0].holds(TxSlot(3)),
-            "recorded on its link"
         );
         assert_eq!(lend.bytes().len(), 8, "held to the eight bytes asked");
         lend.bytes()[..4].copy_from_slice(&[1, 2, 3, 4]);
@@ -16934,17 +17010,13 @@ mod ring_lend {
             PlaceOffer::Sent
         );
         assert_eq!(link.committed(), [alloc::vec![1, 2, 3, 4]]);
-        assert!(
-            !route.own.batch_slots[0].holds(TxSlot(3)),
-            "let go on the link"
-        );
+        assert!(lend.bytes().is_empty(), "the record is the link's");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
     }
 
-    /// A link with no room reserves nothing and records nothing, the record it lent with that
-    /// answer given back; a batch let go gives its record back once and lets go of it on the
-    /// link. Turned red by a lender that keeps a record lent with no room, or a release that
-    /// leaves it recorded or gives it back twice.
+    /// A link with no room reserves nothing, the record it lent with that answer given back; a
+    /// batch let go gives its record back once. Turned red by a lender that keeps a record lent
+    /// with no room, or a release that keeps it or gives it back twice.
     #[test]
     fn a_link_with_no_room_keeps_no_record_and_a_release_gives_one_back() {
         let link = Ring::new(LinkRoom::Congested);
@@ -16954,20 +17026,20 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
+            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
             Reserved::NoRoom(LinkRoom::Congested)
         );
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
+        assert!(lend.bytes().is_empty(), "nothing claimed");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         *link.room.lock().expect("the room") = LinkRoom::Free;
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
+            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
             Reserved::Claimed
         );
         lend.release(&wire);
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
+        assert!(lend.bytes().is_empty(), "the record is the link's");
         assert!(link.committed().is_empty());
     }
 
@@ -16988,7 +17060,7 @@ mod ring_lend {
             ..batch()
         };
         assert_eq!(
-            lend.reserve(&wire, 1024, frame, &mut deadline),
+            lend.reserve(&wire, 1024, frame, Some(&mut deadline)),
             Reserved::Claimed
         );
         assert_eq!(
@@ -16999,11 +17071,10 @@ mod ring_lend {
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(
-            lend.reserve(&wire, 1024, batch(), &mut deadline),
+            lend.reserve(&wire, 1024, batch(), Some(&mut deadline)),
             Reserved::Unlent
         );
         assert_eq!(link.aborted.load(Ordering::SeqCst), 2);
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
         assert!(lend.bytes().is_empty(), "nothing claimed");
     }
 
@@ -17021,9 +17092,9 @@ mod ring_lend {
     impl crate::tx_buf::WireWrite for Put<'_> {
         fn write_wire(
             &self,
-            sink: &mut crate::tx_buf::TxSink<'_>,
+            out: &mut crate::tx_buf::Layout<'_>,
         ) -> Result<(), sce_forge_runtime::codec::CodecError> {
-            head().write(sink, &crate::byte_run::RunRef::of(self.value))
+            head().write(out, &crate::byte_run::RunRef::of(self.value))
         }
     }
 
@@ -17041,6 +17112,8 @@ mod ring_lend {
                 priority: Priority::DEFAULT,
                 held: false,
                 reserved: false,
+                #[cfg(not(feature = "transport-qos"))]
+                express: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
@@ -17061,8 +17134,8 @@ mod ring_lend {
 
     /// A put written into the record its link lends, behind the header of the frame it opens,
     /// leaves in the call that sends it, on each channel, whatever came before it on the conduit:
-    /// each frame counted as one written in its link's record, none kept on the link and none
-    /// given back. Turned red by a frame written and not handed over, kept or given back.
+    /// none kept and none given back. Turned red by a frame written and not handed over, kept or
+    /// given back.
     #[test]
     fn a_put_in_its_links_record_leaves_in_the_call_that_sends_it() {
         let values: [(bool, &[u8]); 4] = [
@@ -17080,13 +17153,7 @@ mod ring_lend {
                 "the put of {value:?}"
             );
         }
-        let route = group.route();
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)), "none is kept");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 0, "none is given back");
-        let counted = route.tx.conduits.with_conduit(Priority::DEFAULT, |batch| {
-            batch.place.lend().frame_counts().slot_frames
-        });
-        assert_eq!(counted, 4, "each frame is counted");
         assert_eq!(link.committed().len(), 4, "each push is a frame of its own");
     }
 
@@ -17110,12 +17177,11 @@ mod ring_lend {
         assert_eq!(link.committed().len(), 1);
     }
 
-    /// A batch whose record its link no longer holds is lost, counted once, and offers nothing;
-    /// a link that leaves takes the record back and the batch is lost with it. Turned red by a
-    /// lender that writes or commits a record its link let go, or a move off a link that leaves
-    /// the record lent.
+    /// A link that leaves takes its record back and the batch in it is lost with it, so nothing of
+    /// the batch is offered after, and a lender with no batch has nothing to lose. Turned red by a
+    /// move off a link that leaves it the record, or an offer of a record its link took back.
     #[test]
-    fn a_batch_whose_link_let_go_of_its_record_is_lost() {
+    fn a_batch_whose_link_leaves_is_lost_with_its_record() {
         let link = Ring::new(LinkRoom::Free);
         let group = group(&link);
         let route = group.route();
@@ -17123,26 +17189,21 @@ mod ring_lend {
         let mut lend = RingLend::new();
         let mut deadline = PushDeadline::new(false, &tx_queue());
         assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
+            lend.reserve(&wire, 8, batch(), Some(&mut deadline)),
             Reserved::Claimed
         );
-        let _ = route.own.batch_slots[0].take();
-        assert!(!lend.holds_claim(&wire));
-        assert_eq!(lend.batch_counts().lost, 1);
+        assert!(!lend.move_off(route.own, 4, route.tx));
+        assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(
             lend.offer(&wire, 4, Priority::DEFAULT, true),
             PlaceOffer::Failed
         );
         assert!(link.committed().is_empty());
-        assert_eq!(
-            lend.reserve(&wire, 8, batch(), &mut deadline),
-            Reserved::Claimed
+        assert!(
+            lend.move_off(route.own, 4, route.tx),
+            "nothing claimed is left to lose"
         );
-        assert!(!lend.move_off(route.own, 4, route.tx));
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
-        assert!(!route.own.batch_slots[0].holds(TxSlot(3)));
-        assert_eq!(lend.batch_counts().lost, 2);
-        assert!(lend.holds_claim(&wire), "nothing claimed is left to lose");
     }
 
     /// A transport message lent outside the data's room (a handshake message) is reserved with
@@ -17161,7 +17222,9 @@ mod ring_lend {
         let link = Ring::new(LinkRoom::Congested);
         let group = group(&link);
         let route = group.route();
-        let three = lent_write(|buf| crate::tx_buf::TxBuf::append(buf, &[7, 8, 9]));
+        let three = lent_write(|room: &mut [u8]| {
+            crate::tx_buf::over_slice(room, crate::tx_buf::kept_body(&[7, 8, 9]))
+        });
         let sent = route.send_lent_on(
             route.own,
             Reliability::Reliable,
@@ -17178,7 +17241,7 @@ mod ring_lend {
             link.memory.lock().expect("the record")[..5],
             [0, 0, 7, 8, 9]
         );
-        let refused = lent_write(|_| Err(CodecError::InvalidUtf8));
+        let refused = lent_write(|_: &mut [u8]| Err(CodecError::InvalidUtf8));
         let sent = route.send_lent_on(
             route.own,
             Reliability::Reliable,

@@ -1,12 +1,24 @@
-title = "one owner of a group: a peer row of kind group, its members a column, the scout its read"
-design = "docs/size/steps/one-owner.md"
-section = "6.2"
+title = "a group run by the link's bodies: one receive, turn, life, sender and writer for both"
+design = "docs/size/steps/group-by-the-links-bodies.md"
+section = "4"
 status = "not-started"
 families = ["multicast", "scouting"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
-owner = "group-join-open-1219"
-# Its own part: what the folded rows' low estimates leave of the entity's gap, note 5.2
-# (linked at e05fe3eebb); its deletes are the holders, every body of theirs goes or becomes
-# the owner's one body. The spike of note 6.3 measures the new body before the next step.
-estimate = [3432, 4292]
-deletes = ["StepReads::take", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]
+owner = "group-session-note-1220"
+# Net of what replaces the deleted bodies (the note's section 4): the high end is each step's bound
+# by the targets of the note's section 1, which nothing has read yet, with step 1's measured 320; the
+# low end is the receive alone at its target. The open G0-* rows are folded into this one.
+# Its deletes are the holders: every body of theirs goes or becomes the owner's one body,
+# `retract_member` in the declarations' lane; the life's are ONE-group-1's.
+# Not one body yet in the tree: wz-runtime-tokio, wz-session-mcu and wz-session-lwip keep
+# MulticastDispatcher, the walks of multicast_rx.rs and GroupTxCore for their own groups. They
+# leave this engine's images at step 2 and the tree with the step that runs those engines' groups on
+# the link's record, ONE-group-engines.
+# The finished replacement's group row is 10,968 B or less on the host (the line
+# the_rows_of_a_sessions_group_take_these_bytes holds, 11,424 B at step 1): a chain holding its own
+# buffer (39e3443380) grew each of the 32 member rows by 16 B, which step 2 pays back where it makes
+# the member table's rows.
+# Step 2 lands in two halves: ONE-group-2a is the send's. The receive's, which deletes join_group,
+# GroupPlace::open, GroupPump and GroupRows, is this row's (the note's 4.1).
+estimate = [7401, 25651]
+deletes = ["GroupStep", "GroupPump", "StepReads::take", "DirectSink::retract_member", "MulticastDispatcher::meet_join_seated", "Session::next_group_member", "GroupNotes::tell_member"]

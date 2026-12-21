@@ -40,7 +40,7 @@ fn dialler(at: usize) -> [u8; 4] {
 fn a_listening_sessions_admission_takes_no_memory_once_it_is_open() {
     let sim = Sim::new(0x5eed_ad01);
     let config = listening();
-    let rows = crate::arena::links_of(&config).expect("a session the build admits");
+    let rows = config.shape().links().expect("a session the build admits");
     let engine = sim
         .open_ip_keyed(SESSION_HOST, config, admitting(), crate::OpenKeyIds::none())
         .expect("the session opens");

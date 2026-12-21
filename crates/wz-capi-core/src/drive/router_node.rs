@@ -468,11 +468,6 @@ pub(crate) fn refused_ask(stance: &OpenStance) -> Option<&'static str> {
     if !stance.session_defaults.aggregation.is_empty() {
         return Some("`aggregation/subscribers` or `aggregation/publishers`");
     }
-    // The node binds and dials on the system's sockets; the program's transport is a session's.
-    #[cfg(feature = "app-transport")]
-    if stance.app_transport.is_some() {
-        return Some("a transport the program supplies");
-    }
     // The node's faces name keys as upstream's do and read no id of a dictionary: the key ids
     // every node shares are the registry of faces' (`faces::KeyIdPlan`).
     if stance.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
@@ -991,8 +986,6 @@ async fn run_router(
         &listen,
         listen_phase,
         &links,
-        // `refused_ask` has refused a node asked to bind over the program's transport.
-        &NO_APP,
         zid,
         link_conf,
         offer,

@@ -945,6 +945,11 @@ pub struct TxPipeline {
     /// interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
     /// `keep_alive_tracker.timeout(),`).
     pub close_wait_us: u64,
+    /// `transport/link/tx/queue/congestion_control/block/wait_before_close`, in microseconds: how
+    /// long a link that writes each frame whole in the call that sends it waits with its stack
+    /// taking nothing of the frame before it ends, as the peer of a session whose blocking message
+    /// found no room for that long is let go of.
+    pub write_wait_us: u64,
 }
 
 impl TxPipeline {
@@ -953,6 +958,7 @@ impl TxPipeline {
         batching_time_limit_us: BATCHING_TIME_LIMIT_US,
         allocation: QueueAllocation::Lazy,
         close_wait_us: DEFAULT_KEEP_ALIVE_US,
+        write_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
     };
 }
 
@@ -1354,15 +1360,17 @@ pub trait BoxedLinkDriver {
         let _ = shape;
     }
 
-    /// Pace the fragments the link writes as `pacer` says, the `datagram-fragment-pacing`
-    /// policy of its established session being on: whether the link does. A link that does keeps
-    /// a fragment that is not due yet in its own queue, behind which every later frame waits, and
-    /// writes it once the session tells it a time at or past its due ([`Self::pace_to`]); a
-    /// sender waits only while that queue is full. The default paces nothing: a link whose writer
+    /// Pace the fragments the link writes as `pacer` says, where the `datagram-fragment-pacing`
+    /// policy of its established session is on, and answer whether the link keeps frames it must
+    /// be told the time for: one that paces, and one that keeps what its socket had no room for
+    /// (`multicast-send-hold`), whatever the pacer. A link that paces keeps a fragment that is not
+    /// due yet in its own queue, behind which every later frame waits, and writes it once the
+    /// session tells it a time at or past its due ([`Self::pace_to`]); a sender waits only while
+    /// that queue is full. The default paces nothing: a link whose writer
     /// keeps a clock of its own paces by its own snapshot, and a link that is not a datagram link
     /// has no datagram to pace. A driver that WRAPS another must forward this and the two below.
     #[cfg(feature = "fragment-pacing")]
-    fn pace_fragments(&self, pacer: crate::fragment_pacing::FragmentPacer) -> bool {
+    fn pace_fragments(&self, pacer: Option<crate::fragment_pacing::FragmentPacer>) -> bool {
         let _ = pacer;
         false
     }
@@ -1375,8 +1383,8 @@ pub trait BoxedLinkDriver {
         let _ = now_us;
     }
 
-    /// When the first frame a link that paces its fragments keeps is due, on the session's clock
-    /// in microseconds: `None` where it keeps none, or where what it keeps waits behind a frame
+    /// When the first frame the link keeps is due, on the session's clock in microseconds: `None`
+    /// where it keeps none, or where what it keeps waits behind a frame
     /// its session has not handed it yet, whose hand-over tells the link the time.
     #[cfg(feature = "fragment-pacing")]
     fn paced_due_us(&self) -> Option<u64> {
@@ -1947,7 +1955,8 @@ pub trait BoxedLinkDriver {
     /// waited for as `wait` says: the answer to the room, and the record where that is
     /// [`LinkRoom::Free`] and the link has one to lend. With no `wait` the room is not asked (the
     /// sender holds it, or asked it already) and the answer is free. The record is the send place's until it is
-    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], and the place writes
+    /// passed to exactly one of [`Self::ring_commit`] or [`Self::ring_abort`], or until the link
+    /// goes, which takes a record still out with it, and the place writes
     /// its bytes where they lie ([`RingRecord::bytes_mut`]; `docs/design/link-tx-ring.md`
     /// section 4.2).
     ///

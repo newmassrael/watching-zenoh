@@ -280,15 +280,16 @@ fn listening_under(
     stepped_listener(open_with_under(listener_config(tune), policy))
 }
 
-/// [`listening`], under the policies whose reads lead and follow each other where the faces go
-/// to the pool's owners (`owners`): an owner reads a face beside the seat, which a session that
-/// has one reader, its `concurrent-reads` policy off as upstream leaves it, does not admit.
+/// [`listening`], under the policies whose reads lead and follow each other where the build's read
+/// task is a team (`read-team`): neither an owner of a face (`owners`) nor a second thread of the
+/// task reads beside the seat of a session that has one reader, its `concurrent-reads` policy off
+/// as upstream leaves it.
 fn listening_to_own(tune: impl FnOnce(&mut crate::tests::Stated)) -> (Stepped, String) {
-    #[cfg(wz_owners)]
+    #[cfg(all(wz_leaders, feature = "read-team"))]
     {
         listening_under(reading_concurrently(), tune)
     }
-    #[cfg(not(wz_owners))]
+    #[cfg(not(all(wz_leaders, feature = "read-team")))]
     {
         listening(tune)
     }
@@ -345,6 +346,21 @@ fn reading_concurrently() -> SessionPolicy {
     policy
 }
 
+/// The policies of a session whose faces' slots a test reaches beside its read task: those of
+/// reads that lead and follow each other, where a slot is free between turns, in a build that has
+/// them. The one reader of a session keeps every slot to itself from its seat.
+#[cfg(feature = "reassembly-router")]
+fn reached_beside_reads() -> SessionPolicy {
+    #[cfg(wz_leaders)]
+    {
+        reading_concurrently()
+    }
+    #[cfg(not(wz_leaders))]
+    {
+        SessionPolicy::defaults()
+    }
+}
+
 /// A client session that dials `endpoint`, stepped by its read task.
 fn client(endpoint: &str, id: u8) -> Stepped {
     Stepped::new(open_with(
@@ -378,7 +394,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -429,7 +445,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -478,7 +494,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
 
     const PUTS: usize = 40;
     let (listener, endpoint) =
-        listening_under(super::in_routers(SessionPolicy::defaults()), |config| {
+        listening_under(super::in_routers(reached_beside_reads()), |config| {
             config.idle_wait_ms = 1_000;
             config.lease_ms = 60_000;
         });
@@ -489,7 +505,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -567,7 +583,7 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
     use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
 
     let (listener, endpoint) =
-        listening_under(super::in_routers(SessionPolicy::defaults()), |config| {
+        listening_under(super::in_routers(reached_beside_reads()), |config| {
             config.idle_wait_ms = 1_000;
             config.lease_ms = 60_000;
         });
@@ -578,7 +594,7 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -684,7 +700,7 @@ fn seat_waits_over_puts(listen: &str) -> (usize, usize) {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -736,7 +752,7 @@ fn a_pass_reads_the_faces_dues_once() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -922,7 +938,7 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -1034,7 +1050,7 @@ fn sorted_behind_the_walk(listener: &Stepped, endpoint: &str) -> (usize, usize) 
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -1091,7 +1107,7 @@ fn sorted_behind_the_walk(listener: &Stepped, endpoint: &str) -> (usize, usize) 
 /// deadline is never past the look's reading and `idle_wait_ms`, however far the face's own due
 /// lies, so the wait the stop finds under way was asked that bound at most, and has come back once
 /// the stop returns. CONTROL: the face was found quiet and its quiet read was waiting. Turned red
-/// by a deadline without that bound (`wait_left_us` not bounded by its `most_us`), whose wait
+/// by a deadline without that bound (`Session::seat_wait` not bounded by its `most_us`), whose wait
 /// would be asked the time to the pump's keep-alive.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
@@ -1143,7 +1159,7 @@ fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -1231,7 +1247,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         "demo/qg/**",
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::queryable(
+        wz_capi_port::ListenerAsk::queryable(
             Locality::Any,
             false,
             false,
@@ -1299,7 +1315,7 @@ fn gets_past_their_deadline_are_handed_out_by_the_thread_they_were_left_to() {
             "demo/left/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -1366,7 +1382,7 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
             "demo/mv/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -1588,7 +1604,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PING,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+        wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 let Some(engine) = session.upgrade() else {
                     return;
@@ -1611,7 +1627,7 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PONG,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+        wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
             SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                 if let Some(engine) = session.upgrade() {
                     after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
@@ -1769,7 +1785,7 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     into.store(true, Ordering::SeqCst);
                     let stalled = Instant::now() + STALL;
@@ -1826,7 +1842,7 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
 /// at once: it waits neither on the links nor for the seat, however long the session's wait bound.
 /// Where reads lead and follow each other it is so while the session's `concurrent-reads` policy
 /// is off, its default and upstream's, the task being the session's one reader
-/// (`seat::SoleRead`). CONTROL: the read task waits in a quiet read, so it sits in the seat.
+/// (`ReaderBody::run`). CONTROL: the read task waits in a quiet read, so it sits in the seat.
 /// Turned red by a read that waits on the links beside the task (`seat_refusals` unmoved,
 /// `readers_most` past one), or one that waits for the seat (its bound, which is long).
 // The task's quiet read, which no read makes where the team's threads own the faces (`owners`).
@@ -1879,7 +1895,7 @@ fn hearing_each(
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     then(count.load(Ordering::SeqCst));
@@ -1946,12 +1962,9 @@ fn a_udp_listeners_peers_are_each_heard_as_their_puts_arrive() {
 }
 
 /// The read task of a session with one reader (its `concurrent-reads` policy off) sits in the
-/// reader's seat across its messages: a quiet pass turns its faces in the seat and keeps it for
-/// the next, so the seat's takes are those of the passes that did not stay (one that gathered its
-/// wait under the session's lock, looked at a face, or ended at a wait that found nothing), at
-/// most two sits and two stand-ups each. CONTROL: the session has one reader, and its passes
-/// waited on the seat. Turned red by a read that stands up after every pass
-/// (`Session::stays_seated` unread by `Session::lead_read`).
+/// reader's seat for its whole run: over its messages nobody sits in it again. CONTROL: the
+/// session has one reader, and its passes waited for input meanwhile. Turned red by a read that
+/// stands up after a pass (`ReaderBody::run` sitting for each read).
 #[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
 #[test]
 fn the_one_reader_of_a_session_keeps_its_seat_between_its_messages() {
@@ -1963,39 +1976,37 @@ fn the_one_reader_of_a_session_keeps_its_seat_between_its_messages() {
     let peer = client(&endpoint, 0xc1);
     until_known(&peer);
     put_one_by_one(&peer, &heard, WARM);
-    let counts = || one_reader_counts(&listener);
-    let before = counts();
+    let [_, waits] = one_reader_counts(&listener);
+    let sits = listener.sits_in_the_seat();
     put_one_by_one(&peer, &heard, WARM + PUTS);
-    let after = counts();
-    let [seat, others, on_seat]: [usize; 3] = core::array::from_fn(|at| after[at] - before[at]);
-    assert!(on_seat > 0, "CONTROL: the passes waited on the seat");
-    assert!(
-        seat <= 4 * (others + 1),
-        "{seat} takes for the seat over {PUTS} messages, {others} passes that did not stay, \
-         {on_seat} waits on the seat"
+    let [_, after] = one_reader_counts(&listener);
+    assert!(after > waits, "CONTROL: the passes waited for input");
+    assert_eq!(
+        listener.sits_in_the_seat(),
+        sits,
+        "nobody sat in the seat over {PUTS} messages"
     );
 }
 
-/// What the one reader of `listener` counted of its seat: its takes of the seat, its passes that
-/// did not stay in the seat (gathered under the session's lock, a face looked at, or ended at a
-/// wait that found nothing), and its waits past a look.
+/// What the one reader of `listener` counted of its passes: those that may take the session's
+/// lock (gathered under it, a face looked at, or ended at a wait that found nothing), and its
+/// waits past a look.
 #[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
-fn one_reader_counts(listener: &Engine) -> [usize; 3] {
+fn one_reader_counts(listener: &Engine) -> [usize; 2] {
     let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
     let takes = &listener.takes;
     [
-        listener.seat_holds(),
         read(&takes.pass_gathers) + read(&takes.face_turns) + read(&takes.bound_ends),
         read(&takes.waits_past_look),
     ]
 }
 
 /// The takes of the session's lock a session with one reader makes over its messages grow by one
-/// a message, the dispatch's, and by the passes that did not stay in the seat, not by a take of
-/// the seat for each message: over N messages the takes past N are bounded by those passes alone.
+/// a message, the dispatch's, and by the passes that may take it (`one_reader_counts`), not by a
+/// take for each message's read: over N messages the takes past N are bounded by those alone.
 /// CONTROL: the session has one reader, and at least one wait on the seat for every two
-/// messages. Turned red by a read that sits and stands up at every pass
-/// (`Session::lead_read` keeping no seat), two takes a message more.
+/// messages. Turned red by a sit or a stand-up that takes the lock at every pass, two takes a
+/// message more.
 #[cfg(all(
     wz_leaders,
     any(wz_owners, not(feature = "read-team")),
@@ -2018,7 +2029,7 @@ fn the_one_readers_takes_of_the_lock_do_not_grow_with_its_messages() {
     put_one_by_one(&peer, &heard, WARM + PUTS);
     listener.note_lock_sites(false);
     let after = one_reader_counts(&listener);
-    let [_, others, on_seat]: [usize; 3] = core::array::from_fn(|at| after[at] - before[at]);
+    let [others, on_seat]: [usize; 2] = core::array::from_fn(|at| after[at] - before[at]);
     let sites = listener.lock_sites();
     let taken: usize = sites.iter().map(|site| site.2).sum();
     assert!(
@@ -2027,7 +2038,7 @@ fn the_one_readers_takes_of_the_lock_do_not_grow_with_its_messages() {
     );
     assert!(
         taken.saturating_sub(PUTS) <= 4 * (others + 1),
-        "{taken} takes of the lock for {PUTS} messages, {others} passes that did not stay: \
+        "{taken} takes of the lock for {PUTS} messages, {others} passes that may take it: \
          {sites:?}"
     );
 }
@@ -2095,68 +2106,57 @@ fn the_one_reader_holds_no_lock_before_the_next_receive() {
     }
 }
 
-/// A read that comes to wait for the seat of a session with one reader sits in it by the end of
-/// the turn the reader is in or the next: the reader leaves the seat for it, where it keeps it for
-/// itself while nobody waits. The callback of the first put holds the turn until the read waits,
-/// that of the second until it sat. CONTROL: the reader waits on its seat by then, and both puts
-/// are heard. Turned red by a reader that stays in its seat whoever waits
-/// (`Session::stays_seated` not reading `Session::follows`).
-#[cfg(all(wz_leaders, any(wz_owners, not(feature = "read-team"))))]
+/// The read task of a run begun while another ends waits for the seat the one reader keeps for its
+/// whole run, and sits in it once the step the run ended in is done. A callback holds that step
+/// while one thread stops the task and another starts it. CONTROL: the run begun waits for the
+/// seat before the callback returns. The stop returns, and a put made after is heard, on a thread
+/// that is not the first run's. Turned red, as a stall, by a task that reads on past its run
+/// (`ReaderBody::run`), or by a stand-up that tells no waiting reader (`Seated::drop`).
+#[cfg(all(
+    wz_leaders,
+    not(feature = "task-deadlines"),
+    any(wz_owners, not(feature = "read-team"))
+))]
 #[test]
-fn the_one_reader_leaves_its_seat_to_a_read_that_waits_for_it() {
-    const WARM: usize = 8;
-    const BOUND: Duration = Duration::from_secs(5);
-    fn bounded(done: impl Fn() -> bool) -> bool {
-        let bound = Instant::now() + BOUND;
-        while !done() && Instant::now() < bound {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        done()
-    }
+fn a_run_begun_as_another_ends_sits_once_that_run_is_over() {
     let (listener, endpoint) = listening(long_waits);
-    let held = Arc::new(AtomicUsize::new(0));
-    let (waits, sat) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (inside, released) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let read_by = Arc::new(std::sync::Mutex::new(Vec::new()));
     let heard = hearing_each(&listener, {
-        let (held, waits, sat) = (held.clone(), waits.clone(), sat.clone());
+        let (inside, released, read_by) = (inside.clone(), released.clone(), read_by.clone());
         move |n| {
-            if n == WARM {
-                held.store(1, Ordering::SeqCst);
-                bounded(|| waits.load(Ordering::SeqCst) > 0);
-            } else if n == WARM + 1 && bounded(|| sat.load(Ordering::SeqCst) > 0) {
-                held.store(2, Ordering::SeqCst);
+            read_by.lock().unwrap().push(std::thread::current().id());
+            if n == 0 {
+                inside.store(1, Ordering::SeqCst);
+                let stalled = Instant::now() + STALL;
+                while released.load(Ordering::SeqCst) == 0 && Instant::now() < stalled {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
         }
     });
     let peer = client(&endpoint, 0xc1);
     until_known(&peer);
-    put_one_by_one(&peer, &heard, WARM);
-    assert!(
-        listener.takes.waits_past_look.load(Ordering::SeqCst) > 0,
-        "CONTROL: the reader waits past a look"
-    );
     put(&peer);
     until("the first put's callback", || {
-        held.load(Ordering::SeqCst) == 1
+        inside.load(Ordering::SeqCst) == 1
     });
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            listener.sit_once_free();
-            sat.store(1, Ordering::SeqCst);
-        });
-        until("the read waiting for the seat", || {
+        let stop = scope.spawn(|| SessionDrive::stop_read_task(&*listener));
+        until("CONTROL: the run begun waits for the seat", || {
+            SessionDrive::start_read_task(&*listener).expect("a run beside the ending one");
             listener.reads_waiting_for_the_seat() > 0
         });
-        put(&peer);
-        waits.store(1, Ordering::SeqCst);
-        until("both puts heard", || {
-            heard.load(Ordering::SeqCst) == WARM + 2
-        });
-        assert_eq!(
-            held.load(Ordering::SeqCst),
-            2,
-            "the read that waited sat before the second put's turn was over"
-        );
+        released.store(1, Ordering::SeqCst);
+        let stopped = stop.join().expect("the stopping thread");
+        stopped.expect("the stop ends the first run");
     });
+    put(&peer);
+    until("the put of the run begun", || {
+        heard.load(Ordering::SeqCst) == 2
+    });
+    let read_by = read_by.lock().unwrap();
+    assert_ne!(read_by[0], read_by[1], "the run begun read the second put");
 }
 
 /// Where reads lead and follow each other, a program's read made while the read task sits in the
@@ -2256,7 +2256,7 @@ fn two_program_threads_read(
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if let [from, high, low] = *sample.payload {
                         into.lock()
@@ -2399,7 +2399,7 @@ fn two_faces_are_processed_in_parallel() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
@@ -2541,7 +2541,7 @@ fn a_read_with_none_waiting_for_the_seat_claims_every_face_owed() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -2677,7 +2677,7 @@ fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
                 QUIET,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         into.lock().unwrap().insert(wz_platform::os::current_word());
@@ -2807,7 +2807,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if let [from, high, low] = *sample.payload {
@@ -2850,7 +2850,7 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
                         QUIET,
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::subscriber(
+                        wz_capi_port::ListenerAsk::subscriber(
                             Locality::Any,
                             SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                 calls.fetch_add(1, Ordering::SeqCst);
@@ -2990,7 +2990,7 @@ fn a_new_links_pushes_are_read_by_its_own_declarations() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
@@ -3053,7 +3053,7 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
@@ -3092,7 +3092,7 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
 /// time and the takes of the session's lock by each site that takes it on the read's side.
 struct Flood {
     took: Duration,
-    /// The reader's seat (`Session::seat_holds`).
+    /// The sits in the reader's seat, which take no lock (`Session::sits_in_the_seat`).
     seat: usize,
     /// The session's own turn at the end of a read's pass (`Takes::session_turns`).
     turns: usize,
@@ -3122,7 +3122,7 @@ impl Flood {
     fn sites(engine: &Engine) -> [usize; 4] {
         let takes = &engine.takes;
         [
-            engine.seat_holds(),
+            engine.sits_in_the_seat(),
             takes.session_turns.load(Ordering::SeqCst),
             takes.polls.load(Ordering::SeqCst),
             takes.core.load(Ordering::SeqCst),
@@ -3145,7 +3145,7 @@ fn two_peers_flood(puts: u32) -> Flood {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::Relaxed);
                 })
@@ -3230,7 +3230,7 @@ fn two_peers_puts_heard_a_second() {
     let flood = two_peers_flood(PUTS);
     let rate = f64::from(PUTS) * 2.0 / flood.took.as_secs_f64();
     println!(
-        "two peers: {} puts heard in {:?}, {rate:.0} msgs/s; session lock takes: seat {}, \
+        "two peers: {} puts heard in {:?}, {rate:.0} msgs/s; sits in the seat {}, session lock takes: \
          session turns {}, gathered waits {}, live {} ({} of them dispatches)",
         PUTS * 2,
         flood.took,
@@ -3260,10 +3260,10 @@ fn two_peers_puts_heard_a_second() {
 /// waits on the session's own entries alone, an owner's pass ends in no turn of the session's,
 /// its wait is its own set's, gathered by no read of the session's, and the takes through `live`
 /// other than the dispatches are not one a put. Each of those sites, and every take through
-/// `live` but the dispatches together, takes the lock at most once in `PER` puts, a bound a site
-/// that takes it once a put, or once a pass of a face that read one put, passes by far. CONTROL:
-/// every put heard once and each handed once, under a take of its own or apart, and the seat's takes and
-/// the takes through `live` counted as the listener took its two faces before the flood. Turned
+/// `live` but the dispatches together, takes the lock at most once in `PER` puts, and nobody sits in
+/// the reader's seat more often, a bound a site that does so once a put, or once a pass of a face
+/// that read one put, passes by far. CONTROL: every put heard once and each handed once, under a
+/// take of its own or apart, and the sits and the takes through `live` counted as the listener took its two faces before the flood. Turned
 /// red by an owner's pass that tells the seat what it read or serves the session's own entry once
 /// a put (`Session::own_pass`), or by a face the pool never takes, so the seat's reads step it.
 #[cfg(wz_owners)]
@@ -3275,7 +3275,7 @@ fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
     let puts = usize::try_from(PUTS).expect("a count") * 2;
     let most = puts / PER;
     let [seat, _, _, live] = flood.opened;
-    assert!(seat > 0, "CONTROL: the seat's takes are counted");
+    assert!(seat > 0, "CONTROL: the seat's sits are counted");
     assert!(live > 0, "CONTROL: the takes through live are counted");
     assert_eq!(flood.handed, puts, "CONTROL: each put handed once");
     assert!(
@@ -3295,7 +3295,7 @@ fn two_peers_puts_take_the_session_at_no_site_once_a_put() {
     let over: Vec<_> = sites.iter().filter(|&&(_, takes)| takes > most).collect();
     assert!(
         over.is_empty(),
-        "for {puts} puts, sites took the session's lock more than {most} times: {over:?} \
+        "for {puts} puts, sites took the session more than {most} times: {over:?} \
          (the takes through live by their call: {:?})",
         flood.live
     );
@@ -3335,7 +3335,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     enters
                         .lock()
@@ -3375,7 +3375,7 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
                 }
                 body.run();
             })
-            .ok_or(wz_capi_port::ReadTaskStartRefused::NoThread)
+            .map_err(|_| wz_capi_port::ReadTaskStartRefused::NoThread)
         })
         .expect("the read task starts");
     // No callback runs before an owner's thread does, so the gate is the test's to open.
@@ -3465,7 +3465,7 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if let [from, high, low] = *sample.payload {
                         let n = u16::from_be_bytes([high, low]);
@@ -3537,6 +3537,31 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
     }
 }
 
+/// With `read-team` the read task is a team only where the session's `concurrent-reads` policy is
+/// on: off, as zenoh-pico runs one read task a session, it is one thread whatever the build
+/// carries, on a stack that makes no readiness set, whose team would lead and follow on the seat.
+/// CONTROL: the same session with the policy on has the team's two. Turned red by a start that
+/// reads the build and not the session's policy (`Session::start_reader`).
+#[cfg(wz_owners)]
+#[test]
+fn the_read_task_is_a_team_only_where_the_session_reads_concurrently() {
+    let threads = |policy| {
+        let engine = open_with_under(listener_config(|_| {}), policy);
+        engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
+        Stepped::new(engine).read_task_threads()
+    };
+    assert_eq!(
+        threads(reading_concurrently()),
+        crate::engine::READ_TEAM,
+        "CONTROL: the policy on makes the team"
+    );
+    assert_eq!(
+        threads(SessionPolicy::defaults()),
+        1,
+        "the policy off leaves one read thread"
+    );
+}
+
 /// With `read-team` the stop of the read task ends every thread of its team at once, however long
 /// the session's waits are bounded: the thread in the seat by the stop's wake, and each thread
 /// that sits after it by the run it reads over. CONTROL: the faces were up and the task running.
@@ -3586,7 +3611,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
     /// How long the second peer's open may take once the callback blocks: its handshake is a few
     /// reads of a loopback link, and the callback blocks until the test lets it go.
     const OPENS: Duration = Duration::from_secs(3);
-    let engine = open_with(
+    let engine = open_with_under(
         client_config()
             .with(|config| CoopConfig {
                 whatami: WhatAmI::Peer,
@@ -3595,6 +3620,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
                 ..config
             })
             .listen(vec!["tcp/127.0.0.1:0".to_owned()]),
+        reading_concurrently(),
     );
     engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
     let endpoint = crate::tests::listened(&engine)
@@ -3609,7 +3635,7 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     into.store(true, Ordering::SeqCst);
                     let stalled = Instant::now() + STALL;
@@ -3685,7 +3711,7 @@ fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -3936,7 +3962,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PING,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+        wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
             SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                 let Some(engine) = session.upgrade() else {
                     return;
@@ -3959,7 +3985,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PONG,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::subscriber(
+        wz_capi_port::ListenerAsk::subscriber(
             Locality::Any,
             SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                 if let Some(engine) = session.upgrade() {
@@ -4163,7 +4189,7 @@ fn a_link_comes_up_while_every_owners_callback_is_blocked() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if block.load(Ordering::SeqCst) {
@@ -4533,7 +4559,7 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     // SAFETY: the listener's engine, alive while its read task runs.
                     let engine = unsafe { &*(at as *const Engine) };
@@ -4610,7 +4636,7 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     // SAFETY: the listener's engine, alive while its faces are read.
                     let engine = unsafe { &*(at as *const Engine) };
@@ -4664,12 +4690,10 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
 }
 
 /// In the one-lock form `read-team` keeps the read correct and gives no parallel step: the
-/// session's lock is held across each step of a link, so the team's second thread waits for the
-/// reader's seat for the whole run of the first, and two peers' callbacks are handed out one
-/// after the other. Each callback waits a short while for the other's to begin, and both puts
+/// session's lock is held across each step of a link, so the session has one reader and its task
+/// one thread, and two peers' callbacks are handed out one after the other. Each callback waits a short while for the other's to begin, and both puts
 /// arrive. CONTROL: both puts heard. Turned red by a step of the one-lock form on a second thread
-/// beside the first, or by a team whose second thread takes a face from the first and loses its
-/// input.
+/// beside the first.
 #[cfg(all(wz_one_lock, feature = "read-team"))]
 #[test]
 fn in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn() {
@@ -4685,7 +4709,7 @@ fn in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
                     highest.fetch_max(now, Ordering::SeqCst);
@@ -4737,7 +4761,7 @@ fn subscribe(session: &Engine, key: &str) {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
             ),
@@ -4747,7 +4771,9 @@ fn subscribe(session: &Engine, key: &str) {
 
 /// Run `beside` while another thread holds the send place of the listener's face at `at`, as a
 /// send on that face holds it, and let it go once `beside` returns; the holder's answer, whether
-/// it held one.
+/// it held one. Held once no face's replay is under way: a replay's first turn waits for its
+/// face's place on the read task (`Session::replay_face`), which `beside` waits on in turn, while
+/// a send of the session's own lets go of the place without the read.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn holding_place_beside<'s>(
     scope: &'s std::thread::Scope<'s, '_>,
@@ -4755,6 +4781,9 @@ fn holding_place_beside<'s>(
     at: usize,
     beside: impl FnOnce(),
 ) -> bool {
+    until("every face to be told what the session holds", || {
+        listener.no_replay_under_way()
+    });
     let (held, holds) = std::sync::mpsc::channel();
     let (go, waits) = std::sync::mpsc::channel::<()>();
     let holder = scope.spawn(move || {
@@ -4985,7 +5014,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                 "demo/back/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::queryable(
+                wz_capi_port::ListenerAsk::queryable(
                     Locality::Any,
                     false,
                     false,
@@ -5120,7 +5149,7 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
             "demo/kept/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -5191,7 +5220,7 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
             "demo/report/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::queryable(
+            wz_capi_port::ListenerAsk::queryable(
                 Locality::Any,
                 false,
                 false,
@@ -5240,12 +5269,12 @@ fn a_gets_report_names_the_link_that_refused_its_send_and_the_link_that_took_it(
         .expect("one peer was asked nothing");
     assert_eq!(
         of(|outcome| matches!(outcome, LinkOutcome::Refused(_))),
-        vec![config_zid(ids[refused_peer]).map(|zid| zid.zid())],
+        vec![config_zid(ids[refused_peer])],
         "the refusing link, by its peer"
     );
     assert_eq!(
         of(|outcome| *outcome == LinkOutcome::Sent),
-        vec![config_zid(ids[1 - refused_peer]).map(|zid| zid.zid())],
+        vec![config_zid(ids[1 - refused_peer])],
         "the link that took the send, by its peer"
     );
 }
@@ -5288,7 +5317,7 @@ fn a_step_after_the_read_task_stops_takes_the_seat() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -5358,7 +5387,7 @@ fn the_programs_steps_wait_past_a_look_across_reads() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -5404,16 +5433,17 @@ fn the_programs_steps_wait_past_a_look_across_reads() {
 }
 
 /// A reach of a face's slot made while the read task waits for that face's input takes the slot at
-/// once: the task, or the thread of its team that owns the face (`owners`), holds a face's slot
+/// once, where reads lead and follow each other (the one reader of a session keeps every slot to
+/// itself from its seat): the task, or the thread of its team that owns the face (`owners`), holds a face's slot
 /// across the step of the face, not across its wait, so
 /// the reach returns long before the task's bound, and the put after it is heard. CONTROL: the
 /// reach finds the client's face. Turned red by a wait that holds the slots of the faces it waits
 /// on (`Session::pump`'s held slot in a session that listens), which keeps the reach for the
 /// task's bound, or by a pass that does not give the slot back, which hears no put.
-#[cfg(any(feature = "time-base", feature = "query"))]
+#[cfg(all(wz_leaders, any(feature = "time-base", feature = "query")))]
 #[test]
 fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
-    let (listener, endpoint) = listening_to_own(|config| {
+    let (listener, endpoint) = listening_under(reading_concurrently(), |config| {
         config.idle_wait_ms = 60_000;
         config.lease_ms = 60_000;
     });
@@ -5424,7 +5454,7 @@ fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 })
@@ -5508,6 +5538,16 @@ fn listening_on_a_path(
     tasks: wz_session_core::link_settings::PathTasks,
     tune: impl FnOnce(&mut crate::tests::Stated),
 ) -> (Stepped, String) {
+    listening_on_a_path_under(reading_concurrently(), tasks, tune)
+}
+
+/// [`listening_on_a_path`] of a session under `policy`.
+#[cfg(all(feature = "link-tasks", wz_owners))]
+fn listening_on_a_path_under(
+    policy: SessionPolicy,
+    tasks: wz_session_core::link_settings::PathTasks,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+) -> (Stepped, String) {
     use wz_session_core::link_settings::{LinkSettings, LinkStatements};
 
     let config = listener_config(tune);
@@ -5526,7 +5566,7 @@ fn listening_on_a_path(
         wz_runtime_posix::host::Clock,
         wz_runtime_posix::host::Entropy,
         config.stating(statements),
-        reading_concurrently(),
+        policy,
         crate::OpenKeyIds::none(),
         crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
@@ -5561,7 +5601,7 @@ fn hearing_on_threads(session: &Engine, key: &str) -> (Arc<AtomicUsize>, Threads
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     into.lock().unwrap().insert(wz_platform::os::current_word());
@@ -5671,7 +5711,7 @@ fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
             BLOCKING,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let (state, told) = &*held;
@@ -5728,7 +5768,9 @@ fn path_task_is_delayed_by_no_callback_blocked_outside_its_path() {
 }
 
 /// A path's lease task sends its links' keep-alives while the path's read blocks in a callback: a
-/// client that holds the listener to a short lease keeps its link across a callback of the path's
+/// client that holds the listener to a short lease (the listener's policy `link-lease` at
+/// `peers`, which takes the lease the client's Open states: under `dialler-adopts` the listener
+/// keeps its own) keeps its link across a callback of the path's
 /// that blocks for two of those leases, and the listener's KeepAlives go on meanwhile; the
 /// session's task doors name the task after its path. CONTROL: the blocking callback began and has
 /// not returned when the KeepAlives are counted, and the same listener whose path asks no lease
@@ -5746,7 +5788,12 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
             lease_apart,
             ..RECEIVE
         };
-        let (listener, endpoint) = listening_on_a_path(tasks, |config| config.lease_ms = 60_000);
+        let mut policy = reading_concurrently();
+        policy
+            .select_link_lease(wz_session_core::policy::LinkLease::Peers)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let (listener, endpoint) =
+            listening_on_a_path_under(policy, tasks, |config| config.lease_ms = 60_000);
         assert_eq!(listener.path_task_count(), 1 + usize::from(lease_apart));
         assert_eq!(
             listener.path_task_name(1),
@@ -5760,7 +5807,7 @@ fn path_task_lease_keeps_the_peers_while_the_paths_read_blocks() {
                 BLOCKING,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         let (state, told) = &*held;
@@ -5871,7 +5918,7 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
                 BLOCKING,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let n = <[u8; 4]>::try_from(sample.payload)
@@ -5992,7 +6039,7 @@ fn path_task_dispatch_runs_the_callbacks_apart_and_holds_back_the_read() {
 /// counted, the path's read never waits for the task, and once the callback returns the lane takes
 /// the next put again. Turned red by a lane admitted under `block` whatever the path states
 /// (`Session::dispatch_sample`), a lane bounded by the session's events rather than the path's
-/// (`DispatchLanes::of`), or a refusal left uncounted (`Session::dispatch_lost`).
+/// (`DispatchHeld::of`), or a refusal left uncounted (`Session::dispatch_lost`).
 #[cfg(all(feature = "link-dispatch", wz_owners))]
 #[test]
 fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_the_read() {
@@ -6019,7 +6066,7 @@ fn path_task_dispatch_refuses_and_counts_past_its_events_and_never_holds_back_th
             BLOCKING,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let n =
@@ -6272,7 +6319,7 @@ fn a_droppable_put_waits_out_the_sessions_own_hold_of_a_faces_place_not_a_sends(
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     heard.fetch_add(1, Ordering::SeqCst);
@@ -6386,7 +6433,7 @@ fn a_client_drains_a_peers_back_to_back_puts_of_every_size_without_a_silence_a_r
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
@@ -6473,7 +6520,7 @@ fn two_sessions_putting_to_each_other_at_once_each_drain_their_link_without_a_si
             KEY[at ^ 1],
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::subscriber(
+            wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()

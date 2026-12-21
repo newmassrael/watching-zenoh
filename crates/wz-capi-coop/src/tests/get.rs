@@ -419,10 +419,7 @@ fn a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room() {
         assert_eq!(entries.len(), 1, "one entry for the one face: {entries:?}");
         assert_eq!(
             (entries[0].1, entries[0].2),
-            (
-                super::config_zid(super::ROUTER_ZID).map(|zid| zid.zid()),
-                LinkOutcome::Sent
-            ),
+            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Sent),
             "the face named by its peer, its send taken"
         );
         assert_eq!(reported.past_room(), 0);
@@ -454,10 +451,7 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
         assert_eq!(entries.len(), 2, "the one face, then no face: {entries:?}");
         assert_eq!(
             (entries[0].1, entries[0].2),
-            (
-                super::config_zid(super::ROUTER_ZID).map(|zid| zid.zid()),
-                LinkOutcome::Dropped
-            ),
+            (super::config_zid(super::ROUTER_ZID), LinkOutcome::Dropped),
             "the face's link is up and was handed nothing"
         );
         assert_eq!(entries[1], (None, None, LinkOutcome::NoRoute));
@@ -598,10 +592,11 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
     });
 }
 
-/// A get its Final ends is handed out in one take of the session where it held nothing back, and in
-/// two where it held its reply to its end: the hold that retires it finds that no other get is
-/// ended, and the walk ends there. The CONTROL is each get's end. Turned red by a walk of the ended
-/// gets that takes the session once more after the last get only to find none.
+/// A get its Final ends is taken out of the table in the hold that counted the Final, as zenoh-pico's
+/// `_z_trigger_query_reply_final` takes its query: its hand-out takes the session no more where it
+/// held nothing back, and once more where it held its reply to its end, to give the reply's room
+/// back. The CONTROL is each get's end. Turned red by an end that lets the session go before the get
+/// is taken (`Session::end_held`), or by a walk that takes it again only to find no get left.
 #[test]
 fn an_ended_get_is_handed_out_in_the_hold_that_retires_it() {
     use wz_session_core::query_mode::ConsolidationMode;
@@ -611,8 +606,8 @@ fn an_ended_get_is_handed_out_in_the_hold_that_retires_it() {
         let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
         let walked = || engine.takes.ended_walk_holds.load(Ordering::SeqCst);
         for (mode, holds, held) in [
-            (ConsolidationMode::None, 1, "nothing held"),
-            (ConsolidationMode::Latest, 2, "its reply held"),
+            (ConsolidationMode::None, 0, "nothing held"),
+            (ConsolidationMode::Latest, 1, "its reply held"),
         ] {
             let before = walked();
             let opts = remote_get().with_consolidation(mode);
@@ -646,7 +641,7 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
                 "demo/g/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::subscriber(
+                wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
@@ -2608,7 +2603,7 @@ fn a_get_leg_on_an_ended_stream_ends_alone_in_every_form() {
                     "demo/x/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::subscriber(
+                    wz_capi_port::ListenerAsk::subscriber(
                         Locality::Any,
                         SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                             count.fetch_add(1, Ordering::SeqCst);

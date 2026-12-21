@@ -2602,7 +2602,7 @@
               "x-zext-wire": "none"
             },
             "APP_LINK_QUEUE_BYTES": {
-              "description": "The most bytes one link of a transport the program supplies queues in either direction: what the program handed in and the session has not read, and what a session that cannot wait handed over and the program has not taken.",
+              "description": "The most bytes one link of a transport the program supplies queues of what the program handed in and the session has not read.",
               "oneOf": [
                 {
                   "type": "integer",
@@ -2988,7 +2988,7 @@
               "x-zext-wire": "timing"
             },
             "MULTICAST_REOPEN_INTERVAL_MS": {
-              "description": "How long, in milliseconds, a session waits to join a multicast group again once the group it had joined was lost, and between the tries after, whatever its reconnect policy, as zenoh-pico reopens a failed multicast transport a second after a try that failed.",
+              "description": "How long, in milliseconds, a session waits between its tries to join again a multicast group it had joined and lost, whatever its reconnect policy: the first is made at once, and each after a try that failed, as zenoh-pico reopens a failed multicast transport at once and then a second after each try that failed.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
