@@ -1358,7 +1358,9 @@ impl Took {
 /// which the push that sent it answers congested and its sender counts, and the place charges each
 /// other message of it: a group's send never closes for room. A unicast session's frame is lost to
 /// its link instead, its loss settled by its session. A build that sends to no group holds nothing
-/// here, and every reading of it is the constant `false`.
+/// here, and every reading of it is the constant `false`; one whose routes hand no frame to a link
+/// or a ring's record has no reading of it, nor a route this.
+#[cfg(any(wz_emits_bytes, wz_ring_place))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct RouteGroup {
     #[cfg(feature = "session-multicast")]
@@ -1367,7 +1369,7 @@ pub(crate) struct RouteGroup {
 
 /// The ways a group's frames go out ([`RouteGroup`]); the numbers are the route's one byte, a
 /// group's message made of whether it is one.
-#[cfg(feature = "session-multicast")]
+#[cfg(all(feature = "session-multicast", any(wz_emits_bytes, wz_ring_place)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 enum GroupSend {
@@ -1378,6 +1380,7 @@ enum GroupSend {
     AtOnce = 2,
 }
 
+#[cfg(any(wz_emits_bytes, wz_ring_place))]
 impl RouteGroup {
     /// A group's route, its sends made by its own drive; one that is nothing to a group in a
     /// build that sends to none.
@@ -1431,6 +1434,7 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     pub links: &'a crate::session_actions::LinkSet<R>,
     /// What the route's frames are to a group, if anything ([`RouteGroup`]).
+    #[cfg(any(wz_emits_bytes, wz_ring_place))]
     pub(crate) group: RouteGroup,
     /// What a link that paces its fragments is told the time by, and the state whose due its
     /// next fragment is held in: a unicast session's, whose own link is established as one that
@@ -3131,6 +3135,7 @@ impl<R: SessionRuntime> GroupTx<R> {
             own: &self.link,
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             links: &self.no_links,
+            #[cfg(any(wz_emits_bytes, wz_ring_place))]
             group: RouteGroup::GROUP,
             // A group's link paces in its own stage, on the clock its engine lends it.
             #[cfg(feature = "fragment-pacing")]

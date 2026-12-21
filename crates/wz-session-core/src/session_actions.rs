@@ -5589,6 +5589,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             own: &self.link.tx,
             #[cfg(feature = "transport-multilink")]
             links: &self.links,
+            #[cfg(any(wz_emits_bytes, wz_ring_place))]
             group: crate::transport_tx::RouteGroup::default(),
             #[cfg(feature = "fragment-pacing")]
             pacing: self
