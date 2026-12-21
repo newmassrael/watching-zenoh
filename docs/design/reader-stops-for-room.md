@@ -1,10 +1,11 @@
 # The read of a face stops for room, at the record that owes it
 
-Status: sections 1 to 6 are the contract of a build with the capability `reader-never-waits`
-(implemented 2026-12-08, branch `zcrash-1208`). The coordinator decided it by message (direction B,
-rulings D1 and D2) and changed on 2026-12-14 where it stands: the owner's ruling of that day makes
-zenoh-pico's behaviour the core's default, so a reader that never waits for room is a capability, off
-in the zenoh-pico preset. Section 7 is the contract of a build without it. The red test is
+Status: reference, 2026-12-21.
+
+Sections 1 to 6 are the contract of a build with the capability `reader-never-waits` (rulings D1
+and D2, direction B). Since the owner's ruling of 2026-12-14 makes zenoh-pico's behaviour the
+core's default, that reader is a capability, off in the zenoh-pico preset; section 7 is the contract
+of a build without it. The red test is
 `tests::queryable::a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole`
 (`crates/wz-capi-coop`). The stop of the read itself is replaced by section 5 (2026-12-10): the
 read of a link goes on whatever its room, and what stops is the dispatch of its Requests.
@@ -511,7 +512,7 @@ losing what it answered as sent. Under this load clause 6 is what this build doe
 |---|---|
 | the zenoh-pico preset; `host-peer`, `host-peer-admin`, `host-peer-admin-st`; `host-client-tcp-query`, a client of one link | off |
 | `host-peer-raweth` | on: each face's own send place, which it names, keeps one face's wait from another's send |
-| `host-peer-ext`, `host-peer-ext-admin` (the release library), `host-peer-ext-admin-st`, `host-peer-all`, `host-peer-all-st` | on |
+| `host-peer-ext`, `host-peer-ext-admin`, `host-peer-ext-admin-st`, `host-peer-all`, `host-peer-all-st` | on |
 | every build of the zenoh-c ABI and of wz-zenoh on the cooperative engine, the router's among them (`host-c-peer`) | on |
 
 `face-send-places` (which the router names), `app-transport` and a publish to several faces or to none

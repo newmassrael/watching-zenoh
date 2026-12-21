@@ -1,12 +1,13 @@
-# Congestion and reliability policies: what each does to a pico program, in numbers
+# Congestion and reliability policies in numbers
+
+Status: reference, 2026-12-22.
 
 This note designs the measurement that turns the session policies of
 `deploy/wz-config.toml` that act on a full, stalled or cut link into numbers:
 for each combination of their values and each fault, what a pico program's puts
 answer, what arrives, what is lost and where, how long a blocking put waits,
 whether the session survives and how long a re-dial takes. The table it
-produces is the evidence a deployment chooses its values from. Until the table
-lands, the register carries `debt-congestion-reliability-policies-unmeasured`.
+produces is the evidence a build's values are chosen from.
 
 The subject is the pico C library on the cooperative engine, built in the form
 the drop-in legs link: zenoh-pico's reference header arm
@@ -17,22 +18,18 @@ from those `wz_config.py --env pico` reads from the same header, and the row's
 own follow them. The probe and the control are compiled against that header, so
 the library has to carry what it states.
 
-Why not the crate's default build. Until 2026-12-07 the default build was the
-reference arm's, and the measurement built it. Commit `abb93b3823` ("Make a
-pico build that names nothing zenoh-pico's own") took `advanced`,
-`unstable-api` and `connectivity` out of the default, among others. The probe
-calls the advanced publisher and subscriber, so from that commit on it no longer
-linked against the row libraries, and no row could be measured until the build
-moved to the reference form.
+Why not the crate's default build: since commit `abb93b3823` it carries no
+`advanced`, `unstable-api` or `connectivity`, and the probe calls the
+advanced publisher and subscriber.
 
-Why not a whole release profile (`host-peer-ext-admin`). It turns on
+Why not a whole named profile (`host-peer-ext-admin`). It turns on
 `admin-space`, a layout switch: its `z_open_options_t` carries
 `auto_start_admin_space`, which the reference header does not declare
 (`scripts/build-zenoh-pico-cli.sh` builds the reference arm without
 `Z_FEATURE_ADMIN_SPACE`). A probe compiled against the reference header and
 linked to that library would be a program of one arm on a library of another.
-The one release switch the policies need, `publish-retry`, adds doors and no
-layout, so row R6 adds it to the reference form alone.
+The one switch beyond the reference form the policies need, `publish-retry`,
+adds doors and no layout, so row R6 adds it to the reference form alone.
 
 There are two controls. The first is every policy at its
 default, which is the `upstream` profile and zenoh-pico's behaviour. The second
@@ -40,11 +37,11 @@ is the real zenoh-pico 1.10.2 under the same harness. A policy's effect is the
 difference from the first control. The second control checks that the harness
 measures a library and not itself.
 
-## The policies, and the fault each one acts on
+## 1. The policies, and the fault each one acts on
 
-| policy | values measured | acts on | engine reach on the release library |
+| policy | values measured | acts on | engine reach on the cooperative library |
 |---|---|---|---|
-| `tx-no-progress-deadline` | off, on | a blocking put on a link that takes nothing for `TX_NO_PROGRESS_WINDOW_US` (the whole wait unless a deployment states a shorter one; rows R1 and R3 state 1 s) | decided in `wz-session-core/src/tx_deadline.rs`; S1 and S2 show the release library honours it (Results) |
+| `tx-no-progress-deadline` | off, on | a blocking put on a link that takes nothing for `TX_NO_PROGRESS_WINDOW_US` (the whole wait unless a deployment states a shorter one; rows R1 and R3 state 1 s) | decided in `wz-session-core/src/tx_deadline.rs`; S1 and S2 show the cooperative library honours it (Results) |
 | `tx-expiry-keeps-session` | off, on | a blocking put that finds no room before its deadline (`wait_before_close`, 5 s, or the window above) | the same module; S2 shows it honoured, with a departure (Results) |
 | `held-publish-drop` | held-faces, every-face | a droppable put while a blocking send on another face holds the session | the cooperative engine only (`wz-capi-coop/src/arena.rs`) |
 | `reliable-gap-reconnect` | off, always | a forward jump of the reliable channel's sequence number | the gate is in the shared drive (`wz-session-core/src/drive.rs` `refuse_frame`). The 2026-12-01 Results show no effect: TCP never jumps, and the group path did not read it then. The group path reads it since `docs/design/publish-retry-and-group-gap.md` (a gap lets the member go and the group admits it again), which the S5 member columns measure |
@@ -54,7 +51,7 @@ measures a library and not itself.
 for it through a door the pico ABI does not have. It is left out for the same
 reason as the retry, and it is named here so that leaving it out is a decision.
 
-## Scenarios
+## 2. Scenarios
 
 Every scenario runs in client mode and in peer mode, over TCP. A relay in the
 test process stands between a publisher that dials and a subscriber that
@@ -74,7 +71,7 @@ put's sequence number.
 | S4 | peer mode only: the publisher also dials a second subscriber directly, and the relay to the first stops reading for 2 s | two faces, one held: `held-publish-drop` decides whether the healthy face keeps receiving `drop` samples |
 | S5 | the multicast group relay of `pico_link_qos_on_wz_capi.rs` loses and reorders the publisher's frames | the only fault in this set that makes a reliable sequence number jump, which is what `reliable-gap-reconnect` reads |
 
-## What is measured, per run
+## 3. What is measured, per run
 
 - Puts that returned `Z_OK`, and puts that returned an error, by code, for each stream.
 - Samples delivered, lost (as ranges of sequence numbers), delivered out of order, and delivered twice, for each stream. The subscriber keeps a bitmap of seen sequence numbers, so a duplicate and a reordering are counted apart.
@@ -86,7 +83,7 @@ put's sequence number.
 Each (row, scenario, mode) runs at least three times (`WZ_LINK_POLICY_REPEATS`,
 3 when unset). The table gives the median and the range of the runs.
 
-## Rows
+## 4. Rows
 
 | row | values off the default |
 |---|---|
@@ -103,14 +100,14 @@ A row is one build of the library in the reference form, with its values given
 to the build as `WZ_POLICY_<NAME>=<value>` after the reference header's. This is how a Kconfig preset states them
 (`wz_config.py --resolve-env`). Each build has a target directory of its own.
 
-## How it runs
+## 5. How it runs
 
 - `crates/wz-integration-tests/tests/it/files/pico_link_policy_effects.rs`: an ignored measurement. It takes the library to measure from `WZ_LINK_POLICY_CDYLIB` and its row name from `WZ_LINK_POLICY_ROW`, runs every scenario in both modes, and writes one JSON line per run to `WZ_LINK_POLICY_OUT`. It holds no verdict beyond the control: a P run that does not complete means the harness cannot carry the measurement.
-- The probe and the relays move out of `pico_link_qos_on_wz_capi.rs` into a module both files use. The probe program gains the per-put wait record and the seen-bitmap, and its existing commands keep their output.
+- The probe and the relays are a module both files use (`pico_link_harness.rs`); the probe program records each put's wait and a seen-bitmap.
 - `scripts/measure-link-policies.sh` builds each row's library, runs the measurement once per row, and prints the table with `scripts/wz-verify.sh link_policy_table`. It runs as one `bx` command, on a host `bx` chooses at that moment. Its build words repeat those of run-ci.sh's `pico_coop_reference_features`, `pico_lib_args` and `pico_build_coop_reference`: run-ci.sh runs its lanes when read and cannot be sourced, so the two copies stay in step by hand until those functions move to a library both read.
-- The table lands in this note with the command that reproduced it, the host and the commit. Its ledger round closes `debt-congestion-reliability-policies-unmeasured`.
+- The table below carries the command that reproduced it, the host and the commit.
 
-## Results
+## 6. Results
 
 Measured on the pico C library on the cooperative engine, in the crate's default build, which was the reference form until commit `abb93b3823` (2026-12-07), at commit `b1377b6227`, three runs of each row, scenario and mode, against the real zenoh-pico 1.10.2 (row P) under the same harness. Reproduce with:
 
@@ -122,13 +119,13 @@ bx --label lp-measure -- bash -c 'bash scripts/build-zenoh-pico-cli.sh && bash s
 
 The block stream is 64-byte samples put with `Z_CONGESTION_CONTROL_BLOCK` at ten a millisecond, and the drop stream is the same with `Z_CONGESTION_CONTROL_DROP`. "Lost" counts samples that never arrived, so the gap from "ok" is what the library told its caller it sent and did not deliver. A stall is timed from the moment the link is full ("fill ms", about 1.3 s after the relay stopped reading).
 
-- **Standard (R0) against zenoh-pico (P), peer mode, which is the mode a peer deployment runs.** zenoh-pico's peer does not wait on a full link: its longest Block put wait is 0.5 ms (S1, median of the runs), and 50,267 of 139,906 Block samples arrive. Its Drop puts answer `Z_OK` 139,900 times while 50,201 arrive, so a caller cannot tell what was lost. Across a cut (S3) the peer session ends and does not come back (0 of 3 runs kept it), and none of the 59,963 reliable samples it lost is reported missed. wz's peer waits up to the end of the stall (2.8 s in S1) and delivers every Block sample (50,050 of 50,050). Its Drop answers agree with what arrived (each `Z_OK` is a delivered sample, each refusal is `TX_FAILED`). Across a cut it reconnects in 20 ms or less: its peer count never read zero at a 10 ms poll, which is why "peers back ms" is empty. It reports every reliable sample it lost as missed (9,162 of 9,162).
+- **Standard (R0) against zenoh-pico (P), peer mode.** zenoh-pico's peer does not wait on a full link: its longest Block put wait is 0.5 ms (S1, median of the runs), and 50,267 of 139,906 Block samples arrive. Its Drop puts answer `Z_OK` 139,900 times while 50,201 arrive, so a caller cannot tell what was lost. Across a cut (S3) the peer session ends and does not come back (0 of 3 runs kept it), and none of the 59,963 reliable samples it lost is reported missed. wz's peer waits up to the end of the stall (2.8 s in S1) and delivers every Block sample (50,050 of 50,050). Its Drop answers agree with what arrived (each `Z_OK` is a delivered sample, each refusal is `TX_FAILED`). Across a cut it reconnects in 20 ms or less: its peer count never read zero at a 10 ms poll, which is why "peers back ms" is empty. It reports every reliable sample it lost as missed (9,162 of 9,162).
 - **Client mode.** Both libraries wait on a full link (2.8 s in S1) and deliver every Block sample, and both Drop streams answer truthfully. Across a cut zenoh-pico's client reopens its session after 5.1 s and wz's after 20 ms or less. Both report every lost reliable sample as missed (zenoh-pico 52,701, wz 8,436).
 - **`tx-expiry-keeps-session` (R2).** In S2, a stall past `wait_before_close` (5 s), the standard row answers `Z_OK` to Block puts that never arrive: up to 32,984 (client) and 33,120 (peer) in one run. With the policy on, the expired Block put is refused, the session stays open, and the losses fall to 0-2 a run.
 - **`tx-no-progress-deadline` (R1).** It cuts a Block put's wait to 1.0 s when the link takes nothing: in S2 the median longest wait falls from 7.3 s to 1.0 s. In S1 only one run of three was cut (the others' longest wait stayed 2.8 s); the table does not say why. On its own it closes the session as unresponsive, as upstream does at the end of the total wait, so in S2 it loses up to 73,309 Block samples answered `Z_OK`. With `tx-expiry-keeps-session` beside it (R3) the wait stays at 1.0 s and the session stays. But up to 7 Block samples a run in S2 answered `Z_OK` and did not arrive, which is a departure of its own: `debt-tx-expiry-loses-answered-samples`.
 - **`held-publish-drop` (R4).** With one face it changes nothing (S0-S3 match R0). Its subject is two faces with one held. S4 measures that on zenoh-pico (the second subscriber receives every Drop sample, 49,937 of 49,937), but S4 cannot run on wz: its peer dials only the last connect endpoint (`debt-pico-connect-keeps-one-endpoint`).
-- **`reliable-gap-reconnect` (R5).** On TCP the sequence numbers do not jump (a cut opens a new transport), so S3 matches R0. On the lossy multicast group (S5), where they do jump, `always` changes nothing either: 33,694 reliable samples lost and all reported, as at R0. The release library's group path does not read the policy (`debt-coop-reads-no-retry-or-gap-reconnect`).
-- **`publisher-admission-retry`.** It is not reachable on the release library (`debt-coop-reads-no-retry-or-gap-reconnect`).
+- **`reliable-gap-reconnect` (R5).** On TCP the sequence numbers do not jump (a cut opens a new transport), so S3 matches R0. On the lossy multicast group (S5), where they do jump, `always` changes nothing either: 33,694 reliable samples lost and all reported, as at R0. The measured library's group path did not read the policy then (`debt-coop-reads-no-retry-or-gap-reconnect`).
+- **`publisher-admission-retry`.** It was not reachable on the measured library (`debt-coop-reads-no-retry-or-gap-reconnect`).
 - **Across every row, a cut (S3) loses about 15 Block samples that were answered `Z_OK`.** These were in the old transport's buffers, which zenoh defines as gone with it. The Block stream carries no sequence detection, so no miss is reported for them. The reliable advanced stream beside it reports every loss.
 
 - commit: b1377b62275a7fc386124183ac7038aa2c8e5676

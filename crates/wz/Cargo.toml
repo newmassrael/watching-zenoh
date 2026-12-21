@@ -122,7 +122,7 @@ wz-capi-pico = { path = "../wz-capi-pico", optional = true, default-features = f
 wz-capi-c = { path = "../wz-capi-c", optional = true, default-features = false }
 # The cooperative engine on a host (`runtime-coop-host`), the engine both C ABIs and the zenoh
 # crate's cooperative arm open their sessions on. Without its default features: the catalog's
-# features below name the parts of it a build carries (docs/design/t9-catalog-on-coop.md).
+# features below name the parts of it a build carries (docs/design/codec-catalog-on-coop.md).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true, default-features = false }
 # §5.27 api-compat-rust — the zenoh family's compatibility crates under UPSTREAM'S package names
 # (a `[patch.crates-io]` swaps by name). Optional, pulled only by `api-compat-rust`.
@@ -670,7 +670,7 @@ runtime-coop = [
 # The cooperative engine on a host's sockets, clock and threads (`wz::capi_coop`): the engine the
 # C ABIs and the zenoh crate's cooperative arm open their sessions on, opened from a configuration
 # by its open plan. What else it carries is what the catalog's features name
-# (docs/design/t9-catalog-on-coop.md).
+# (docs/design/codec-catalog-on-coop.md).
 runtime-coop-host = [
     "dep:wz-capi-coop",
     "wz-capi-coop/std",

@@ -1,13 +1,14 @@
-# zext: memory the program places, and the session's tasks and topology
+# zext memory the program places, and session tasks and topology
 
-Pays `debt-capi-ext-memory-and-topology-doors`: the C ABI covers zenoh-pico's behaviour and the
-extension surface a product compares the library against before the surface is frozen. Six
-capabilities are missing from `zext.h` (`crates/wz-capi-core/include/zext.h`). This note states,
-for each, what the library does today and why that falls short, the doors that answer it, their
-answers, and their tests. Every door is an ADDITION to the frozen revision-7 surface: no existing
-door, member, enumerator or macro changes (`docs/design/capi-abi-baseline.md` section 4).
+Status: reference, 2026-12-22.
 
-| # | Capability | Today | Section |
+Pays `debt-capi-ext-memory-and-topology-doors`: six capabilities `zext.h`
+(`crates/wz-capi-core/include/zext.h`) lacked. This note states, for each, what the library did
+before and why that fell short, the doors that answer it, their answers, and their tests. Every door
+is an ADDITION to the revision-7 surface: no existing door, member, enumerator or macro changes
+(`docs/design/capi-abi-baseline.md` section 4).
+
+| # | Capability | Before | Section |
 |---|---|---|---|
 | 1 | The object pools counted kind by kind | counted by size class only | 1 |
 | 2 | The TLS library's memory from the program | a 4 MiB block of the heap, never given back | 2 |
@@ -16,12 +17,12 @@ door, member, enumerator or macro changes (`docs/design/capi-abi-baseline.md` se
 | 5 | Queryables kept for history caches apart from `MAX_QUERYABLES` | one quota for every queryable | 5 |
 | 6 | A session described part by part | one connect and one listen key, session-wide settings | 6 |
 
-Sections 1 to 5 are built in this lane. Section 6 is a description assembled from doors that
-exist; the one part none of them states is left to the structural lane (section 7).
+Sections 1 to 5 are built. Section 6 is a description assembled from doors that exist; the one
+part none of them states is left open.
 
 ## 1. The object pools, kind by kind
 
-**Today.** `zext_object_pool_get_class` reports the pools by size class: the pools of every kind whose
+**Before.** `zext_object_pool_get_class` reports the pools by size class: the pools of every kind whose
 slots fall in one class are summed. A program that holds samples and configs of the same slot size
 cannot tell which of them fills the class, and a refusal is not traced to the kind that was
 refused. Each kind already has a pool of its own (`crate::process_pool`, "the pool of one kind
@@ -85,7 +86,7 @@ last and a short struct are refused; with no pools reserved the slot size alone 
 
 ## 2. The TLS library's memory, from the program
 
-**Today.** The host build starts Mbed TLS on its first `tls/` link over a block of
+**Before.** The host build starts Mbed TLS on its first `tls/` link over a block of
 `HOST_ARENA` = 4 MiB taken from the heap and leaked (`crates/wz-capi-coop/src/tls.rs`,
 `ensure_started`). The size is the library's guess, not the program's budget, the block is never
 given back, and a program that places all its memory cannot place this.
@@ -127,7 +128,7 @@ base and a length of 0 are refused (`wz-capi-pico` `tls_memory_door`, `tls_memor
 
 ## 3. A session's arena over memory the program hands over
 
-**Today.** An open on the cooperative engine reserves its session's one arena from a memory the
+**Before.** An open on the cooperative engine reserves its session's one arena from a memory the
 build fixes (`PRESET_MEMORY` in `crates/wz-capi-pico/src/session.rs`): the system's fresh pages on
 a host, the heap on an image. The engine already takes the memory as an argument
 (`OpenStorage::memory`, `ArenaMemory` in `crates/wz-capi-coop/src/arena.rs`); no door lets the
@@ -194,7 +195,7 @@ the tokio engine refuses the door.
 
 ## 4. The session's tasks, run on the program's threads
 
-**Today.** In the multi-threaded arm the library makes the thread its read task runs on
+**Before.** In the multi-threaded arm the library makes the thread its read task runs on
 (`zp_start_read_task`, `CoopEngine::start_reader`), with the system's default stack and priority.
 A program that places its threads itself (its own stack, priority, affinity, an RTOS task it
 created) can only step the session from its own loop (`zext_session_step`), and then a close made
@@ -243,7 +244,7 @@ waits for the cancel.
 
 ## 5. Queryables kept for history caches, apart from `MAX_QUERYABLES`
 
-**Today.** An advanced publisher's cache answers through a queryable of its own, and a replay
+**Before.** An advanced publisher's cache answers through a queryable of its own, and a replay
 publisher's serve through the queryable door; each took a row of the session's queryables, held to
 `MAX_QUERYABLES`, as an application queryable does. A program could not keep room for its caches
 apart from its own queryables, nor change that room after the open. Neither upstream keeps such
@@ -302,51 +303,21 @@ is left to the structural lane.
 | Part | Door | Where it is stated |
 |---|---|---|
 | a dial and a listener | `Z_CONFIG_CONNECT_KEY`, `Z_CONFIG_LISTEN_KEY` (`zp_config_insert`) | upstream's config keys |
-| what one link is opened with (its sequence width, its first number, its stack) | `zext_link_settings_t`, `zext_config_set_link_settings(config, locator, settings)` | the per-link settings lane |
+| what one link is opened with (its sequence width, its first number, its stack) | `zext_link_settings_t`, `zext_config_set_link_settings(config, locator, settings)` | `docs/design/zext-link-settings.md` |
 | a group, its binding and interface | the group's locator and its `bind=` and `iface=` keys | the config keys, read per link |
 | the session's policies and limits | `zext_config_set_policy`, `zext_config_apply_document` (`zext/limits`) | existing |
 | the session's arena over the program's memory | `zext_config_set_session_region` | section 3 |
 | the TLS library's memory | `zext_tls_memory_place` | section 2 |
 | the rows kept for history caches | `MAX_HISTORY_QUERYABLES`, `zext_session_set_history_queryables` | section 5 |
 | the session's tasks on the program's threads | `zext_session_task_arm`, `_run`, `_cancel` | section 4 |
-| a put's bounded retry for links with no room | `zext_retry_t`, the `retry` member of `zext_put`'s and `zext_publisher_put`'s options | the admission retry lane |
+| a put's bounded retry for links with no room | `zext_retry_t`, the `retry` member of `zext_put`'s and `zext_publisher_put`'s options | `zext/publication.h` |
 | links that share one receive task | none: every link of a session shares its one read task | the engine as it is |
 
 A program describes a session so: it inserts each endpoint, states for an endpoint what its link is
 opened with, states the session's policies, limits and region, opens, and then runs the session's
 task on a thread it made and states the share of its caches' rows; a publisher that must not drop a
-put for want of room puts with a retry. The names and forms above are the two sibling lanes' as
-they stand on their branches; the lanes merge in the integration branch.
+put for want of room puts with a retry.
 
-**Left to the structural lane.** A dispatcher task that runs the callbacks of chosen links on a
+**Left open.** A dispatcher task that runs the callbacks of chosen links on a
 thread apart from the one that reads them changes how the engine hands a delivery out (today every
 callback runs on the thread that reads its link); no door above states it, and none is added here.
-
-## 7. Rulings
-
-- Section 4: no confirmation door; the run's return is the confirmation, as the library holds
-  nothing of the thread after it.
-- Section 5: built in this lane. The limit row was declared here and the generated files were made
-  from it by the integrator's run of the generator.
-- Section 6: assembled from the doors that exist (the table above); the dispatcher task is the
-  structural lane's.
-
-## 8. The door list
-
-| Door or name | Kind | Section | Gate |
-|---|---|---|---|
-| `ZEXT_OBJECT_POOL_KIND_*`, `ZEXT_OBJECT_POOL_KINDS` | macros | 1 | `object-pool` |
-| `zext_object_pool_kind_t` | sized struct | 1 | `object-pool` |
-| `zext_object_pool_get_kind` | function | 1 | `object-pool` |
-| `zext_tls_memory_place` | function | 2 | `tls-mbedtls` |
-| `zext_tls_memory_release` | function | 2 | `tls-mbedtls` |
-| `ZEXT_SESSION_REGION_ALIGN`, `ZEXT_SESSION_REGION_HEAD_BYTES` | macros | 3 | `object-pool-region` |
-| `zext_config_set_session_region` | function | 3 | `object-pool-region` |
-| `zext_session_region_state_t` | sized struct | 3 | `object-pool-region` |
-| `zext_session_region_get_state` | function | 3 | `object-pool-region` |
-| `zext_session_get_task_count` | function | 4 | `session-step` |
-| `zext_session_get_task_name` | function | 4 | `session-step` |
-| `zext_session_task_arm` | function | 4 | `session-step` |
-| `zext_session_task_run` | function | 4 | `session-step` |
-| `zext_session_task_cancel` | function | 4 | `session-step` |
-| `zext_session_set_history_queryables` | function | 5 | `queryable` |

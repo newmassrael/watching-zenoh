@@ -1,23 +1,23 @@
-# Monomorphization lane (arch-mono): one body a build, read copy by copy
+# Generic copies in the zenoh-pico C library, read copy by copy
 
-The Windows lane's note (`docs/c-abi-migration/arch-win-ext.md`, section 2.3, on its branch) names
-two generic bodies of the release DLL that multiplied between the readings of 2026-11-25 and
-2026-11-27: `wz_capi_coop::engine::direct::...::run` in 22 copies (24,999 bytes) and
-`wz_session_core::tx_buf::...::write_wire` in 20 (11,273). This note counts the same families on
-the two Linux cases that have them or not, reads what each copy is made of and which type parameter
-makes it, and states the steps that leave one body where a parameter does not change what the body
-does. It extends `docs/c-abi-architecture.md` and the driver lane's `docs/size/win-budget/size.md`
-section 9 (on its branch); it changes neither.
+Status: in progress, 2026-11-27.
+
+Two generic bodies of the Windows x64 DLL multiplied between the readings of 2026-11-25 and
+2026-11-27 (`arch-win-ext.md` section 2.3): `wz_capi_coop::engine::direct::...::run` in 22
+copies (24,999 B) and `wz_session_core::tx_buf::...::write_wire` in 20 (11,273 B). This note counts
+the same families on the two Linux cases that have them or not, reads what each copy is made of and
+which type parameter makes it, and states the steps (M1 to M5) that leave one body where a
+parameter does not change what the body does. It extends `docs/c-abi-architecture.md`.
 
 ## 1. Where the readings come from
 
 | case | build | how it was read |
 |---|---|---|
-| Windows release DLL x64 | run 45923879841 | the Windows lane's note, section 2.3 (`llvm-pdbutil`, each body once by its address) |
+| Windows x64 DLL | run 45923879841 | the Windows lane's note, section 2.3 (`llvm-pdbutil`, each body once by its address) |
 | `pico-default` (Linux) | the cost gate's case on the tree `35632021a2`, `capi-nostd` | `nm -C -S` of the library; line tables and inline frames by `objdump -d -l --inlines` |
 | `pico-client-coop-nostd` (Linux) | the size ledger's explain report of 2026-11-27, tree `7c2d085fb4` (main `6199fa0d40` and two commits of the engine lane) | the report's bodies, each body's bytes summed over its areas |
 
-`pico-default` is the Linux build nearest the Windows release DLL: it listens, joins groups and
+`pico-default` is the Linux build nearest the Windows DLL: it listens, joins groups and
 answers queries, so it has both families; the client case dials one face and joins no group.
 
 ## 2. The two families, copy by copy
@@ -137,17 +137,3 @@ M1 and M2 leave the number of `run` copies at the number of operations (22): tho
 operations, compiled once each. `write_wire` goes from 21 to 17 in `pico-default` (the four item
 closures and the push writer's second copy out, `ItemBody` in).
 
-## 6. Verification (the main session's)
-
-- Build and clippy of `wz-capi-coop` with `listen`, with `group` and with neither (where
-  `HeldOperation` is absent), and of `wz-session-core` with the group's set
-  (`session-multicast,codec-frame,storage-profile,codec-push`), with and without
-  `transport-tx-lend`, `codec-request`, `codec-response`, `codec-response-final`, `codec-declare`.
-- `cargo test -p wz-capi-coop --lib --features listen held_operation_tests`: 2 tests.
-- `cargo test -p wz-session-core --lib --features session-multicast,codec-frame,storage-profile,codec-push,codec-response-final an_items_encoder_writes_its_own_messages_bytes`: 1 test.
-- Layer C1cs: `pico-client-coop-nostd` unchanged (no family of this lane is in it); `pico-default`
-  lower by M1 and M2; in its library one `push_body` writer and one
-  `MsgPutWire::write_source::<MsgPutIn<Heap>, TxSink>` (`nm -C -S`), and no `drop_glue` inlined
-  at `direct.rs`'s `run` (`objdump -d -l --inlines` of the `undeclare_subscriber` copy).
-- The perf matrix's arm W: receive Ir a message and W/P as their last reading.
-- Platform's Windows package job: `pico-api-windows-*` and `pico-release-windows-*` lower.

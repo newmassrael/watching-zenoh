@@ -361,8 +361,10 @@ mod enforcement {
             }
             fn close(&self, _: LinkHandle) {}
         }
-        let transport = AppTransport::new(AppLinkTable::new(), std::boxed::Box::new(Up));
-        SessionTransport::new(std::sync::Arc::new(transport), limits)
+        SessionTransport::new(
+            AppTransport::over_port(AppLinkTable::new(), Up, None),
+            limits,
+        )
     }
 
     /// `APP_LINK_QUEUE_BYTES` with nothing stated: a link queues the build's number of bytes the

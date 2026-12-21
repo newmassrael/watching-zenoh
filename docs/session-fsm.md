@@ -1,15 +1,13 @@
-# Session FSM — prose-level sketch
+# The session state machine
 
-**Status.** Draft (2026-04-25). Pre-SCXML. This document sketches the
-session-layer state machines in plain prose + ASCII so that design
-gaps surface before authoring tooling exists (SCE Phase A is not yet
-landed).
+Status: in progress, 2026-12-17.
 
-**Scope.** **Peer** and **client** mode session FSMs over the full
-zenoh-pico-parity transport set (TCP, UDP unicast, UDP multicast,
-Serial, WebSocket). Scouting is described where it drives session
-entry; full scouting FSM is a sibling concern and will be authored as
-its own SCXML.
+This note sketches the peer and client session state machines over the zenoh-pico-parity transport
+set (TCP, UDP unicast, UDP multicast, Serial, WebSocket) in prose and ASCII: the unicast machine
+(`sources/session/session_fsm_unicast.scxml`), the multicast machine
+(`sources/session/session_fsm_multicast.scxml`, `multicast_peer.scxml`), and the scouting that drives
+session entry, which `docs/scouting-fsm.md` owns. Where a machine and this note differ, the machine
+is right.
 
 **Inputs (normative).**
 - `docs/wire-spec-subset.md` §3 (Scout/Hello), §4 (session control,
@@ -26,19 +24,9 @@ its own SCXML.
   transport.rs,rx.rs}`) — authoritative reference for state shapes
   and transition order.
 
-**Outputs.** (1) A legible state model that the three
-`session_peer.scxml` / `session_client.scxml` (or parametric
-equivalent) statecharts will implement. (2) A concrete answer to
-RFC Q13 (§9.1 here). (3) A list of design gaps surfaced in §8 that
-feed the RFC open-questions log.
-
-**Non-outputs.** SCXML source (blocked on Phase A), authoring of the
-network-layer FSMs (PUT / SUB / Query / Declare / Fragment /
-Liveliness — each a sibling SCXML, sketched at arm's length here).
-
 ---
 
-## §1 Framing overview
+## 1. Framing overview
 
 The session FSM sits between the **link layer** (a byte-stream /
 datagram endpoint, RFC §5.C) and the **network layer** (Push /
@@ -82,7 +70,7 @@ document corrects that (see §9.1).
 
 ---
 
-## §2 Unicast session FSM
+## 2. Unicast session FSM
 
 Upstream implementation (open side): `open.rs:559 open_link` driving
 `send_init_syn → recv_init_ack → send_open_syn → recv_open_ack`.
@@ -90,7 +78,7 @@ Accept side is the mirror. Our FSM lifts this four-step async
 pipeline into explicit states so that timeouts, retries, and extension
 rejections have declared transitions.
 
-### §2.1 States
+### 2.1 States
 
 Eight states, plus `Closed` as the terminal.
 
@@ -131,7 +119,7 @@ created in one of two directions:
   FSM is instantiated. Upstream mirrors this: `accept_link()` is
   called by the link-listener task *after* `link.accept()`.
 
-### §2.2 Transitions (happy path + error variants)
+### 2.2 Transitions (happy path + error variants)
 
 Outbound, happy path:
 
@@ -257,7 +245,7 @@ yields `Close{reason=UNSUPPORTED}` on negotiation failure ([wire-spec: Transport
 row `ext::Shm` critical-bit failure; §7.2 unknown-critical
 extension path).
 
-### §2.3 `Established` sub-regions
+### 2.3 `Established` sub-regions
 
 `Established` is a **parallel** SCXML region with four concurrent
 sub-machines. Each is small; the value is in their independence.
@@ -305,7 +293,7 @@ introduced so we can emit a `session/lease-warning` diagnostic for
 operators before hard expiry. It does NOT transition on its own; it
 records an observability event.
 
-### §2.4 Close paths
+### 2.4 Close paths
 
 Transitions out of `Established` (ordered by frequency):
 
@@ -352,11 +340,11 @@ pico `_declaration_cache` walk) so the peer's declaration tables are
 rebuilt. No `Reconnecting` state is added to this FSM; the supervisor
 loop plus the §2.1 states compose the full lifecycle.
 
-### §2.5 Timeouts and budgets
+### 2.5 Timeouts and budgets
 
 All timeouts are named here so they have a single home in
 `deploy.yaml`. Values are placeholders — actual defaults land in
-`deploy/*.yaml` authoring (forthcoming, §10).
+`deploy/*.yaml`.
 
 | Timer | Default | Source |
 |---|---|---|
@@ -373,7 +361,7 @@ All timeouts are named here so they have a single home in
 | `cookie_hmac_lifetime` | 30 s (validity window of a stateless-accept cookie) | deploy.links[].stateless_accept.cookie_lifetime (§5.K, §2.7) |
 | `cookie_hmac_key_rotation` | 1 h (HMAC key roll; old key honored one extra lifetime to avoid mid-handshake invalidation) | deploy.links[].stateless_accept.key_rotation_s (§5.K, §2.7) |
 
-### §2.6 Trust-class interaction (cross-ref to §5.M)
+### 2.6 Trust-class interaction (cross-ref to §5.M)
 
 The `trust_class` declared on each link (RFC §5.M) gates which
 hardening rules are mandatory:
@@ -405,7 +393,7 @@ ownership migrates from the `session_arming` instance to its
 codegen emits the sibling. See RFC §5.M "Listener-link trust-class
 lifecycle" + §5.C "Listener-link sibling emission" for the patch.
 
-### §2.7 Accept-side hardening detail
+### 2.7 Accept-side hardening detail
 
 This section specifies the three caps introduced in §2.2 and lists
 the `bounded-collection` / token-bucket / HMAC primitives the
@@ -526,6 +514,8 @@ limiting on `Join` reception is a separate concern handled by
 the multicast peer-table sweep (§3.1 PeerSweep) and is not
 covered by this section.
 
+## 3. Multicast session FSM
+
 Upstream: **no handshake**. `multicast/establishment.rs:35 open_link`
 immediately starts tx/rx. Session identity per-peer emerges from
 `handle_join_from_peer` in `multicast/rx.rs:60`. `Join` is emitted on
@@ -538,7 +528,7 @@ as a separate statechart with two levels:
 - **Peer-level** (one per discovered peer, stored in a
   bounded-collection): `Discovered → Active → Expired`
 
-### §3.1 Session-level states
+### 3.1 Session-level states
 
 ```
 Idle
@@ -570,7 +560,7 @@ Stopped
   |-- terminal
 ```
 
-### §3.2 Per-peer states
+### 3.2 Per-peer states
 
 Each entry in the `multicast_peer_table` (a `bounded-collection`
 keyed by `zid`, RFC §5.L, capacity from deploy) carries a small FSM:
@@ -604,7 +594,7 @@ These are **not transitions** on the peer FSM (the peer never
 reaches `Discovered`); they are diagnostic events on the session's
 `RxDispatch`.
 
-### §3.3 No close handshake
+### 3.3 No close handshake
 
 Multicast has no `Closing`. When we stop, we simply cease emitting
 `Join`s and KeepAlives; peers time us out via their own lease
@@ -612,7 +602,7 @@ monitors. Symmetrically, we time out silent peers. This is
 consistent with upstream — there is no `multicast/close.rs` @ REMOVED
 with special logic.
 
-### §3.4 Client mode and multicast
+### 3.4 Client mode and multicast
 
 `WhatAmI::Client` nodes participate in **scouting multicast** (to
 discover peers/routers for unicast connection) but typically do NOT
@@ -620,13 +610,14 @@ run a multicast **session**. zenoh-pico clients are unicast-only by
 baseline config. MVP follows suit: the multicast session FSM runs
 only when `deploy.yaml machines[].mode` includes `peer` and the
 machine has a `link` with `class: udp_multicast, role: session`
-(not `role: scouting`). **OQ-W9 closed (2026-05-01 후속)** —
+(not `role: scouting`). **OQ-W9 closed (2026-05-01)** —
 zenoh-pico clients refuse multicast sessions
 (`_z_multicast_open_client` at
-`~/zenoh-pico/src/transport/multicast/transport.c:153-162` returns
+`vendor/zenoh-pico/src/transport/multicast/transport.c` @
+`z_result_t ret = _Z_ERR_CONFIG_UNSUPPORTED_CLIENT_MULTICAST;` returns
 `_Z_ERR_CONFIG_UNSUPPORTED_CLIENT_MULTICAST`); they DO participate
 in multicast scouting (the scouting layer is `whatami`-agnostic per
-`~/zenoh-pico/src/protocol/definitions/transport.c:419-428`
+`vendor/zenoh-pico/src/protocol/definitions/transport.c` @ `_z_s_msg_make_scout(`
 `_z_s_msg_make_scout`). Build-time enforcement via new diagnostic
 `deploy/client-multicast-session-unsupported` (hard error) when a
 `whatami=client` deploy declares a `class: udp_multicast,
@@ -635,7 +626,7 @@ OQ-W9 resolution prose and §9.4 for the RFC §5.K patch detail.
 
 ---
 
-## §4 Scouting (pre-session)
+## 4. Scouting (pre-session)
 
 Scouting is a sibling statechart (`sources/session/scouting.scxml`),
 summarized here because it produces the events that drive `Init →
@@ -673,13 +664,13 @@ both use UDP multicast with the same group/port — they are different
 
 ---
 
-## §5 Peer vs client differences (answer to Q13)
+## 5. Peer vs client differences (answer to Q13)
 
 RFC Q13 asks: two sibling SCXML files, one parametric file, or a
 mode-attribute variant? This section gives the evidence-grounded
 answer.
 
-### §5.1 Inside the session FSM itself — differences are minimal
+### 5.1 Inside the session FSM itself — differences are minimal
 
 Reading `open.rs`/`accept.rs` against `whatami.rs`, at the session
 (= transport) layer **peer and client are wire-identical**:
@@ -694,7 +685,7 @@ Upstream confirms this: there is no `ClientOpenLink` vs `PeerOpenLink`
 distinction in `establishment/`; the same `OpenLink` struct drives
 both, parameterized only by `manager.config.whatami`.
 
-### §5.2 Differences are outside the session FSM
+### 5.2 Differences are outside the session FSM
 
 Where peer and client diverge is:
 
@@ -710,7 +701,7 @@ Where peer and client diverge is:
 4. **Interest semantics with no router** (OQ-W3, wire-spec §10):
    again a network-layer concern.
 
-### §5.3 Q13 answer
+### 5.3 Q13 answer
 
 **Recommendation: one unicast session SCXML, one multicast session
 SCXML. No peer/client split at the session-FSM layer.**
@@ -741,7 +732,7 @@ support.
 
 ---
 
-## §6 Interaction with the link layer
+## 6. Interaction with the link layer
 
 The link layer (RFC §5.C) emits these events the session FSM
 consumes:
@@ -772,7 +763,7 @@ for codec IR.
 
 ---
 
-## §7 Extension negotiation summary
+## 7. Extension negotiation summary
 
 For §2.2 / §3.1 completeness. Each row maps an extension
 ([wire-spec: Transport-layer extensions](wire-spec-subset.md#44-transport-layer-extensions-attached-to-initopenjoin)) to the handshake transition where it is settled.
@@ -799,13 +790,13 @@ resolution.
 
 ---
 
-## §8 Design gaps discovered (new this document)
+## 8. Design gaps discovered (new this document)
 
 Numbered as `G-SFM-N` so they can be cross-linked. §8.1 are gaps in
 this project's authoring contract; §8.2 are new open questions that
 should be added to `docs/rfc-open-questions-log.md`.
 
-### §8.1 Authoring contract gaps
+### 8.1 Authoring contract gaps
 
 - **G-SFM-1.** Cookie continuity across `Accepting.SentInitAck →
   Accepting.SentOpenAck`. Needs either a parent-state datamodel
@@ -857,13 +848,14 @@ should be added to `docs/rfc-open-questions-log.md`.
     block half-open-cap (a) and accept-rate (b), which are pure
     `algorithm` + `bounded-collection` and need no extern.
 
-### §8.2 New open questions (add to rfc-open-questions-log.md)
+### 8.2 New open questions (add to rfc-open-questions-log.md)
 
 - **OQ-W9.** Client mode and multicast session (§3.4). **Closed
-  2026-05-01 후속 ([`docs/scouting-fsm.md`: OQ-W9 closure](scouting-fsm.md#64-oq-w9-closure-clientmulticast-session)).** zenoh-pico
+  2026-05-01 ([`docs/scouting-fsm.md`: OQ-W9 closure](scouting-fsm.md#64-oq-w9-closure-clientmulticast-session)).** zenoh-pico
   clients refuse multicast sessions
   (`_z_multicast_open_client` at
-  `~/zenoh-pico/src/transport/multicast/transport.c:153-162`
+  `vendor/zenoh-pico/src/transport/multicast/transport.c` @
+`z_result_t ret = _Z_ERR_CONFIG_UNSUPPORTED_CLIENT_MULTICAST;`
   returns `_Z_ERR_CONFIG_UNSUPPORTED_CLIENT_MULTICAST`), DO
   participate in multicast scouting. Build-time diagnostic
   `deploy/client-multicast-session-unsupported` (hard error)
@@ -887,9 +879,9 @@ should be added to `docs/rfc-open-questions-log.md`.
 
 ---
 
-## §9 Feedback to RFC
+## 9. Feedback to RFC
 
-### §9.1 Q13 closes with refined answer
+### 9.1 Q13 closes with refined answer
 
 Per §5.3: two session SCXML files, **split by transport class**
 (unicast vs multicast), **not by node mode** (peer vs client). Mode
@@ -908,7 +900,7 @@ branched.
 - `docs/rfc-open-questions-log.md` Q13: downgrade `open →
   answered`; record the unicast/multicast split rationale.
 
-### §9.2 Q2 (Timer) evidence update
+### 9.2 Q2 (Timer) evidence update
 
 Upstream `lease` / `keepalive_interval` / `batch_timer` /
 `join_interval` / `reassembly_timeout` confirm a minimum set of five
@@ -920,7 +912,7 @@ Timer kind covers §5.D timer needs (RFC Q2) — still `needs-
 verification` on the model-fit side (what `TimerType` variants the
 code actually exposes).
 
-### §9.3 OQ-W5 sharpened
+### 9.3 OQ-W5 sharpened
 
 Transport OAM and network OAM dropping: this doc recommends
 **diagnostic-only, no application callback**, matching the existing
@@ -929,31 +921,7 @@ a second vote behind it when OQ-W5 is ratified.
 
 ---
 
-## §10 Next-step scaffolding
-
-What this document *unblocks* now, in order of dependency:
-
-1. **`deploy/*.yaml` skeletons** (prior next-step #2) can be authored
-   with all timer / lease / handshake-timeout / closing-timeout
-   fields concretely named — §2.5 gives the full list.
-2. **Runtime crate API stubs** (prior next-step #3) can be authored
-   against a concrete link event set (§6 table) — no more hand-
-   waving about "link events".
-3. **Scouting FSM sketch** (`docs/scouting-fsm.md`) — §4 is only a
-   summary; a sibling prose doc would fully specify active /
-   passive / static variants before SCXML authoring.
-4. **Reassembly FSM sketch** (`docs/reassembly-fsm.md`) — feeds
-   RFC §5.M canonical example. §2.3 RxDispatch + wire-spec §4.2
-   Fragment row name the inputs.
-
-What this document does *not* unblock (still waits for SCE Phase A):
-- actual `.scxml` authoring
-- concrete state-machine code emission
-- any testing of FSM logic
-
----
-
-## §11 Self-review against ARCHITECTURE §2.4 invariants
+## 10. Self-review against ARCHITECTURE §2.4 invariants
 
 - **Static-first (#1).** All states and sub-states are declared;
   no runtime discovery of states. `multicast_peer_table` is the
@@ -972,27 +940,3 @@ What this document does *not* unblock (still waits for SCE Phase A):
 - **`out/` is SSoT-downstream (#6).** This document is input to
   SCXML authoring, which is input to codegen. ✓
 
----
-
-## §12 Change log
-
-- **2026-04-25** — initial draft. Grounded on zenoh 1.5.0
-  `io/zenoh-transport/src/{unicast/establishment,multicast}` direct
-  read. Key refinement vs prior sketches: session FSM splits by
-  transport class (unicast vs multicast), NOT by node mode (peer vs
-  client). Q13 resolution proposed (§5.3). Four new open
-  questions filed (OQ-W9..W12).
-- **2026-04-25 (review #9)** — Accept-side anti-flood hardening
-  added. §2.2 Cookie-handling paragraph extended with three caps
-  introduction; §2.2 inbound transition diagram now shows the
-  guard expressions. New §2.6 trust-class interaction table
-  (which caps are mandatory per `trust_class`). New §2.7 full
-  spec for half-open capacity, accept-rate token bucket, and
-  optional stateless-accept (`cookie_hmac_sha256`) — silent-drop
-  policy, no DoS reflector amplification. §2.5 timer table gains
-  four rows (`accept_rate_window`, `accepting_inactivity_timeout`,
-  `cookie_hmac_lifetime`, `cookie_hmac_key_rotation`). G-SFM-5
-  filed (§8.1) on HMAC + RNG primitive ownership; tracked as
-  OQ-W15. Triggered by reviewer pointing out that §5.M's
-  "rate-limited by the session FSM" assertion was unbacked —
-  this section now backs it.

@@ -1,11 +1,14 @@
-# Migration lane arch-l0-driver: section 5 step 6 of the target architecture
+# The thin driver (L0): each fact of the cooperative engine in its layer
 
-Lane of `docs/c-abi-architecture.md` section 5, step 6 (**Thin driver, L0**): the engine crate keeps
-only the wait set, the timers and the read task, and each fact the cooperative engine holds goes to
-the layer that owns it. This file is the lane's design; the architecture document is not edited
-here (five lanes work beside each other). The size case is `pico-client-coop-nostd`
-(`deploy/size_ledger.json`), whose engine is the direct read (`cfg(not(wz_round))`: no
-`threads`, `crates/wz-capi-coop/build.rs`), so what only the round compiles moves no byte of it.
+Status: in progress, 2026-11-28.
+
+Step 6 of `docs/c-abi-architecture.md` section 5 (**Thin driver, L0**): the engine crate keeps only
+the wait set, the timers and the read task, and each fact the cooperative engine holds goes to the
+layer that owns it. This note holds the design of steps 6a to 6c, the overlap of a face's
+lifecycle across layers (section 2) and each step as built (sections 6 and 7); the architecture
+document owns the step list. The size case is `pico-client-coop-nostd` (`deploy/size_ledger.json`),
+whose engine is the direct read (`cfg(not(wz_round))`: no `threads`,
+`crates/wz-capi-coop/build.rs`), so what only the round compiles moves no byte of it.
 
 ## 1. What of step 6 has landed
 
@@ -13,8 +16,8 @@ here (five lanes work beside each other). The size case is `pico-client-coop-nos
 |---|---|---|
 | 6a region | landed (`8ddd057e3a`, "Lend each layer's tables from its own rows") | `crates/wz-capi-coop/src/arena.rs`: `TransportRows`, `SessionRows`, `PlaceRows`, each with `lent_from`; `SessionArena::lender` opens the one `TableLender` (`wz-session-core/src/bounded.rs`); `lend_session` in `engine.rs` lends the three in turn and asks the one refusal at `lend.finish()` |
 | 6a residue | open, no bytes | the rows' types and the lend are in `wz-capi-coop`, not in the L0 crate (`wz-runtime-coop`); moving them is a file move, held for after 6b, which changes `TransportRows`' users least when done last |
-| 6b face lifecycle | partly in the tree before this lane | the life of a link is a sans-I/O value already: `UnicastLink` (`wz-session-core/src/link_life.rs`, machine `unicast_link.scxml`, `6b0a9f6d7e`) answers each input with `Effects`; `UnicastTransport` (`unicast_transport.rs`, `bd54e874cb`) holds a life, a receive and the timers as one value, but the cooperative engine builds it over `MadeLink` (no life) and keeps each face's life in the face record |
-| 6b-1 | this lane's first step, committed with this file | section 4 |
+| 6b face lifecycle | partly in the tree before 6b-1 | the life of a link is a sans-I/O value already: `UnicastLink` (`wz-session-core/src/link_life.rs`, machine `unicast_link.scxml`, `6b0a9f6d7e`) answers each input with `Effects`; `UnicastTransport` (`unicast_transport.rs`, `bd54e874cb`) holds a life, a receive and the timers as one value, but the cooperative engine builds it over `MadeLink` (no life) and keeps each face's life in the face record |
+| 6b-1 | built | sections 4 and 5 |
 | 6b-2 | built (commit "Carry a face life's effects in one carrier") | section 6.1 |
 | 6b-5 | built (commit "Hand a face life's wake back with its answer") | section 6.2; its two readings and the tests in 6.5 |
 | 6b-3 | built (commit "Name a dial's endpoint by its face life's row") | section 6.3 |
@@ -93,9 +96,8 @@ T-READ): each step here changes `drive_link`, `DirectSlot` and its `next_input` 
 
 ## 6. The steps as built
 
-Nothing below was built, run or measured by this lane: the main session builds the branch, runs
-the tests named and reads the case's explain report. A step whose rows do not move by its
-estimate is reverted (section 4).
+Each step names its tests and the case's rows it is expected to move; a step whose rows do not
+move by its estimate is reverted (section 4).
 
 ### 6.1 6b-2, one carrier of the effects
 
@@ -264,8 +266,7 @@ is named here once the run is read.
 
 ### 6.6 6b-6, the life reads its link, and stays out of the transport value
 
-Built as designed here (commit "Read a face's link for its life in one place"); not built, run
-or measured by this lane. Section 4's premise for 6b-6 (the face's link sessions over one `UnicastTransport<_, UnicastLink>`
+Built as designed here (commit "Read a face's link for its life in one place"). Section 4's premise for 6b-6 (the face's link sessions over one `UnicastTransport<_, UnicastLink>`
 kept a face, which tells its life `Established` and `Ended` itself) is withdrawn, read in the
 code. What the step is for, the translation of section 2's row, is built another way.
 
@@ -342,7 +343,7 @@ Read in the code before this step: the decisions were already a value with no I/
 (`face_send`), and the hand-off already rows of the region or taken on use (`handed`), but both
 lay in the L0 crate (`wz-runtime-coop`), and the meaning of who holds the session (the mark's
 three reserved words, the room a droppable publish is told behind each holder) lay in the
-engine (`wz-capi-coop`, `engine.rs`). Nothing below was built, run or measured by this lane.
+engine (`wz-capi-coop`, `engine.rs`).
 
 | fact | before | after |
 |---|---|---|
@@ -402,16 +403,4 @@ off the whole table, or a refused publish holds a place). Only the round with `l
 
 Session state and delivery (the entity tables, keys, the query plane, the round of deliveries,
 the declaration watches, the face reports, `replay`) are phase 4's, carried by lane
-arch-l3-rows; this lane writes none of it, so that one fact is moved by one lane.
-
-### 7.6 The logic census of the files 6c met
-
-The census coverage gate (`scripts/lib/logic_census_coverage_gate.py`) was red on the base of
-this lane, apart from 6c's own rows (`face_send.rs`, `handed.rs` in `files.md` and S1 rows 87
-and 88, landed with 6c-1): ten files had no row and two rows named the removed get plane.
-One commit places them. S7 rows 155 to 158 cite the cache ring, the on-use rows, the
-registry's descriptions and the tokens owed by faces that went; S2 row 72 cites a face's get
-legs; S5 row C19 cites the IP stack's closed link type; S1 row 24 cites the transmit state the
-conduits moved to, whose old `session_actions.rs` lines no longer held them; S5 row M1 cites a
-group's send driver. The two new test files are excluded as tests. What holds it: the gate's
-`--check`, which reads every file of a read crate against the rows of the slices named for it.
+`arch-l3-rows.md`; this note writes none of it, so that one fact is moved by one lane.

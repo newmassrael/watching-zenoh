@@ -1,6 +1,8 @@
-# Helpers in one body and drops in one body (design D7)
+# Helpers in one body and drops in one body
 
-Status: design and first steps, 2026-12-02, on the lane `codec-size-1201`. Scope: the language
+Status: in progress, 2026-12-19.
+
+Design D7, written 2026-12-02. Scope: the language
 and collection share of the twin library (`pico-api-coop-nostd`, the `capi-nostd` profile) that
 the whole-image breakdown of 2026-12-02 files under D7: code of `core`, `alloc`, `heapless`,
 `text_out` and `tx_buf`, and the wz helpers inlined into many bodies. Every figure below is a
@@ -120,7 +122,7 @@ assumed.
 
 ## 7. The gate
 
-A gate that holds section 6's table needs the library with its symbols. The shipped Linux
+A gate that holds section 6's table needs the library with its symbols. The packaged Linux
 libraries have no symbol table (`6a05dfe2f8`), but the size lane's own build keeps one: each size
 case leaves cargo's library in its target directory (`CASE_TARGETS`), and only the copy it
 measures has its debug information taken off. So the gate is a mode of the size lane, run after
@@ -188,7 +190,7 @@ so a preset without an allocator cannot hold the path it is on.
 
 The sites were read from the call sites of each `grow_one` body in the twin's library, so they are
 the twin's; the client grows no vector (no `grow_one`), and its three `finish_grow` copies are the
-reserves of its texts. The list goes to the lanes of U1 (`docs/design/u1-r1-region-open.md`,
+reserves of its texts. The list goes to the lanes of U1 (`docs/design/region-open.md`,
 the region open) and PO, which place the columns. The acceptance is the one-body gate's: in the
 commit that takes the last growing vector out of a preset, that preset's case gets the rows
 `<alloc::raw_vec::RawVec>::grow_one` and `<alloc::raw_vec::RawVecInner>::finish_grow` at 0
@@ -369,7 +371,7 @@ Bytes, read by the size ledger's codec job on each case, with the walker counted
 | the walker | none | `decode` and `encode` one body each in every case's one-body table |
 | 11.1's per-kind rows (`read_with`, `read_into`, `write_*`) | the counts above | no body for a codec moved to the table |
 
-Instructions, read by the perf matrix's harnesses on the shipped nostd form, each at or under
+Instructions, read by the perf matrix's harnesses on the stripped nostd form, each at or under
 today's:
 
 | row | today (wz) | source |

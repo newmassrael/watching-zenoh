@@ -1,5 +1,7 @@
 # Derived values live in derived files
 
+Status: reference, 2026-12-11.
+
 A value the landing derives (the number of a ledger round, the revision of a C ABI) is written by
 the landing into a file the landing writes whole, and a source that states the value names that
 file's row instead of holding the number. No landing action writes into a file an item edits.
@@ -40,11 +42,11 @@ change to one of them met main's in a conflict only the comparison of both sides
   the pending record that brought it: `Since revision @abi-revision(<record>).` The table is the
   register: `docs/abi/<family>/register.toml`, whose `[[revision]]` rows list their
   `records`, written whole by the `abi-file` action. The filing writes no source.
-- The number is written only into the copy a package ships, by one function,
+- The number is written only into the staged copy a package build holds, by one function,
   `scripts/lib/capi_headers.py` (`shipped_text`, and `stage DST` for a whole include tree),
   which `scripts/pico-additional-forms.sh`, `pico_windows_package.py` and `capi_manual.py` call.
   A pending record is numbered as the landing on that tree would number it, as `abi_register.py
-  generate` numbers it, and a token that names no record is refused there, so a shipped copy holds
+  generate` numbers it, and a token that names no record is refused there, so a staged copy holds
   no token.
 - A revision filed before the register kept records (the pico revisions 1 to 19, the wz-capi-c
   revisions 1 to 21) lists none, so a correction record names it: its `[[correction]]` row's

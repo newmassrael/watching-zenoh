@@ -1,15 +1,10 @@
-# Wire Spec Subset — watching-zenoh MVP
+# The zenoh wire subset of the wz MVP
 
-**Status:** Draft (2026-04-24). Pre-implementation enumeration; field-level
-shape will be refined when codec authoring begins (Phase B).
+Status: reference, 2026-12-13.
 
-**Relationship to other docs:**
-- `ARCHITECTURE.md` §2 defines the MVP criterion (zenoh-pico parity) and
-  the split between *Included* / *Deferred* / *Permanent* categories.
-- `rfc-sce-protocol-synthesis.md` §5 defines the SCE Forge kinds that will
-  back each message category.
-- This document enumerates, message-by-message, which Zenoh 1.x wire
-  elements fall in which category, and which RFC §5 kind is responsible.
+This note enumerates, message by message, which zenoh 1.x wire elements fall in which category
+(Included, Deferred, Permanent) and which SCE kind of `docs/rfc-sce-protocol-synthesis.md` §5 backs
+each; `ARCHITECTURE.md` §2 owns the MVP criterion (zenoh-pico parity) and the categories.
 
 The unit of classification is **one upstream `zenoh-protocol` type**
 (enum variant or struct) — not a whole "feature". This keeps the contract
@@ -17,14 +12,14 @@ legible against the upstream crate.
 
 ---
 
-## §0 Normative references
+## 0. Normative references
 
 | Reference | Role | Pinned |
 |---|---|---|
-| `zenoh-protocol` crate in `eclipse-zenoh/zenoh` | Authoritative wire format definitions (structs, enum variants, extension types) | Zenoh 1.5.0, `zenoh-protocol/src/{scouting,transport,network,zenoh}` |
+| `zenoh-protocol` crate in `eclipse-zenoh/zenoh` | Authoritative wire format definitions (structs, enum variants, extension types) | enumerated from Zenoh 1.5.0, `zenoh-protocol/src/{scouting,transport,network,zenoh}`; the version wz is measured against is `UPSTREAM_VERSION` of `scripts/lib/upstream_feature_census.py` |
 | Protocol `VERSION` constant | Wire version byte | `0x09` (from `zenoh-protocol/src/lib.rs`) |
-| `zenoh-pico` peer/client implementation | MVP parity target — what the MCU backend must match feature-for-feature | Same 1.x family; exact zenoh-pico release pinned at Phase-A freeze |
-| Test vectors | Upstream `zenoh-protocol` regression fixtures + pcap corpus captured from a live `zenohd` 1.x | Captured in `tests/wire_replay/` (Phase A deliverable) |
+| `zenoh-pico` peer/client implementation | MVP parity target — what the MCU backend must match feature-for-feature | the commit of the `vendor/zenoh-pico` submodule |
+| Test vectors | Upstream `zenoh-protocol` regression fixtures + pcap corpus captured from a live `zenohd` 1.x | planned as `tests/wire_replay/`, not made |
 
 **Wire-version pin.** `deploy.yaml → protocol.wire_version: "1.x"`
 (ARCHITECTURE §2.5). Exact minor is frozen at the moment Phase A lands;
@@ -33,7 +28,7 @@ here). 2.x is explicitly out of this document's scope.
 
 ---
 
-## §1 Protocol stack and layering
+## 1. Protocol stack and layering
 
 Every byte on the wire belongs to exactly one layer. Classification is
 done per-layer so that the corresponding SCE kind is unambiguous.
@@ -76,7 +71,7 @@ link-class attribute resolved at deploy time, not a runtime negotiation.
 
 ---
 
-## §2 Classification legend
+## 2. Classification legend
 
 Three buckets, aligned with ARCHITECTURE §2.1/§2.2/§2.3:
 
@@ -98,7 +93,7 @@ used per their respective sections.
 
 ---
 
-## §3 Scouting layer
+## 3. Scouting layer
 
 Discovery phase. Sent before any session exists.
 
@@ -117,7 +112,7 @@ discovery path that we must implement in MVP.
 
 ---
 
-## §4 Transport (session) layer
+## 4. Transport (session) layer
 
 Post-scouting, per-peer session state. Authored as
 `session_unicast.scxml` (handshake-based: TCP / UDP unicast /
@@ -127,7 +122,7 @@ Split is by transport class — peer and client modes share the
 unicast FSM because the session layer is wire-identical between
 them (RFC Q13, resolved 2026-04-25; see `docs/session-fsm.md` §5).
 
-### §4.1 Control messages
+### 4.1 Control messages
 
 | Message | Status | Backing kind | Notes |
 |---|---|---|---|
@@ -138,7 +133,7 @@ them (RFC Q13, resolved 2026-04-25; see `docs/session-fsm.md` §5).
 | `Close` | **Included** | codec + statechart | Carries `reason` byte and `session` flag (graceful vs link-only) |
 | `KeepAlive` | **Included** | codec + statechart | Resets peer's lease timer. Empty body aside from framing |
 
-### §4.2 Data-carrying framing
+### 4.2 Data-carrying framing
 
 | Message | Status | Backing kind | Notes |
 |---|---|---|---|
@@ -147,13 +142,13 @@ them (RFC Q13, resolved 2026-04-25; see `docs/session-fsm.md` §5).
 | `Join` | **Included** | codec + statechart | Multicast-mode peer announcement on UDP multicast transports. Fields mirror InitSyn plus per-priority initial SN table. Required for zenoh-pico multicast parity |
 | `OAM` | **Included on transport layer** | codec (RFC §5.B) | Transport-level out-of-band admin (link-local, per-session). MVP accepts + ignores. Generating OAM is not in MVP. An open unicast link reads on past a whole `OAM` or `Join`, in every preset, as zenoh does (`io/zenoh-transport/src/unicast/universal/rx.rs` @ `"Transport: {}. Message handling not implemented: {:?}",`), and ends on one that does not decode or that reaches the handshake. A build without `codec-join`, the fixed-memory client among them, cannot read where a `Join` ends and ends the link on one; no peer either reference builds sends a `Join` on a unicast link. zenoh-pico differs on the `OAM` alone: its decoder has no arm for the id and fails the read (`vendor/zenoh-pico/src/protocol/codec/transport.c` @ `WARNING: Trying to decode session message with unknown ID`), where it reads past a `Join` (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_Z_INFO("WARNING: Unknown transport message ID");`) |
 
-### §4.3 Low-latency framing variant
+### 4.3 Low-latency framing variant
 
 | Element | Status | Backing kind | Notes |
 |---|---|---|---|
 | `TransportMessageLowLatency` | **Included** | codec + statechart | Used on UDP unicast & UDP multicast transports. Union of `Close \| KeepAlive \| NetworkMessage`. Selected statically per-link in deploy (`link.framing: low_latency \| full`) |
 
-### §4.4 Transport-layer extensions (attached to Init/Open/Join)
+### 4.4 Transport-layer extensions (attached to Init/Open/Join)
 
 See §7 for the extension chain mechanism. Per-extension classification:
 
@@ -170,7 +165,7 @@ See §7 for the extension chain mechanism. Per-extension classification:
 
 ---
 
-## §5 Network (routing) layer
+## 5. Network (routing) layer
 
 Carried inside `Frame`/`Fragment`. One logical message per
 `NetworkMessage`.
@@ -185,7 +180,7 @@ Carried inside `Frame`/`Fragment`. One logical message per
 | `Declare` | **Included** | codec + statechart (declare FSM) + bounded-collection | Envelope for the DeclareBody sub-variants in §5.1 |
 | `OAM` | **Included on network layer** | codec | Router admin channel. Same stance as transport OAM: decode + forward/drop per `deploy.yaml`, generation deferred |
 
-### §5.1 Declare sub-variants
+### 5.1 Declare sub-variants
 
 | Sub-variant | Status | Notes |
 |---|---|---|
@@ -195,7 +190,7 @@ Carried inside `Frame`/`Fragment`. One logical message per
 | `DeclareToken` / `UndeclareToken` | **Included** | Liveliness tokens (ARCHITECTURE §2.1 "liveliness tokens" row). Same bounded-collection mechanism |
 | `DeclareFinal` | **Included** | End-of-stream marker for a reply to an Interest. Must be emitted to correctly terminate peer Interest flows |
 
-### §5.2 Permanent-on-MCU network features
+### 5.2 Permanent-on-MCU network features
 
 | Feature | Status | Rationale |
 |---|---|---|
@@ -205,25 +200,25 @@ Carried inside `Frame`/`Fragment`. One logical message per
 
 ---
 
-## §6 Zenoh payload layer
+## 6. Zenoh payload layer
 
 The innermost layer — actual user payload. Carried inside Push,
 Request, or Response.
 
-### §6.1 `PushBody` variants
+### 6.1 `PushBody` variants
 
 | Variant | Status | Backing kind | Notes |
 |---|---|---|---|
 | `Put` | **Included** | codec | Publish a value. Carries `timestamp` (optional), `encoding` (id + schema), `ext_sinfo` (source info), `ext_attachment`, `ext_shminfo` (deferred), `payload: ZBuf` |
 | `Del` | **Included** | codec | Delete a key. Carries `timestamp`, `ext_sinfo`, `ext_attachment` |
 
-### §6.2 `RequestBody` variants
+### 6.2 `RequestBody` variants
 
 | Variant | Status | Backing kind | Notes |
 |---|---|---|---|
 | `Query` | **Included** | codec + statechart | Carries optional `parameters` string, optional `consolidation`, `ext_sinfo`, `ext_body` (encoding + payload), `ext_attachment` |
 
-### §6.3 `ResponseBody` variants
+### 6.3 `ResponseBody` variants
 
 | Variant | Status | Backing kind | Notes |
 |---|---|---|---|
@@ -232,7 +227,7 @@ Request, or Response.
 
 ---
 
-## §7 Extension chain mechanism
+## 7. Extension chain mechanism
 
 Zenoh 1.x attaches optional extensions to most messages as a TLV chain
 with a `more` bit in the header byte. RFC §5.B's "TLV chain with bounds"
@@ -240,7 +235,7 @@ codec feature is exactly this. Per-extension budgets (max extensions per
 message, max TLV body length) are declared in `deploy.yaml` and enforced
 at decode time with a diagnostic on overflow.
 
-### §7.1 Common application-visible extensions
+### 7.1 Common application-visible extensions
 
 | Extension | Scope | Status | Backing kind |
 |---|---|---|---|
@@ -253,7 +248,7 @@ at decode time with a diagnostic on overflow.
 | QoS (`ext_qos`) | Push, Request, Response, Interest, Declare | **Included** | codec (priority + reliability + express + congestion_control bits) |
 | SHM info (`ext_shminfo` on Put, `ext_shm` on transport) | Put / transport | **Permanent on MCU, Deferred on AP** | — |
 
-### §7.2 Unknown extensions policy
+### 7.2 Unknown extensions policy
 
 ARCHITECTURE §2.5 `extensions_ignored` governs forward compatibility:
 an unknown extension with the ignorable bit set is decoded into its
@@ -266,7 +261,7 @@ and terminates the session with `Close{reason=unsupported_extension}`.
 
 ---
 
-## §8 Transport / link matrix
+## 8. Transport / link matrix
 
 Which messages flow on which link class. "✓" = emitted and consumed by
 a peer/client-mode node in MVP. Driven by ARCHITECTURE §2.1 "Transports"
@@ -292,9 +287,9 @@ ARCHITECTURE §2.4 #2).
 
 ---
 
-## §9 Scope classification summary
+## 9. Scope classification summary
 
-### §9.1 Message-type roll-up
+### 9.1 Message-type roll-up
 
 | Layer | Included count | Deferred count | Permanent count |
 |---|---:|---:|---:|
@@ -304,12 +299,13 @@ ARCHITECTURE §2.4 #2).
 | Zenoh payload (§6) | 5 | 0 | 0 |
 | Extensions (§7) — app-visible | 7 | 1 (SHM) | 0 |
 
-Every Included row is committed to both AP and MCU backends. Deferred
+The totals were counted against `zenoh-protocol` 1.5.0 and not re-verified side by side with
+zenoh-pico. Every Included row is committed to both AP and MCU backends. Deferred
 rows are not authored in MVP but must not be blocked by design
 choices (ARCHITECTURE §2.4 invariant #3 "Kinds are additive"). Permanent
 rows are MCU-only; AP will gain these in Phase D+ via router-mode work.
 
-### §9.2 Cross-reference to RFC §5 kinds
+### 9.2 Cross-reference to RFC §5 kinds
 
 | RFC kind | Used by |
 |---|---|
@@ -332,7 +328,7 @@ questions (§8 of the RFC).
 
 ---
 
-## §10 Open questions (this document)
+## 10. Open questions (this document)
 
 Tagged with OQ-W<N>; they feed back into
 `rfc-sce-protocol-synthesis.md` §8 when they overlap with SCE-side
@@ -380,7 +376,7 @@ questions.
 
 ---
 
-## §11 Self-review checklist (ARCHITECTURE §2.4 invariants)
+## 11. Self-review checklist (ARCHITECTURE §2.4 invariants)
 
 Before this document is promoted out of Draft, each invariant must be
 checkable true against the tables above.
@@ -408,12 +404,3 @@ Failing any of these checks during Phase B authoring is a design bug
 and must be filed as either a RFC open question or a document revision
 with a linked rationale.
 
----
-
-## §12 Change log
-
-- **2026-04-24** — initial draft. Enumeration grounded on
-  `zenoh-protocol` 1.5.0 `commons/zenoh-protocol/src/{scouting,
-  transport,network,zenoh}` and the upstream `VERSION = 0x09` byte.
-  Open questions OQ-W1..W8 filed. Classification totals in §9.1 to be
-  re-verified when zenoh-pico source is available for side-by-side.

@@ -1,15 +1,17 @@
-# Advanced as kinds of the session's rows (advanced-as-kind)
+# Advanced as kinds of the session's rows
 
-The structural lane of step B7 (`twin-budget.md` section 4) under the owner's ruling of its section
-3.0: advanced is an extension on the one session's rows, with no host of its own. It follows
-`twin-advanced.md` (AS1 to AS8, the steps that thinned the host in place) and replaces the host
-where that lane trimmed it: the advanced publisher and subscriber become kinds of the session's
-entity rows, and their doors the plain pub/sub doors with an option block.
+Status: in progress, 2026-11-30.
 
-Nothing in this document was built or measured by it. Bytes are whole bodies summed over the areas
-main's explain report of the API twin splits them into (`explain-pico-api-coop-nostd.json`, schema
-6, 2026-11-28, zenoh-pico `6a881c21dad1`, GNU ld 2.42, cc 13.3.0), or the per-feature reading of
-2026-11-29, or an estimate marked "est." with its basis.
+Step B7 of `api-twin-budget.md` section 4 under the owner's ruling of its section 3.0: advanced is an
+extension on the one session's rows, with no host of its own. It follows the advanced lane's AS1
+to AS8 (the steps that thinned the host in place) and replaces the host where that lane trimmed
+it: the advanced publisher and subscriber become kinds of the session's entity rows, and their
+doors the plain pub/sub doors with an option block. This note holds the reading against
+zenoh-pico (sections 1 to 3), the target and what it deletes (sections 4 to 7) and the steps as
+landed (sections 9 and 10). Bytes are whole bodies summed over the areas the explain report of the
+API twin splits them into (`explain-pico-api-coop-nostd.json`, schema 6, 2026-11-28, zenoh-pico
+`6a881c21dad1`, GNU ld 2.42, cc 13.3.0), or the per-feature reading of 2026-11-29, or an estimate
+marked "est." with its basis.
 
 ## 1. The reading
 
@@ -37,8 +39,8 @@ parameters, timeout, target, consolidation and reply source info (`crates/wz-ext
 @ `engine-host = [`), which zenoh-pico's base holds under `query`; the `_time` grammar over
 the wall clock (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877,
 `parse_duration_with` 361: 4,874 in sessions) where zenoh-pico calls the C library's `strtod`
-outside its count (`twin-budget.md` section 2.4); the engine's periodic job table, listener rows
-and recovery rows. Which of the 23,305 each is, is main's step-library explain to read (section 8).
+outside its count (`api-twin-budget.md` section 2.4); the engine's periodic job table, listener rows
+and recovery rows. Which of the 23,305 each is, is the step-library explain before and after `advanced` to read.
 
 ## 2. How zenoh-pico does the same job, line by line
 
@@ -121,7 +123,7 @@ The composition is written once over a plane (`AdvancedPublisherOn<P: AdvancedPu
 | `on_late_publisher`, `on_heartbeat`, `issue_recovery_query`, `issue_get`, `Finish::run`, `periodic_tick`, `on_reply`, `on_live` | 8,270 | the liveliness and heartbeat callbacks, the run query, the drop handlers: about 5,400 |
 | `State::admit`, `drain_timestamped`, `Outlet::hold`, `hold_sequenced`, `flush_sequenced`, `hold_timestamped`, `Outlet::find`, the two `vacant_slot`s | 9,227 | `handle_sample` 2,732 and the flushes it inlines |
 
-The cause is the one `twin-doors.md` 7.2 read: each part keeps its own form of something the
+The cause is the one `advanced-feature-parts.md` 7.2 read: each part keeps its own form of something the
 session has, reached through counts because the plane is a party outside the session. On the
 publisher's side specifically: the key is kept twice as `String`s (the key and the `@adv` key),
 the counter is an `Arc<AtomicU32>` shared with an `Arc<dyn Fn>` tick that holds a weak count of an
@@ -130,7 +132,7 @@ the put is a body of its own beside the plain put rather than the plain put with
 
 ## 4. The target structure
 
-As section 3.0 of `twin-budget.md` writes it, for advanced:
+As section 3.0 of `api-twin-budget.md` writes it, for advanced:
 
 - **An advanced entity is a kind of the session's entity row.** The publisher is the plain
   publisher's row plus an option block (a sequence column, a cache, a beacon, a token); the
@@ -152,10 +154,10 @@ As section 3.0 of `twin-budget.md` writes it, for advanced:
 - **Shared state holds data only**: the block is data; what a call needs (the engine, the key) is
   passed down from the row, never copied into the block.
 
-When the L3 entity tables land (`docs/c-abi-migration/kinds-cost.md` on the client-transport
-lane: K1 `SessionTables::release_drained_row`, a declaration as `DeclaredRow` of a
+When the L3 entity tables land (`docs/c-abi-migration/entity-machine.md`; K1
+`SessionTables::release_drained_row` is landed, a declaration as `DeclaredRow` of a
 `DeclaredTable`), the advanced kinds become variants of that table's row kind and their blocks
-its columns; this lane writes its rows on the doors' and the port's existing entity rows
+its columns; this note writes its rows on the doors' and the port's existing entity rows
 (`PlainPublisher`, `PlainQueryable`, `EntityRow`) and edits none of that lane's files.
 
 ## 5. What the structure deletes, by step
@@ -179,8 +181,8 @@ Target by case, at the end of the replacement (restated in 5.1; the figure that 
 | `pico-client-coop-nostd` | unchanged by advanced | 0 to -200 | the client links no advanced body; only S1 can move it, through the job table it shares |
 
 The judgement of the task (both cases shrink) can hold for the client only through S1's shared
-table; every other step is a twin-only change, and main is asked to read the client at each SHA to
-confirm it does not grow.
+table; every other step is a twin-only change, and the client is read at each SHA to confirm it does
+not grow.
 
 ### 5.1 The target, priced from the structure
 
@@ -214,9 +216,9 @@ does not settle.
 
 | row | bytes now | why the structure does not remove it | what settles it |
 |---|---:|---|---|
-| the session core's get family the step turns on (`engine-host`: selector parameters, timeout, target, consolidation, reply source info) | part of the 23,305 not named for advanced (section 1) | zenoh-pico's advanced needs `Z_FEATURE_QUERY`, and its query step counts that code; whether the twin's per-feature base for `advanced` holds `query` decides whether this belongs to the step at all | main's per-feature reading with `query` in the base of `advanced` (section 8, item 2); counted in the step, it is an attribution row for the owner (`twin-budget.md` section 7), not a body this lane can delete |
-| the `_time` grammar (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877, `parse_duration_with` 361) | 4,874 | the number itself is already read by the C library's `strtod` on a unix host (`time_number`), as zenoh-pico reads it; what is left is the grammar that refuses a selector zenoh-pico's reader takes as far as it parses | a behaviour row under D-API-1 (`twin-budget.md` section 2.4), cost 4,874 |
-| a miss listener that may retract itself in its own call (`twin-advanced.md` section 1) | 1,846 over zenoh-pico's 742 | the call is counted so the retraction waits for it; zenoh-pico's intmap has no such wait | a behaviour row under D-API-1, cost at most 1,846 |
+| the session core's get family the step turns on (`engine-host`: selector parameters, timeout, target, consolidation, reply source info) | part of the 23,305 not named for advanced (section 1) | zenoh-pico's advanced needs `Z_FEATURE_QUERY`, and its query step counts that code; whether the twin's per-feature base for `advanced` holds `query` decides whether this belongs to the step at all | main's per-feature reading with `query` in the base of `advanced` (section 8, item 2); counted in the step, it is an attribution row for the owner (`api-twin-budget.md` section 7), not a body this lane can delete |
+| the `_time` grammar (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877, `parse_duration_with` 361) | 4,874 | the number itself is already read by the C library's `strtod` on a unix host (`time_number`), as zenoh-pico reads it; what is left is the grammar that refuses a selector zenoh-pico's reader takes as far as it parses | a behaviour row under D-API-1 (`api-twin-budget.md` section 2.4), cost 4,874 |
+| a miss listener that may retract itself in its own call (`crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs`) | 1,846 over zenoh-pico's 742 | the call is counted so the retraction waits for it; zenoh-pico's intmap has no such wait | a behaviour row under D-API-1, cost at most 1,846 |
 
 With both behaviour rows kept, the finished replacement is at or under +40,468 (33,748 + 4,874 +
 1,846); the step's own target, everything else, is +33,748.
@@ -224,12 +226,12 @@ With both behaviour rows kept, the finished replacement is at or under +40,468 (
 ## 6. What structure cannot close
 
 - The session core's get family the step turns on (`engine-host`): zenoh-pico counts the same
-  code in its `query` step's base. An attribution for the owner (`twin-budget.md` section 7), not
+  code in its `query` step's base. An attribution for the owner (`api-twin-budget.md` section 7), not
   a step here.
 - The `_time` grammar over the wall clock (4,874 B in sessions): zenoh-pico's `strtod` is outside
-  its count (`twin-budget.md` section 2.4).
+  its count (`api-twin-budget.md` section 2.4).
 - The miss listeners' calls counted so a listener may retract itself in its own call
-  (`twin-advanced.md` section 1): a behaviour zenoh-pico's intmap lacks; kept.
+  (`crates/wz-ext-pubsub/src/advanced_subscriber/miss_listeners.rs`): a behaviour zenoh-pico's intmap lacks; kept.
 
 ## 7. P1 in detail: the pico door's advanced publisher
 
@@ -269,201 +271,90 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 | `a_beacon_job_whose_publisher_is_gone_ends` | a run after the last strong count went answers `false` and sends nothing | the job's upgrade |
 | the existing `an_advanced_publisher_lies_in_a_place_of_its_session` and `an_advanced_publisher_holds_its_engine_through_its_place_and_its_plane` (renamed, one count) | the place and the engine count | the state keeping a second engine count |
 
-## 8. What main is asked to read
-
-1. At each step's SHA, `size_ledger_gate.py --per-feature pico-api-coop-nostd` (the `advanced`
-   row) and the totals of `pico-client-coop-nostd` and `pico-api-coop-nostd`.
-2. Once, the step-library explain before and after `advanced`: which bodies the 23,305 B of the
-   step's excess not named for advanced are (section 1).
-3. `pico-compare.sh subprofile` receive at P1's SHA (expected unchanged: no receive body changes).
-
 ## 9. Landed steps
 
-| commit | what | coherent measurement point |
-|---|---|---|
-| `a6bbb3e00d` | this document | (docs) |
-| `2fff97539a` | AS7's three commits taken back (the twin grew 2,523 B over them, main's reading of `17fea3c620`) | yes: the host as AS8 left it |
-| `90fbd1f2ea` | AS8's compile and clippy reds: a recovery get's row taken with no record handed back by value, `no_get_stands` on the token | yes: the first SHA of this lane expected to build |
-| `b1b926b954` | the target priced from zenoh-pico's own bodies (5.1, 5.2) | (docs) |
-| `2eb7b120c4` | P1: the pico door's advanced publisher as a plain publisher and its block (`advanced_block.rs`); `PicoPlane` and the composite's pico instance deleted; `proposed_stamp`, `heartbeat_payload`, `heartbeat_due` and `SampleBody::of_bytes` written once in `wz-ext-pubsub` for both | yes: expected `pico-api-coop-nostd` -3,500 to -6,500 B, `pico-client-coop-nostd` 0, receive Ir 0 |
-| `31516b8be5`, `834bad6897` | P1's compile reds: the retraction's atomic read, a tokio build without `connectivity` (the engine traits imported for the cooperative engine only, the anchor test on the test heap's counter) | `834bad6897` replaces `2eb7b120c4` as P1's point |
-| `60af584766` | the beacon test's session opened with two publishers: the heartbeat's publisher is the session's second, past the one a pico-preset session opens with (as before P1: the plane declared it the same way) | (test) |
-| `d2c8e163f2` | S2: the host declares the subscriber's four entities through a `Declarer` (`Literal` for the hosts with no plain doors); the pico door's `PlainEntities` declares each as its plain entry point does, so the session's record of each entity holds its keys and the subscriber keeps none. `PicoSubscriberForms`, `AnchorRooms` (`advanced_forms.rs`), the host's `wire_of`, `form_of`, `identity_of`, `Held` and the forms the subscriber kept for its background are deleted, with the four `DeclaredKeyexpr` constructors only they called. A key the session cannot declare now refuses the subscriber, as the plain doors and zenoh-pico refuse it, where the forms fell back to the literal | yes: expected `pico-api-coop-nostd` -2,000 to -3,500 B, `pico-client-coop-nostd` 0, receive Ir 0 (the sample's hand-off is unchanged) |
-| `da3786056a` | S3: the subscriber's entities and jobs are rows of the engine's tables held with one count of the engine (`Rows`), retracted in the tokio runtime's order by one drop; `Subscription`, `Token` and the subscriber's two `Ticker` handles (four engine counts and their drops) deleted; the pico state reads its subscriber's engine and keeps no count of its own | yes: expected `pico-api-coop-nostd` -400 to -900 B, client 0, receive Ir 0 |
-| `8e9b2c1000` | S4: every get of the subscriber takes one path, `ask`, its key as data (`GetOn`: the history's, a source's cache, a token's own key) beside its parameters; the four history and late-publisher issuers and `issue_get_on` deleted | yes: expected `pico-api-coop-nostd` -800 to -2,000 B, client 0, receive Ir 0 |
-| `42adf88e9a` | S1: a job's shared closure arm (`Tick::Shared`) only in builds with `shared-sinks` (the Rust API, the tokio engine); the cooperative C library's ticker table runs and drops plain jobs alone | yes: expected `pico-api-coop-nostd` -100 to -300 B, client 0 (the client build runs no jobs), receive Ir 0 |
-| `cf18c85600` | P1's reading (+291 B where -3,500 was expected) and its two clippy reds. Where the bytes went: the deleted plane held the publisher's put, its declare and its retraction each as one out-of-line body (the composite's `put_sample`, `PicoPlane::declare_publisher`, the composite's `Drop`); the block wrote them as plain methods, which the optimizer copied into each caller: `Block::publish` into the put and the delete, `PlainPublisher::declare` (the key's declaration and the filter's) into the publisher's and the heartbeat's, `Block::retract` into the undeclare and the refused declaration. Each is out of line again. The pending get's row is a union each kind writes and reads (`GetRecord`), so the recovery take reads no other kind's record and has no arm for one | yes: expected `pico-api-coop-nostd` -2,000 to -4,000 B against `834bad6897`, client 0 |
+P1 and S1 to S4 replaced the plane in the pico twin; the commit of each is in the history of the
+files it names. What each step left:
 
-| `357d5b49ea` | a heartbeat's number read from its four bytes in place (`heartbeat_number`), so the subscriber links no deserializer, as the publisher since P1 links no serializer; one non-generic search of a free source row (`vacant_among`) for the sequenced and the timestamped tables | yes: expected `pico-api-coop-nostd` -300 to -700 B, client 0, receive Ir 0 |
+| step | what it left |
+|---|---|
+| AS7, taken back | its three commits made the subscriber's and the publisher's places holders beside the shared part's count, so every reach paid both and the twin grew 2,523 B (9.3) |
+| P1 | the pico door's advanced publisher is a plain publisher and its block (`advanced_block.rs`); `PicoPlane` and the composite's pico instance are deleted; `proposed_stamp`, `heartbeat_payload`, `heartbeat_due` and `SampleBody::of_bytes` are written once in `wz-ext-pubsub` for both. Its first reading was +291 B where -3,500 was expected: the deleted plane held the publisher's put, declare and retraction each as one out-of-line body, and the block wrote them as plain methods the optimizer copied into each caller (`Block::publish`, `PlainPublisher::declare`, `Block::retract`), so each is out of line again |
+| S1 | a job's shared closure arm (`Tick::Shared`) only in builds with `shared-sinks` (the Rust API, the tokio engine); the cooperative C library's ticker table runs and drops plain jobs alone |
+| S2 | the host declares the subscriber's four entities through a `Declarer` (`Literal` for the hosts with no plain doors); the pico door's `PlainEntities` declares each as its plain entry point does, so the session's record of each entity holds its keys and the subscriber keeps none. A key the session cannot declare refuses the subscriber, as the plain doors and zenoh-pico refuse it |
+| S3 | the subscriber's entities and jobs are rows of the engine's tables held with one count of the engine (`Rows`), retracted in the tokio runtime's order by one drop; the pico state reads its subscriber's engine and keeps no count of its own |
+| S4 | every get of the subscriber takes one path, `ask`, its key as data (`GetOn`: the history's, a source's cache, a token's own key) beside its parameters; the pending get's row is a union each kind writes and reads (`GetRecord`), so the recovery take reads no other kind's record |
+| the heartbeat | a heartbeat's number read from its four bytes in place (`heartbeat_number`), so the subscriber links no deserializer; one non-generic search of a free source row (`vacant_among`) |
+| the cache | the publisher's cache is data of its place: a cache's rows in the session's ring (`CacheRows`: owner, depth, ring bytes, reply QoS), the publisher's place an `Answering` one (`AdvPubPlace`), and the cache's queryable a plain function over the place it keeps (`answer_cache`). The tokio engine keeps the heap store |
+| the sources | the sequenced and the timestamped sources in one table keyed by source (`SourceKey`), the kind a column of each row (`SourceRow`); the table's `MAX_ADVANCED_SOURCES` rows are shared by both kinds |
+| the keys | a token's and a beacon's zid held in place (`AdvPublisherSource` over `TimestampZid`); the publisher's `@adv` key, the subscriber's detection token and the publishers' detection key written in fixed memory (`write_entity_adv_ke`, `write_publisher_detection_ke`, `publishers_key`), checked once at the widest id, so a key too long for a session is refused with nothing declared |
+| one put body | every host puts through `publish_sample`: the pico block's time is ordered by the session and its samples kept through its ring (`SampleKeep`), as `PublisherBlock` keeps them in a store |
+| the `_time` range | a pico `_time` range resolved once per query (`PicoRange::resolve_at`, `ResolvedRange`), the per-sample comparison of the grammar gone |
 
-| `36234db8fc` | the publisher's cache as data of its place: a cache's rows in the session's ring (`CacheRows`: owner, depth, ring bytes, reply QoS) with the ring's bytes handed to each call; the publisher's place an `Answering` one (`AdvPubPlace`) whose kept part holds the rows, and the cache's queryable a plain function over the place it keeps (`answer_cache`, the `queryable_sink_at` pattern). Deleted on the cooperative engine: the store's `Arc<Samples>`, its boxed reach of the ring (`SessionCacheBytes`) and that reach's engine count, and the shared closure of the queryable. The tokio engine keeps the heap store | yes: expected `pico-api-coop-nostd` -800 to -1,800 B, client 0, receive Ir 0 |
-| `c3a210f637` | the sequenced and the timestamped sources in one table keyed by source (`SourceKey`), the kind a column of each row (`SourceRow`): one table's bodies, one owner numbering, one idle test, one walk for the sweep and the flushes. The table's `MAX_ADVANCED_SOURCES` rows are now shared by both kinds | yes: expected `pico-api-coop-nostd` -600 to -1,500 B, client 0, receive Ir 0 |
+### 9.1 The owner's rulings, and P2
 
-### 9.1 What is left of the replacement
+- Ruling 2: the `_time` grammar is a build switch (`advanced-time-grammar`), on in wz's profiles
+  and off in the zenoh-pico preset, where the cache reads a range as zenoh-pico's
+  `_z_time_range_from_str` does (`now(...)` bounds alone, the number C's `strtod` reads at a
+  duration's head) and links none of the grammar. The self-retracting miss listeners are a build
+  switch (`advanced-miss-self-retract`, the port's `ext-listeners-reentrant`): off in the
+  zenoh-pico preset, the rows are called with their lock held and count no call, as zenoh-pico
+  calls its miss handlers under its subscriber's lock. Both are declared in `core` as every
+  capability is: name-only features of `wz-capi-core`, forwarded by the pico ABI's.
+- Ruling 4 (P2): the zenoh-c ABI's session and node publishers and the Rust API's publisher are each
+  their host's plain declarations and `wz-ext-pubsub`'s block (`PublisherPlan` refuses before
+  anything is declared, `PublisherBlock` stamps, keeps and decides the beacon);
+  `AdvancedPublisherOn` and `AdvancedPublisherPlane` are deleted, so no preset keeps the old path
+  beside the new.
+- Ruling 1 (the get family `engine-host` turns on, attributed to the query step) has no owner map to
+  go in: `size_ledger_gate.py --per-feature` reads each step as a build (`feature_steps`), and its
+  owner rules place bytes in areas, not in steps. The query step already comes before `advanced`
+  in the twin's feature order (`deploy/wz-config.toml`), and the cooperative engine's `query`
+  already turns on the same session-core features (`crates/wz-capi-coop/Cargo.toml` `query`):
+  `engine-host` adds only `reply-source-info` and `ext-pubsub-serde-codec`. The bytes the advanced
+  step adds there are code the subscriber's host reaches through the port's get that the plain
+  `z_get` does not link. Moving them needs either a step attribution in the ledger (a gate change for
+  main) or the host's gets on the plain get's path; this is main's call.
 
-- **S5, the per-source column under the session's lock.** The subscriber's machine (`State`: the
-  per-source sequence rows, the held-back samples, the miss handlers) still sits behind the host's
-  own lock in the shared part (`Shared::state`). Moving it under the session's lock needs the
-  engine to run the sample walk inside its own delivery (a kind of the subscriber row whose sink is
-  the walk), which is the L3 entity-table lane's row kind (section 4, the last paragraph): this lane
-  edits none of that lane's files. Until then the lock and its count stay; their cost is the
-  `Shared` lodging and the `CalledGuard` bodies (est. 800 to 1,500 B).
-- **P2, the zenoh-c ABI's and the Rust API's publisher on the block.** Does not move the pico twin
-  (the composite is not linked there since P1); it deletes `AdvancedPublisherOn` and its plane trait
-  from `wz-ext-pubsub`.
-- **The rows of section 5.2** (the get family `engine-host` turns on, the `_time` grammar, the
-  self-retracting miss listeners) stand as written there.
-
-Main is asked to read the twin at `cf18c85600`: if the `advanced` step is still over +33,748 B, the
-step-library explain before and after `advanced` (section 8, item 2) names the bodies over, and the
-next step is chosen from those bodies, not from this list.
-
-### 9.2 The bodies left that this lane owns, and what each would take
-
-Read from the explain of the integration tip before P1 (`explain-grr5-api.json`, 2026-11-29), the
-bodies it names for advanced in the twin, less those P1 to S4 deleted:
-
-| body (B) | what it is | what removing it takes |
-|---|---|---|
-| `declare_subscriber_state` 6,430, `ze_declare_background_advanced_subscriber` 1,013 | the host's declaration inlined in the door, now over the declarer and the rows (S2, S3) | re-read at `cf18c85600` before anything more: S2 and S3 deleted the forms, the per-entity counts and the anchors this body carried |
-| `State::admit` 2,163, `drain_timestamped` 1,338, `Outlet::hold` 991, `hold_sequenced` 908, `flush_sequenced` 906, `RecordRing::write` 864 | the sample walk over the held-back samples, which lie in a ring of the subscriber's own bytes (no heap), where zenoh-pico keeps a heap map | the subscriber's row kind in the engine's table (9.1, S5); the ring is the no-heap form of the held samples, a structure cost, not a copy |
-| the cache's answer (`query_handler_reading` closures 1,119 + 577, `selector_u32` 429) and `Samples::keep` 971 | the cache's queryable answering `_sn`, `_max` and `_time` from the session's ring, over `Arc<Samples>` and a boxed reach of the ring | the store as data of the publisher's row (its owner id and depth in the session's ring) answered by a plain function over the row: it needs the publisher's place counted while a query reads it, as a plain queryable's place is (`queryable_sink_at`), since an undeclare of a queryable does not wait for a query in flight |
-| `time_range` 5,827 | the `_time` grammar | a behaviour row (5.2) |
-
-### 9.3 The bodies at `e4f941ec71`
-
-From the twin's bodies at `e4f941ec71` (`bodies-adv5-pico-api-coop-nostd.txt`), summed over every
-owner of each body whose owner or name is advanced's: 54,918 B in all. The largest:
-
-| B | body | what it is, and what is left to do |
-|---:|---|---|
-| 5,110 | `answer_cache` | the cache's answer over the publisher's place (P1, `36234db8fc`): the `_time` grammar 2,014 of it (a behaviour row, 5.2), the walk and the replies the rest |
-| 4,343 | `ze_declare_advanced_publisher` | the door's declaration with `Block::begin` and `declare_rest` inlined, zenoh-pico's 2,635 the measure; the `@adv` key is made twice (once to check it before anything is declared) |
-| 4,287 | `declare_subscriber_state` | the subscriber's declaration over the declarer and the rows (S2, S3) |
-| 2,287 | `State::admit` | the sample walk (9.2) |
-| 2,199 | `Block::publish` | the put's stamps and its keep in the ring |
-| 1,534 + 1,218 | `on_late_publisher`, `on_heartbeat` | the callbacks, each over a parsed `@adv` key whose zid is a `Vec` (`AdvPublisherSource`), which the tokio runtime's subscriber reads too |
-| 1,080 + 1,053 | `fire_adv_miss`, the listener rows' `insert` and `leave` | the miss listeners as rows of the session's (a behaviour row, 5.2) |
-
-`c100a95cf5` takes the subscriber's kept count of the engine away on the cooperative engine, where
-the place's lender holds one already.
-
-### 9.4 Steps after `5b27345410`, and what is left to decide
-
-| commit | what | measurement point |
-|---|---|---|
-| `debd1d3c4f` | the reds of `e4f941ec71`'s tests, both in tests whose claims were this lane's: a cached publisher holds two engine counts, its place's lender and the publisher's key its cache keeps (the key's text holds the engine, as every kept key's does), not one; the plain-door entity test derives the publishers' key rather than spelling it, as the file's own rule asks | (tests) |
-| `903c3a58f6` | a token's and a beacon's zid held in place (`AdvPublisherSource` over `TimestampZid`): the parse allocates nothing, `handle_heartbeat` and the tokio runtime's late-publisher get take the zid lent | yes: expected `pico-api-coop-nostd` -200 to -600 B |
-| `a0ac32d015` | a publisher's `@adv` key written in fixed memory (`write_entity_adv_ke`), checked once at the widest id before anything is declared, and written once with the publisher's own: no `String` made twice, and a key too long for a session refused with nothing declared | yes: expected `pico-api-coop-nostd` -300 to -700 B |
-
-At `e4f941ec71` main read the twin at 604,981 B, -7,661 B from the integration base's 612,642,
-and the client unchanged at 178,498 B.
-
-Two questions only the owner or main can settle, and the lane goes on with what does not wait on
-them:
-
-1. **The target.** The `advanced` step's excess was 57,522 B (section 1). This lane's files hold
-   the named advanced bodies (54,918 B at `e4f941ec71`, 9.3); the remainder of the excess lies in
-   the session core's get family `engine-host` turns on (5.2, an attribution: zenoh-pico counts it
-   in its `query` step), the behaviour rows of 5.2 (the `_time` grammar, the self-retracting miss
-   listeners) and the sample walk over the held-back samples, whose move under the session's lock
-   is the L3 entity machine's row kind (9.1). The lane cannot bring the step to +33,748 B within its
-   own files; it can bring its named bodies toward zenoh-pico's and name the rest, as 9.2 and 9.3
-   do.
-2. **"No old path beside the new" for the other presets.** In the pico twin no old path is left:
-   the composite (`AdvancedPublisherOn`), `PicoPlane`, the subscriber's forms and anchors are not
-   linked. The composite and its plane trait still serve the zenoh-c ABI (`CPlane`, `NodePlane`)
-   and the Rust API (`SessionPlane`); moving those onto the block is P2, which moves neither nostd
-   image. Whether P2 belongs to this lane's finish is the owner's call.
-
-### 9.5 The owner's rulings, and P2
-
-| commit | what | measurement point |
-|---|---|---|
-| `9c1b7b7175` | ruling 2, the `_time` grammar as a build switch (`advanced-time-grammar`): on in wz's profiles, off in the zenoh-pico preset, where the cache reads a range as zenoh-pico's `_z_time_range_from_str` does (`now(...)` bounds alone, the number C's `strtod` reads at a duration's head) and links none of the grammar | yes: expected `pico-api-coop-nostd` down by most of the grammar's 4,874 B |
-| `7b792d1671` | ruling 2, the self-retracting miss listeners as a build switch (`advanced-miss-self-retract`, the port's `ext-listeners-reentrant`): off in the zenoh-pico preset, the rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers under its subscriber's lock | yes: expected `pico-api-coop-nostd` down by most of the 1,846 B over zenoh-pico's 742 |
-| `db8854f6dd` | ruling 4 (P2): the zenoh-c ABI's session and node publishers and the Rust API's publisher are each their host's plain declarations and `wz-ext-pubsub`'s block (`PublisherPlan` refuses before anything is declared, `PublisherBlock` stamps, keeps and decides the beacon); `AdvancedPublisherOn`, `AdvancedPublisherPlane` and the recording plane's tests are deleted, the block's own tests in their place | neither nostd image moves; the zenoh-c and Rust API builds lose the composite's generic copies |
-
-Ruling 1 (the get family `engine-host` turns on, attributed to the query step) has no owner map to
-go in: `size_ledger_gate.py --per-feature` reads each step as a build (`feature_steps`), and its
-owner rules place bytes in areas, not in steps. The query step already comes before `advanced`
-in the twin's feature order (`deploy/wz-config.toml`), and the cooperative engine's `query`
-already turns on the same session-core features (`crates/wz-capi-coop/Cargo.toml` `query`):
-`engine-host` adds only `reply-source-info` and `ext-pubsub-serde-codec`. The bytes the advanced
-step adds there are code the subscriber's host reaches through the port's get that the plain
-`z_get` does not link. Moving them needs either a step attribution in the ledger (a gate change for
-main) or the host's gets on the plain get's path; this is main's call.
-
-What is left after P2:
-
-- The pico block (`crates/wz-capi-pico/src/advanced_block.rs`) stamps its puts with its own
-  `publish`, beside `PublisherBlock::put_sample`: it orders its times through the session
-  (`order_data_stamp`) and keeps its samples as rows of the session's ring (`CacheRows`), which
-  the shared block does not. One stamping body for both needs the block to take the session's
-  order and the ring's cache; the next structural step of this lane.
-- The named bodies of 9.3 are single bodies over the shared machine with no second path; what
-  remains in them is what they inline, which main's per-body explain at `7b792d1671` names.
-
-### 9.6 After the rulings' answers
-
-| commit | what | measurement point |
-|---|---|---|
-| `76a0f4ac0b` | the two behaviour switches declared in `core` as every capability is (name-only features of `wz-capi-core`, forwarded by the pico ABI's), the hand-edited outputs taken back; main regenerated them as `eb85553dd1` | (configuration) |
-| `001ed407d0` | one put body for every host (`publish_sample`): the pico block stamps through it, its time ordered by the session and its samples kept through its ring (`SampleKeep`), as `PublisherBlock` keeps them in a store; the block's own stamping and `SampleBody::of_bytes` are gone | yes: `pico-api-coop-nostd` expected unchanged within a few hundred bytes (one call site, one body) |
-
-The subscriber host's gets already take the plain `z_get` path at every layer this lane reads:
+The subscriber host's gets already take the plain `z_get` path at every layer read here:
 both call the engine's one `SessionEngine::get_on_wire`, both build their options with the one
 `QueryOptionsOf` builder, and both records lie in rows of the one `GetRecord` union of the pico
 ABI's `get_row.rs` (a program's closure, or the recovery machine). What differs per get is the
 record kind's callback, which is row-kind data. The bodies main counts as a second get family are
 asked for from the twin explain before anything more is moved.
 
-### 9.7 From the twin bodies at `dbed29f6a4`
+### 9.2 The twin's advanced bodies, and the target
 
-At `dbed29f6a4` main read the twin at 599,034 B, -13,608 B from the integration base's 612,642,
-and the client unchanged at 178,498 B. The advanced bodies of the twin's dump sum to 50,439 B
-(54,918 B at `e4f941ec71`); the largest by symbol are `declare_subscriber_state` 4,300,
-`ze_declare_advanced_publisher` 3,921, `answer_cache` 2,857, `Block::publish` 2,381 and
-`State::admit` 2,287, each one body over the shared machine.
+At `dbed29f6a4` the advanced bodies of the twin's dump summed to 50,439 B (54,918 B at
+`e4f941ec71`), each one body over the shared machine with no second path:
 
-| commit | what | measurement point |
-|---|---|---|
-| `2bc33fc1ae` | the subscriber's detection token and its publishers' detection key written in fixed memory (`write_entity_adv_ke`, `write_publisher_detection_ke`); a key past a session's row refused as the engine refuses it | yes: `entity_adv_ke` 1,071 B and part of `adv_ke` 440 B leave the twin |
-| `ed437137fc` | a pico `_time` range resolved once per query (`PicoRange::resolve_at`, `ResolvedRange`), the per-sample `contains_at` gone | yes: `PicoTimeReader::contains` (1,013 B) becomes a comparison |
-| `57b21f0d91` | both publisher-detection doors write their key through one helper (`publishers_key`) in fixed memory | yes: the rest of `adv_ke` leaves the twin |
+| body | B | what it is |
+|---|---:|---|
+| `declare_subscriber_state` | 4,300 | the subscriber's declaration over the declarer and the rows (S2, S3) |
+| `ze_declare_advanced_publisher` | 3,921 | the door's declaration with `Block::begin` and `declare_rest` inlined; zenoh-pico's 2,635 is the measure |
+| `answer_cache` | 2,857 | the cache's answer over the publisher's place; the `_time` grammar is a switch (9.1) |
+| `Block::publish` | 2,381 | the put's stamps and its keep in the ring |
+| `State::admit` | 2,287 | the sample walk over the held-back samples (with `drain_timestamped`, `Outlet::hold`, `hold_sequenced`, `flush_sequenced`, `RecordRing::write`), which lie in a ring of the subscriber's own bytes where zenoh-pico keeps a heap map: the no-heap form of the held samples, a structure cost, not a copy |
+| `on_late_publisher`, `on_heartbeat` | | the callbacks, each over a parsed `@adv` key, which the tokio runtime's subscriber reads too |
+| `fire_adv_miss`, the listener rows' `insert` and `leave` | | the miss listeners as rows of the session's; their reentrant form is a switch (9.1) |
 
-### 9.8 B7: the subscriber's shared part with one holder (S5)
+The `advanced` step's excess was 57,522 B (section 1). The plane's own files cannot bring the step
+to +33,748 B: the remainder lies in the session core's get family `engine-host` turns on (5.2, an
+attribution: zenoh-pico counts it in its `query` step), the behaviour rows of 5.2 and the sample
+walk. While the step is over +33,748 B, the step-library explain before and after `advanced`
+names the bodies over, and the next step is chosen from those bodies, not from this list. The rows
+of section 5.2 stand as written there.
 
-What AS7 did and why it grew: its three commits (`92a9512a9f`, `34c7b8c6fe`, `b3290420df`, taken back
-by `2fff97539a`) wrote the subscriber and the publisher into their places, each `Drop` the one
-retraction body, and kept `Strong<Shared<E>>` beside them. The place became a holder and the
-count stayed one, so every reach paid both, and the twin read +2,523 B. S2 to S4 since did the
-entities' and the jobs' half as rows held with one count of the engine. What is left is the shared
-part itself.
+### 9.3 B7: the subscriber's shared part with one holder (S5)
 
-What holds `Shared<E>` now (`advanced_subscriber/host.rs`): the subscriber (`EngineSubscriber::shared`),
-each entity's callback (`own_sink`, a strong count each), each job (a weak count, `job_subscriber`),
-and each get in flight (`GetCancel`, `end_get`, `let_go`). The lodge's frames for them are 1,136 B
-on the twin (u1 5.8), beside the host's lock (`Shared::state`, `CalledGuard`, the holder word).
+What holds the shared part (`advanced_subscriber/host.rs`): the subscriber, each entity's callback,
+each job and each get in flight. AS7 made the subscriber's place a holder and kept the count beside
+it, so every reach paid both. The plan was S5a, the shared part in the subscriber's place as its one
+holder, then S5b, the per-source machine a column of the subscriber's row walked by the engine
+inside its own delivery with the session's lock held.
 
-The rule for both steps: the subscriber's place is the one holder, and a step that makes it a holder
-deletes the count in the same commit. A reach borrows the place within the life its own row
-guarantees, and no reach takes a count of its own.
-
-| step | change | deletes | adds (est.) | twin | client | receive Ir |
-|---|---|---|---:|---:|---:|---|
-| **S5a** | the shared part lies in the subscriber's place, an answering place as a plain subscriber's is (`object_slot::Answering`). Each entity's callback, job and get names the place. Its premise, read to the line before it is written: a retraction returns with the row's callback let go of (the port's undeclare, a ticker's stop and a token's cancel each wait for a running call outside a callback), on both engines. A retraction from inside the subscriber's own call leaves the place to that call's end, through the place's one hold. | `Strong<Shared<E>>` and `WeakRef` in the host, `own_sink`'s and `GetCancel`'s counts, `job_subscriber`'s upgrade, `held`, `let_go_weak`, the lodge's 1,136 B of frames | the place's hold and let-go on the existing answering form, about 300 to 500 | -600 to -900 | 0 | 0 (the sample's hand-off reads the same machine) |
-| **S5b** | the per-source machine a column of the subscriber's row, walked by the engine inside its own delivery with the session's lock held: a kind of the subscriber row whose sink is the walk | the host's lock around `State`, `CalledGuard` on this path, the holder word and its re-entry test | the row kind's column and its walk call | -500 to -1,000 | 0 | must not rise: read on the receive bench before it is kept |
-
-S5a waits on nothing in the entity tables: it changes who holds the shared part, not where the
-engine keeps rows. Its proof is a test in the host's suite that a subscriber's place goes back with
-its last reach whatever the order (undeclare, a get's end, a job's last run), red if any reach still
-counts the shared part. S5b is the entity table's row kind (u1 K1 and K3, the session state's tables)
-and is written on them once they have merged, in those files' owner's order. The client links
-neither step.
-
-**S5a withdrawn: its premise does not hold.** Read on `0ac50f22fb` before anything was written. Three
-retraction paths return while a reach of the shared part still runs:
+**S5a withdrawn: its premise does not hold.** Three retraction paths return while a reach of the
+shared part still runs:
 
 1. A job's stop does not wait for its run. The port states it (`wz-capi-port/src/engine.rs`
    124-125: a tick already running is not interrupted, and none starts after the stop returns), and
@@ -491,7 +382,7 @@ holder stands to be removed; AS7's +2,523 B came from adding one.
 - **(c)** a background subscriber held by the session as a kind of its rows, freed by the close once
   every row is down.
 
-**S5b landed** (`c8000d1242` to `b6779250c5`): the machine is the subscription row's column, and
+**S5b landed:** the machine is the subscription row's column, and
 the column is the part's one owner, so the count is gone. The engine holds the part's place for each
 reach it makes, the row, each side row tied to it, each get and each job the column owns, and the
 last hold's release runs the engine's finisher once (`crates/wz-capi-port/src/column.rs` @
@@ -593,9 +484,9 @@ samples (red if the two placements answer differently).
 ### 10.3 S5, read against P11
 
 **What the plan asks**: the per-source column under the session's lock, the subscriber's own lock
-gone (9.1).
+gone (9.3).
 
-**What main is** (S5b, 9.8). The machine keeps no lock of its own: it is the subscription row's
+**What main is** (S5b, 9.3). The machine keeps no lock of its own: it is the subscription row's
 column, every entry walked by the engine under the lock its deliveries to the row are serialized
 by, the session's lock on the cooperative engine and the row's own on the tokio engine
 (`crates/wz-capi-port/src/column.rs` @ `so the machine keeps no lock of its own`). What a walk
@@ -604,7 +495,7 @@ order staged, so P11 holds: a callback that calls its own session runs with no l
 the samples keep their order across every entry. The delivery turn this section designed, on U1's
 `RecordHand`, is not written: the staged hand-out does its work.
 
-**One owner of the part.** The column owns the part (9.8, S5b landed), so S5a as designed here
+**One owner of the part.** The column owns the part (9.3, S5b landed), so S5a as designed here
 (the lodge's lent form taking the place's count) is withdrawn: the lodge's counted forms are
 deleted instead, and a reach borrows the place under one of the engine's holds of it.
 
@@ -653,10 +544,10 @@ What each of those bodies weighs now is the explain's to read at this tip; B8c i
 Sum of the ranges: B8 -300 to -900, U4 -2,700 to -5,800: about -3,000 to -6,700 on the twin,
 against the plan's -20,450 for D and U4, with S5 landed as S5b and its reading owed (10.8). The plan priced D as removing the
 held-back samples' and the cache's record form (about 6,000 and 6,700 over zenoh-pico's sorted maps
-and heap ring, `twin-doors.md` 7.5); the owner's ruling keeps the ring as the form both share, and
+and heap ring, `advanced-feature-parts.md` 7.5); the owner's ruling keeps the ring as the form both share, and
 10.2 reads why the no-heap form keeps two spans, so that part of the estimate does not move. S5
 landed as S5b without the delivery turn 10.3 designed.
-The rest of the step's excess stands as 5.2 and 9.4 wrote it.
+The rest of the step's excess stands as 5.2 and 9.2 wrote it.
 
 The client links no advanced body; every step here is expected to leave
 `pico-client-coop-nostd` unchanged.
@@ -665,19 +556,17 @@ The client links no advanced body; every step here is expected to leave
 
 B8a, B8b (`wz-ext-pubsub`: `advanced_cache.rs`, `advanced_cache/ring.rs`,
 `advanced_subscriber/state.rs`, `advanced_publisher.rs`; `wz-capi-pico/src/advanced_block.rs`) and
-U4b (the same files) are on main, and S5 landed as S5b (9.8: `wz-capi-port/src/column.rs`, each
+U4b (the same files) are on main, and S5 landed as S5b (9.3: `wz-capi-port/src/column.rs`, each
 engine's column, `wz-ext-pubsub/src/advanced_subscriber/host.rs`, `wz-capi-pico/src/advanced.rs`).
 U4d is `aea7831804`, and U4a, U4c, U4e and U4f are the code already (10.4). Left: B8c
 (`wz-runtime-tokio`, `wz-zenoh`, `wz-capi-c` as well). Every code step is written on main.
 
-### 10.7 Landed in this batch
+### 10.7 Landed
 
 | commit | step | measurement point |
 |---|---|---|
-| `b3dd14cc47` | this section | (docs) |
 | `fc7f9d1c47` | B8a: one out-of-line `RecordRing::keep` with the room as data; `place` keeps through it | yes: expected `pico-api-coop-nostd` -300 to -700 B, client 0 |
 | `c8d544db1e` | U4b's parameters: `selector_params::each_param`, the cache's three parameters read in one walk | yes: expected -200 to -500 B (`param_value`'s three calls) |
-| `5e52ce7bc7` | the integration branch's tip `8db9b04200` merged under the lane | (merge) |
 | `25cbae9808` | U4g: the subscriber's four entities declared by one entry (`Declarer::entity`, `EntityRole`) | yes: expected -300 to -700 B, client 0 |
 
 Steps not written in this batch: S5a, withdrawn (10.3); S5 landed as S5b on main. U4d is
@@ -690,13 +579,11 @@ Steps not written in this batch: S5a, withdrawn (10.3); S5 landed as S5b on main
   another lane's), and it is kept only if the twin measures it at or below zero net, the
   subscriber's own lock it deletes counted in. Until then the machine keeps its one lock.
 - **B8**: two spans over one record form, as 10.2 reads it, is accepted.
-- The integration head this lane merged (`8db9b04200`) is an interim one; the lane merges the
-  final tip when it is given.
-- **Status on main** (`a4655f3c3d`): S5 landed as S5b (9.8, 10.3) without U1's `RecordHand`; the
+- **Status on main** (`a4655f3c3d`): S5 landed as S5b (9.3, 10.3) without U1's `RecordHand`; the
   machine's lock is gone and P11 holds. The first ruling's condition is owed: the twin at
   `b6779250c5` against `506a251f1d` (`c8000d1242`'s parent; the line between is the lane's first
   parent with no merge, carrying the ring's span `5674c7e2cd` and the other lanes' compile fixes
   picked into it), read by `python3 scripts/lib/size_ledger_gate.py --explain pico-api-coop-nostd`,
   net at or below zero; `pico-client-coop-nostd` unchanged; and the receive Ir of
   `scripts/pico-compare.sh subprofile`, arm W, read by `scripts/host-bench/op_stages.py received`,
-  not above its last reading. The lane's work is on main, so the integration head is closed.
+  not above its last reading.

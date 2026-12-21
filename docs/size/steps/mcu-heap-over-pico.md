@@ -7,15 +7,15 @@ and the four fragmenting rows, null on main, filled from that run on branch `mcu
 Nothing here was built or booted by this
 lane. Section 1's peaks are that run's; the attribution of section 2 is the allocation trace of run
 `20261209T144247` (`scripts/host-bench/mcu_profile.py allocs`, branch `mcumem-s2-1209`, whose
-`docs/design/mcu-cells-1209.md` section 2 reads it), on a tree whose arm W peaked at the same bytes;
+`docs/design/mcu-arm-w-memory-and-instructions.md` section 2 reads it), on a tree whose arm W peaked at the same bytes;
 the static RAM of section 1.2 was read from the four images of run `20261209T220839` with
 `arm-none-eabi-size -A` and `arm-none-eabi-nm -S --size-sort`. Every other figure is an estimate
 and says so.
 
-It reads beside `docs/c-abi-no-heap-pools.md` section 9, `docs/design/mcu-cells-1209.md` (branch
+It reads beside `docs/c-abi-no-heap-pools.md` section 9, `docs/design/mcu-arm-w-memory-and-instructions.md` (branch
 `mcumem-s2-1209`: the heap's terms, the coordinator's settlement of 2026-12-09, steps H4 and H5),
 `docs/size/steps/heap-native.md` sections 6 and 9 (the moment a preset takes its memory) and
-`docs/design/d5-build-time-open.md` (the session laid out by the build).
+`docs/design/session-laid-out-by-build.md` (the session laid out by the build).
 
 ## 1. The rows
 
@@ -196,9 +196,9 @@ The program holds at most one payload block at a time (`z_bytes_clone` shares th
 every received sample is lent, not kept) and one config: of the 36,516 bytes it uses at most 1,040
 and one config slot. The counts are the pico preset's held values, what zenoh-pico's own examples
 and API tests hold at once; the coordinator's settlement of 2026-12-09 keeps them as the preset's
-contract (`mcu-cells-1209.md` section 7, item 1).
+contract (`mcu-arm-w-memory-and-instructions.md` section 7, item 1).
 
-The image, from `mcu-cells-1209.md` section 2:
+The image, from `mcu-arm-w-memory-and-instructions.md` section 2:
 
 | part | bytes | bound |
 |---|---:|---|
@@ -289,7 +289,7 @@ room (60) and, mt, the read task's start (16): T4.
   kilobyte, 4 of the largest message and the objects beside them, reserved at its first object so
   that no take after it fails for want of memory. zenoh-pico makes no such promise: it allocates each
   payload when it is made and returns `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when its heap has none. No store
-  of the same promise is smaller (`mcu-cells-1209.md` section 5.2: every holder at its bound at once
+  of the same promise is smaller (`mcu-arm-w-memory-and-instructions.md` section 5.2: every holder at its bound at once
   is exactly the region's 33,216 payload bytes).
 - **The reassembly buffers reserved at the open, 8,192 B.** zenoh-pico takes one on a first
   fragment of each reliability. Arm W's two are zenoh-pico's worst case, which the measured cells
@@ -304,7 +304,7 @@ contract is the owner's (section 5).
 
 The target: every byte arm W holds is in static storage the build lays out, its size a constant of
 the image's limits, and each size the bound of what can be held there at once, derived from the
-value that states it (`mcu-cells-1209.md` section 5.1). Arm W already reserves only bounded blocks;
+value that states it (`mcu-arm-w-memory-and-instructions.md` section 5.1). Arm W already reserves only bounded blocks;
 what is left is where they lie and which bounds are not yet derived.
 
 | term | today | target | expected |
@@ -314,8 +314,8 @@ what is left is where they lie and which bounds are not yet derived.
 | the transmit slot | 2,048 | the link's MTU on a datagram link (`crates/wz-session-core/src/link.rs` @ `pub const UDP_LINK_MTU: usize = 1450;`), as zenoh-pico's write buffer is, and no less than the handshake's room | -598 (est.) |
 | the third reassembly buffer | 4,096 | H5: the pool sized by what its claimants hold at once | -4,096 (by its arithmetic; not yet read) |
 | the lookup's place | 1,216 | H4: laid only for a shape that looks up | -1,216 (H4's reading) |
-| the image's rest | about 9,800 after H4 | read row by row (`mcu-cells-1209.md` step M1), each row derived; a local declaration's key held once | -1,500 to -3,000 (est.) |
-| the 64-bit atomics' lock table | 2,144 static | no 64-bit atomic on an image's path (the one lock of `docs/design/d6-one-lock.md`, `docs/design/mcu-rx-parity.md` R7) | static -2,144 |
+| the image's rest | about 9,800 after H4 | read row by row (`mcu-arm-w-memory-and-instructions.md` step M1), each row derived; a local declaration's key held once | -1,500 to -3,000 (est.) |
+| the 64-bit atomics' lock table | 2,144 static | no 64-bit atomic on an image's path (the one lock of `docs/design/one-lock.md`, `docs/design/mcu-rx-parity.md` R7) | static -2,144 |
 
 ### 3.3 What the figure measures
 
@@ -370,9 +370,9 @@ not move as stated. No held ratio is raised.
 | H4, H5 | the lookup's place; the chain pool by its claimants | heap -1,216, -4,096 | `wz-capi-coop` | lane `mcuram` (branch `mcuram-1210`) |
 | T1 | a link's transmit slot apart from its receive buffer: a datagram's at its MTU, no less than the handshake's room (4.1) | -598 a link (est.) | `wz-capi-coop` `arena.rs` (`slot_capacity`), `wz-runtime-coop` (`HeapBuffers::slotted`), `wz-capi-pico` (T1b) | lane `mcuram` |
 | T2 | the image's rest row by row (M1, 4.2), each row derived | -1,500 to -3,000 (est.) | `wz-capi-coop` | lane `mcuram` |
-| T3 | no 64-bit atomic on the image's path | static -2,144 | `wz-capi-coop`, `wz-runtime-coop` | D6 (`docs/design/d6-one-lock.md`), `docs/design/mcu-rx-parity.md` R7 |
+| T3 | no 64-bit atomic on the image's path | static -2,144 | `wz-capi-coop`, `wz-runtime-coop` | D6 (`docs/design/one-lock.md`), `docs/design/mcu-rx-parity.md` R7 |
 | T4 | the open's four small blocks in the image | heap -96 to -112 | `wz-capi-coop`, `wz-runtime-coop` | D5 |
-| P1 | the region and the image in static storage laid out by the build (after J1, never before it) | ram 0; heap -64,056, static +64,056 | `wz-capi-pico` (`PRESET_MEMORY` of an image), `wz-capi-coop` | D5 (`docs/design/d5-build-time-open.md`), U1 R1, `no_allocator_link_gate.py` |
+| P1 | the region and the image in static storage laid out by the build (after J1, never before it) | ram 0; heap -64,056, static +64,056 | `wz-capi-pico` (`PRESET_MEMORY` of an image), `wz-capi-coop` | D5 (`docs/design/session-laid-out-by-build.md`), U1 R1, `no_allocator_link_gate.py` |
 
 Expected `ram_bytes`, st put 8 B (est., P 28,224): today W 87,424 (3.10); after H4 and H5 82,112
 (2.91); after T1 to T4 76,300 to 77,800 (2.70 to 2.76). The held values (36,516) and the second
@@ -523,7 +523,7 @@ cells' second buffer, and which vector of arm W's open grows (`finish_grow`, 60 
 ## 7. What this note does not claim
 
 - That the image's rest (about 11,000 before H4) is the rows named; it is a difference, M1 of
-  `mcu-cells-1209.md` reads it.
+  `mcu-arm-w-memory-and-instructions.md` reads it.
 - Any figure marked est., the `hold` cell's above all: zenoh-pico's bytes for a held payload are
   read from the trace's blocks for a received one, not from a run that holds them.
 - That T1's slot holds every handshake message of the image's link at the MTU: the room it must keep

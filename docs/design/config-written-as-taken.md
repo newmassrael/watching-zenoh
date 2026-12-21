@@ -1,6 +1,9 @@
 # A config writes what it holds, not its bounds
 
-Status: design and its one step, 2026-12-02, branch `open-zero-1201`.
+Status: reference, 2026-12-02.
+
+Why `ConfigEntries` (`crates/wz-capi-pico/src/config.rs`) writes only the rows and text it holds,
+and what reading found the cost.
 
 ## 1. Reading
 

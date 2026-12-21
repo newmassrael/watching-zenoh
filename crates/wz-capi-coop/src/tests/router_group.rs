@@ -10,17 +10,18 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::group::GroupJoin;
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::driver_loop::RecordKind;
 use wz_session_core::link_restriction::LinkSlot;
 use wz_session_core::locality::Locality;
+use wz_session_core::program_storage::Loose;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
@@ -70,7 +71,7 @@ impl Side {
 /// one handed to every other side's, from the sender's address, as a group socket hands it in.
 #[derive(Default)]
 struct Program {
-    transports: Mutex<HashMap<Side, Weak<AppTransport>>>,
+    transports: Mutex<HashMap<Side, Loose<AppTransport>>>,
     port: Mutex<Option<LinkHandle>>,
     peers: Mutex<HashMap<(Side, LinkHandle), (Side, LinkHandle)>>,
     groups: Mutex<Vec<(Side, LinkHandle)>>,
@@ -78,8 +79,12 @@ struct Program {
 
 impl Program {
     /// The transport of the session on `side`, while it lasts.
-    fn transport(&self, side: Side) -> Option<Arc<AppTransport>> {
-        self.transports.lock().unwrap().get(&side)?.upgrade()
+    fn transport(&self, side: Side) -> Option<TransportHold> {
+        let transports = self.transports.lock().unwrap();
+        let held = *transports.get(&side)?;
+        // SAFETY: an entry names a transport whose storage stands (`End`'s drop removes it), and
+        // the lock is held until the hold is made.
+        unsafe { held.hold() }
     }
 
     /// How many group links the session on `side` holds joined.
@@ -95,6 +100,20 @@ impl Program {
 
 /// The program as one session's transport sees it.
 struct End(Arc<Program>, Side);
+
+impl Drop for End {
+    fn drop(&mut self) {
+        // The transport is going, its holds gone: no entry names it after this, though a test
+        // failed under a lock.
+        self.0
+            .transports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            // SAFETY: an entry names a transport whose storage stands: each other one's was
+            // removed at its own drop, and this one's stands until this drop returns.
+            .retain(|_, held| unsafe { held.is_held() });
+    }
+}
 
 impl AppPort for End {
     // The node's port is up at once; a dial is the node's accept, up at once too, and so is a
@@ -217,15 +236,13 @@ fn open_holding(
     policy: wz_session_core::policy::SessionPolicy,
     key_ids: crate::OpenKeyIds,
 ) -> Result<EngineHold<Engine>, OpenError> {
-    let transport = Arc::new(AppTransport::new(
-        AppLinkTable::new(),
-        Box::new(End(Arc::clone(program), side)),
-    ));
+    let transport =
+        AppTransport::over_port(AppLinkTable::new(), End(Arc::clone(program), side), None);
     program
         .transports
         .lock()
         .unwrap()
-        .insert(side, Arc::downgrade(&transport));
+        .insert(side, TransportHold::loose(&transport));
     let links = app_links(SessionTransport::new(transport, &config.limits));
     turns.open_links_begun(links, config, policy, key_ids)
 }

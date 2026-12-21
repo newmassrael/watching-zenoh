@@ -1,6 +1,8 @@
 # A batch kept open while its link is backed up
 
-Status: design, 2026-12-14, before code. The direction the coordinator chose for stall kind B of the
+Status: design, 2026-12-14.
+
+The direction the coordinator chose for stall kind B of the
 two-thread blocking-put measurement (the peer's receive buffer overflows). It builds on the one-step
 put of `put-rest-size-1214` (7ef31999d2, not on main yet), which changes the same place.
 
@@ -152,9 +154,7 @@ where a span was.
 
 ## 5. Decided by the coordinator
 
-- The bound of 3.2 is one frame of the negotiated batch, derived from the batch size; no setting of
-  its own.
+- The bound and the Windows residue are as section 3.2 states them.
 - The runs that alternate the trees, for reading 6, are the coordinator's: old and new on pc2, in the
   order ABBA, 30 rounds each.
-- Windows' residue (3.2) is measured on pc3-win once the change is in.
 - The code starts once `put-rest-size-1214` has landed.

@@ -1,4 +1,6 @@
-# A run of the pico C ABI read against wz's API promise
+# Trace validation of a C ABI run against the API promise
+
+Status: reference, 2026-12-22.
 
 `TraceWzApi.tla` is the trace validation (Cirstea, Kuppe, Loillier and Merz, SEFM 2024; SCE ADR
 0115, level 5) of a run of the pico C ABI against `../WzApi.tla`: one session's life
@@ -91,6 +93,6 @@ refused (the event is printed), 2 no verdict.
 
 | Id | What is owed | Paid when |
 |---|---|---|
-| `api-trace-checker-in-sce` | the checker is wz's, not SCE's one judge: `sce-codegen formal traces` reads the runs of a document against `AppendixD` and the runs of a door's and a link's tables against `HostHandle` and `LinkChannel`, and no hand-written model | a traces manifest of SCE names a module, its configuration and the map of a run's events to its actions, and judges altered runs at their step; the module and the traces move under it and this checker is deleted |
+| `api-trace-checker-in-sce` | the checker is wz's, not SCE's one judge | the module and the traces move under a traces manifest that reads a run of a hand-written model through a map wz writes of its events to the model's actions (SCE ADR 0211), altered runs judged at their step; this checker is deleted |
 | `api-trace-reply-content` | a reply's content is not read (section 4) | a query's replies are held to the digests sent for it |
 | `api-trace-two-processes` | the sessions of another process are an open world's environment | the traces of two processes on one host merge by one clock and are read as one closed world |

@@ -1,5 +1,7 @@
 # Declaration sync and send: the verdicts, item by item
 
+Status: design, 2026-12-16.
+
 This note judges, before any code, eight behaviours of declaration sync and of sending that a
 comparison target has and wz has not, and fixes the vehicle each one gets. The rule is the one
 every preset follows: where the pinned upstream (zenoh-pico, zenoh-c and zenoh at 1.10.2) does the

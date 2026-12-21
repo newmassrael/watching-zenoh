@@ -1,16 +1,18 @@
-# Heap parity: the no-heap cells against zenoh-pico's allocator
+# The no-heap cells against zenoh-pico's allocator
 
-Status: design, 2026-11-30, on `def2719abe`. The `heap` area of the size ledger
-(`deploy/size_ledger.json` on branch `size-boundary-1130`, its rule in
-`docs/design/size-boundary-and-job-ratchets.md` there) holds on the wz side the owners of the
+Status: in progress, 2026-11-30.
+
+The `heap` area of the size ledger
+(`deploy/size_ledger.json`, its rule in
+`docs/design/size-boundary-and-job-ratchets.md`) holds on the wz side the owners of the
 no-heap cells: `wz_runtime_coop::kept`, `wz_runtime_coop::link_cells`,
 `wz_session_core::byte_cells`, `wz_capi_pico::process_pool` and `wz_capi_pico::object_slot`; on
 zenoh-pico's side the allocator its image links, picolibc's `malloc`, `free`, `realloc` and
-`calloc` (`vendor/picolibc-malloc` on that branch). This note reads where wz's bytes come from,
-lays the end state the area is designed to, and orders the steps to it. Nothing here was built or
-measured by this lane; every figure is a reading of the explain report of tree `def2719abe` or an
-estimate named as one. The contract kept throughout: the ship form is `no_std` with no heap after
-the open (`docs/c-abi-architecture.md` P3), and every refusal is a value at the call that asks.
+`calloc` (`vendor/picolibc-malloc`). This note reads where wz's bytes come from,
+lays the end state the area is designed to, and orders the steps to it; H6b and H12 are landed
+(section 5). Every figure is a reading of the explain report of tree `def2719abe` or an
+estimate named as one. The contract kept throughout: the form the C ABI is held to is `no_std`
+with no heap after the open (`docs/c-abi-architecture.md` P3), and every refusal is a value at the call that asks.
 
 ## 1. Readings
 
@@ -284,7 +286,7 @@ the first open may state more of each held value than the build's counts. The ma
 ruling O1 (2026-11-30): the process pools are one region, reserved once and sized by the build's
 counts, and an open whose config states more than they hold is refused with the existing limit
 refusal, named and counted, never a silent failure; this follows P3 and the no-heap-after-open
-ship form, as zenoh-pico fails an open whose allocation fails. So `lay_stage`, `Reserved::stage`, `lay_missing`, `at_open`,
+form, as zenoh-pico fails an open whose allocation fails. So `lay_stage`, `Reserved::stage`, `lay_missing`, `at_open`,
 `open_reservation` and the stage table go (1,018 B twin, 861 client), leaving the open's `holds`
 check. Pinned by `process_pool`'s
 reservation tests rewritten to the region and the open's refusal of counts past the build's.

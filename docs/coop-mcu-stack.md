@@ -1,4 +1,6 @@
-# Stack depth of the cooperative pico C ABI on an MCU
+# Stack depth of the cooperative zenoh-pico C ABI on an MCU
+
+Status: in progress, 2026-12-22.
 
 The MCU speed matrix (`docs/mcu-speed-matrix.md`, `scripts/mcu-speed.sh`) runs one pico API
 program on QEMU `mps2-an385` over zenoh-pico (arm P) and over wz's pico C ABI on the cooperative
@@ -18,7 +20,7 @@ single-threaded arm adds there.
 
 This page names the frames that make those two depths, what each holds, and what was done about it.
 
-## How the frames were read
+## 1. How the frames were read
 
 From the images that run booted (`W-st.elf`, `W-mt.elf` under the speed matrix's artifact
 directory), by the method of `scripts/lib/stack_frame_gate.py`: each function's frame is what its
@@ -33,7 +35,7 @@ what some frames hold (it removes the owned projections of a lent record from th
 build), so the figures below are the image's, and the figures after the changes are estimates until
 the matrix is run again.
 
-## The two chains
+## 2. The two chains
 
 The read task (`wz-os`, 6,744 B) is the cooperative engine's read step down to the observer's fan:
 
@@ -57,12 +59,12 @@ about the same depth: the first poll builds the pump (`SessionPump::new`, 4,968,
 initial transition and the InitSyn's send), and every later poll during the handshake and the
 initial declarations reaches the observer's fan (168 + 4,896). Either is about 11.5 KB.
 
-## Findings
+## 3. Findings
 
 | # | frame (image) | bytes | path | cause | fix | state |
 |---|---|---|---|---|---|---|
-| 1 | `SessionPump::new` | 4,968 | open (main) | The 4-slot reassembly Router (4 x 608 B: one slot machine and its chain key each) built by value: the slot array made by `core::array::from_fn` in one place and moved into the Router in another, then handed to `build_in` by value. On the base the cooperative engine builds its lent Router in `open_wire` and passes it by value through `spawn_session_with_router`, the task's future and `SessionPump::with_router`, so the same 2.4 KB value lies in a frame at each step. | `ReassemblyDispatcher::init_in` writes each slot where the Router lies; `SessionPump::with_router_in` builds the pump in a place and has a maker write the Router in its field; `spawn_session_with_router` takes the maker and builds the pump in the task's own future (a place that drops the pump with the task). `open_wire` claims the chains' buffers as before and hands the maker. | commit 1 |
-| 2 | `SlotObserverOf::dispatch_event_among` | 4,896 | read task, open (main) | Every plane's fan (subscribers, queryables, the peer's subscribers and queryables, liveliness, tokens, liveliness subscribers and gets, replies) inlined into one frame, with the records and views each decodes: copies of 1,672, 1,104, 272 and 264 B in its body. The frame is held on every event, however few planes the event concerns. | The nine plane entries the fan calls are `#[inline(never)]`, so the stack under the fan is the fan's own frame and the one plane running. | commit 2 |
+| 1 | `SessionPump::new` | 4,968 | open (main) | The 4-slot reassembly Router (4 x 608 B: one slot machine and its chain key each) built by value: the slot array made by `core::array::from_fn` in one place and moved into the Router in another, then handed to `build_in` by value. On the base the cooperative engine builds its lent Router in `open_wire` and passes it by value through `spawn_session_with_router`, the task's future and `SessionPump::with_router`, so the same 2.4 KB value lies in a frame at each step. | `ReassemblyDispatcher::init_in` writes each slot where the Router lies; `SessionPump::with_router_in` builds the pump in a place and has a maker write the Router in its field; `spawn_session_with_router` takes the maker and builds the pump in the task's own future (a place that drops the pump with the task). `open_wire` claims the chains' buffers as before and hands the maker. | done |
+| 2 | `SlotObserverOf::dispatch_event_among` | 4,896 | read task, open (main) | Every plane's fan (subscribers, queryables, the peer's subscribers and queryables, liveliness, tokens, liveliness subscribers and gets, replies) inlined into one frame, with the records and views each decodes: copies of 1,672, 1,104, 272 and 264 B in its body. The frame is held on every event, however few planes the event concerns. | The nine plane entries the fan calls are `#[inline(never)]`, so the stack under the fan is the fan's own frame and the one plane running. | done |
 | 3 | `z_open` | 1,960 | open (main) | The open on the cooperative engine and `CoopEngine::open_in` inlined into the export: the engine's config (about 472 B) is copied twice, and 504, 316 and 312 B values are moved, in one frame. | The open is two frames that never lie on the stack together (`CoopEngine::open_made_in`): `assemble`, never inlined, makes the config from the ABI's maker, reserves the arena and builds the engine's state, moved into the engine's own allocation in that frame; `open_links`, never inlined, binds, joins and dials over the built engine holding only its guard. The pico ABI hands the config's maker instead of the config, and `z_open` reads its request (the config's state, its snapshots, a scout) in `open_request`, never inlined, which has returned before the open. An open that fails once the engine is built ends what it began through the engine's drop (`end_links`), as a dropped session does. | done |
 | 4 | `Core::dial_from` | 1,792 | open (main) | `open_wire` inlined: `SessionInitParams` (about 330 B) built and moved into the session's actions, an 872 B move, the link and its gates. | `open_wire` steps the task only after `start_wire`, never inlined, has built the session (its parameters moved into its actions), its gates and its task, spawned the task and returned: the frame the session's first steps run under (the dial's, or a face's poll for a dial answered later) holds only the wire handed back. The parameters are still a value inside `start_wire`, whose frame is off the chain. | done |
 | 5 | `wz_capi_pico::session::resolve_policy` + `policy_document::compose` | 1,288 + 936 | open (main), beside the dial | The policy document resolved into values on the stack. A sibling of the dial under `z_open` (4,184 with it), below the dial's chain. | `policy_document::resolve_layers_into` (and `resolve_profile_into`, for a build with no document door) reads the statements one at a time and writes the policies and the session's limits into the two snapshots where they lie: no `Resolved` (the origin of every policy and limit) and no `Refusals` (room for eight), the first refusal answered. The pico ABI's open, its policy doors, its scout and its device-requires door resolve through it (`resolve_snapshots`); the resolution that records origins (`resolve_policy`) is kept as the tests' oracle. It runs under `open_request`, off the dial's chain. A config handed a document (`config-document`, a host build with a JSON5 reader) still resolves through the document's reader; that tree is the config's, on the heap. | done |
@@ -74,7 +76,7 @@ initial declarations reaches the observer's fan (168 + 4,896). Either is about 1
 | 11 | `Core::remove_face`, `Registry::give_back`, `Core::end_links` | 36,352, 18,176, 18,176 | a face's loss, the session's end, an open that fails once the engine is built | A face's set taken out of the face vector by value (`Vec::remove`), taken apart, and put together again as a `FaceRows` pushed on the spares. | A set is never moved. The registry keeps every set in one vector for the session's life; a face that comes takes a free set where it lies (a lent one first, else one of no rows), and one that goes empties it there (`FaceTables::give_back`: its gets cleared, its peer forgotten, its id `UNHELD`). The faces are the sets a face holds, the dial role's first. | done |
 | 12 | `CoopEngine::assemble` (`z_open` before finding 3) | 16,116 (16,128) | open (main) | The delivery lane (`SampleLane`, about 8.9 KB, 6,144 B of it the event records) built by value, moved into its mutex and the mutex into its `Arc`: copies of 6,144 and 1,300 B in the frame. | `SampleLane::shared_over`, never inlined, makes the `Arc` of an uninitialised mutex and has `Mutex::new_in` write the mutex there and `SampleLane::over_in` write the lane in the mutex's cell, each event slot empty where it lies. `Mutex::new_in` is `wz-capi-port`'s on each backend: the kernel's and the host calls' write both fields in place; `std`'s, a host's, makes the value in a place of its frame and moves it once. | done |
 
-## What 1 and 2 should give
+## 4. What 1 and 2 should give
 
 An estimate from the frames above, not a measurement. The read task becomes the chain down to the
 fan (1,440 bytes), the fan's own frame and the deepest plane: about 2.5 to 3.5 KB against 6,744. The main
@@ -82,10 +84,10 @@ thread's two paths under the open's poll both lose their large frame; what is le
 `z_open` and `dial_from` (about 4.1 KB) and the poll's own chain, about 6 to 7 KB against 11.5 KB.
 What stays between that and arm P is mostly findings 3 and 4.
 
-## What 3 to 6 should give
+## 5. What 3 to 6 should give
 
 Estimates from the frames above and what each change takes out of them, not a measurement; the
-images are to be read again (see Verifying). Every frame named `never inlined` below is a frame of
+images are to be read again (section 8). Every frame named `never inlined` below is a frame of
 its own in the image, so it is found by its symbol.
 
 | frame | image | expected | what it holds after the change |
@@ -108,7 +110,7 @@ alone. A dial the network answers later runs its handshake's first steps under `
 instead of under `dial_from`; the sum is about the same. The open with no locator adds
 `open_request`, the window and the machine's turn, and has returned before the dial.
 
-## What 10 to 12 should give
+## 6. What 10 to 12 should give
 
 The image of 2026-11-22 that carried the no-heap track's lent tables did not boot: arm W's main
 thread overflowed inside `z_open`, its stack pointer below the start of SRAM. The frames above are
@@ -142,7 +144,7 @@ image boots, naming the frame. The row commits no worst-chain figure yet: the fi
 image after these changes commits it as `peak`, which then holds the chain within the gate's
 tolerance as the other rows do.
 
-## Gates and images the changes touch
+## 7. Gates and images the changes touch
 
 Commit 1 changes the cooperative engine's open path only: `SessionPump::build_in` now takes the
 Router through a maker, and the slot profile's `PumpSlots::claim` and the by-value constructors
@@ -169,7 +171,7 @@ their peer tables with `PeerTables::new`, which on their profile is the static p
 `new_static` and does not reach `init_in`; their rows of the two stack gates are not expected to
 move by these changes, which the next reading of each says.
 
-## Verifying
+## 8. Verifying
 
 - `bash scripts/mcu-speed.sh --sizes 8`: the stack line of each cell (`stack_bytes`, per thread in
   the cell's console), against the figures in the first table.

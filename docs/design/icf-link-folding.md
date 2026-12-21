@@ -1,9 +1,11 @@
-# Identical code folding at the link (lane ICF)
+# Identical code folding at the link
 
-Status: acceptance criteria and the facts they rest on, 2026-12-03, on the lane `icf-1203` from
-`main` at `027519cb22`. Scope: the per-crate copies of `alloc`'s growth routines that D7
+Status: reference, 2026-12-03.
+
+The acceptance criteria of identical code folding and the facts they rest on, read at
+`027519cb22`; the fold is taken for the two MCU binaries of section 10. Scope: the per-crate copies of `alloc`'s growth routines that D7
 section 8 (`docs/design/d7-one-body-helpers.md`) handed to the link stage, and identical code
-folding (ICF) of the shipped images in general. Nothing here was built: every reading is of an
+folding (ICF) of the images in general. Every reading is of an
 image the size gate had already built, read with `nm`, `objdump` and `readelf`, or of a tool's
 own documentation, each named beside it. The sizes the criteria are judged by are measured by the
 main session (section 8).
@@ -19,10 +21,10 @@ the images at all without losing what the images already gained at the link.
 
 ## 2. What links each image today
 
-| image | its ruler | linker as shipped | ICF in that linker | read from |
+| image | its ruler | linker today | ICF in that linker | read from |
 |---|---|---|---|---|
 | `pico-api-coop-nostd`, `pico-client-coop-nostd` (Linux, `capi-nostd`) | the size gate's Berkeley `size` text (`scripts/lib/capability_cost_gate.py`) | GNU ld 2.42 through `cc -fuse-ld=bfd` | none | `crates/.cargo/capi-discard-unwind-tables.toml` names `-fuse-ld=bfd`; the gate links every case with GNU ld and refuses a library whose `.comment` names another linker (`docs/c-abi-size-diet.md`, "One linker for both arms"); the gate's two builds of 2026-12-03 carry only `GCC: (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0` and `rustc version 1.97.0` in `.comment`; `ld.bfd --help` lists no `--icf` |
-| the Windows DLL, x64 and x86 | the Windows package's size reading | `rust-lld` as `lld-link` | `/OPT:ICF` | `crates/.cargo/capi-nostd.toml`, `[target.x86_64-pc-windows-msvc]`; whether the link line already asks for it is measurement M3 |
+| the Windows DLL, x64 and x86 | the Windows library's size reading | `rust-lld` as `lld-link` | `/OPT:ICF` | `crates/.cargo/capi-nostd.toml`, `[target.x86_64-pc-windows-msvc]`; whether the link line already asks for it is measurement M3 |
 | the MCU binaries on `cortex-m-rt` (`deploy/mcu-*`, Layer Q) | Layer Q's absolute `.text` | `rust-lld` (LLD 22.1.6 in the pinned 1.97.0) | `--icf=all`, `--icf=safe`, `--keep-unique`, `--print-icf-sections` | the rustc book of 1.97.0, `platform-support/arm-none-eabi`: "By default, the lld linker included with Rust will be used"; `rust-lld -flavor gnu --version`; `ld.lld --help` |
 | the Zephyr kit images (`deploy/zephyr-*`), wz as a static library | the kit lane's image reading | the Zephyr SDK's GNU ld (2.43.1 in SDK 1.0.1) | none | the SDK's `cmake/zephyr/gnu/generic.cmake:6` `set(LINKER ld)`; `arm-zephyr-eabi-ld.bfd --help` lists no `--icf` |
 
@@ -47,7 +49,7 @@ The first two copies have an element size put into them as a constant (16 and 32
 third multiplies by a size it is handed. Bytes that differ are not folded by any linker, so ICF does not take these copies. They
 leave the image only with D7 section 9's change, which takes the growing vectors out.
 
-## 4. What ICF could take at all, read from the shipped images
+## 4. What ICF could take at all, read from the images
 
 The estimate: each function of `.text` disassembled (`objdump -d -w --no-show-raw-insn`), a
 jump inside the function written as its offset from the function's start, a RIP-relative operand
@@ -114,15 +116,15 @@ this lane's to decide.
 
 ## 8. Acceptance criteria
 
-- **A1, the ruler.** An image is judged by its own gate's reading of the whole image as it ships:
+- **A1, the ruler.** An image is judged by its own gate's reading of the whole image as it is linked:
   the size gate's text for the Linux library, Layer Q's `.text` for an MCU binary. A fold counts
   only when that reading falls.
 - **A2, the linker.** The size diet is held on the MCU images alone; the Linux library and the
   Windows DLL are not held to a size by it (main session, 2026-12-03). So ICF is taken only in the
-  linker an MCU image already ships with, `rust-lld` for the `cortex-m-rt` binaries. The Zephyr
+  linker an MCU image already links with, `rust-lld` for the `cortex-m-rt` binaries. The Zephyr
   images keep the kit's GNU ld, which has none; the Linux library and the DLL change nothing here.
-  The MCU C library (`wz-capi-pico` as a staticlib) is linked by its customer's linker, so
-  whether it folds is that link's choice, not wz's.
+  The MCU C library (`wz-capi-pico` as a staticlib) is linked by the linker of the program
+  that links it, so whether it folds is that link's choice, not wz's.
 - **A3, addresses.** An image that exports C entry points takes `--icf=all` only with every
   exported symbol kept unique, and `--icf=safe` folds nothing from Rust (section 5; M2 read 0).
   An image wz links whole takes `--icf=all` when no code linked into it compares two functions by
@@ -145,7 +147,7 @@ this lane's to decide.
 ## 9. The measurement asked of the main session
 
 M1 (the Linux library), M3 (the DLL) and M4 (gold) are not taken, by A2. M2 is Layer Q's two
-footprint-gated binaries, built as Layer Q builds them, three times each: as shipped, with
+footprint-gated binaries, built as Layer Q builds them, three times each: without ICF, with
 `-C link-arg=--icf=safe` and with `-C link-arg=--icf=all` added to the flags Layer Q exports.
 
 | binary | Layer Q's build (`scripts/run-ci.sh`) | targets | the ELF the gate reads (`scripts/check-footprint.sh`) |
@@ -173,7 +175,7 @@ footprint-gated binaries, built as Layer Q builds them, three times each: as shi
 
 The main session's reading at `027519cb22` (`arm-none-eabi-size` text, rust-lld):
 
-| binary | target | as shipped | `--icf=safe` | `--icf=all` |
+| binary | target | without ICF | `--icf=safe` | `--icf=all` |
 |---|---|---|---|---|
 | `mcu-qemu-demo` | thumbv6m-none-eabi | 19,928 | 19,928 | 19,904 (-24) |
 | `mcu-qemu-demo` | thumbv7m-none-eabi | 23,872 | 23,872 | 23,848 (-24) |

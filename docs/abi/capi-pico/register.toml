@@ -2353,6 +2353,46 @@ peers as a statement it never made. A value the enum does not name is refused wh
 an invalid argument, in every build.
 '''
 
+[[revision]]
+revision = 131
+major = 1
+records = ["entropy-storage", "time-base-storage", "transport-storage"]
+summary = '''
+An entropy source the program supplies lies in storage the program gives: `zext_entropy_new` takes
+a `zext_entropy_storage_t *storage` between its handle and its calls, of
+`ZEXT_ENTROPY_STORAGE_SIZE` bytes on every target, and making a source takes no memory of the
+library's. The program keeps the storage where it is and uses it for nothing else until the
+source's `drop(context)` ran; from that call on it is the program's again. A NULL storage is
+refused with `Z_ERR_NULL`, the handle left null and nothing written. The handle is the storage's
+address, so moving the handle moves no source.
+A break, approved by the owner, 2026-12-21: A source was two blocks of the library's heap, the handle's and the shared calls', for as long as
+any holder kept it. The program now gives the place, as a value's place in an owned type is the
+program's, and the library takes none: the count of the source's holders lies in that place too.
+
+A time base the program supplies lies in storage the program gives: `zext_time_base_new` takes a
+`zext_time_base_storage_t *storage` between its handle and its calls, of
+`ZEXT_TIME_BASE_STORAGE_SIZE` bytes on every target, and making a time base takes no memory of the
+library's. The storage is all zero when first given and is never freed nor used for anything else
+while the program runs, since a session may read the time base after its last reference went;
+once the time base's `drop(context)` ran, the program may give it to `zext_time_base_new` again.
+A NULL storage is refused with `Z_ERR_NULL` and a storage whose time base a reference still holds
+with `Z_EINVAL`, the handle left null. The handle is the time base's address.
+A break, approved by the owner, 2026-12-21: A time base was a block of the library's heap, taken from a pool the library kept for as long as
+the process ran. The program now gives the place, as a value's place in an owned type is the
+program's, and the library keeps no pool: a storage the program gives again is the reuse.
+
+A transport the program supplies lies in storage the program gives: `zext_transport_new` takes a
+`zext_transport_storage_t *storage` between its handle and its calls, of
+`ZEXT_TRANSPORT_STORAGE_SIZE` bytes on every target, and making a transport takes no memory of the
+library's. The storage needs no initial value; the program keeps it where it is and uses it for
+nothing else until the transport's `drop(context)` ran, and from that call on it is the
+program's again, to free or to give again. A NULL storage is refused with `Z_ERR_NULL`, the handle
+left null and the storage untouched. The handle is the transport's address.
+A break, approved by the owner, 2026-12-21: A transport was a block of the library's heap, its references counted in it. The program now gives
+the place, as a value's place in an owned type is the program's, and the count lies beside the
+transport in that place.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]

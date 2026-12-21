@@ -2425,7 +2425,8 @@ impl Drop for EndReads<'_> {
 #[cfg(wz_owners)]
 fn pool_of(width: usize) -> &'static crate::engine::owners::OwnerPool {
     let pool = std::boxed::Box::leak(std::boxed::Box::new(crate::engine::owners::OwnerPool::new()));
-    pool.name(core::num::NonZeroUsize::new(width));
+    pool.name(core::num::NonZeroUsize::new(width))
+        .expect("the build holds that many owners");
     pool
 }
 

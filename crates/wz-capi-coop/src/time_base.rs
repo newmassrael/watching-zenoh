@@ -169,7 +169,15 @@ mod tests {
         program.now_ns.store(7_000_000, Ordering::SeqCst);
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
+        let time_base = unsafe {
+            wz_node_time::time_base::over_calls(
+                Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+                context,
+                read,
+                None,
+            )
+        }
+        .expect("a storage of its own");
         // SAFETY: the test reads the clock on its own thread alone, before the last hold goes or after
         // its drop returned.
         let clock = unsafe { TimeBaseClock::of(Some(&time_base), Host(1)) };
@@ -205,8 +213,15 @@ mod tests {
         program.now_ns.store(3_000_000, Ordering::SeqCst);
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
-        let time_base =
-            unsafe { wz_node_time::time_base::over_calls(context, read, Some(dropped)) };
+        let time_base = unsafe {
+            wz_node_time::time_base::over_calls(
+                Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+                context,
+                read,
+                Some(dropped),
+            )
+        }
+        .expect("a storage of its own");
         // SAFETY: the test reads the clock on its own thread alone, before the last hold goes or after
         // its drop returned.
         let clock = unsafe { TimeBaseClock::of(Some(&time_base), Host(1)) };
@@ -253,7 +268,15 @@ mod tests {
         let program = Program::default();
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives every hold of its time base.
-        let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
+        let time_base = unsafe {
+            wz_node_time::time_base::over_calls(
+                Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+                context,
+                read,
+                None,
+            )
+        }
+        .expect("a storage of its own");
         let moves =
             clock_moves(Some(&time_base)).expect("a session on a time base has the program's word");
         let (first, first_waker) = counted();

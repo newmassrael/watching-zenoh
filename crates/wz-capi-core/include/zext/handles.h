@@ -446,6 +446,19 @@ typedef struct zext_time_base_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_time_base_t;
 
+/* Where a time base lies: storage of the program's, which it gives
+ * zext_time_base_new (zext/node.h). It is all zero when first given (a
+ * static, or ZEXT_TIME_BASE_STORAGE_INIT), and the program never frees it nor
+ * uses it for anything else while it runs: a session may read the time base
+ * after its last reference went. Once the time base's drop(context) ran, the
+ * program may give the storage to zext_time_base_new again. Its bytes are
+ * the library's to write. The same size on every target. */
+#define ZEXT_TIME_BASE_STORAGE_SIZE 120
+typedef struct zext_time_base_storage_t {
+  uint64_t _opaque[ZEXT_TIME_BASE_STORAGE_SIZE / 8];
+} zext_time_base_storage_t;
+#define ZEXT_TIME_BASE_STORAGE_INIT {{0}}
+
 /* The handle of a time base the library holds, made by zext_time_base_new
  * (zext/node.h) from a zext_time_base_t: owned by the program until its
  * drop, lent to the functions that read its time. */
@@ -474,6 +487,16 @@ typedef struct zext_entropy_t {
   z_result_t (ZEXT_CALL *fill)(void *context, uint8_t *buf, size_t len);
   void (ZEXT_CALL *drop)(void *context);
 } zext_entropy_t;
+
+/* Where an entropy source lies: storage of the program's, which it gives
+ * zext_entropy_new (zext/node.h) and keeps where it is, using it for nothing
+ * else, until the source's drop(context) ran; from that call on it is the
+ * program's again. Its bytes are the library's to write until then. The same
+ * size on every target. */
+#define ZEXT_ENTROPY_STORAGE_SIZE 32
+typedef struct zext_entropy_storage_t {
+  uint64_t _opaque[ZEXT_ENTROPY_STORAGE_SIZE / 8];
+} zext_entropy_storage_t;
 
 /* The handle of an entropy source the library holds, made by
  * zext_entropy_new (zext/node.h) from a zext_entropy_t: owned by the program

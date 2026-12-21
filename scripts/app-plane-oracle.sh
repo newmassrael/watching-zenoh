@@ -13,7 +13,7 @@
 #   WZ_APP_PLANE_ORACLE_DIR      the CMake source directory of the deployment's party: a project
 #                                that builds `app-plane-oracle-peer` at the top of its build
 #                                directory, a program over the deployment's own layer that speaks
-#                                the party contract of docs/app-plane-oracle.md
+#                                the party contract of docs/design/app-plane-oracle.md
 #   WZ_APP_PLANE_ORACLE_PROFILE  the lane file: the checks, each with the profile and values
 #                                documents wz's party protects and judges by (same page)
 #   WZ_APP_PLANE_ORACLE_CMAKE_ARGS  optional words added to the party project's configure (where
@@ -106,7 +106,7 @@ echo "app-plane-oracle: the judge passed its selftest"
 party_dir="${WZ_APP_PLANE_ORACLE_DIR:-}"
 lane_file="${WZ_APP_PLANE_ORACLE_PROFILE:-}"
 if [ -z "$party_dir" ] || [ -z "$lane_file" ]; then
-    not_measured "WZ_APP_PLANE_ORACLE_DIR and WZ_APP_PLANE_ORACLE_PROFILE are not both set; docs/app-plane-oracle.md says what they name"
+    not_measured "WZ_APP_PLANE_ORACLE_DIR and WZ_APP_PLANE_ORACLE_PROFILE are not both set; docs/design/app-plane-oracle.md says what they name"
 fi
 if [ ! -f "$party_dir/CMakeLists.txt" ]; then
     echo "app-plane-oracle: WZ_APP_PLANE_ORACLE_DIR=$party_dir holds no CMakeLists.txt" >&2
