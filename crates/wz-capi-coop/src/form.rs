@@ -280,7 +280,7 @@ pub(crate) fn lock_ranked<'a, T: 'a>(
 
 /// The value of `lock`, a lock of `rank`, held until the guard drops; `None`, without waiting,
 /// while another holds it.
-#[cfg(any(wz_leaders, test, debug_assertions))]
+#[cfg(any(wz_leaders, test))]
 #[inline]
 pub(crate) fn try_lock_ranked<'a, T: 'a>(
     lock: &'a StateLock<T>,

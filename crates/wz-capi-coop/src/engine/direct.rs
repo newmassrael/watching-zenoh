@@ -66,9 +66,11 @@ use core::mem::MaybeUninit;
 use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
 
+#[cfg(any(wz_leaders, test))]
+use crate::form::try_lock_ranked;
 use crate::form::{lend_guarded, LentGuarded};
 #[cfg(any(wz_leaders, test, debug_assertions))]
-use crate::form::{lock_ranked, try_lock_ranked, RankedGuard, StateGuard};
+use crate::form::{lock_ranked, RankedGuard, StateGuard};
 
 #[cfg(wz_plans)]
 use super::plan::{self, Draft, OnFull, PlanSlot};
@@ -5426,6 +5428,7 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         &self,
     ) -> wz_host_sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>;
 
+    #[cfg(any(wz_leaders, test))]
     fn try_slot(&self) -> Option<HeldSlot<'_, L, C, Abi>>;
 
     fn end_handle(&self) -> DirectEnd;
@@ -5800,17 +5803,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     }
 
     /// [`Self::hold_slot`], without waiting: `None` while another holds it, which only a read that
-    /// stood up with the face claimed does. Made under any of the session's locks.
+    /// stood up with the face claimed does. Made under any of the session's locks. A session of one
+    /// reader has no such read, so its callers hold the slot under the seat; a test asks it there to
+    /// see the slot a read lent.
+    #[cfg(any(wz_leaders, test))]
     #[inline]
     fn try_slot(&self) -> Option<HeldSlot<'_, L, C, Abi>> {
-        #[cfg(any(wz_leaders, test, debug_assertions))]
-        {
-            try_lock_ranked(&self.slot, HoldRank::ReadSlot)
-        }
-        #[cfg(not(any(wz_leaders, test, debug_assertions)))]
-        {
-            Some(self.hold_slot())
-        }
+        try_lock_ranked(&self.slot, HoldRank::ReadSlot)
     }
 
     /// The end of the session of the face's link.
@@ -6548,8 +6547,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The link's due read through the face's pump and held in its word (`LinkRecord::due_ms`, the
-    /// one read every wait of a link makes). A slot another read holds is left to it: its step
-    /// holds the due as it ends. A group's row holds its group's due, which its step reads.
+    /// one read every wait of a link makes). Where reads lead and follow each other, a slot another
+    /// read holds is left to it: its step holds the due as it ends. A group's row holds its group's
+    /// due, which its step reads. Its caller sits in the reader's seat.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(never)]
     fn read_word(&self) {
@@ -6557,9 +6557,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.words.read.marks.kind() == RowKind::Group {
             return;
         }
+        #[cfg(wz_leaders)]
         let Some(mut held) = self.try_slot() else {
             return;
         };
+        #[cfg(not(wz_leaders))]
+        let mut held = self.hold_slot();
         let read = &mut held.0;
         if records_of(read).is_none() {
             return;
@@ -10873,9 +10876,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if lent.holds(face.at()) {
                     continue;
                 }
+                #[cfg(wz_leaders)]
                 let Some(mut held) = face.try_slot() else {
                     continue;
                 };
+                #[cfg(not(wz_leaders))]
+                let mut held = face.hold_slot();
                 match self.row_turn(face, &mut held.0, &mut walk, pass) {
                     Some(FaceStep::Quiet) => {}
                     Some(FaceStep::Looked(Looked::At { .. })) => looked = true,
@@ -12215,10 +12221,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         for (_, row) in self.direct.group_rows() {
+            #[cfg(wz_leaders)]
             let Some(mut held) = row.try_slot() else {
                 self.groups_rest_owed.store(true, Ordering::Release);
                 continue;
             };
+            #[cfg(not(wz_leaders))]
+            let mut held = row.hold_slot();
             #[cfg(test)]
             self.takes
                 .group_inputs_rested
