@@ -72,13 +72,7 @@ use wz_capi_port::StepRefused;
 use wz_capi_port::SubscriberSink;
 #[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
 use wz_capi_port::WireKey;
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenRun, DrivenTurn};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
@@ -92,13 +86,7 @@ use wz_runtime_coop::link_storage::TxRegion;
     wz_initial_final
 ))]
 use wz_runtime_coop::session_drive::LinkListener;
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
     BodyPlace, DialBegun, Dialled, HeapBody, HeldDial, LinkProto, LinkWait, LinkWaits, Locator,
@@ -572,23 +560,11 @@ struct NetState {
     /// Whether the stack makes readiness sets (`LinkWaits::ready_set`), which a session's read
     /// gives its faces to a pool's owners over: set for a session the world reads as a team
     /// (`Sim::hand_team`).
-    #[cfg(all(
-        wz_owners,
-        wz_face_joins,
-        feature = "driven-reader",
-        feature = "connectivity",
-        not(feature = "close-scope-link")
-    ))]
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
     makes_sets: bool,
     /// The readiness sets of the stack by their handles: what each holds, and whether its wake
     /// was made since a wait took it.
-    #[cfg(all(
-        wz_owners,
-        wz_face_joins,
-        feature = "driven-reader",
-        feature = "connectivity",
-        not(feature = "close-scope-link")
-    ))]
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
     sets: BTreeMap<usize, SetHeld>,
     /// The bytes the streams of a tapped stream address carried, both ways ([`Sim::tap_streams_at`]).
     #[cfg(all(
@@ -656,13 +632,7 @@ impl NetState {
 
     /// Whether a wait on the readiness set `id` would end now: a link it holds is ready for what
     /// it is held for, or its wake was made.
-    #[cfg(all(
-        wz_owners,
-        wz_face_joins,
-        feature = "driven-reader",
-        feature = "connectivity",
-        not(feature = "close-scope-link")
-    ))]
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
     fn set_ready(&self, id: usize) -> bool {
         self.sets.get(&id).is_some_and(|set| {
             set.woken
@@ -677,13 +647,7 @@ impl NetState {
     /// would end now: a socket ready for what it is waited on for, a wake made, a set that would
     /// end its owner's wait. A handle the stack does not name is waited on for a millisecond at
     /// most (the host driver's `DriveHandle::Unnamed`), so it ends the wait at once here.
-    #[cfg(all(
-        wz_owners,
-        wz_face_joins,
-        feature = "driven-reader",
-        feature = "connectivity",
-        not(feature = "close-scope-link")
-    ))]
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
     fn drive_ready(&self, wait: DriveHandle) -> bool {
         match wait {
             DriveHandle::Socket { handle, room } => {
@@ -1852,13 +1816,7 @@ impl LinkWaits for SimWaits {
 
     // A set of the network's, made where the world reads a session as a team; the world's
     // allocation, as a wake's is.
-    #[cfg(all(
-        wz_owners,
-        wz_face_joins,
-        feature = "driven-reader",
-        feature = "connectivity",
-        not(feature = "close-scope-link")
-    ))]
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
     fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
         uncounted(|| {
             let mut state = self.net.state();
@@ -1875,13 +1833,7 @@ impl LinkWaits for SimWaits {
         })
     }
 
-    #[cfg(all(
-        wz_owners,
-        wz_face_joins,
-        feature = "driven-reader",
-        feature = "connectivity",
-        not(feature = "close-scope-link")
-    ))]
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
     fn makes_ready_sets(&self) -> bool {
         self.net.state().makes_sets
     }
@@ -1889,13 +1841,7 @@ impl LinkWaits for SimWaits {
 
 /// What a readiness set of the world's stack holds ([`SimSet`]): each link with its key and
 /// whether it is waited on for room as well, and whether its wake was made since a wait took it.
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 #[derive(Default)]
 struct SetHeld {
     held: Vec<(WaitOn, usize, bool)>,
@@ -1903,13 +1849,7 @@ struct SetHeld {
 }
 
 /// What a wait on a link a readiness set holds is for: its input, and its room where `room`.
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 fn held_wait(on: WaitOn, room: bool) -> LinkWait {
     if room {
         LinkWait::input_or_room(on)
@@ -1922,25 +1862,13 @@ fn held_wait(on: WaitOn, room: bool) -> LinkWait {
 /// by its handle, which the owner's turn names to its driver: the world reads there whether the
 /// owner's wait would end ([`NetState::set_ready`]) and turns the owner only then
 /// (`Sim::hand_team`). A wait looks and returns, as a wait bounded at nothing does.
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 struct SimSet {
     net: Net,
     id: usize,
 }
 
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 impl ReadySet for SimSet {
     fn hold(&self, on: WaitOn, key: usize, room: bool) -> bool {
         uncounted(|| {
@@ -1992,13 +1920,7 @@ impl ReadySet for SimSet {
     }
 }
 
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 impl Drop for SimSet {
     fn drop(&mut self) {
         self.net.state().sets.remove(&self.id);
@@ -2029,6 +1951,11 @@ impl SimWaits {
     /// how many are ready.
     fn ready_after_turn(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
         WORLD.with(|world| world.asked(timeout_us, on.len()));
+        if !Self::room_alone(on)
+            && WORLD.with(|world| world.live.get() && world.blocks.get() && !world.turning.get())
+        {
+            return self.ready_when_blocked(on, timeout_us);
+        }
         let turned = WORLD.with(|world| !world.turning.get() && world.turns_now());
         // A wait spends only on a turn made while the world rested that leaves it resting, the
         // rest `Sim::turns_to_rest` reaches; the facts are read only where a wait spends.
@@ -2055,6 +1982,42 @@ impl SimWaits {
         }
         WORLD.with(|world| world.waited(moved || spent || ready > 0));
         ready
+    }
+
+    /// A wait of a world whose waits block (`Sim::waits_block`): the world turned until one of
+    /// `on` is ready, or until it rests, when the test's hook for a wait at rest runs and the wait
+    /// goes on to what it brought about, or with no hook spends its bound of the clock and finds
+    /// nothing, as a host's wait ends only at its input or its bound. How many it found ready.
+    fn ready_when_blocked(&self, on: &mut [LinkWait], timeout_us: u64) -> usize {
+        // A wait bounded at nothing is a look: it finds what is there, as a host's poll of no
+        // timeout does, and turns nothing.
+        if timeout_us == 0 {
+            let ready = self.found_ready(on);
+            WORLD.with(|world| world.waited(ready > 0));
+            return ready;
+        }
+        for _ in 0..STEPS {
+            let moved = turn_world();
+            let ready = self.found_ready(on);
+            if ready > 0 {
+                WORLD.with(|world| world.waited(true));
+                return ready;
+            }
+            if moved || !world_rests() {
+                continue;
+            }
+            if let Some(run) = idle_hook_due() {
+                run();
+                continue;
+            }
+            let spends = timeout_us != u64::MAX;
+            if spends {
+                self.net.spend_us(timeout_us);
+            }
+            WORLD.with(|world| world.waited(spends));
+            return 0;
+        }
+        panic!("a blocked wait's world neither rested nor brought it input within {STEPS} turns")
     }
 
     /// Whether every entry of `on` waits for a stream's room alone (`LinkWait::room`), as a
@@ -2090,15 +2053,7 @@ impl SimWaits {
     /// finds nothing, as a host's wait that nothing ends does. A wait with no bound spends
     /// nothing. How many it found ready, and whether it moved anything.
     fn at_rest(&self, on: &mut [LinkWait], timeout_us: u64) -> (usize, bool) {
-        let hook = WORLD.with(|world| {
-            let mut held = world.beside_idle.borrow_mut();
-            if held.as_ref().is_some_and(|hook| (hook.when)()) {
-                held.take()
-            } else {
-                None
-            }
-        });
-        if let Some(IdleHook { run, .. }) = hook {
+        if let Some(run) = idle_hook_due() {
             run();
             let ready = self.found_ready(on);
             if ready > 0 {
@@ -2738,13 +2693,7 @@ struct World {
         feature = "push",
         feature = "listen",
         wz_initial_final,
-        all(
-            feature = "connectivity",
-            feature = "driven-reader",
-            not(feature = "close-scope-link"),
-            wz_face_joins,
-            wz_owners
-        )
+        all(feature = "driven-reader", wz_owners)
     ))]
     next_engine: Cell<usize>,
     /// Whether a turn is under way: a wait an engine the turn steps makes is the turn's, which
@@ -2753,6 +2702,8 @@ struct World {
     /// Whether a wait at rest (`SimWaits::at_rest`) spends its bound of the clock
     /// (`Sim::spend_idle_waits`).
     spends_idle: Cell<bool>,
+    /// Whether a wait the test's thread makes blocks as a host's does (`Sim::waits_block`).
+    blocks: Cell<bool>,
     /// Whether the world's links keep no datagram (`Sim::links_keep_nothing`).
     keeps_nothing: Cell<bool>,
     /// How many datagrams the world's links were asked to read on from (`Sim::read_ons`).
@@ -2760,32 +2711,40 @@ struct World {
     /// What the test runs inside the first such wait once its moment holds
     /// (`Sim::beside_idle_wait`).
     beside_idle: RefCell<Option<IdleHook>>,
-    /// The owners a pool the world drives made and handed to it (`Sim::hand_team`), not yet
-    /// taken by the turn of the session whose faces they own.
-    #[cfg(all(
-        wz_owners,
-        wz_face_joins,
-        feature = "driven-reader",
-        feature = "connectivity",
-        not(feature = "close-scope-link")
-    ))]
-    owners_made: RefCell<Vec<Box<dyn DrivenOwner>>>,
+    /// The owners a pool the world drives made and handed to it (`Sim::hand_team`), each with
+    /// the pool that made it, not yet taken by the turn of the session whose faces they own.
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    owners_made: RefCell<Vec<(PoolKey, Box<dyn DrivenOwner>)>>,
     /// The pool the sessions of a search's run give their faces to ([`owned_in_the_search`]).
     #[cfg(all(wz_owners, feature = "threads", feature = "model"))]
     searched_pool: Cell<Option<&'static crate::engine::owners::OwnerPool>>,
 }
 
-/// Hand an owner a pool made to this thread's world, which turns it from the next turn of the
-/// session whose read it serves (`Sim::hand_team`): the driver of the pools of the world's teams.
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
-fn owner_made(owner: Box<dyn DrivenOwner>) {
-    WORLD.with(|world| world.owners_made.borrow_mut().push(owner));
+/// The pool a team of the world's owners was made by (`Sim::team_pool`), by where it lies: each
+/// team's pool is its own and lasts as long as the program.
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+type PoolKey = usize;
+
+/// Hand an owner the pool `pool` made to this thread's world, which turns it from the next turn
+/// of the session whose read it serves (`Sim::hand_team`): the driver of the pools of the
+/// world's teams.
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+fn owner_made(pool: PoolKey, owner: Box<dyn DrivenOwner>) {
+    WORLD.with(|world| world.owners_made.borrow_mut().push((pool, owner)));
+}
+
+/// The owners the pool `pool` made that no turn took yet, taken out of the world's list: a
+/// team takes its own pool's alone, so a close of its session waits for none another team holds.
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+fn owners_made_by(pool: PoolKey) -> Vec<Box<dyn DrivenOwner>> {
+    WORLD.with(|world| {
+        let mut made = world.owners_made.borrow_mut();
+        let (ours, others): (Vec<_>, Vec<_>) = core::mem::take(&mut *made)
+            .into_iter()
+            .partition(|&(by, _)| by == pool);
+        *made = others;
+        ours.into_iter().map(|(_, owner)| owner).collect()
+    })
 }
 
 /// [`Sim::beside_idle_wait`] with no hold of the simulation, for the world of this thread: what a
@@ -2800,6 +2759,19 @@ pub(super) fn beside_a_later_idle_wait(
             run: Box::new(run),
         });
     });
+}
+
+/// The hook the test set for a wait at rest (`Sim::beside_idle_wait`), taken where its moment
+/// holds: what the wait runs.
+fn idle_hook_due() -> Option<Box<dyn FnOnce()>> {
+    WORLD.with(|world| {
+        let mut held = world.beside_idle.borrow_mut();
+        if held.as_ref().is_some_and(|hook| (hook.when)()) {
+            held.take().map(|hook| hook.run)
+        } else {
+            None
+        }
+    })
 }
 
 /// What a test runs inside a wait at rest (`SimWaits::at_rest`, `Sim::beside_idle_wait`):
@@ -2884,13 +2856,7 @@ struct Handed {
         feature = "push",
         feature = "listen",
         wz_initial_final,
-        all(
-            feature = "connectivity",
-            feature = "driven-reader",
-            not(feature = "close-scope-link"),
-            wz_face_joins,
-            wz_owners
-        ),
+        all(feature = "driven-reader", wz_owners),
         all(feature = "handshake-offer", feature = "negotiated-axes")
     ))]
     id: usize,
@@ -2959,7 +2925,23 @@ fn engine_rests<L: CoopLinks + 'static>(
     net: &Net,
     host: IpAddr,
 ) -> bool {
-    !engine.holds_input() && !engine.owes_write() && net.waiting_on(host) == 0
+    unseen(engine, || !engine.holds_input() && !engine.owes_write()) && net.waiting_on(host) == 0
+}
+
+/// `look`, a look of the world's at `engine`, left out of the session's counts of its own
+/// work: the takes of the session's lock it made (a group's input is read under it,
+/// `Session::groups_hold_input`) are no work of the session's, and a host's session is never
+/// looked at so. The world turns on one thread, so nothing of the session runs beside the look.
+fn unseen<L: CoopLinks + 'static, T>(engine: &Session<L, SetClock>, look: impl FnOnce() -> T) -> T {
+    let takes = &engine.takes;
+    let core = takes.core.load(Ordering::Relaxed);
+    #[cfg(feature = "std")]
+    let sites = takes.track_sites.swap(false, Ordering::Relaxed);
+    let seen = look();
+    takes.core.store(core, Ordering::Relaxed);
+    #[cfg(feature = "std")]
+    takes.track_sites.store(sites, Ordering::Relaxed);
+    seen
 }
 
 /// A wait a session asked of its links, as the world records it (`Sim::take_asked_waits`).
@@ -3114,19 +3096,14 @@ impl Sim {
             world.turning.set(false);
             world.hosts.borrow_mut().clear();
             world.spends_idle.set(false);
+            world.blocks.set(false);
             world.keeps_nothing.set(false);
             world.read_ons.set(0);
             (world.engines.take(), world.beside_idle.borrow_mut().take())
         });
         // Let go of outside the world: an engine a test before left handed to it closes its links.
         drop(handed);
-        #[cfg(all(
-            wz_owners,
-            wz_face_joins,
-            feature = "driven-reader",
-            feature = "connectivity",
-            not(feature = "close-scope-link")
-        ))]
+        #[cfg(all(wz_owners, feature = "driven-reader"))]
         drop(WORLD.with(|world| world.owners_made.take()));
         let net = Net::default();
         WORLD.with(|world| *world.net.borrow_mut() = Some(net.clone()));
@@ -3569,13 +3546,7 @@ impl Sim {
         feature = "push",
         feature = "listen",
         wz_initial_final,
-        all(
-            feature = "connectivity",
-            feature = "driven-reader",
-            not(feature = "close-scope-link"),
-            wz_face_joins,
-            wz_owners
-        )
+        all(feature = "driven-reader", wz_owners)
     ))]
     fn beside_stepping<L: CoopLinks + 'static>(
         &self,
@@ -3592,13 +3563,7 @@ impl Sim {
                     feature = "push",
                     feature = "listen",
                     wz_initial_final,
-                    all(
-                        feature = "connectivity",
-                        feature = "driven-reader",
-                        not(feature = "close-scope-link"),
-                        wz_face_joins,
-                        wz_owners
-                    ),
+                    all(feature = "driven-reader", wz_owners),
                     all(feature = "handshake-offer", feature = "negotiated-axes")
                 ))]
                 id,
@@ -3617,23 +3582,9 @@ impl Sim {
     /// end now (a handle it waits on ready, or its bound past on the clock), as a driver that waits
     /// on the seat's handles and each owner's set turns them. The owners' turns are the test's
     /// thread's, in an order no thread changes.
-    #[cfg(all(
-        wz_owners,
-        wz_face_joins,
-        feature = "driven-reader",
-        feature = "connectivity",
-        not(feature = "close-scope-link")
-    ))]
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
     pub(super) fn hand_team(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
-        self.net.state().makes_sets = true;
-        let pool: &'static crate::engine::owners::OwnerPool =
-            Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-        pool.name(core::num::NonZeroUsize::new(width));
-        assert!(
-            pool.drive_owners(Box::new(owner_made)),
-            "a pool made here has no driver yet"
-        );
-        engine.use_pool(pool);
+        let pool = self.team_pool(&engine, width);
         let run = engine
             .arm_driven_team()
             .expect("a session with no read task arms a driven read");
@@ -3665,39 +3616,70 @@ impl Sim {
                     };
                 }
             }
-            let mut waits = Vec::new();
-            let made = WORLD.with(|world| world.owners_made.take());
-            let mut owners = turned.borrow_mut();
-            owners.extend(made.into_iter().map(|owner| TurnedOwner {
-                owner,
-                set: None,
-                due_us: 0,
-                ended: false,
-            }));
-            let now_us = clock.now_us();
-            for at in owners.iter_mut().filter(|at| !at.ended) {
-                let ends = at.set.is_none_or(|set| net.state().set_ready(set));
-                if !ends && now_us < at.due_us {
-                    continue;
-                }
-                match at.owner.turn(&mut waits) {
-                    DrivenTurn::Wait { ms } => {
-                        at.set = waits.iter().find_map(|wait| match *wait {
-                            DriveHandle::Set { handle } => Some(handle),
-                            _ => None,
-                        });
-                        at.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
-                    }
-                    DrivenTurn::Stopped => at.ended = true,
-                }
-            }
+            turn_owners(&turned, pool, &clock, &net);
         });
         TeamSession {
             turned: Some(self.beside_stepping(&engine, step)),
             engine,
             run,
+            pool,
             owners,
         }
+    }
+
+    /// [`Self::hand_team`] with the seat left to the test: each turn of the world turns the
+    /// owners the pool made, each only where its wait would end, and the test reads the session as
+    /// its read task reads it (`Self::read_task_at_each_rest`), whose seat gives the faces to the
+    /// owners as the library's read task gives them. What a message costs such a team is the read
+    /// task's, where a driven read's seat makes a pass of its own at each turn it is given.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "push",
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn hand_owners(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
+        let pool = self.team_pool(&engine, width);
+        // Armed as a driven team, so the seat gives its faces to the owners in the run the test
+        // reads it in (`ReadTask::gives_faces`), as the library's read task gives them: a seat
+        // read with no task armed reads its faces alone.
+        let run = engine
+            .arm_driven_team()
+            .expect("a session with no read task arms a driven read");
+        let owners: Rc<RefCell<Vec<TurnedOwner>>> = Rc::default();
+        let (turned, clock, net) = (Rc::clone(&owners), self.clock(), self.net.clone());
+        let step: Rc<dyn Fn()> = Rc::new(move || turn_owners(&turned, pool, &clock, &net));
+        TeamSession {
+            turned: Some(self.beside_stepping(&engine, step)),
+            engine,
+            run,
+            pool,
+            owners,
+        }
+    }
+
+    /// A pool `width` owners wide for `engine`, whose owners the world drives (`owner_made`),
+    /// the world's stack making readiness sets from here on: the key its owners are made under.
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    fn team_pool(&self, engine: &EngineHold<IpEngine>, width: usize) -> PoolKey {
+        self.net.state().makes_sets = true;
+        let pool: &'static crate::engine::owners::OwnerPool =
+            Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+        pool.name(core::num::NonZeroUsize::new(width))
+            .expect("the build holds that many owners");
+        let key: PoolKey = core::ptr::from_ref(pool) as usize;
+        assert!(
+            pool.drive_owners(Box::new(move |owner: Box<dyn DrivenOwner>| {
+                owner_made(key, owner);
+            })),
+            "a pool made here has no driver yet"
+        );
+        engine.use_pool(pool);
+        key
     }
 
     /// Hand `engine` to the world for as long as the session lasts ([`HandedSession`]).
@@ -4412,6 +4394,81 @@ impl Sim {
         WORLD.with(|world| world.spends_idle.set(true));
     }
 
+    /// From now on a wait the test's thread makes blocks as a host's does: it turns the world
+    /// until it finds input, or until the world rests, when it runs the test's hook for a wait at
+    /// rest (`Self::beside_idle_wait`) or spends its bound and finds nothing
+    /// (`SimWaits::ready_when_blocked`). No wait ends early on a turn the schedule deferred, so
+    /// each wait of a read on the test's thread is one a read task on a host makes.
+    fn waits_block(&self) {
+        WORLD.with(|world| world.blocks.set(true));
+    }
+
+    /// Read `session` as its read task reads it (`Session::read_as_task`), on the test's thread,
+    /// its waits blocking (`Self::waits_block`), with the rest of the world handed to it: each
+    /// time the read waits with the world at rest, `at_rest` runs inside that wait with how many
+    /// rests came before, and the wait goes on to what it brought about, as a read task's wait goes
+    /// on to what the program's thread sends meanwhile. The first `at_rest` that returns false
+    /// ends the read task's run (`Session::end_reader_run`), which the read returns at.
+    #[cfg(all(
+        feature = "push",
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        any(
+            all(not(wz_one_lock), not(wz_owners)),
+            all(wz_leaders, any(wz_owners, not(feature = "read-team"))),
+            all(wz_owners, feature = "driven-reader")
+        )
+    ))]
+    pub(super) fn read_task_at_each_rest(
+        &self,
+        session: &EngineHold<IpEngine>,
+        at_rest: impl FnMut(usize) -> bool + 'static,
+    ) {
+        /// The hook of rest `rest`, which sets the next one's.
+        fn at_rest_from(
+            at_rest: Rc<RefCell<dyn FnMut(usize) -> bool>>,
+            session: EngineHold<IpEngine>,
+            ended: Rc<Cell<bool>>,
+            rest: usize,
+        ) {
+            beside_a_later_idle_wait(
+                || true,
+                move || {
+                    let more = (at_rest.borrow_mut())(rest);
+                    if more {
+                        at_rest_from(at_rest, session, ended, rest + 1);
+                    } else {
+                        ended.set(true);
+                        session.end_reader_run();
+                    }
+                },
+            );
+        }
+        self.waits_block();
+        let ended = Rc::new(Cell::new(false));
+        at_rest_from(
+            Rc::new(RefCell::new(at_rest)),
+            session.clone(),
+            ended.clone(),
+            0,
+        );
+        // A read that waited out its bound with nothing found returns, as a read task's read does,
+        // and the task reads again.
+        for _ in 0..STEPS {
+            session.read_as_task().expect("the session is open");
+            if ended.get() {
+                return;
+            }
+        }
+        panic!(
+            "the read task's run did not end within {STEPS} reads (seed {:#x})",
+            self.seed
+        );
+    }
+
     /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
     /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
     /// into no buffer of its own.
@@ -4892,13 +4949,7 @@ impl Sim {
 impl Drop for Sim {
     fn drop(&mut self) {
         // An owner let go of gives its faces back to its session, which reaches the network.
-        #[cfg(all(
-            wz_owners,
-            wz_face_joins,
-            feature = "driven-reader",
-            feature = "connectivity",
-            not(feature = "close-scope-link")
-        ))]
+        #[cfg(all(wz_owners, feature = "driven-reader"))]
         drop(WORLD.with(|world| world.owners_made.take()));
         let handed = WORLD.with(|world| {
             world.live.set(false);
@@ -4988,30 +5039,55 @@ impl Drop for HandedSession {
 /// turns its driven read and the owners its pool made. Let go of, the world stops turning it,
 /// each owner gives its faces back to the session's seat as an owner whose executor went does, the
 /// run ends, and the session closes.
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 pub(super) struct TeamSession {
     engine: EngineHold<IpEngine>,
+    /// The run the team is armed in: the driven read's, or the one the test reads the seat in as
+    /// its read task reads it (`Sim::hand_owners`).
     run: DrivenRun,
+    /// The pool whose owners are the team's (`Sim::team_pool`).
+    pool: PoolKey,
     owners: Rc<RefCell<Vec<TurnedOwner>>>,
     /// The world's hold, let go of before the close, `None` from then on.
     turned: Option<Beside>,
 }
 
+/// Turn each owner of a team the world drives (`Sim::hand_team`, `Sim::hand_owners`) whose wait
+/// would end now: the owners its pool `pool` made since taken in first, in the order it made
+/// them.
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+fn turn_owners(turned: &RefCell<Vec<TurnedOwner>>, pool: PoolKey, clock: &SetClock, net: &Net) {
+    let mut waits = Vec::new();
+    let made = owners_made_by(pool);
+    let mut owners = turned.borrow_mut();
+    owners.extend(made.into_iter().map(|owner| TurnedOwner {
+        owner,
+        set: None,
+        due_us: 0,
+        ended: false,
+    }));
+    let now_us = clock.now_us();
+    for at in owners.iter_mut().filter(|at| !at.ended) {
+        let ends = at.set.is_none_or(|set| net.state().set_ready(set));
+        if !ends && now_us < at.due_us {
+            continue;
+        }
+        match at.owner.turn(&mut waits) {
+            DrivenTurn::Wait { ms } => {
+                at.set = waits.iter().find_map(|wait| match *wait {
+                    DriveHandle::Set { handle } => Some(handle),
+                    _ => None,
+                });
+                at.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
+            }
+            DrivenTurn::Stopped => at.ended = true,
+        }
+    }
+}
+
 /// An owner of a team the world turns (`Sim::hand_team`): the set its last turn named and the
 /// clock's reading its wait is bounded at, and whether it ended.
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 struct TurnedOwner {
     owner: Box<dyn DrivenOwner>,
     /// `None` before its first turn, which is made at once.
@@ -5020,15 +5096,15 @@ struct TurnedOwner {
     ended: bool,
 }
 
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 impl TeamSession {
     /// How many owners its pool made.
+    // Read by the tests of a joined link's owner alone (`tests::multilink_join`).
+    #[cfg(all(
+        wz_face_joins,
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
     pub(super) fn owners_made(&self) -> usize {
         self.owners.borrow().len()
     }
@@ -5036,7 +5112,11 @@ impl TeamSession {
     /// How long past `now_us` the latest bound of a wait an owner of the team that has not ended
     /// is in: what a driver that waits on its set would wait at most, its set left quiet. `None`
     /// where no owner waits.
+    // Read by the keep-alive test of an owned face alone (`tests::listen`).
     #[cfg(all(
+        wz_face_joins,
+        feature = "connectivity",
+        not(feature = "close-scope-link"),
         feature = "listen",
         feature = "query",
         feature = "queryable",
@@ -5052,13 +5132,7 @@ impl TeamSession {
     }
 }
 
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 impl core::ops::Deref for TeamSession {
     type Target = IpEngine;
 
@@ -5067,20 +5141,14 @@ impl core::ops::Deref for TeamSession {
     }
 }
 
-#[cfg(all(
-    wz_owners,
-    wz_face_joins,
-    feature = "driven-reader",
-    feature = "connectivity",
-    not(feature = "close-scope-link")
-))]
+#[cfg(all(wz_owners, feature = "driven-reader"))]
 impl Drop for TeamSession {
     fn drop(&mut self) {
         drop(self.turned.take());
         // No driver turns an owner from here, so none is left holding a face the close would
         // wait to take back.
         drop(core::mem::take(&mut *self.owners.borrow_mut()));
-        drop(WORLD.with(|world| world.owners_made.take()));
+        drop(owners_made_by(self.pool));
         self.engine.end_driven_reader(self.run);
         SessionDrive::close(&*self.engine);
     }
@@ -5092,13 +5160,7 @@ impl Drop for TeamSession {
     feature = "push",
     feature = "listen",
     wz_initial_final,
-    all(
-        feature = "connectivity",
-        feature = "driven-reader",
-        not(feature = "close-scope-link"),
-        wz_face_joins,
-        wz_owners
-    ),
+    all(feature = "driven-reader", wz_owners),
     all(feature = "handshake-offer", feature = "negotiated-axes")
 ))]
 pub(super) struct Beside {
@@ -5109,13 +5171,7 @@ pub(super) struct Beside {
     feature = "push",
     feature = "listen",
     wz_initial_final,
-    all(
-        feature = "connectivity",
-        feature = "driven-reader",
-        not(feature = "close-scope-link"),
-        wz_face_joins,
-        wz_owners
-    ),
+    all(feature = "driven-reader", wz_owners),
     all(feature = "handshake-offer", feature = "negotiated-axes")
 ))]
 impl Drop for Beside {
@@ -6337,6 +6393,105 @@ fn a_reads_sleep_spends_the_clock_of_a_world_that_spends_idle_waits() {
     assert!(
         spent >= 10_000 && spent.is_multiple_of(10_000),
         "the sleeps spent whole bounds: {spent} us"
+    );
+}
+
+/// A wait of a world whose waits block (`Sim::waits_block`) ends only at its input or its bound:
+/// the hook for a wait at rest runs inside it and the wait goes on to find the datagram the hook
+/// sent, spending nothing, and a wait at rest with no hook spends its whole bound once. CONTROL:
+/// the datagram found is the socket's to read. Turned red by a blocked wait that returns at the
+/// hook's run without looking again (`SimWaits::ready_when_blocked`), one that spends where a
+/// hook brought input, or one that spends part of its bound or none.
+#[test]
+fn a_blocked_wait_ends_only_at_its_input_or_its_bound() {
+    const BOUND_US: u64 = 50_000;
+    let sim = Sim::new(0x5eed_b10c);
+    let clock = sim.clock();
+    let at = SocketAddr::new(SESSION_HOST, 7_001);
+    let socket = SimUdpSocket::bind(at).expect("the address is free");
+    let sender = SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a port of the range");
+    let waits = SimWaits::default();
+    let on = socket
+        .input_wait()
+        .expect("a socket of the world names its wait");
+    let mut asked = [LinkWait::input(on)];
+    sim.waits_block();
+    let start = clock.now_us();
+    sim.beside_idle_wait(
+        || true,
+        move || {
+            sender.send_to(at, b"sent at rest").expect("sent");
+        },
+    );
+    assert_eq!(
+        waits.wait_ready(&mut asked, BOUND_US),
+        1,
+        "the wait found what the hook sent"
+    );
+    assert_eq!(
+        clock.now_us(),
+        start,
+        "a wait that found input spent nothing"
+    );
+    let mut buf = [0u8; 32];
+    assert!(
+        matches!(socket.try_recv(&mut buf), Ok(Some(_))),
+        "CONTROL: the datagram read"
+    );
+    assert_eq!(
+        waits.wait_ready(&mut asked, BOUND_US),
+        0,
+        "nothing came and no hook ran"
+    );
+    assert_eq!(
+        clock.now_us() - start,
+        BOUND_US,
+        "the wait at rest spent its whole bound once"
+    );
+}
+
+/// A team of the world (`Sim::hand_team`, `Sim::hand_owners`) turns the owners its own pool made
+/// and leaves another pool's to that pool's team, whichever team turns first after they were
+/// made: a team let go of drops its own pool's owners, which its session's close waits for
+/// (`OwnerPool::reclaim`), and none of them is left with a team still held. CONTROL: the owner
+/// turned is turned once. Turned red by a turn that takes every pool's owners into the first team
+/// that turns (`turn_owners` taking the world's whole list).
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+#[test]
+fn a_teams_turn_takes_its_own_pools_owners_alone() {
+    /// An owner that counts its turns and waits a second after each.
+    struct Counted(Arc<AtomicUsize>);
+
+    impl DrivenOwner for Counted {
+        fn turn(&mut self, waits: &mut Vec<DriveHandle>) -> DrivenTurn {
+            waits.clear();
+            self.0.fetch_add(1, Ordering::SeqCst);
+            DrivenTurn::Wait { ms: 1_000 }
+        }
+    }
+
+    const FIRST: PoolKey = 1;
+    const SECOND: PoolKey = 2;
+    let sim = Sim::new(0x5eed_9001);
+    let (first, second) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    owner_made(FIRST, Box::new(Counted(Arc::clone(&first))));
+    owner_made(SECOND, Box::new(Counted(Arc::clone(&second))));
+    let turned = RefCell::new(Vec::new());
+    turn_owners(&turned, SECOND, &sim.clock(), &sim.net);
+    assert_eq!(
+        (first.load(Ordering::SeqCst), second.load(Ordering::SeqCst)),
+        (0, 1),
+        "the second pool's team turned its own owner alone"
+    );
+    assert_eq!(turned.borrow().len(), 1, "CONTROL: one owner taken in");
+    assert_eq!(
+        owners_made_by(FIRST).len(),
+        1,
+        "the first pool's owner is left to its own team"
+    );
+    assert!(
+        owners_made_by(SECOND).is_empty(),
+        "the second pool's owner was taken once"
     );
 }
 

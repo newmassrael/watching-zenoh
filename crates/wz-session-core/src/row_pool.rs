@@ -3,7 +3,7 @@
 
 //! The rows the faces of a session keep what their peers write in: one pool of each kind of row
 //! that every face of the session shares, a session of one face among them
-//! (`docs/c-abi-no-heap-pools.md`, section 4.5; `docs/c-abi-migration/rowstore.md`, RS2).
+//! (`docs/c-abi-no-heap-pools.md`, section 4.5; `docs/c-abi-migration/session-row-store.md`, RS2).
 //!
 //! # Why
 //!

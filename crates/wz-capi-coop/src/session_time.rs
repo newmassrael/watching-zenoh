@@ -331,8 +331,17 @@ mod tests {
         }
         let now_ns = AtomicU64::new(4_000_000);
         let context = &now_ns as *const AtomicU64 as *mut c_void;
-        // SAFETY: `now_ns` outlives every hold of the time base.
-        let time_base = unsafe { wz_node_time::time_base::over_calls(context, now, None) };
+        // SAFETY: `now_ns` outlives every hold of the time base, whose storage is never taken
+        // back.
+        let time_base = unsafe {
+            wz_node_time::time_base::over_calls(
+                Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+                context,
+                now,
+                None,
+            )
+        }
+        .expect("a storage of its own");
         let read = Cell::new(None);
         let time = TimedLinks {
             time_base: Some(&time_base),

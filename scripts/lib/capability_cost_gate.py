@@ -481,7 +481,7 @@ CLOCK = r"uhlc|NodeClock"
 # since 3d47ed315): the limit is not the plane, so its names are not read as it.
 ADVANCED = r"(?<!max_)advanced_publisher|(?<!Max)AdvancedPublisher"
 # Each upstream's own arms of the advanced rules (`wz-ext-pubsub`'s `AdvancedContract`, D-S9-1 of
-# docs/design/s9-advanced-on-primitives.md): the `@adv` key's reader and a history get's age text
+# docs/design/advanced-bytes-by-part.md): the `@adv` key's reader and a history get's age text
 # of each. A door turns on the contract it hands, so an image of the zenoh-pico door alone links
 # zenoh-pico's arms and none of zenoh's, and the zenoh-c door's the reverse; each is the other's
 # control.
@@ -550,7 +550,7 @@ DTLS_LINK = r"^wz_tls_cookies_new$"
 # links no counting body.
 POOL_COUNTS = v0_method("wz_capi_pico::process_pool::Pools", "counted")
 # The cooperative engine's settle of the links' Interests after a declaration (`interest-answer`,
-# docs/c-abi-migration/feature-parity.md FP-M1a), which docs/design/d4-declarations-once.md D4.5
+# docs/c-abi-migration/feature-parity.md FP-M1a), which docs/design/declarations-sent-once.md D4.5
 # took out of the source: a link's Interest is answered in its own arm, from the tables, and what a
 # kept one asks for is told with each declaration, so no build links a settle.
 LINK_INTEREST_ANSWER = v0_body("wz_capi_coop::engine", "settle_links")
@@ -566,12 +566,12 @@ KEPT_INTEREST_RECONCILE = v0_body("wz_capi_coop::engine::registry", "reconcile_f
 # read beside it reads nothing, so none of it is linked.
 CONCURRENT_READS = v0_method("wz_capi_coop::engine::Session", "lead_read|step_lent")
 # The cursor a replay of the cooperative engine counted its place in the declarations by
-# (`declaration-sync-pacing`, docs/design/d4-declarations-once.md 8.4): the writer of what each face
+# (`declaration-sync-pacing`, docs/design/declarations-sent-once.md 8.4): the writer of what each face
 # is owed tells a replay's turns, and the tables keep what each face was told, so no place is
 # counted.
 PACED_TRANSFER = r"wz_session_core::replay_cursor::"
 # The reassembly Router a face's fragments rejoin in (`reassembly-router`,
-# docs/design/d1-10-pico-face-reassembly.md): its module, its slots' SCE machine, its lend to a
+# docs/design/face-fragment-rejoin.md): its module, its slots' SCE machine, its lend to a
 # link's receive and the one ingest body behind both receives. Off, as in the zenoh-pico preset, a
 # link's fragments and a group member's rejoin in buffers of their own
 # (`wz_session_core::face_rejoin`), one for each reliability, as zenoh-pico's peer entries hold

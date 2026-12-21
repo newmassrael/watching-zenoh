@@ -154,7 +154,7 @@ pub use wz_capi_c as capi_c;
 pub use wz_runtime_coop as runtime_coop;
 
 // The cooperative engine on a host, which the catalog's features carve
-// (docs/design/t9-catalog-on-coop.md).
+// (docs/design/codec-catalog-on-coop.md).
 #[cfg(feature = "runtime-coop-host")]
 pub use wz_capi_coop as capi_coop;
 

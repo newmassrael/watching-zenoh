@@ -1,10 +1,12 @@
 # Sealed lifecycle commands
 
+Status: reference, 2026-12-22.
+
 A lifecycle command sealed by its commander's key, so the node it commands knows who sent it
 whatever carried it: decision D17 of `docs/session-lifecycle-intent.md` (section 5b). The code is
 the crate `crates/wz-command-seal`; this document is its format and the contract of its use.
 
-## The problem and the model
+## 1. The problem and the model
 
 A secure channel proves its next hop. A command that crossed a router reaches the node over the
 router's link, and the zid that link proves is the router's, which stands for every commander
@@ -27,7 +29,7 @@ key's DER SubjectPublicKeyInfo, the same zid a link that proved the same key rep
 pathnames of SFS (Mazieres, Kaminsky, Kaashoek and Witchel, 1999) do: no authority stands
 between them, and a grant names the zid.
 
-## The object
+## 2. The object
 
 All of it is CBOR in the deterministic encoding of RFC 8949, section 4.2.1 (`crates/wz-command-seal/src/cbor.rs`): every
 argument in the fewest bytes that hold it, every length definite, map keys in the bytewise order
@@ -127,7 +129,7 @@ from this document and signed by `openssl dgst -sha256 -sign` over its Sig_struc
 pinned as a PEM (`crates/wz-command-seal/src/key.rs`), and the zid the crate derives from the COSE_Key equals what
 `wz_node.py` `zid_of` gives for that PEM (`ff05494985b357564f04d8a732497692`).
 
-## Opening a sealed command
+## 3. Opening a sealed command
 
 `open_sealed(bytes, this_node, &mut window, &es256)` checks, in this order, and refuses with the
 first that fails:
@@ -151,7 +153,7 @@ self-certifying: anyone can make a key and seal a command that verifies under it
 the commander between the two steps and takes the counter only of a command it permits (below); a
 key no grant names has no slot to take it into.
 
-## The replay window
+## 4. The replay window
 
 `ReplayWindow<S>` holds one slot for each commander the node's policy grants (`Slot::granted`), in
 the storage `S`: an array the build sizes on the fixed profile, a boxed slice the declaration
@@ -183,17 +185,15 @@ appendix B.1.2) and keeps no window across a start, and `Freshness<S>`
   sealed before the start cannot carry an echo drawn after it, so none is taken twice, and the
   node keeps nothing across the start. The echo of a commander the window holds is not read: its
   counter already refuses what it sealed before. It costs one round trip per commander per start.
-- **No persisted window.** Appendix B.1.1, which this document once cited for a window written
-  down and given back, is the sender's sequence number: the commander keeps its counter in
+- **No persisted window.** Appendix B.1.1 is the sender's sequence number: the commander keeps its counter in
   nonvolatile memory in steps of K and starts above the stored value. A node that persisted its
   window would accept again every command taken after a copy it was rolled back to; the echo
-  refuses them whatever the storage holds. Removed with ruling D20 (`Restart::Persisted`,
-  `Freshness::persisted`, `FixedSeal::start_persisted`).
+  refuses them whatever the storage holds.
 
 `Freshness::check` answers whether a command would be taken, taking nothing, and
 `Freshness::take` takes it after the same check.
 
-## Ports
+## 5. Ports
 
 Verification and signing are ports, so a node uses the primitives it already links:
 
@@ -237,7 +237,7 @@ codec crate stays free of any TLS library.
 Not measured: what one verification costs in time and stack on a given MCU is that image's
 measurement to make.
 
-## How the monitor consumes it
+## 6. How the monitor consumes it
 
 D16's monitor judges (subject, verb, object, context). A sealed command adds one subject,
 `Commander::Sealed(&Zid)`, beside the commander a channel proves. The order on the node, for a
@@ -267,7 +267,7 @@ lifecycle query that carries a sealed command, is written once for both profiles
    key no grant names has no slot.
 5. The effect, as for any commander.
 
-A query that carries no attachment keeps today's subject, the channel's commander. A query that
+A query that carries no attachment keeps the channel's commander as its subject. A query that
 carries an attachment on a node given no verifier, or built without `sealed-commands`, is
 refused as `NotVerified`. The window lives with the node: on the heap profile a
 `SealedCommands<E, S>` in the node's `LifecycleQueries` (`with_seal`), on the fixed profile a
@@ -278,7 +278,7 @@ echo once the node knows its zid (`FixedSeal::start`). `InBandVerbs` is the one 
 admin node's queryable hosts it or a client registers it as a queryable of its own (decision D25),
 so both verify; a node that binds only the open verb verifies none.
 
-## How the object travels
+## 7. How the object travels
 
 The sealed command travels as the **attachment** of the lifecycle query. The key keeps naming the
 node, the verb and the peer as today, so routing and the key grammar are unchanged; the
@@ -310,7 +310,7 @@ algorithm or a key the format does not take, another node, a bad signature, a no
 none) is answered with the plain document, packed id of `application/json`, and such a refusal
 names no echo and no counter, as OSCORE answers its own errors unprotected (RFC 8613, section 8.2).
 
-## The sealed reply
+## 8. The sealed reply
 
 A plain reply lets the router that carries it write what the commander acts on: a forged
 `"last"` moves the commander's counter to the top of its range, after which the node refuses
@@ -361,22 +361,8 @@ A commander seals with `seal` (or `crates/wz-command-seal/examples/seal_command.
 a PKCS#8 PEM, takes the echo a refusal handed out as `echo=<hex>`, and prints the object in hex
 and the commander's zid) and sends a get on the lifecycle key with the object as the attachment.
 
-## Decisions (owner, 2026-11-28)
+## 9. Decisions
 
-The questions this section left open are ruled in `docs/session-lifecycle-intent.md`, 5c:
-
-- **The window across a restart**: the echo alone, on every node (D20, built 2026-11-28). The
-  persisted window is removed: it is not OSCORE's recipient method, and a rolled-back copy accepts
-  a replay.
-- **The window's size**: one slot per commander the declaration grants, made with the policy on
-  both profiles; `WindowFull` and the heap profile's bound of 64 are gone (D19, built
-  2026-11-28).
-- **A sealed command that fails**: refused by name, never judged as the channel's commander
-  (unchanged).
-- **The reply**: every reply to a command whose signature verified is a COSE_Sign1 under the
-  node's key, bound to the commander's zid and the request's counter (D21; built on both
-  profiles 2026-11-28). A plain reply let a router forge `"last"` and push
-  a commander's counter to the top of its range.
-- **`configure`**: a sealed verb whose object is the written key and the SHA-256 of the value,
-  carried as a lifecycle query with the value as its payload (D22); a secure image grants it by
-  name only (D23).
+The rulings behind the replay window (D19, D20), the sealed reply (D21) and `configure` (D22,
+D23) are `docs/session-lifecycle-intent.md` section 5c; a sealed command that fails is refused by
+name and never judged as the channel's commander.

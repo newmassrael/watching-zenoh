@@ -316,7 +316,8 @@ fn a_client_puts_thousands_of_rounds_each_answered_at_once() {
 fn a_client_whose_pool_makes_no_owner_has_each_round_read_at_once() {
     const OWNERLESS: usize = 10;
     let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-    pool.name(core::num::NonZeroUsize::new(2));
+    pool.name(core::num::NonZeroUsize::new(2))
+        .expect("the build holds that many owners");
     pool.refuse_threads(true);
     let begun = Instant::now();
     assert_eq!(

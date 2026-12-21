@@ -1,0 +1,14 @@
+title = "receive step 3: a run of units taken at the walk's one reading"
+design = "docs/design/receive-step.md"
+section = "5"
+status = "branch"
+branch = "rs2-1221"
+change = "Ib733d59f0180f2863b35af1129dbb59a2ed29c8f"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl"
+# A clock read and the link's due asked out of line gone from every unit of a run past its first
+# (note 5, D1); the bytes are the read and the call inlined into each walk of a run.
+estimate = [0, 200]
+deletes = ["FaceRx::time_now", "RowRx::time_now", "PumpRx::time_now", "StepReads::time_now", "PushedRx::time_now", "GroupStep::walk_ms", "walk::run_rx's serve between two units"]
+after = ["receive-step-1"]

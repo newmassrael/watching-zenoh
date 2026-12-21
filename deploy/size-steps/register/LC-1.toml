@@ -1,0 +1,19 @@
+title = "a link's frame budget, number ring and reassembly bound kept on the link, settled once"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "branch"
+branch = "link-pick-1221"
+change = "I7e1ba9bdb6a5dd995f42d404119fbdbcf8298760"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated: -40 to -60 Ir a message, every kind (note 7).
+# The bytes are a guess until the completion table of note 8.
+# The limits are the link's, not the conduit's: the places of a session's links share their
+# conduits, so a place keeps no link's limits, and each send reads them off the link it leaves by.
+# frame_by and on_ring stay in TxRoute::write for that reason.
+# A class's budget and ring are one relaxed 32-bit word, published by the link's send gate
+# (note 7). The packed word with its settled bit cost write +23 Ir (2,107.1 measured).
+estimate = [100, 500]
+deletes = ["the per-message reads of negotiated_tx_limits_for and max_reassembly_bytes", "mask_from_res a message", "FrameEmit's mtu, sn_mask and max_reassembly_bytes", "SessionCore::max_reassembly_bytes and LinkState::tx_limits", "conduit_priority", "the packed limits word: its pack, unpack and settled bit"]
+after = ["LC-3"]

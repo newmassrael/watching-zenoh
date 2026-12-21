@@ -1,7 +1,8 @@
 # Link buffer supply as a policy of the cooperative engine
 
-Status: design, 2026-12-10. Asked as the long-term structure, cost not weighed: one engine, and where
-a link's batches come from is a policy of it.
+Status: reference, 2026-12-11.
+
+One engine, and where a link's batches come from is a policy of it; steps S2 to S5 are built.
 
 ## 1. What is wrong today
 
@@ -157,7 +158,7 @@ does today.
 
 ### 4.4 Size and stack
 
-- No-heap preset (pico ABI, arena): nothing compiled; the release library and the stack bound
+- No-heap preset (pico ABI, arena): nothing compiled; the size and the stack bound
   lanes are the verdict (`C1cs`, `stack_bound_gate.py`), each run by the coordinator.
 - zenoh-c preset: the arena loses `links` receive buffers, heads and rings (`link_bytes` each); the
   heap holds, per link, the lanes' blocks the sizes and the mode allow and the receive pool, as
@@ -172,7 +173,7 @@ does today.
 | S3 | `TxLanes`, the receive pool form, `PipelineBuffers` and the `Piped` kind, under `link-pipeline` | wz-runtime-coop | init allocates every block at the shape and none after; lazy one per lane on its first lend up to the size; a full lane refuses; priority order and a partly taken record first; the Close last; the pool keeps its count through a read |
 | S4 | the feature, `wz_link_pipeline`, `LinkCount`, the plan without link rows | wz-capi-coop | a plan of the pipeline policy lays out no link row; a build without the feature keeps them |
 | S5 | `os-host` names the feature; a wz-side test that observes the heap of two peers of the zenoh-c ABI as the legs do | wz-capi-c | the legs' relations on wz alone, by name |
-| S6 | the two C1cc legs, the release size and stack lanes | coordinator | - |
+| S6 | the two C1cc legs, the size and stack lanes | coordinator | - |
 
 ## 6. Open questions
 

@@ -21146,7 +21146,11 @@ async fn a_stable_declarations_wait_on_program_time_ends_only_when_that_time_pas
     }
 
     let now = Arc::new(AtomicU64::new(0));
-    let hold = TimeBaseHold::new(Box::new(SetTime(now.clone())));
+    let hold = TimeBaseHold::new(
+        Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+        Box::new(SetTime(now.clone())),
+    )
+    .expect("a storage of its own");
     // SAFETY: the test's runtime runs every task on its thread, and `hold` is dropped last, after
     // every copy of the clock was read.
     let clock = TokioTime::on_time_base(unsafe { hold.time() });

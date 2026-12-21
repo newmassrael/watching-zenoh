@@ -1,8 +1,12 @@
-# zext: structs that can grow, the cause of a lost link, and the library's log
+# zext growable structs, link loss causes and the library log
 
-Three changes to `zext.h` (`crates/wz-capi-core/include/zext.h`) before the header is frozen. The first
-is what makes the other two, and every later addition, possible without breaking a program built
-against an earlier header. This note fixes the rule, the doors and the tests before the code.
+Status: reference, 2026-12-22.
+
+Three parts of `zext.h` (`crates/wz-capi-core/include/zext.h` and its `zext/` headers): the rule
+by which every zext struct carries its size, which lets every later addition reach a program built
+against an earlier header within one ABI major (`zext-conventions.md`, R0); the cause of a lost
+link; and the library's log delivered to the program. The headers and `crates/wz-capi-pico/src/sized.rs`
+hold what each door does; this note holds why, and the tests each part is held by.
 
 ## 1. Every zext struct carries its size
 
@@ -21,10 +25,9 @@ past it read as 0. Every result struct of `zext.h` is under it already: `zext_ev
 `zext_resource_reading_t`, `zext_segment_result_t`, `zext_e2e_verdict_t`, `zext_instance_key_t`,
 the replay publisher's and subscriber's counts, the object pool's counts and classes,
 `zext_message_entry_t`, `zext_session_memory_t` and its rows, and the three interface structs
-(`uint32_t struct_size`). This note's first version counted 22 result structs without a size: that
-was wrong, read from the struct names and not from their members, and is corrected here.
+(`uint32_t struct_size`).
 
-**This item extends the same rule** to the structs it does not reach yet, under the same member name,
+**The same rule extends** to the structs it does not reach yet, under the same member name,
 `struct_size`, and a reading side in `sized.rs` beside the writing one:
 
 - **A struct the library reads** (`In`, the extensible-struct reading of the Linux kernel's
@@ -76,8 +79,8 @@ new type). A layout pin holds each size.
 **Not touched:** the zenoh-pico-compatible `z_*`/`zp_*` structs, whose layout is upstream's.
 
 **Sized first, as a `size_t`.** A struct is growable only when `struct_size` is its member 0 and a
-`size_t`, which is what the C ABI baseline reads. Three structs did not have that and took it before
-the freeze, their other members kept in their order (ABI revision 7,
+`size_t`, which is what the C ABI baseline reads. Three structs did not have that and took it, their
+other members kept in their order (ABI revision 7,
 `crates/wz-capi-pico/src/revision.rs`): `zext_session_step_report_t` had no size, and is a result
 struct written through `sized.rs`'s `Out` (`Z_EINVAL` for a short one, the session not stepped);
 `zext_declaration_event_t` and `zext_stream_loss_t` carried a `uint32_t struct_size` in a word they had
@@ -97,17 +100,12 @@ a `*_default` that writes no byte past `struct_size`, zeroes the program's tail 
 each struct handed to a callback carrying its size. Every C program and Rust test that builds one of
 these structs moves to setting `struct_size` in the same commit.
 
-**Order of the commits:** the callback tables, then the options structs and `zext_replay_shape_t`,
-then the structs handed to callbacks with the fixed ones pinned. Each commit names the debt it repays
-(`debt-zext-callback-tables-not-extensible`).
-
-A program built against the header before this change passes a struct without `struct_size`, which no
-rule can tell from a size; the change is made before the freeze for that reason, and the release notes
-say a program rebuilds.
+A program built against a header before this rule passes a struct without `struct_size`, which no
+rule can tell from a size, so such a program is rebuilt.
 
 ## 2. Why a link went
 
-**Today** a program's transport can say only that a link is `CONNECTED`, `CLOSED` or `WRITABLE`, and
+**Without it** a program's transport can say only that a link is `CONNECTED`, `CLOSED` or `WRITABLE`, and
 `open`/`send` only `OK`, `WOULD_BLOCK`, `CLOSED` or `FAILED`, so whether the peer refused, reset,
 timed out or was unreachable, and the stack's own error number, never reach the session.
 
@@ -162,7 +160,7 @@ the refusals of the door. Over the system's sockets: a dial to a port nobody lis
 
 ## 3. The library's log, delivered to the program
 
-**Today** the library's diagnostics (`wz_session_core::diag_warn!`, `diag_debug!`) are the `log`
+**Without it** the library's diagnostics (`wz_session_core::diag_warn!`, `diag_debug!`) are the `log`
 facade's when the build names `wz-session-core/log`, and compiled out otherwise; zenoh-pico chooses
 its log level when it is built and prints to stdout. A program has no way to receive them.
 
@@ -227,22 +225,6 @@ a full ring counts what it dropped; a sink replaced mid-run drops its context on
 application-driven session no record is delivered off the drive thread (the sink records its
 thread); a build without the capability exports neither door. Unit tests of `log_sink.rs`, and
 `tests/log_sink.rs` through the doors. The zero allocation of a delivery is read by the no-heap
-program's subscriber with a sink set (`pico_no_heap_after_open.c`), off the release's two threading
-arms. The tokio engine carries no `log-sink`: the capability's ABIs are the core's and the
+program's subscriber with a sink set (`pico_no_heap_after_open.c`), on both threading arms of the
+zenoh-pico ABI library (single- and multi-threaded). The tokio engine carries no `log-sink`: the capability's ABIs are the core's and the
 pico ABI's, which `the_tokio_engine_build_advertises_no_log_sink` of `wz-capi-c` holds.
-
-## 4. Order with the lanes that touch `zext.h`
-
-- **cfg-file-1201** (the config file door) edits the config section of `zext.h` and adds no struct of
-  this kind; it lands first, this lane rebases over it.
-- **app-step-1130** (the application-driven session) adds the drive section, `ZEXT_DRIVE_*` and
-  `zext_session_step_report_t`. Item 3's thread rule names its drive thread, so item 3 lands after
-  it. Its report struct is a result struct of section 1, and has `struct_size` first (section 1,
-  Sized first).
-- **mgroup-1201** (several groups a session) adds `zext_group_options_t` and text in the transport
-  section about `ZEXT_LINK_GROUP`. Item 1 changes `zext_transport_t` in the same section: item 1
-  lands first (it is the one the freeze needs), and mgroup's options struct is born with `struct_size`.
-- Within this lane: item 1 (section 1's order), then item 2, then item 3 once app-step-1130 has
-  landed, each in its own commits, each naming the debt it repays: item 1
-  `debt-zext-callback-tables-not-extensible`, item 2 `debt-app-transport-error-cause-not-carried`,
-  item 3 `debt-zext-no-log-delivery`.

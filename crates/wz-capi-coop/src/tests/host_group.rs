@@ -1484,7 +1484,8 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
     // faces of the tests that run beside this one.
     let pool = || {
         let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-        pool.name(core::num::NonZeroUsize::new(1));
+        pool.name(core::num::NonZeroUsize::new(1))
+            .expect("the build holds that many owners");
         &*pool
     };
     let alone = open_member_with(1, endpoint, SessionPolicy::defaults(), tune);
@@ -1662,7 +1663,8 @@ fn a_path_holds_the_rows_of_the_several_groups_it_bundles() {
     // A pool of the test's own, so what it reads of the owners is this session's alone.
     let pool = || {
         let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-        pool.name(core::num::NonZeroUsize::new(2));
+        pool.name(core::num::NonZeroUsize::new(2))
+            .expect("the build holds that many owners");
         &*pool
     };
     let config = |member: u8| {

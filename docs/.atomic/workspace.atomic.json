@@ -8879,6 +8879,210 @@
       "carry_forward_bullets": [
         "Defect fix; no residue. No CI leg builds that form as a lib; found by a lane clippy."
       ]
+    },
+    "Round 6765": {
+      "decision_summary": "The PDB reader also reads the module symbol streams' data records (S_LDATA32/S_GDATA32) and the DBI section contribution substream, so a Windows DLL's share can be measured by what one part's object code put into each section. These are added as facts of the one reader; no second PDB parser.",
+      "changes_bullets": [
+        "scripts/lib/pdb_facts.py: Module.data (DataSymbol: segment, offset, type, name, is_global), Module.object_file, Pdb.contributions (Contribution: segment, offset, size, characteristics, module, module_name, object_file); V60 and V2 contribution versions; unknown version, truncated substream and out-of-range module index are refused.",
+        "scripts/lib/size_ledger_gate.py: ten selftest arms with a synthetic PDB builder for both facts."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate.py --selftest: 268/268 arms, 10 new.",
+        "Three real linker-written PDBs (x64 and x86, release and release-st): every existing fact read by the new reader equals the old reader's; 6,887 to 11,143 contributions each, all module indices in range, 219 to 228 data records."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The package's size gate moves to these facts after the pin moves to the landed commit."
+      ]
+    },
+    "Round 6766": {
+      "decision_summary": "Receive step 3 lands: a run of units is taken at the walk's one reading; RS-2a is withdrawn after reading the pump against the reference read.",
+      "changes_bullets": [
+        "session-core walk takes a run of units at one reading (old per-unit re-read deleted); a test pins it; receive-step design notes and the receive-step-3 register row filed."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib on main 5ea8a32532: 2249 passed, 14 known failures, 0 new; land-forms 8 of 8; size nostd -272, pdef -208, api -240, ship -300 B; RAM 0 on all four."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement receive, step 3 (every image smaller, RAM 0). The suspect listen_host give-back test ran 20 times green before submit."
+      ]
+    },
+    "Round 6767": {
+      "decision_summary": "Lay the entropy source, the time base and the program's transport in storage the program supplies, so opening them takes no heap.\n- zext_entropy_new, zext_time_base_new and zext_transport_new (and the zenoh-c twins) take a storage of a stated size the value lies in; a counted hold shares it.\n- Deleted bodies: the time base pool and its leaked box, the transport's Arc, its boxed port and boxed program calls, and the boxing in transport_over.\n- Kind: structural replacement on the approved ABI break; bytes +0 on all four images and RAM +0 (measured before main added the transport's drive word, which moves the transport storage to 200 bytes).",
+      "changes_bullets": [
+        "crates/wz-capi-pico, wz-capi-c: storage-taking constructors and storage size constants for entropy, time base and transport; C examples and tests follow.",
+        "crates/wz-session-core app_transport, wz-runtime-coop app_link, wz-node-time: the transport and time base are held by count in program storage.",
+        "crates/wz-fuzz pico-dll and scripts/host-bench/perf_probe.c call the new constructors.",
+        "crates/wz-fuzz/pico-ext: a plain build that compiles (default names every forwarded row) and rows for the two publication switches the release profile names; scripts/fuzz.sh builds with --no-default-features and the profile; fuzz_seeds reads multi-line rows and checks default."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings, one crate per command, 15 forms over session-core, node-time, capi-pico, capi-c, capi-coop, capi-core, pico-ext, runtime-tokio, runtime-coop, capi-port and zenoh.",
+        "Named tests: session-core 28, node-time 31, capi-pico lib 54 and integration 16, capi-c 13, capi-coop 156, runtime-coop 50, zenoh 4.",
+        "C programs through scripts/pico-c-program.sh with the package features: pico_app_transport, pico_app_transport_dial, own_transport, periodic_step, supervision all rc 0.",
+        "wz-fuzz-pico-ext clippy -D warnings plain and in the release profile form (fuzz_seeds --features-of) rc 0; both were red on origin/main 045047fb80; fuzz_seeds --selftest rc 0.",
+        "size-verdict against b6017161d0: nostd, pdef, api and ship +0 flash and +0 RAM."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The session's own open still allocates (552 and 376 bytes on the MT x64 pair against 0 for the reference form); the next step lays the session in program storage too."
+      ]
+    },
+    "Round 6768": {
+      "decision_summary": "Owner ruling 2026-12-22: the receive width defaults to 2, capacity is a build limit apart from width, and a width past capacity is refused at open.",
+      "changes_bullets": [
+        "owners MOST_RECEIVE_OWNERS limit (default 16, CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS); width from the named count, then ZENOH_RUNTIME rx, then 2; os::cpus and the width clamp deleted; name_read_team and open refuse past capacity; capi-c test asserts the refusal under capacity 2."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: 2252 passed, 14 known failures, 0 new; land-forms 9 of 9; owners tests ran=27 at capacity 16 and 2; capi-c blocked_callback ran=2 at 16 and 2; size 0 on all four images; RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix per owner ruling. Behaviour change: hosts with 3+ CPUs now default to width 2. The package release profile writes capacity 2 (measurement session). Next: RL-6 step 2, one owner mark."
+      ]
+    },
+    "Round 6769": {
+      "decision_summary": "A numeric address is dialled without the name resolver: the libc resolver code is no longer woken on a dialling program.",
+      "changes_bullets": [
+        "wz-runtime-posix reads a strict numeric address with one inet_pton into one non-generic numeric_address; the answer passes the same read_answers as a resolved name; the two SocketAddr builders and the first_mut branch are deleted."
+      ],
+      "verification_bullets": [
+        "tests a_strict_address_is_read_without_the_resolver and two resolver tests ran=3 green; clippy wz-runtime-posix 0; size nostd, pdef, api +384, ship 0; RAM 0; measured RSS libc code -64 KB on dialling programs."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix, bytes minimized from +464 to +384. The .so code residency moves with layout (fault-around); code layout step C4 is filed to the RSS lane."
+      ]
+    },
+    "Round 6770": {
+      "decision_summary": "PC-6 lands: every link is marked in the transport's one word, so a driven receive takes one lock fewer (5 to 4, the reference count).",
+      "changes_bullets": [
+        "app-link marks every link in the transport word beside the table (per-lease ready words, ReadyAt and LinkMarks deleted); transport storage 200 to 208 bytes for that word, both headers; PC-2 and PC-3 withdrawn; PC-6 row and note filed."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib on the merge with item 3338: 2246 passed, 14 known failures, 0 new; header tests with app-transport: capi-c 8, pico 14 passed; land-forms 14 of 14; size 0 on nostd, pdef, api, ship; RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement put-crossings, step PC-6 (receive locks 5 to 4, bytes 0)."
+      ]
+    },
+    "Round 6771": {
+      "decision_summary": "LC-2 lands: a put reads the session row once in the walk and reads owes from the held face; put Ir per message falls by 20.",
+      "changes_bullets": [
+        "coop direct walk reads the row inline once and legs read owes via FaceTx::owes_first; every-set handled outside the loop; deleted: per-word every_to branch, Session::face_owes second BlockRows::row, per-face FaceSlots::contains twice."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: 2250 passed, 14 known failures, 0 new; land-forms 2 of 2; size 0 on nostd, pdef, api, ship; RAM 0. Measured put Ir 8 B 2,137.1 to 2,117.4, 64 B 2,160.0 to 2,139.9."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement link-choice, step LC-2 (2 of 5). Next: spike4 failure-apart form (-7 more), LC-1 limits on the link, LC-4 with ONE-put, LC-5."
+      ]
+    },
+    "Round 6772": {
+      "decision_summary": "OP-5 lands: the session holds its time base in place and the links count their waits on a copy of the session time, so no shared clock object, no link clock trait object and no boxed epoch source are made at open.",
+      "changes_bullets": [
+        "coop keeps the session TimeBaseWatch in place; links read clock_now_ns from the session time base; node-time epoch is an enum; deleted: TimeBaseLinkClock, TimeBaseMoves, link_clock, clock_moves, Arc<dyn LinkClock> SharedClock, dyn ClockMoves, Box<dyn EpochSource> and their drop paths; OP-7 folded into OP-5."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib: 2247 passed, 14 known failures, 0 new; land-forms 30 of 30; size 0 on nostd, pdef, api, ship; RAM 0; capability_cost_gate --symbols pico-peer-all (time-base and app-transport on): .text 2,097,830 to 2,096,118 (-1,712)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Heap at open is remeasured by the measurement session once this lands (expected 0 allocations for the clock)."
+      ]
+    },
+    "Round 6773": {
+      "decision_summary": "det-par lands: each world team turns only its own pool owners, so a close no longer hangs on another team; the deterministic layer reads an owned team seat as its read task and holds the tests wall clock lines by a ratchet.",
+      "changes_bullets": [
+        "coop owners turn per team pool; session clock read under the pool own lock; tests: listen split, sim world teams, host guard module, two-callback meeting without its own bound; a world team pool expects the build to hold its width; gate deterministic_test_layer counts each lib test module clock lines against wall-clock-lines.tsv (1340 lines in 168 modules)."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib on the merge with main: 2252 passed, 14 known failures, 0 new; clippy wz-capi-coop --all-features --lib --tests 0; land-forms 7 of 7; size 0 on nostd, pdef, api, ship; RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Deterministic tests lane: step 6 moves the remaining wall clock tests outside owners.rs; the clock-count test of the read step joins the move list."
+      ]
+    },
+    "Round 6774": {
+      "decision_summary": "SCE pin moves from 46a07cb7954 to dc6069b804: the C11 and C CBOR runtime gains null, an empty case and a byte string that may be absent; regenerating wz from its sources changes no file.",
+      "changes_bullets": [
+        "vendor/sce pointer only; scripts/regen-codegen.sh over the new pin leaves out/ unchanged."
+      ],
+      "verification_bullets": [
+        "regen-codegen: 0 files changed; size 0 on nostd, pdef, api, ship; RAM 0; wz-capi-coop --all-features --lib: 2249 passed, 14 known failures, 0 new."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "SCE is told the pin moved once this lands."
+      ]
+    },
+    "Round 6775": {
+      "decision_summary": "The C1g all-features lib of wz-session-core compiles again: the queue-bytes test shares the transport as the storage hold it became when item 3338 moved it out of the Arc.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/limits.rs: TransportHold::clone in place of Arc::clone in app_link_queue_bytes_stated_refuses_the_next."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --all-features --lib: compiles, 6063 passed, 3 failed; the 3 (encoded_push a_key_no_literal_carries_is_refused, only_a_literal_that_names_no_source_is_sent_as_it_came, session_init_params upstreams_queue_holds_upstreams_behaviour) fail the same at e823e5a34ea before 3338."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The three older all-features failures of wz-session-core are attributed and repaid as their own item."
+      ]
+    },
+    "Round 6776": {
+      "decision_summary": "LC-1 lands: a message chooses its link once and is framed on that link by limits the link itself holds, published by its send door; a class keeps its budget and ring in one 32-bit word so a frame never mixes two lives of a link. Put Ir per message falls by 40 against the base before LC-2.",
+      "changes_bullets": [
+        "session-core: dispatch selects the link once and carries it in the route; counts and the Control fence read that choice; TxLimits per link (budget and ring per class in one AtomicU32), settled by the send door with Release/Acquire; FrameEmit carries Reliability; group route compiled only with session-unicast. Deleted: the conduit limit copies, per-message mask_from_res and negotiated_tx_limits_for, the second select_link, the SETTLED bit and unsettle, from_reliable_bool in write and held-wait."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib on the merge with main: 2250 passed, 14 known failures, 0 new; land-forms 12 of 12; size nostd +4 (rodata), pdef -92, api -92, ship -32; RAM 0. Measured put Ir 8 B 2,136.7 to 2,096.7, 64 B 2,159.8 to 2,119.9 (d9c30d7c65 base)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement link-choice: LC-4 is on lc4-1221 (first pass at the caller, class words indexed by class); LC-5 next."
+      ]
+    },
+    "Round 6777": {
+      "decision_summary": "The all-features lib of wz-session-core (lane C1g) is green again: three tests held the relay key and the droppable value to rules that changed under them, and two listener tests named a shared row in a type clippy refuses.",
+      "changes_bullets": [
+        "encoded_push tests: a literal relays as it came only under its own key, and a key past u16 is refused under any other; session_init_params test compares droppable from the snapshot and asserts the upstream value where the domain holds it; face_listener_rows tests name the shared declared row by one type alias. Product code unchanged."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-session-core --all-features --lib: 6066 passed, 0 failed (with item 3348 beneath); clippy -p wz-session-core --all-targets --all-features -D warnings: 0 (two type_complexity errors on main repaid). The three tests failed the same at e823e5a34ea; attributed to a2582cb7425 (relay key) and 9b088eba9a1 (droppable)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

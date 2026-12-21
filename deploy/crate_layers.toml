@@ -1,5 +1,5 @@
 # The layers of the crates/ workspace and the link-time hooks of its programs
-# (scripts/lib/crate_layer_gate.py, docs/design/crate-layers.md). A dependency points down the
+# (scripts/lib/crate_layer_gate.py, docs/design/crate-layers-and-hooks.md). A dependency points down the
 # list of layers; one inside a layer is a peer row. A library states what it needs of its program
 # and the program's last crate fills it, once.
 schema = "wz-crate-layers/1"
@@ -784,28 +784,28 @@ manifest = "deploy/zephyr-capi-pico/rust/Cargo.toml"
 target = "thumbv7em-none-eabihf"
 outside = ["wz-os", "wz-pico-board"]
 
-# The findings not yet repaid, each with the item that repays it (docs/design/crate-layers.md,
+# The findings not yet repaid, each with the item that repays it (docs/design/crate-layers-and-hooks.md,
 # section 4). A row whose finding is gone fails as STALE, so the list only falls.
 
 [[accepted]]
 rule = "CHOSEN-BELOW"
 subject = "wz-capi-c -> default"
-why = "D1 (docs/design/crate-layers.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
+why = "D1 (docs/design/crate-layers-and-hooks.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
 
 [[accepted]]
 rule = "CHOSEN-BELOW"
 subject = "wz-capi-coop -> default"
-why = "D1 (docs/design/crate-layers.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
+why = "D1 (docs/design/crate-layers-and-hooks.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
 
 [[accepted]]
 rule = "CHOSEN-BELOW"
 subject = "wz-capi-pico -> default"
-why = "D1 (docs/design/crate-layers.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
+why = "D1 (docs/design/crate-layers-and-hooks.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
 
 [[accepted]]
 rule = "CHOSEN-BELOW"
 subject = "wz-mesh-client -> zenoh/engine-coop"
-why = "D1 (docs/design/crate-layers.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
+why = "D1 (docs/design/crate-layers-and-hooks.md): the section policy of the cooperative runtime is a crate feature (single-context), so the crate that states one context of execution states it for every runtime of the program. Repaid when the policy is a type of each runtime (LockKind gains the section, chosen by the owner of the runtime) and the feature is gone."
 
 [[accepted]]
 rule = "RUNTIME"

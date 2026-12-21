@@ -269,7 +269,7 @@ unattributed bytes within their limits, the frames record kept). It prints the r
 `size-ledger-landing: {...}` (the case, the day, the digest of its library and its wz bytes by
 job), and the total of the jobs beside the sum of their ceilings and of their targets. Layer C1tw
 runs it on the API twin at every tip of main the postsubmit tier judges
-(docs/design/twin-reading-per-landing.md), so the landing that grows a job is the one its reading
+(docs/design/api-twin-reading-per-landing.md), so the landing that grows a job is the one its reading
 fails at.
 
 A case's ceilings are the last landed reading: the postsubmit sheriff reads that line from the
@@ -3692,7 +3692,7 @@ def lowered(at_most: Mapping[str, object], reading: Mapping[str, int]) -> dict[s
     ceiling is unfilled: the one rule a ceiling moves down by, which a run prints and the
     postsubmit sheriff commits (module doc, "The ratchet at every landing"). A reading with a job
     over its ceiling lowers none and only fills the unfilled ones: the ceilings are the last
-    reading at which every job passed (docs/design/twin-reading-per-landing.md 3.3), and a ceiling
+    reading at which every job passed (docs/design/api-twin-reading-per-landing.md 3.3), and a ceiling
     lowered from a red one holds main to a tree no passing reading judged, so the landings that
     went in after that tree, inside the ceilings they landed under, read red at once."""
     red = bool(over_ceilings(at_most, reading))
@@ -6695,6 +6695,71 @@ def dll_selftest(expect: Callable[[str, bool], None]) -> None:
     expect("a scope closed that was never opened is refused",
            refused(lambda: pf.read_pdb(pf.build_test_pdb(guid, 3, 0x8664, [pf.ModuleSpec(
                "closed", symbols=(end,))]))))
+
+    # The data records and the section contributions: an object of a library whose function holds
+    # a static and which puts two runs into .rdata, an import module with no symbol stream, and a
+    # lone object. No public names the statics.
+    obj, rlib = "C:\\w\\target\\wz_x.o", "C:\\w\\target\\libwz_x.rlib"
+    lib_object = pf.ModuleSpec(obj, object_file=rlib, symbols=(
+        pf.data_record(2, 0x40, "wz_x::TABLE", 0x1004),
+        pf.procedure_record(1, 0x10, 8, "wz_x::f", kind=pf.S_LPROC32),
+        pf.data_record(3, 8, "wz_x::f::COUNT", kind=pf.S_LDATA32), end),
+        contributions=((2, 0x60, 4, 0x40000040), (1, 0x10, 8, 0x60000020),
+                       (2, 0x40, 0x10, 0x40000040), (3, 8, 4, 0xC0000040)))
+    imports = pf.ModuleSpec("Import:KERNEL32.dll", object_file="C:\\k\\kernel32.lib",
+                            streamless=True, contributions=((2, 0x50, 8, 0xC0000040),))
+    lone = pf.ModuleSpec("wz_y.o", object_file="wz_y.o", contributions=((1, 0, 0x10, 0x60000020),))
+    held = pf.read_pdb(pf.build_test_pdb(guid, 3, 0x8664, [lib_object, imports, lone]))
+    expect("a module's data records read back, a function's static among them, beside its "
+           "procedure, with no public for either",
+           [(d.segment, d.offset, d.type, d.name, d.is_global) for d in held.modules[0].data]
+           == [(2, 0x40, 0x1004, "wz_x::TABLE", True), (3, 8, 0, "wz_x::f::COUNT", False)]
+           and [(p.offset, p.size, p.name) for p in held.modules[0].procedures]
+           == [(0x10, 8, "wz_x::f")]
+           and held.publics == () and held.modules[1].data == ())
+    expect("a module's object or library file reads back, and a module of no stream is no module",
+           [(m.name, m.object_file) for m in held.modules] == [(obj, rlib), ("wz_y.o", "wz_y.o")]
+           and [(m.name, m.object_file) for m in facts.modules][0] == ("* Linker *", ""))
+    by_place = [(c.segment, c.offset, c.size, c.characteristics, c.module, c.module_name,
+                 c.object_file) for c in held.contributions]
+    expect("each section contribution reads back with its module's index, name and file, a module "
+           "of no stream named too",
+           by_place == [(1, 0, 0x10, 0x60000020, 2, "wz_y.o", "wz_y.o"),
+                        (1, 0x10, 8, 0x60000020, 0, obj, rlib),
+                        (2, 0x40, 0x10, 0x40000040, 0, obj, rlib),
+                        (2, 0x50, 8, 0xC0000040, 1, "Import:KERNEL32.dll", "C:\\k\\kernel32.lib"),
+                        (2, 0x60, 4, 0x40000040, 0, obj, rlib),
+                        (3, 8, 4, 0xC0000040, 0, obj, rlib)])
+    expect("a module's several contributions to one section are each kept, so its bytes there sum",
+           [(c.offset, c.size) for c in held.contributions if (c.module, c.segment) == (0, 2)]
+           == [(0x40, 0x10), (0x60, 4)]
+           and sum(c.size for c in held.contributions if (c.module, c.segment) == (0, 2)) == 0x14)
+    expect("the second version of the substream, an entry of 32 bytes, reads the same",
+           pf.read_pdb(pf.build_test_pdb(guid, 3, 0x8664, [lib_object, imports, lone],
+                                         contribution_version=pf.SECTION_CONTRIBUTIONS_V2)
+                       ).contributions == held.contributions)
+    expect("a PDB whose modules state no contribution has none, and its other facts are unmoved",
+           facts.contributions == ()
+           and pf.build_test_pdb(guid, 3, 0x8664, [linker, code, folded], publics) == pdb)
+    marked = pf.ModuleSpec("m.o", contributions=((1, 0x13572468, 0x2468ACE0, 0x0BADC0DE),))
+    one = pf.build_test_pdb(guid, 3, 0x8664, [marked])
+    entry_at = one.index(struct.pack("<III", 0x13572468, 0x2468ACE0, 0x0BADC0DE))
+    version_at = one.index(struct.pack("<I", pf.SECTION_CONTRIBUTIONS_V60))
+
+    def patched(at: int, value: bytes) -> bytes:
+        return one[:at] + value + one[at + len(value):]
+
+    expect("a contribution that names a module past the module list is refused",
+           pf.read_pdb(one).contributions[0].module_name == "m.o"
+           and refused(lambda: pf.read_pdb(patched(entry_at + 12, struct.pack("<H", 1)))))
+    expect("a substream of a version the format does not define is refused",
+           refused(lambda: pf.read_pdb(patched(version_at, struct.pack("<I", 0x1234)))))
+    expect("a substream that ends inside an entry is refused",
+           refused(lambda: pf.read_pdb(patched(version_at,
+                                               struct.pack("<I", pf.SECTION_CONTRIBUTIONS_V2)))))
+    expect("a data record that ends before its name is refused",
+           refused(lambda: pf.read_pdb(pf.build_test_pdb(guid, 3, 0x8664, [pf.ModuleSpec(
+               "short", symbols=(pf.record(pf.S_GDATA32, bytes(6)),))]))))
 
     # The names and the paths.
     expect("a debugger's name owns its path without generic arguments and nameless segments",

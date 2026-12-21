@@ -1,4 +1,6 @@
-# Feature `peer`: what it costs wz and zenoh-pico, and where (feat-peer)
+# The `peer` feature against zenoh-pico's unicast peer
+
+Status: in progress, 2026-12-22.
 
 The size ledger's per-feature reading (`size_ledger_gate.py --per-feature`, branch
 `size-per-feature`, 2026-11-27, zenoh-pico pin `6a881c21dad1`, its version 1.10.2) steps each
@@ -14,7 +16,10 @@ By area, the API chain's step: sessions +47,779 against +149, driver +29,340 aga
 transport +9,167 against +2,912, language +9,408 against +224, codec +3,576 against 0,
 unclassified +3,491. This note pairs what wz adds with what zenoh-pico does for the same job, says
 which difference is the work itself (an owner's decision of contract or preset) and which is the
-form the code takes (a structural step), and lands the first structural step.
+form the code takes (a structural step). W1 to W4 and W6 are switches on main; W5 and S3 were
+withdrawn by the storage ruling (`docs/size/steps/peer-proportion.md`, "W5 is not a capability");
+S4, S5 and the threaded off form of W6 (FP-T1b of `feature-parity.md`) are open.
+`docs/size/steps/peer-proportion.md` carries the peer case's steps on from here.
 
 ## 1. Readings
 
@@ -117,7 +122,7 @@ Each behaviour zenoh-pico does not have is a capability of its own in `deploy/wz
 names nothing and off in the zenoh-pico preset, as the send's behaviours (`tx-probe`,
 `tx-stream-owed` and their siblings) are. That holds for W1, W2 and W4 as well, though they change
 the wire: the pico preset's contract is zenoh-pico's own, so its peer behaves as zenoh-pico's does.
-The host profiles over the pico base that ship a library (`host-peer-ext`, its like-for-like
+The host profiles over the zenoh-pico base that build a library (`host-peer-ext`, its like-for-like
 `host-peer`, and `host-peer-raweth`) keep each one as they had it, as they keep the send's: a
 behaviour is no door, so `host-peer` held the same ones as `host-peer-ext`, and
 `pico-api-coop-nostd`, built from `host-peer`, kept their bytes until D-API-1 (`api-size.md`
@@ -137,7 +142,7 @@ The order is by size, the largest first, each landed with `pico-peer-coop` lower
 `pico-client-coop-nostd` (bytes, and receive Ir near its W/P of 0.757) unchanged: the client case
 compiles none of the six. W5 waits on S3, which is the form its off side takes, so W3 lands first.
 
-**W3 (this branch).** `udp-listen` declared beside `peer`, which it implies; the runtime's `listen`
+**W3 (landed).** `udp-listen` declared beside `peer`, which it implies; the runtime's `listen`
 brings the accepting role alone, and the session's plan lays the udp ports' rows out only with
 `udp-listen` (`TransportRows::port_rx`, `port_peers`, `port_rows`, `PlanShape::udp_listens`).
 Without it a `udp/` endpoint to listen on reaches `IpLinks::open_listener`'s last arm and the open
@@ -146,7 +151,7 @@ is refused with `OpenError::Listen` naming the endpoint and `LinkOpenError::Unsu
 `udp-listen`, with a `tcp/` CONTROL) and, with it, by the udp tests of `tests::listen::` and
 `tests::arena::` as before.
 
-**W4 (this branch).** The session core's `session-unicast-accept` stops implying `interest-answer`;
+**W4 (landed).** The session core's `session-unicast-accept` stops implying `interest-answer`;
 each crate that takes the session core without its defaults and accepts names `interest-answer`
 beside the role (`wz-session-mcu`'s `listen` and `adminspace-write`, `wz-session-lwip`'s
 `session-unicast-accept` and `adminspace-write`, and the facade's accepting role through the
@@ -160,7 +165,7 @@ interest, which zenoh-pico sends a new peer after the declarations it pushes
 `any(interest-answer, listen)` in `engine/replay.rs`, so a peer without the answer still ends its
 push as zenoh-pico's does.
 
-**W2 (this branch).** The admission (`LinkAdmission`, `LinkBook`, `LinkRegistry` as the engine's
+**W2 (landed).** The admission (`LinkAdmission`, `LinkBook`, `LinkRegistry` as the engine's
 `Admission`, the arena's `LinkAdmissionState` row and `SessionLent::links`) and its place in each
 link's handshake (`TransportState::admission` and `place_actions`' install, `wz-runtime-coop`'s
 own `link-admission`) are gated by `link-admission` in place of `listen`; without it no link is
@@ -176,7 +181,7 @@ only a peer's own admission refuses, and keeps the dial role from dialling that 
 `a_second_dial_to_a_node_of_one_thread_is_refused` and `tests::one_face::` as before; the arena's
 row by `tests::arena::a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one`.
 
-**W1 (this branch).** `accept-cookie` is the session core's (a default), forwarded by
+**W1 (landed).** `accept-cookie` is the session core's (a default), forwarded by
 `wz-runtime-coop`'s and `wz-capi-coop`'s (a default of that crate's own build), and named beside
 the accepting role by each crate that takes the session core without its defaults and accepts
 (`wz-session-mcu`'s `listen` and `adminspace-write` and its tests' acceptor, `wz-session-lwip`'s
@@ -195,7 +200,7 @@ negotiated state stays in the link's session, `cookie_valid` admits the OpenSyn 
 configured cookie once, and nothing is drawn for a cookie or for its key. The binding keeps the
 session's source only where its acceptor draws (the cookie, or a challenge of `session-extauth` or
 `transport-multilink`). `signing_key`'s MAC and the `hmac` dependency stay: nothing calls them
-in the off form, the release profiles' LTO keeps nothing no export reaches, and `sha2` is the
+in the off form, the optimised profiles' LTO keeps nothing no export reaches, and `sha2` is the
 credential identity's as well. Held by
 `session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept` (both
 builds: held and admitted without the feature, minted under a dry source and refused with it),
@@ -205,7 +210,7 @@ beside its twin `an_open_whose_source_gives_no_cookie_key_is_refused_with_the_en
 end to end, by `tests::one_thread::listen::` in the zenoh-pico preset's form (the engine against
 itself, both ends holding their accepts).
 
-**W6 (this branch).** `face-send-places` is `wz-capi-coop`'s (a default of that crate's own
+**W6 (landed).** `face-send-places` is `wz-capi-coop`'s (a default of that crate's own
 build) and the pico ABI's capability of the same name, which `wz-capi-core` carries by name alone
 (the tokio engine sends on each link through a writer of its own). It chooses how the
 direct read's sends hold the faces they send on in a build whose read takes faces past the dial
@@ -266,17 +271,16 @@ put holds the dial role's place alone), and
 `tests::congestion::a_held_face_place_answers_as_a_send_on_that_face` and
 `tests::direct_receive::a_session_that_joined_no_group_hands_the_groups_no_leg` as before.
 
-**W5.** The capability is `wz-capi-coop`'s `runtime-plan`, which `config-policy` and `group` keep
-implying; `peer` stops implying it once S3 lands. Until then `peer` keeps it, and the capability is
-not declared, since a pico build of `peer` without it has no form to compile.
+**W5** is not a capability: the storage ruling of 2026-11-27 gives the zenoh-pico preset the on-use
+form instead, so S3 is withdrawn (`docs/size/steps/peer-proportion.md`, "W5 is not a capability").
 
 ## 5. Structural steps (the form)
 
 | step | change | bytes, expected | receive Ir of `pico-client-coop-nostd` (about 3,066) | held by |
 |---|---|---|---|---|
-| **S1 (this branch)** | a udp port of the C engine keeps only what its session lent: `wz-runtime-coop`'s selector `udp-port-lent-only`, named by `wz-capi-coop`'s `listen`, compiles the port's rows and read buffers in their lent form alone; the heap form (`BookRows::Own`, `PortRx::Own`, `Held::Own`, `UdpPort::in_book`) is not compiled beside it, and links lent no rows or no slots refuse a `udp/` listener as exhausted | `pico-peer-coop` and `pico-api-coop-nostd` (and every step after `peer` of the API chain) -3,000 to -5,000, driver area: the second arm of every walk of the rows (the drop glues of a port and of a peer's share, 2,313 and 1,016; the read and sort, 3,354; the take and the look for a peer, 1,375 and 462), `PortRows<Heap>::enqueue` (336), the vectors' growth (3 x 99); the client case 0 | none: the client case compiles no port; a port's receive loses an arm and gains no call | `udp_link::a_lent_only_port_keeps_what_its_session_lent_and_nothing_of_its_own`, `ip_stack::a_lent_only_port_opens_over_the_rows_and_slots_its_session_lent_alone` |
+| **S1 (landed)** | a udp port of the C engine keeps only what its session lent: `wz-runtime-coop`'s selector `udp-port-lent-only`, named by `wz-capi-coop`'s `listen`, compiles the port's rows and read buffers in their lent form alone; the heap form (`BookRows::Own`, `PortRx::Own`, `Held::Own`, `UdpPort::in_book`) is not compiled beside it, and links lent no rows or no slots refuse a `udp/` listener as exhausted | `pico-peer-coop` and `pico-api-coop-nostd` (and every step after `peer` of the API chain) -3,000 to -5,000, driver area: the second arm of every walk of the rows (the drop glues of a port and of a peer's share, 2,313 and 1,016; the read and sort, 3,354; the take and the look for a peer, 1,375 and 462), `PortRows<Heap>::enqueue` (336), the vectors' growth (3 x 99); the client case 0 | none: the client case compiles no port; a port's receive loses an arm and gains no call | `udp_link::a_lent_only_port_keeps_what_its_session_lent_and_nothing_of_its_own`, `ip_stack::a_lent_only_port_opens_over_the_rows_and_slots_its_session_lent_alone` |
 | S2 (with `udp-listen` on; landed, `docs/size/steps/peer-proportion.md` section 9.2) | one UDP link driver for a dialled socket and a port's peer: the driver is a copy per socket type (`UdpDriver<PosixUdpSocket>` and `UdpDriver<PortPeer<..>>`, about 3,600 bytes the second), and outside `recv_with` the two do the same | -1,500 to -2,500; client 0 | none: built only with `udp-listen`; a match on the socket kind, no call | the driver's tests over both sockets |
-| S3 (W5's off form) | a listening session laid out in the region the build fixes (the face count a build constant, as zenoh-pico's), so neither the plan nor the lent row policy is compiled | -10,000 to -18,000; client 0 | none | the region's tests with faces |
+| S3 (W5's off form; withdrawn with W5) | a listening session laid out in the region the build fixes (the face count a build constant, as zenoh-pico's), so neither the plan nor the lent row policy is compiled | -10,000 to -18,000; client 0 | none | the region's tests with faces |
 | S4 | the residual of each held operation's frame (about 200 bytes an operation after `arch-mono` M1); measured on the explain report first | -1,000 to -2,500 | none: no operation is the read | `direct::held_operation_tests` |
 | S5 | the read and turn of each face, the supervisor and the publish's leg split by owner with the explain report of the two cases, then designed | to be measured | to be held to none | |
 
@@ -284,112 +288,8 @@ S1 removes a form the C library had beside its one reachable form, so it stands 
 to: with `udp/` listening out of the pico preset the step still holds every build that listens on
 `udp/`.
 
-Later the form is chosen by the links' kind and not by a selector (`docs/size/steps/heap-native.md` 7.22):
-`udp-port-lent-only` and its feature set went, and a port's memory is `CountKind::Ports`, the rows
-and slots a session lent for the D12 kinds and the heap's for `OnHeap`. S1's bytes stand: the D12
-library instantiates the lent form alone, by type, which C1cs's `nm -C` reading of section 6 checks
-(no `PortRows<..OnUse..>` body in the peer library). S1's two tests went with the selector; their
-cases are held by `udp_link::a_source_no_session_sized_or_lent_gives_no_port` and
-`ip_stack::a_port_reads_into_the_slots_its_session_lent`. The row above and section 6's lines that
-name the selector are this step's history.
-
-## 6. Verification (the main session's)
-
-- Build and clippy of `wz-runtime-coop` with `alloc,session-unicast,udp-listen` and with
-  `alloc,session-unicast,udp-listen,udp-port-lent-only` (the docs' sets `heap` and
-  `heap-lent-ports`), and of `wz-capi-coop` with `listen`.
-- With the selector, 2 tests: the library tests of `wz-runtime-coop` filtered by
-  `a_lent_only_port`, over the heap set and the selector (the selector has since gone, so the
-  command is recorded as what it ran and not as one to run); the same filter without the
-  selector runs 0, and
-  `cargo test -p wz-runtime-coop --lib --features alloc,session-unicast,udp-listen udp` runs the
-  heap form's tests as before.
-- `cargo test -p wz-capi-coop --lib --features listen`: the listening tests over `udp/`, whose
-  ports the open lends.
-- Layer C1cs: `pico-peer-coop` and `pico-api-coop-nostd` lower in the driver area;
-  `pico-client-coop-nostd` unchanged; `nm -C` of the peer library holds no
-  `PortRows<..Heap..>` body.
-- The perf matrix's receive arm on `pico-client-coop-nostd`: receive Ir as its last reading.
-- For S5: `python3 scripts/lib/size_ledger_gate.py --explain pico-api-coop-nostd pico-peer-coop`
-  once `size-per-feature` lands.
-- W3: `python3 scripts/lib/wz_config.py --write` (the statement vectors name the new capability),
-  then `--check`; build and clippy of `wz-capi-coop` with `listen` and with `udp-listen`, of
-  `wz-runtime-coop` with `alloc,session-unicast,listen`, and of `wz-capi-pico` with
-  `os-host,link-udp,peer` and with its defaults.
-- W3, the refused case, 1 test:
-  `cargo test -p wz-capi-coop --lib --no-default-features --features std,key-matching-listener,listen,query,queryable a_build_without_the_udp_listener`;
-  with `udp-listen` the same filter runs 0, and `cargo test -p wz-capi-coop --lib --features listen,query,queryable,udp-listen udp`
-  runs the udp listener's tests as before.
-- W4: build and clippy of `wz-session-core` with `session-unicast,session-unicast-accept,no_std`
-  and no defaults (the accepting role without the answer, a combination no build had before), of
-  `wz-capi-coop` with `listen` and with `listen,interest-answer`, of `wz-session-mcu` with
-  `listen` and of `wz-session-lwip` with `session-unicast-accept`; `wz_config.py --write` and
-  `--check` as for W3.
-- W4, the refused case, 1 test:
-  `cargo test -p wz-capi-coop --lib --no-default-features --features std,key-matching-listener,listen,query,queryable a_listening_build_without_the_answer`;
-  the filter `initial_final` in the same build runs the tests of the initial interest's Final
-  (`engine::replay`'s and `tests::replay`'s), which a build that listens keeps without the answer.
-- W3, Layer C1cs: `pico-peer-coop` lower by 11,000 to 13,000, most in the driver area;
-  `pico-client-coop-nostd` and `pico-api-coop-nostd` unchanged (`host-peer` keeps
-  `udp-listen`); `nm -C` of the peer library holds no `IpUdpListener` and no `UdpPort` body.
-- W2: `wz_config.py --write` and `--check` as for W3; build and clippy of `wz-runtime-coop` with
-  `alloc,session-unicast,listen` and with `alloc,session-unicast,link-admission`, of
-  `wz-capi-coop` with `listen` and with `link-admission`, the latter also under
-  `WZ_COOP_VALUE_LOCKS=off` (the work form), and of `wz-capi-pico` with `os-host,link-udp,peer`
-  and with its defaults.
-- W2, off, 2 tests:
-  `cargo test -p wz-capi-coop --lib --no-default-features --features std,key-matching-listener,listen,query,queryable admission`
-  runs `a_second_dial_to_a_node_of_one_thread_is_a_face_of_its_own_without_the_admission` and
-  `a_listening_session_lays_out_its_link_admission_only_where_the_build_has_one`.
-- W2, on: the same filter with `link-admission` beside them runs the arena's test and
-  `tests::admission_heap::`, the filter `a_second_dial_to_a_node_of_one_thread` the refused twin
-  alone, and
-  `cargo test -p wz-capi-coop --lib --features link-admission,query,queryable one_face` runs the
-  three of `tests::one_face::`.
-- W2, Layer C1cs: `pico-peer-coop` lower by 1,500 to 2,300 (`rival_says`, `LinkRegistry::reserve`,
-  `LinkBook::try_with_order`); `pico-client-coop-nostd` and `pico-api-coop-nostd` unchanged.
-- W1: `wz_config.py --write` and `--check`, and `sce_feature_model.py`'s check (the session
-  core's model names `accept-cookie`); build and clippy of `wz-session-core` with its defaults,
-  with `session-unicast,session-unicast-accept,codec-init-body,codec-open-body` and no defaults,
-  and the same with `tx-lend-only` and with `session-fixed-storage`; of `wz-runtime-coop` with
-  `alloc,session-unicast,listen` and with `accept-cookie` beside them; of `wz-capi-coop` with
-  its defaults and with `--no-default-features --features std,key-matching-listener,listen,query,queryable`;
-  of `wz-session-mcu` with `listen`, `wz-session-lwip` with `session-unicast-accept`, the
-  facade with `runtime-coop,session-unicast-accept`, and `wz-capi-pico` with
-  `os-host,link-udp,peer` and with its defaults.
-- W1, off: the two filters of the session core's new rows (`nondefault-tests-gate.sh`, the
-  lend-only rows' build), 1 test each, and
-  `cargo test -p wz-capi-coop --lib --no-default-features --features std,key-matching-listener,listen,query,queryable no_cookie_key`,
-  1 test (the twin without the key), then the same build's `one_thread::listen`, which holds
-  every accept at both ends.
-- W1, on: `cargo test -p wz-session-core --lib --features session-unicast,session-unicast-accept,codec-init-body,codec-open-body cookie`
-  (the bundle test's minted side and the key tests), `cargo test -p wz-capi-coop --lib no_cookie_key`
-  (1, the entropy refusal), and the tokio runtime's `handshake_cookie_fixed` and
-  `session_fsm_accepting_path` files as before.
-- W1, Layer C1cs: `pico-peer-coop` lower by 7,000 to 9,000 (`decode_accept_cookie`,
-  `send_init_ack_with_cookie`'s mint, `RegionAcceptState::encode`, `compute_hmac_sha256_full`,
-  `sha256::compress256`), `nm -C` of it holding none of them; `pico-client-coop-nostd` and
-  `pico-api-coop-nostd` unchanged.
-- W6: `wz_config.py --write` and `--check` as for W3; build and clippy of `wz-capi-coop` with its
-  defaults, with `--no-default-features --features std,key-matching-listener,listen,query,queryable`
-  (one send place for every face) and the same with `face-send-places` (each face's place on one
-  thread), with `--no-default-features --features std,app-transport,group` and the same with
-  `face-send-places`, with `listen` and with `group` (`threads`: each face's place), and with
-  `listen` under `WZ_COOP_VALUE_LOCKS=off` (the round: neither); of `wz-capi-pico` with
-  `os-host,link-udp,peer` (one thread, one send place), with
-  `os-host,link-udp,peer,face-send-places`, with `os-host,link-udp,peer,multicast-transport` and
-  with its defaults.
-- W6, off, 1 test each:
-  `cargo test -p wz-capi-coop --lib --no-default-features --features std,key-matching-listener,listen,query,queryable a_put_of_a_listener_of_one_thread`
-  and the filter `an_operation_holds_no_face_place`; the filter `held_operation` runs 0 there, and
-  the whole of that build runs as the gate's row of one thread runs it. The group's form:
-  `cargo test -p wz-capi-coop --lib --no-default-features --features std,app-transport,group one_thread::group`.
-- W6, on: the same two builds with `face-send-places` beside them run
-  `a_put_of_a_listener_of_one_thread` (1, two legs), `an_operation_reaches_each_face_through_the_wire_it_holds` (1),
-  `an_operation_holds_the_place_of_every_face_with_a_link` (1), `held_operation` (3) and
-  `an_operation_holds_no_face_place` (0); with `threads`,
-  `cargo test -p wz-capi-coop --lib --features listen,query,queryable held_operation` runs 3.
-- W6, Layer C1cs: `pico-peer-coop` lower by 3,000 to 5,000 (the held operations' wrappers,
-  `HeldOperation as UnderHeldFaces` `run`, and `hold_faces_from`, `try_leg`, `wait_leg`,
-  `on_face_legs`, `behind_held_place`), `nm -C` of it holding none of them;
-  `pico-client-coop-nostd` and `pico-api-coop-nostd` unchanged.
+The form is now chosen by the links' kind and not by a selector (`docs/size/steps/heap-native.md`
+7.22): `udp-port-lent-only` went, and a port's memory is `CountKind::Ports`. S1's bytes stand, as
+the D12 library instantiates the lent form alone, by type; its cases are held by
+`udp_link::a_source_no_session_sized_or_lent_gives_no_port` and
+`ip_stack::a_port_reads_into_the_slots_its_session_lent`.

@@ -1,14 +1,15 @@
-# Dissect handle: a row index, and rows decoded when asked
+# The dissect handle's row index, with rows decoded when asked
 
-Status: design note. It states what is measured, what is decided and what is
-still open; it is not a specification and the atomic store does not parse it.
-Decisions here follow the standing criterion of this tree (the long-term
-correct design, cost not counted); the reason for each is next to it. It is
-the plan behind open-debt item 924.
+Status: in progress, 2026-10-27.
+
+What is measured, what is decided and what is still open for open-debt item
+924; the code named here owns the behaviour. Decisions follow the standing
+criterion of this tree (the long-term correct design, cost not counted); the
+reason for each is next to it.
 
 ## 1. The question
 
-A consumer that opens a capture file through `wz_dissect_pcap_replay` and keeps
+A program that opens a capture file through `wz_dissect_pcap_replay` and keeps
 the handle open needs the handle's memory to stay in proportion to the file. An
 open handle holds several times the file, and the multiple grows with the row
 count. The question is what the handle must hold so that a file of any length
@@ -17,10 +18,10 @@ family answering what it answers today.
 
 ## 2. What is measured (2026-10-23, `origin/main` f6d908d44)
 
-Instrument: a C program against the C ABI, in the consumer's order
+Instrument: a C program against the C ABI, in a capture viewer's order
 (`wz_dissect_pcap_replay(WZ_DISSECT_LIMITS_NONE)`, drain, `fields_since_window`
 of 8192 until the cursor stops, `census("")`), printing RSS and the heap in use
-(`mallinfo2`) after each step. Input: the consumer's own generator, payload
+(`mallinfo2`) after each step. Input: a capture generator, payload
 64 B, 16 TCP flows, so every row is one transport message on a stream.
 
 | rows | file | heap after replay | multiple | added by fields windows | added by census |
@@ -59,7 +60,7 @@ So the cost per row is the decoded value, whatever the row's size on the wire.
 A 64 B publication costs 424 B inline before anything it owns. No ceiling can
 change that without dropping rows, and dropping rows is what a viewer of a
 whole file cannot accept: `frames_total` and `frames_per_flow` exist and are
-the wrong door for this consumer.
+the wrong door for such a viewer.
 
 ## 4. Decision: two passes, a row index, and re-dissection on demand
 
@@ -296,7 +297,7 @@ serve every list.
 ### D9. A row's field document is read from the row and from tables by position
 
 Decided after step 4c's first landing (owner, 2026-10-24: the long-term correct
-structure, cost not counted), on the consumer's measurement: a window of one
+structure, cost not counted), on a measurement of the handle: a window of one
 row costs about 160 ms at 409,064 rows wherever it stands, against a 100 ms
 budget for showing the row a viewer picked.
 
@@ -336,11 +337,11 @@ has none (most rows touch no chain and close no request).
 
 ### D10. What a row still costs, and which of it is a fact and which a habit
 
-A consumer measured the handle at pin 0ec3e2ff7 (release build, heap peak,
-16 TCP flows, 60,000 and 240,000 rows, only what follows the row count) and
+A measurement of the handle at pin 0ec3e2ff7 (release build, heap peak,
+16 TCP flows, 60,000 and 240,000 rows, only what follows the row count)
 found about 92 bytes a row in three places: 46 in the index entries, 38 in the
-TCP run map, 8 in the field walk's digests. They are three report keys, and the
-consumer's name for the first was one off: the entries are `lists.rows`
+TCP run map, 8 in the field walk's digests. They are three report keys: the
+entries are `lists.rows`
 (`ChunkLog<UnitRow>`, 48 B), not `lists.unit_log`, which is the datagram units'
 bytes and is zero for TCP; the run map is `streams.runs` (`ChunkLog<Run>`,
 40 B a payload segment); the digests are `fields.row_digests` (8 B a row).
@@ -415,9 +416,9 @@ the base paid at a few instructions a row and the packed rows at a hundred; it
 is a jump now.
 
 Order: (1) the log itself and the run map on it; (2) the index entries on it;
-(3) the digests' door, which changes the C ABI (a revision, and the consumer's
-pin), not done: the digests are 8 bytes a row and the consumer asks whether a
-handle can be told not to keep them. Each step lowers the figure that its report
+(3) the digests' door, which changes the C ABI (a revision), not done: the
+digests are 8 bytes a row, and whether a handle can be told not to keep them is
+open. Each step lowers the figure that its report
 key names, and each is judged at two sizes, because a value that falls at one
 size only is a fixed cost that fell.
 
@@ -428,24 +429,22 @@ segment-map entry per packet (about 16 B), and the sparse side tables. For the
 capture in section 2 (about 156 B per row on disk), that is about 0.5x the file
 with a lent buffer and about 1.5x with an owned copy, against 5.4x to 6.2x
 then. The price is CPU: a row read again is decoded again, about 1 microsecond
-per row on the consumer's bench, so a full re-walk of 1.39M rows costs about
+per row on the instrument of section 2, so a full re-walk of 1.39M rows costs about
 1.5 s more than it did.
 
 Measured since, and held by gates that fail when it moves:
 
 - Memory. The handle's heap per row above the empty handle is 15.5 to 82.2 B
   across the four cases (datagram or stream capture, owned or lent door), after
-  the replay and after the consumer's reads (section 4, D10). On the gate's
+  the replay and after the instrument's reads (section 4, D10). On the gate's
   fixture, whose packets are the smallest a Push makes, that is 0.7x to 1.5x
   the capture file after the reads, and the figure does not grow with the
   payload. The report (`wz_dissect_live_memory`) equals the allocator to the
-  byte in every case of the matrix (D7). The consumer's own application
-  measured about 41 B a row at 60 thousand rows and 40 B at 240 thousand.
-  The gates are `handle_memory_gate` in `wz-capi-dissect` and `memory_matrix`
+  byte in every case of the matrix (D7). The gates are `handle_memory_gate` in `wz-capi-dissect` and `memory_matrix`
   in `wz-capture`; both were run on 2026-10-27 at the head this section was
   written against (4 and 3 tests, all passed).
 - CPU. A one-row field window costs 0.0 to 0.1 ms where it cost about 150 ms
-  at 409,064 rows (step 6, D9). A capture read the way the consumer reads it
+  at 409,064 rows (step 6, D9). A capture read the way section 2's instrument reads it
   decodes each row three times; the fields windows cost 11% to 12% more and
   the census got faster (D5, section 7).
 
@@ -498,7 +497,7 @@ from. So the order is now:
   `capture_order_since` return `CaptureOrder` (sorted keys, the flow held per
   list); `MessageBytes::Retained` and the live handle's
   `ReassembledBytes::Joined` carry `Cow`, owned where the bytes live in the
-  decoded frame. Every fields document and the census of the consumer
+  decoded frame. Every fields document and the census of the capture
   generator's 40k and 409k captures hash the same before and after, with the
   same walk work.
 - 4b. Stream rows become index entries with their sparse facts, decoded again
@@ -534,7 +533,7 @@ from. So the order is now:
   and the census of what was discarded), read whole, grown through cuts into
   containers at new addresses, and under message and byte ceilings, and checks
   that the lent one kept no payload while the handed one kept every retained
-  byte; a C consumer drives both doors, the second over a container that moves
+  byte; a C program drives both doors, the second over a container that moves
   and whose first home is overwritten and freed. Measured with the section 2
   instrument, handed against lent on the same build (three runs each, every
   run equal): peak RSS 176 to 141 MB (409,064 rows, file 61 MB) and 577 to 461
@@ -571,7 +570,7 @@ from. So the order is now:
   reads a two-wire line of frames batching one to three messages against the
   reading that kept them whole, row, head and origin, and every message's bytes
   against the payload the frame was built from. Not measured: no serial capture
-  of the consumer's size exists.
+  of section 2's size exists.
   Landed (3), its datagram half: the recovered RFC 9221 datagrams' plaintext,
   which exists only in the call that hands it in, is logged by their list, and
   the byte door hands back a recovered message's bytes from that log (its
@@ -714,7 +713,7 @@ from. So the order is now:
   across a hole (the TLS keeper's were not, above), which is what lets a place in
   the stream be trusted.
 - 6. Random access to a row's field document (D9), taken before 4c's remaining
-  landings because it is what the consumer's budget waits on: (a) the tables
+  landings because it is what a viewer's memory budget waits on: (a) the tables
   that do not depend on a window survive a walk that begins again; (b) the
   chain identity and the request a final closes become row facts; (c) a window
   finds its first row by number and walks only its own rows; (d) end-to-end
@@ -764,7 +763,7 @@ from. So the order is now:
 - QUIC streams and the serial line produce rows outside the TCP segment map;
   step 3 did not reach them. Closed: D8 decides their byte source.
 - Closed: D5 is decided (section 4). After the declaration absorption rode on
-  the pairing's walk, a capture read the way the consumer reads it decodes each
+  the pairing's walk, a capture read the way section 2's instrument reads it decodes each
   row three times: the census walk, the field document's shared walk and the
   renderer. Measured with the section 2 instrument against 270780967 (median of
   six at 409,064 rows, three at 1,386,564): fields windows 2,169 to 2,421 ms

@@ -252,7 +252,8 @@ pub(in crate::engine) enum Written {
 /// drop (`Written::Whole`) and, where the tables take their memory on use, for an open refused
 /// after its lend (`Written::Lent`), which lets go
 /// of the parts the lend wrote in that same order and passes over the rest, which it never wrote:
-/// the state's cell drops none of it. The session's hold of its time base goes after every part.
+/// the state's cell drops none of it. The session's hold of its time base goes after every part
+/// but the arena.
 ///
 /// # Safety
 /// `core` is the place of the session's state, the parts `written` names whole there and dropped
@@ -291,31 +292,31 @@ pub(in crate::engine) unsafe fn let_go_state<
                     #[cfg(feature = "link-admission")]
                         _admission: _,
                     _state: _,
+                    #[cfg(feature = "time-base")]
+                        time: _,
                     #[cfg(not(wz_on_use))]
                         arena: _,
                 },
         } = state;
     };
     let whole = written == Written::Whole;
-    // The session's hold of its time base, the room of the word that its clock moved on, is taken
-    // out of the config and let go of at the end of this body, after every part, each of which may
-    // hold a copy of the clock (`TimeBaseClock::of`). Its watch of the session's wake goes first: a
-    // later watch takes the place of the open's, whose drop returns once the time base holds no
-    // clone of that waker, so the wake, a field of the engine's half, closes its handles with no
-    // word of the program's left to wake them. The lend writes no config: an open refused after
-    // its lend lets go of the parts it wrote while the opener's config, which the lend borrowed
-    // (`LendAsks::config`), still holds the room.
+    // The session's hold of its time base, the watch of the word that its clock moved on, is let
+    // go of where it lies after every other part but the arena, each of which may hold a copy of
+    // the clock (`TimeBaseClock::of`). Its watch of the session's wake goes first: a later watch
+    // takes the place of the open's, whose drop returns once the time base holds no clone of that
+    // waker, so the wake, a field of the engine's half, closes its handles with no word of the
+    // program's left to wake them. The lend writes no watch: an open refused after its lend lets
+    // go of the parts it wrote while the opener holds the config's hold.
     #[cfg(feature = "time-base")]
-    let _clock_moves = if whole {
-        // SAFETY: the caller's, for the engine's half, which `Written::Whole` names whole.
-        let moves = unsafe { (*core).engine.config.clock_moves.take() };
-        if let Some(moves) = &moves {
-            moves.watch(core::task::Waker::noop().clone());
+    if whole {
+        // SAFETY: the caller's, for the held parts, which `Written::Whole` names whole.
+        let moves = unsafe { (*core).holds.time.as_ref() };
+        if let Some(moves) = moves {
+            // SAFETY: the watch stays where it lies until its drop below.
+            unsafe { core::pin::Pin::new_unchecked(moves) }
+                .watch(core::task::Waker::noop().clone());
         }
-        moves
-    } else {
-        None
-    };
+    }
     // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.
     unsafe {
         if whole {
@@ -363,6 +364,10 @@ pub(in crate::engine) unsafe fn let_go_state<
             drop_part(addr_of_mut!((*core).holds._admission));
         }
         drop_part(addr_of_mut!((*core).holds._state));
+        #[cfg(feature = "time-base")]
+        if whole {
+            drop_part(addr_of_mut!((*core).holds.time));
+        }
         #[cfg(not(wz_on_use))]
         drop_part(addr_of_mut!((*core).holds.arena));
     }

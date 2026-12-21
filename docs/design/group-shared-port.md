@@ -1,6 +1,11 @@
 # Two groups of a session on one port
 
-## What upstream does
+Status: reference, 2026-12-08.
+
+How wz joins, or refuses, a second multicast group on a port another joined group holds; the code
+and its tests (section 4) own the behaviour.
+
+## 1. What upstream does
 
 Upstream's UDP multicast link makes two sockets a group: a unicast one it sends from, and one it
 reads every member's datagrams on. The second is bound on the family's unspecified address and
@@ -19,7 +24,7 @@ after it), which is why
 binding a group's socket on the group's own address is no answer: it would drop the datagrams of
 the groups `#join=` adds.
 
-## What wz does
+## 2. What wz does
 
 Two answers, by build:
 
@@ -50,7 +55,7 @@ joiner holds one place for each group the session's plan counts (`GROUP_FACES`),
 transport one for each task cell (`MAX_TASKS`). A first join past the table is refused as
 `LinkOpenError::Exhausted`, which the session's own bound on its groups reaches first.
 
-## How it reads
+## 3. How it reads
 
 The refusal is `LinkOpenError::GroupPortShared`, of the group's row
 (`OpenError::Group`). It is permanent for the session, so the open's listen retry does not try
@@ -61,11 +66,10 @@ group is passed over, as any refused group is.
   shared port; any other refused group link is `Z_ERR_TRANSPORT_OPEN_FAILED`.
 - zenoh-c ABI: a refused group is `Z_ENETWORK`, as before.
 
-The refusal used to be made at the open's reading of each group's endpoint, against a port kept
-in each row of the table of groups. That cost the open's body a table of ports and a check in
-every build with more than one group; the joiner already held each group's port.
+The joiner already holds each group's port, so the open's body keeps no table of ports and makes no
+check of its own.
 
-## Tests
+## 4. Tests
 
 - `wz_runtime_coop::group_transport::tests::a_group_on_a_port_another_joined_group_is_on_is_refused_unless_told_apart`
 - `wz_capi_coop::host_group::tests::a_group_on_a_joined_groups_port_is_refused_before_the_host_is_asked`

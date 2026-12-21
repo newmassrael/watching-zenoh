@@ -1,7 +1,9 @@
-# The link's send as one ring per link (LK2-U)
+# The link's send as one ring per link
 
-Status: design, 2026-12-07. Replaces LK2 of `edge-parity-2.md` section 3.4 and the owed-queue reading
-recorded there. Asked of the links lane as the long-term structure, cost not weighed.
+Status: in progress, 2026-12-18.
+
+Replaces LK2 of `edge-doors-scouting-links-advanced.md` section 3.4 and the owed-queue reading recorded there; S1 to S4
+are built, section 6 is not.
 
 ## 1. What is wrong with the send today
 
@@ -70,7 +72,7 @@ as today (`begin_frame` at the frame's open); no reserved header room or late pa
    cursor as far as the socket takes them without waiting; a short stream write advances the cursor and
    the rest is the ring's one tail. A datagram link sends one record per call. The driver flushes on its
    own steps (the pump's service, the writable wait) and after each commit; the session never waits.
-   The ring follows the send place (`docs/design/d4a-one-send-place.md` section 1): one place, so one
+   The ring follows the send place (`docs/design/one-send-place.md` section 1): one place, so one
    ring, per transport where the build carries one conduit, zenoh-pico's form; one place and one ring
    per conduit where `transport-qos` holds a place per conduit, as upstream zenoh holds one queue per
    priority (`io/zenoh-transport/src/common/pipeline.rs` @ `// Each priority queue has its own Mutex`).
@@ -105,8 +107,8 @@ Deleted at the end: the trait's `tx_lend` and `tx_slot_*` entries and `tx_reserv
 
 ## 4. Steps
 
-Each step lands on its own, its tests green, the shipped send unchanged until the step that switches it.
-No landing may grow the pico or Windows release library, so S3 lands together with S4 on one branch.
+Each step lands on its own, its tests green, the send in use unchanged until the step that switches it.
+No landing may grow the pico or Windows library, so S3 lands together with S4 on one branch.
 S3 keeps the session's lend contract (coordinator, 2026-12-07): the link holds its ring, and its lend is the
 ring's reservation, so the change is the cooperative links' alone and the session core is not touched
 until S5 renames the contract and deletes the slot lend, once T9 has removed its last other user. Nothing here touches the pico C ABI's public surface (its symbols,
@@ -116,7 +118,7 @@ when the session opens, in the memory the open reserves, so nothing is allocated
 | step | what | crates | red tests (the line whose change turns each red) | verdicts |
 |---|---|---|---|---|
 | S1 | `TxRing`: the bipartite ring, reserve / abort / commit, one writer and one reader on one thread or two, reader `take_published` / `take_record` | wz-session-core | a reservation past the free bytes is refused and changes nothing; a wrap reserves at the front only when the end is short and the front is free; a partial `consume` leaves the tail first in `published`; a commit of zero bytes publishes nothing; the record length is the batch's | unit tests; not linked by any image, size 0 |
-| S2 | the send place over the ring (`RingBatch`, a `BatchLend`): the open batch is the ring's reservation, a frame of another conduit commits it first, full answers before numbering | wz-session-core | `next_sn` is unchanged by a push the ring had no room for (red if the number is minted before the reservation); a driver that takes no byte leaves the batch owed and the next push `Congested`, never refused after `Pushed`; two conduits leave in commit order | session tests with a test driver; the selector off in every shipped build |
+| S2 | the send place over the ring (`RingBatch`, a `BatchLend`): the open batch is the ring's reservation, a frame of another conduit commits it first, full answers before numbering | wz-session-core | `next_sn` is unchanged by a push the ring had no room for (red if the number is minted before the reservation); a driver that takes no byte leaves the batch owed and the next push `Congested`, never refused after `Pushed`; two conduits leave in commit order | session tests with a test driver; the selector off in every profile's build |
 | S3 | each cooperative link holds one ring of `SESSION_TX_SLOTS` batches, laid in the link's transmit memory of the arena (today's slots' bytes, so no more RAM); the session's lend contract is kept as it is and means the ring: `tx_lend` reserves, `tx_slot_send` and `tx_offer` commit and flush (never `None`, never refused), `tx_slot_abort` aborts; stream, datagram, ws and serial write the ring to their wires on their own steps, a stream's short write leaving the ring's one tail | wz-runtime-coop, wz-capi-coop | a commit of a reserved batch is always taken (red if `tx_offer` answers `None` or a refusal); a short write keeps one tail and writes it before the next record (red if the next record is written first); a datagram send writes the batch without the ring's length; a reservation behind an owed tail is answered from the ring's room (`SESSION_TX_SLOTS` batches) | twin and client explain (links, session, heap jobs) at a net decrease; RAM per link at or below today's `SESSION_TX_SLOTS` slots; opprofile of the send (`docs/size/win-budget/ir-send-query.md` section 1) at or below the base; wz-capi-pico named tests and the C examples |
 | S4 | delete the cooperative lend that the ring replaces: `SlotBook`, `TxRegion`'s transmit forms, `PoolClaim`'s transmit use, `Owed` / `waiting` / `last`, `OwedQueue`, `copied_send`, the flows' slot bookkeeping; lands with S3 on one branch | wz-runtime-coop, wz-capi-coop | the tests of the deleted bodies go with them; the S3 tests stay | twin links job read against 4,555 B of send bodies |
 | S5 | the session's contract named for what it is and the slot lend deleted: `tx_lend` / `tx_slot_send` / `tx_slot_abort` become `tx_reserve` / `tx_commit` / `tx_abort`; `TxLease`, `OpenSlot` and the lend records of `transport_tx` go; the send places write through `RingBatch` over the link's ring, reaching its bytes through the wire for each call (`BatchLend::bytes_on`), so no lender keeps an address of them; the `transport-tx-lend` / `tx-lend-only` selector's sites (about 470 in wz-session-core) are folded into the one ring path; lwIP on the ring. Decided, not optional. Its precondition is T9 (`docs/design/tokio-engine-exit.md`): the tokio engine's slot-lending drivers are the last users of the slot contract | wz-session-core, wz-session-lwip, wz-runtime-coop | the session tests over a ring driver (the S2 tests carried to the link place); the lwIP send test over a span | twin explain at or below S4's; the lanes' own gates |
@@ -162,7 +164,7 @@ behind another frame.
 A window's put that its open frame has no room for is sent by the full push, and not by the one-step
 put opening the next frame itself: that second opening was tried and folded (2026-12-16), because the
 frame it opens is `push_within`'s own, reached by a body and a writer of its own that no image had, so
-the release's library grew by about 860 bytes (`PlaceState::open_next`, the branch of
+the full-capability library grew by about 860 bytes (`PlaceState::open_next`, the branch of
 `LinkLeg::in_one_step`, the step's `write_wire`) and nothing of the full push went with them.
 
 ### 4.2 The send place on the link's one record (2026-12-11)
@@ -212,7 +214,7 @@ and wire 709, `send_batch` and its neighbours 430, the lend path 405, the links'
 
 ## 6. The link's send against zenoh-pico's one write (2026-12-18)
 
-Status: design, lane `perf-tx`, taking over `ltx-S5r` from its stopped owner. Read from the
+Not built; it takes over `ltx-S5r`. Read from the
 explain reports of main `40e52bfc` (`pico-api-coop-nostd`, `pico-client-coop-nostd`,
 `pico-peer-coop`, zenoh-pico pin `6a881c21dad1`), bytes as api / client / peer, the symbol's own
 bytes. Nothing here is built or measured beyond that reading; the shape of section 6.4 is measured
@@ -330,8 +332,8 @@ the spike of section 6.6 says whether the record and its four bodies are smaller
 inlined copies in every image. If they are not, the book stays and the steps below are the room's
 one body and the one hand-over alone.
 
-Rejected: **zenoh-pico's blocking write.** The api image (the twin of the release library, its
-reader a thread of its own) may not wait on a socket under the place its reader waits for, and a
+Rejected: **zenoh-pico's blocking write.** The api image (the twin of the full-capability library,
+its reader a thread of its own) may not wait on a socket under the place its reader waits for, and a
 write that blocks while the peer also writes stalls both where neither reads; a second body for
 the one-thread images beside the record would be two sends.
 

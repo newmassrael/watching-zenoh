@@ -2326,6 +2326,69 @@ fn a_publish_taken_before_its_faces_link_was_dialled_again_is_handed_no_leg_on_i
     });
 }
 
+/// A walk of a take's faces reads the faces its set names and no other row: a set of no place
+/// hands no leg and tries no face's place, and a set that stands for every face, which names no
+/// place by its bits, hands the face that is up its leg; a pass offered again to faces hands a leg
+/// only to those the take's set names too. The CONTROL is the take on every link, whose set names
+/// that face. Turned red by a walk of the set's bits that walks nothing for a set of every face,
+/// by one that tries a place the set does not name, or by a pass again that does not ask the
+/// take's set of the place it offers (`Session::walk_face_legs`).
+#[cfg(all(wz_reached_faces, wz_face_places))]
+#[test]
+fn a_walk_of_a_takes_faces_reads_the_faces_its_set_names() {
+    use wz_session_core::link_restriction::LinkRestriction;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let reached = engine.faces_reached_on(LinkRestriction::Any);
+        assert_eq!(
+            engine.legs_of_take(&reached),
+            1,
+            "CONTROL: seed {seed:#x}: the take on every link reached the dial role's face"
+        );
+        let tried = engine.takes.place_tries.load(Ordering::Relaxed);
+        let none = crate::arena::DroppedOn::none(reached.as_of());
+        assert_eq!(
+            engine.legs_of_take(&none),
+            0,
+            "seed {seed:#x}: a set of no place hands no leg"
+        );
+        assert_eq!(
+            engine.takes.place_tries.load(Ordering::Relaxed),
+            tried,
+            "seed {seed:#x}: a set of no place tries no face's place"
+        );
+        let mut every = crate::arena::DroppedOn::none(reached.as_of());
+        every.insert(usize::MAX);
+        assert!(
+            every.is_every(),
+            "seed {seed:#x}: a place past the words is every face"
+        );
+        assert_eq!(
+            engine.legs_of_take(&every),
+            1,
+            "seed {seed:#x}: a set of every face hands the face that is up its leg"
+        );
+        assert_eq!(
+            engine.legs_of_pass(&reached, Some(&every)),
+            1,
+            "CONTROL: seed {seed:#x}: a pass again over a face the take's set names hands its leg"
+        );
+        assert_eq!(
+            engine.legs_of_pass(&none, Some(&reached)),
+            0,
+            "seed {seed:#x}: a pass again over a face the take's set does not name hands no leg"
+        );
+        assert_eq!(
+            engine.legs_of_pass(&none, Some(&every)),
+            0,
+            "seed {seed:#x}: a pass again over every face hands none the take's set does not name"
+        );
+    });
+}
+
 /// A callback of a record the read's step hands out finds the link's send place free: the step
 /// holds the link's receive part alone, so a send made there, or by another thread meanwhile,
 /// waits for no step and no callback. Turned red by a step that holds the send place while it
@@ -2535,7 +2598,8 @@ fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
 /// which holds no face, owes nothing. CONTROL: a face marked as owing is read so, so the reads that
 /// agree are not two that answer nothing. Turned red by a read off the face that asks another mark
 /// than the look by its place (`owed::OwesMark::owes`, `DirectFace::owes_told`), or one that misses
-/// the Finals the queries' rows keep.
+/// the Finals the queries' rows keep, or by a put's leg that reads another mark off the face its
+/// walk holds than the look by the face's place (`FaceTx::owes_first`).
 #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 #[test]
 fn the_walk_reads_what_a_face_owes_as_a_look_by_its_place_does() {

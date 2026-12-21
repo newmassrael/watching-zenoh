@@ -1,5 +1,5 @@
 title = "the open a layout the build writes: the steps its design's state still leaves"
-design = "docs/design/d5-build-time-open.md"
+design = "docs/design/session-laid-out-by-build.md"
 section = "9"
 status = "branch"
 branch = "sized-d5l2-1210"

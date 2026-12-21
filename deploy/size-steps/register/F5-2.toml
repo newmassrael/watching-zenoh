@@ -1,5 +1,5 @@
 title = "the legs of a get's issue owed and taken back as one column each"
-design = "docs/design/f5-get-one-row.md"
+design = "docs/design/get-as-one-session-row.md"
 section = "4"
 status = "branch"
 branch = "sz-f6"

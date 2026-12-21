@@ -1,15 +1,15 @@
-# Feature lane feat-adv: what `advanced` costs, and which part of it is form
+# What `advanced` costs, and which part of it is form
 
-Status: design of the lane. Its first step (A1 and A2, section 5), its second (A3 to A10 but
-A8, and the switches of section 6) and its third (A8, and A11 to A13 of section 9) and its fourth (A14 to A19 of section 9) are
-committed beside it, and so is the plane's retraction (section 11.1); section 8 reads what remains and section 9 steps it; section 12 reads each declaration against zenoh-pico's again and lands A21 and A22. Nothing here was built by this lane. Every byte figure is either **read** or an **estimate**:
-read figures come from the libraries the size ledger's `--per-feature` run left on
-2026-11-27 (case `pico-api-coop-nostd`, pin 6a881c21dad1): the shipped library of the step
-before `advanced` and of the step that turns it on (symbol sizes), and the unstripped library of
-the run's last step (`+connectivity+multi-thread`, which carries the same advanced bodies) for
-the line tables. The per-feature report holds areas only, no owners or bodies, so the pairing
-below was read from those libraries; `--explain pico-api-coop-nostd` is the reading to repeat it
-with once the per-feature branch lands.
+Status: in progress, 2026-11-28.
+
+The advanced plane's bodies paired with zenoh-pico's (sections 1 to 3), the behaviours that differ
+and the switch each got (sections 4 and 6), the steps A1 to A22 with what each did (sections 5 and
+7 to 12), and the plane's retraction (section 11). Every byte figure is either **read** or an
+**estimate**: read figures come from the libraries the size ledger's `--per-feature` run left on
+2026-11-27 (case `pico-api-coop-nostd`, pin 6a881c21dad1): the stripped library of the step before
+`advanced` and of the step that turns it on (symbol sizes), and the unstripped library of the run's
+last step (`+connectivity+multi-thread`, which carries the same advanced bodies) for the line
+tables. The contract rows of the plane are `contract-switches.md`'s.
 
 ## 1. The reading
 
@@ -85,7 +85,7 @@ summed over the bodies named.
 F11 is the larger part of the driver area's excess, and zenoh-pico's lock is a call into the
 platform (`_z_mutex_lock`, outside its library). It is not stepped here: the lock's inlining is
 the same in every build, so moving it out of line moves the receive path of the minimal case too,
-which this lane may not. The row went to the multi-thread lane, which owns `wz-host-sync`.
+which no step of this plane may move. The row went to the multi-thread lane, which owns `wz-host-sync`.
 
 ## 4. Work that differs (owner decisions)
 
@@ -148,10 +148,10 @@ the ruling:
 | O6 | none | a parity of accounting: the receive path's source info is already behind `pubsub-source-info` |
 
 Both switches are off in the zenoh-pico defconfig. `host-peer-ext` turns both on (owner,
-2026-11-27), as it turns on the send's behaviours, so the release library carries them.
+2026-11-27), as it turns on the send's behaviours, so the all-doors library carries them.
 `host-peer` turned them on too until D-API-1 (`api-size.md` section 4.1, 2026-11-28): the
 like-for-like library (`pico-api-coop-nostd`, whose features are `host-peer`'s) is now the
-zenoh-pico preset with the release's four switches and carries neither, and each is a row of its
+zenoh-pico preset with the four zenoh-pico switches `host-peer` turns on and carries neither, and each is a row of its
 own over it (`pico-api-windows-<width>-with-advanced-source-retention`, `-advanced-node-clock`). The tokio engine's runtime keeps both whatever is named.
 
 ## 7. Where the steps stand
@@ -231,8 +231,7 @@ held by the existing host tests. What to read after they land: `ze_declare_advan
 in the explain report of `pico-api-coop-nostd`, and the receive instructions of
 `pico-client-coop-nostd` (unchanged).
 
-What the fourth step did, where it differs from the row, and its tests (all of them written for
-the merge to run; none was run here):
+What the fourth step did, where it differs from the row, and its tests:
 
 - A14. `EngineSubscriber::declare_in` takes the place the subscriber is written in
   (`&mut MaybeUninit<Self>`) and answers it; `declare_over` writes the fields one by one after the
@@ -276,7 +275,7 @@ the merge to run; none was run here):
   same 768); and a literal `strtod` stopped short of, which is a C library reading another radix
   character in the locale the program set (zenoh-pico reads such a literal short). The buffer is a
   frame of the query handler on a unix host only; the kernels and Windows keep core's reader, as
-  neither the DLL's C runtime nor an image's C library is a fact this lane established, and the
+  neither the DLL's C runtime nor an image's C library is a fact established here, and the
   stack frame gates measure the MCU images, which take that path. Tests
   `the_halfway_literals_round_to_even_and_away_from_the_halfway_point` (`1 + 2^-53`, which rounds
   to even, the literals a last digit either side of it, and the halfway point followed by 778
@@ -321,19 +320,14 @@ dropping them. A8 made the composite the plane's one holder (`plane: P`), so the
 what it declared: `AdvancedPublisherPlane` gains `retract_publisher`, `retract_queryable` and
 `retract_token` (by default a drop, which the tokio and zenoh-c planes keep), the composite's
 drop hands each entity to its plane in the retraction order, and the pico entities keep no engine
-and are used and retracted on the plane's one count. Two facts decide its shape and are not on this
-branch's base: F2's types (`KeptPublisher`, `KeptToken`, `WriteFilter::retract`) live on
-`l4-facade-1128`, which this branch does not contain, and the beacon publisher is shared with its
-timer's tick (`Arc`), so its retraction has to wait for the last tick in flight (the timer stopped
-first, then `Arc::into_inner` on the composite's count). The admin space's two `PlainQueryable`s
-are held by its own state and retract on the engine its place reaches. The step lands on
-`l4-facade-1128` merged, as one commit across both ABIs.
+and are used and retracted on the plane's one count. The beacon publisher is shared with its timer's tick (`Arc`), so its retraction has to wait for
+the last tick in flight; the plan was the timer stopped first, then `Arc::into_inner` on the
+composite's count. The admin space's two `PlainQueryable`s are held by its own state and retract
+on the engine its place reaches.
 
 ### 11.1 Landed
 
-`l4-facade-1128` was merged into this branch (the conflicts were the plane's fields, which F3
-made the engine, the role, the clock and the time, and A8's beacon sent through itself), and the
-retraction is one commit across both ABIs
+The retraction is one commit across both ABIs, over the facade's F2 and F3
 (`refactor(ext-pubsub): Retract an advanced publisher's entities by plane`):
 
 - `AdvancedPublisherPlane` has `retract_publisher`, `retract_queryable` and `retract_token`, by
@@ -354,7 +348,7 @@ retraction is one commit across both ABIs
   hold. A tick running at that moment holds the publisher to its end and retracts it there, so
   the retraction never precedes the last tick; the drop does not block on that tick, because the
   tick may be the very caller (a beacon delivered to a subscriber of the session whose callback
-  undeclares the publisher) and no engine of this lane offers a wait for a running tick.
+  undeclares the publisher) and no engine of the plane offers a wait for a running tick.
   zenoh-pico's heartbeat state is cleared, its beacon publisher with it, by its last holder in
   the same way (`src/api/advanced_publisher.c` @ `_ze_advanced_publisher_state_rc_drop(&state_rc);`
   in the heartbeat handler). This is where the step differs from the plan above (`Arc::into_inner`
@@ -389,68 +383,21 @@ What remains of the plane's holders: the cache's ring (`SessionCacheBytes`) keep
 own, as its store holds no plane, and the place's lender and the plane hold one each, as every
 entity of the session and its declaring task do.
 
-### 11.2 Two reds of the merge, repaid
-
-The merge's verification found two reds of this lane, each repaid in its own commit:
-
-- `fix(session-core): Write a time's decimal form with no index or overflow`. A17's
-  `decimal_text` and `decimal_digits` indexed their buffer and summed with the plain operators,
-  which `wz-session-core` denies in release code (its totality lints, `lib.rs`), so every crate
-  linted over it was red. The form is now written through a sink (`Sink`) that writes a byte only
-  where the buffer has one and refuses past it, so a `Decimal::Written` length has its NUL after it
-  by construction and not by the buffer's arithmetic; the literal is split into its sign, its
-  integer and fraction digits and its exponent by slices (`split_sign`, `split_digits`,
-  `read_exponent`), and every sum saturates, which is exact here: `scale` moves one step a byte
-  of the literal and the exponent is held at `u32::MAX`. The copy of a literal that fits is taken
-  through `get_mut(..=len)`. Tests: `the_longest_form_fills_the_buffer_to_its_nul` (a sign, 800
-  digits and a power under `-DECIMAL_EXPONENT`, which writes `DECIMAL_TEXT - 1` bytes and the
-  NUL: red with a buffer a byte short, or a writer that cuts the form), and two exponents past
-  `i64` in the corpus of
-  `a_decimal_written_for_a_platform_reader_reads_as_core_reads_the_literal` (red with an exponent
-  that wraps).
-- `fix(capi-pico): Import Arc in the advanced tests only beside its users`. A8 imported `Arc` in
-  `advanced.rs`'s tests for the tests that share a session, all of which run on the tokio engine;
-  the default build (the cooperative engine) had the import unused. It is gated as they are.
-
-A19's measurement is main's: no harness in the tree counts an advanced subscriber's receive.
-`pico-compare.sh subprofile` counts `count_sub`, a plain subscriber, which does not reach
-`OnSample`, so its receive Ir is unchanged by A19 on either engine by construction; the advanced
-subscriber's sample path is read in the explain report (`State::admit`, `hand_on`) of
-`pico-api-coop-nostd`.
-
-### 11.3 A red of the lint pass, repaid
-
-The next verification linted the crates over `wz-ext-pubsub` for the first time and found one
-red of this lane, which origin/main does not carry (its `declare_in` takes six arguments):
-`EngineSubscriber::declare_in` had grown to eight with the place it writes in and the forms it
-keeps, over clippy's `too_many_arguments` bound, so `wz-ext-pubsub`, `wz-capi-pico` and
-`wz-capi-c` were red under `-D warnings` and the nondefault-features gate with them.
-
-- `refactor(ext-pubsub): Hand a subscriber's two callbacks as one value`. The sample callback
-  and the miss listeners travel together everywhere: into the shared part (`write_shared_part`,
-  then `State::write_in`) and, refused, out of a declaration in one drop. They are one value now,
-  `Callbacks` (exported beside `LentCore`), which `declare_in`, `declare_with` and
-  `write_shared_part` take whole; `declare_in` is at seven. `declare` and
-  `declare_with_miss_listener` keep their signatures, so `wz-capi-c` is unchanged; the pico
-  door hands `Callbacks { on_sample, misses }`. No behaviour moves, so the existing tests hold
-  it: `a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder` (red if the
-  refusal stopped dropping the callbacks before the core goes back) and
-  `a_subscriber_is_declared_in_the_place_its_host_gives`. No size or Ir moves: the value is two
-  fields moved by value into the place they were moved into before.
+No harness in the tree counts an advanced subscriber's receive: `pico-compare.sh subprofile`
+counts `count_sub`, a plain subscriber, which does not reach `OnSample`, so its receive Ir is
+unchanged by A19 on either engine by construction; the advanced subscriber's sample path is read
+in the explain report (`State::admit`, `hand_on`) of `pico-api-coop-nostd`.
 
 ## 10. Rows for `contract-switches.md`
 
-The behaviours of this lane read as contract. `docs/c-abi-migration/contract-switches.md` is not on
-this branch's base; these rows go there under the next free ids when the file is merged (the
-`C-adv-` names are this document's only).
-
-| id | behaviour | wz | zenoh-pico (the line that shows it) | switch |
-|----|-----------|----|-------------------------------------|--------|
-| C-adv-1 | the sweep of the sources that went away | upstream's `gc_task`, per subscriber | none: a source's state leaves only with the subscriber's (`src/api/advanced_subscriber.c` @ `_z_id__ze_advanced_subscriber_timestamped_state_hashmap_clear(&state->_timestamped_states);`, in the state's clear) | `advanced-source-retention`, off in the preset |
-| C-adv-2 | what stamps an advanced put, and the `trusted-only` refusal | the node's HLC under the clock-quality policy | the session's `z_timestamp_new` (`src/api/advanced_publisher.c` @ `_Z_CLEAN_RETURN_IF_ERR(z_timestamp_new(timestamp, &sess_rc), _z_session_rc_drop(&sess_rc));`) | `advanced-node-clock`, off in the preset |
-| C-adv-3 | where samples are kept: the cache and the subscriber's held-back samples | the session's ring and fixed tables, no heap after open | the heap (`_z_sample_copy` into `z_malloc`'d entries, sorted maps) | none: the C library's no-heap contract (owner) |
-| C-adv-4 | a `_time` value whose number is malformed | refused as upstream refuses it, so the query takes no time filter; the grammar checked by wz and the number read by the C library's `strtod` on a unix host (A17) | its leading number is read and the rest ignored (`src/utils/time_range.c` @ `if (value == 0 && *err != '\0') {`, which refuses only a zero) | none: upstream's grammar; A17 keeps it |
-| C-adv-5 | the receive path's source info and timestamp | read with `pubsub-source-info` | read in every build (`src/protocol/codec/message.c` @ `_z_source_info_decode`) | none: a parity of accounting (O6) |
+The behaviours of this plane read as contract are rows of `contract-switches.md`, which holds
+their evidence and switch; the `C-adv-` names are this note's only. C-adv-1, the sweep of the
+sources that went away, is C17 (`advanced-source-retention`); C-adv-2, what stamps an advanced put
+and the `trusted-only` refusal, is C18 (`advanced-node-clock`); C-adv-3, the cache and held-back
+samples kept with no heap after open, is C19 (the C library's no-heap contract); C-adv-4, a
+`_time` value whose number is malformed refused as upstream refuses it, is C72 (A17 keeps it);
+C-adv-5, the receive path's source info read with `pubsub-source-info`, is a parity of accounting
+(O6), no row.
 
 ## 12. Each declaration against zenoh-pico's, read again (the shape lane)
 
@@ -467,7 +414,7 @@ lane as switch candidates) and what pico does in fewer bytes (shape, stepped her
 The reading is the explain report the sessions-shape lane left on 2026-11-28 for
 `pico-api-coop-nostd`, by inlined owner per symbol. It predates D-API-1 (section 6): it still
 links the source sweep (`sweep_tick`) and the node clock (`wz_node_time::node_clock` 485 bytes
-inside `ze_declare_advanced_publisher`), so what it shows of those two is the release library's
+inside `ze_declare_advanced_publisher`), so what it shows of those two is the all-doors library's
 and not the twin's. Per symbol:
 
 | declaration | wz (read) | zenoh-pico (read) |

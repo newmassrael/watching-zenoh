@@ -537,7 +537,16 @@ mod supervision {
         };
         unsafe {
             let mut made: zext_owned_time_base_t = std::mem::zeroed();
-            assert_eq!(zext_time_base_new(&mut made, &calls), Z_OK);
+            assert_eq!(
+                zext_time_base_new(
+                    &mut made,
+                    Box::leak(Box::new(
+                        wz_capi_pico::time_base::zext_time_base_storage_t::new()
+                    )),
+                    &calls
+                ),
+                Z_OK
+            );
             made
         }
     }

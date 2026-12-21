@@ -1,6 +1,8 @@
 # The lwIP and FreeRTOS host as a port of the cooperative engine
 
-Status: design note of stage 2 of the one-engine ruling of 2026-12-19: the lwIP and FreeRTOS host
+Status: design, 2026-12-19.
+
+Stage 2 of the one-engine ruling of 2026-12-19: the lwIP and FreeRTOS host
 moves out of `wz-session-lwip` and becomes a port of the cooperative engine, the way `os-host`
 and `os-zephyr` already are. This note writes no code and designs no trait and no type. It states
 what `wz-session-lwip` does today, which of its bodies are already implementations of the engine's

@@ -674,12 +674,6 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         self.walk.ended.clone()
     }
 
-    /// The reading of the session's clock the step's walk is at, in milliseconds: what its reads
-    /// stamp their datagrams with, the reading after the last wait of a run that waits.
-    pub fn walk_ms(&self) -> u64 {
-        self.walk.now_ms
-    }
-
     /// Whether the step's walk may read another datagram ([`StepReads`]'s `FaceRx::holds_input`):
     /// its begin did not end the session, its reads are below their bound, and none stopped inside
     /// a datagram the socket keeps.
@@ -1350,10 +1344,6 @@ where
             self.step.judge(now_ms, self.parts, sink);
         }
         false
-    }
-
-    fn time_now(&mut self) -> (u64, bool) {
-        (self.step.walk_ms(), false)
     }
 
     fn holds_input(&self) -> bool {

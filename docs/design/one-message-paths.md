@@ -1,5 +1,7 @@
 # The put and the receive of one small message
 
+Status: in progress, 2026-12-18.
+
 What one put of 8 bytes and one delivery of it cost the CPU, and the structure that makes both
 cheaper than the twin they are compared with. The figures are callgrind instructions per message
 of the pthread build, 144 puts a batch, one link, one subscriber; they count what a message runs,
@@ -14,7 +16,7 @@ Main's put no longer takes the session (`put_prepared`): the session's lock, its
 decision and the key's copies, about 720, are gone. Its receive is the pin's but for the let-go's
 memo of its inputs.
 
-## The idea
+## 1. The idea
 
 Between two messages of one stream nothing changes but the payload, and wz derives everything
 again for each. The twin does not: it keeps the bytes before the payload and the place they go to.
@@ -24,7 +26,7 @@ does the message's own work; a miss runs the general path, unchanged, which fill
 general body stays; nothing is decided twice, because what the cache holds is what that body
 decided, and what it stands on moves an epoch the hit reads.
 
-## Put
+## 2. Put
 
 | step | what | saves | put after |
 |---|---|---|---|
@@ -47,7 +49,7 @@ frame whole. What P2 reads is read here too, and a frame that is refused its roo
 gives the record back and takes no number, so the general path that follows finds the conduit as it
 was and waits, drops or cuts the message as it does any.
 
-## Receive
+## 3. Receive
 
 | step | what | saves | receive after |
 |---|---|---|---|
@@ -94,7 +96,7 @@ bytes before its payload and reads no record, and a plan answers one whose key a
 
 A frame whose records hit none of the four learns at most four of them and reads the rest through.
 
-### The delivery plan of a key a peer declared
+### 3.1 The delivery plan of a key a peer declared
 
 Where the build carries the receive key plans (`rx-key-plans`, off by default), past the four
 Pushes a reader keeps, a Push on a key its peer declared and names by its id alone is handed to the
@@ -136,7 +138,7 @@ with plans walks a key no alias names by (`SessionTables::walk_rows`, `WalkRows:
 plans buy time per message at a cost in code, so no image that holds its size against zenoh-pico
 carries them, and the profiles that measure time turn them on.
 
-## Size
+## 4. Size
 
 The caches are host forms': the MCU images must not grow, which each step's reading of the three
 images (`size_verdict`) says. P1 is the common code's and is weighed there. P6 is no capability: it
@@ -151,17 +153,17 @@ are every form's but the static policy's, in a build that carries them: their co
 matcher's walk, which every message that names no plan still takes, and their memory is the
 plans' table above. The images held against zenoh-pico are built without them and pay neither.
 
-## What is left
+## 5. What is left
 
 - The static policy walks the rows for every Push (`Storage::PlanPresence` is `Absent` there).
   Once the MCU receive cell is measured against zenoh-pico, a loss there is answered by a plan
   designed for the static policy, one that does not keep a second key buffer.
 - The entry and exit of a message stay in line; every other site's find, handle and let-go goes to
-  one body each, and an operation finds its row once (`docs/design/d6-one-lock.md` 14.3).
+  one body each, and an operation finds its row once (`docs/design/one-lock.md` 14.3).
 - The plans are read in place, one copy, under the session's hold; the two copies for readers
   apart from the control plane are not built yet.
 
-## What is not this document's
+## 6. What is not this document's
 
 The record's decoder (`docs/design/receive-one-reader.md`) and the get's send
 (`op-cost-declare-get-open.md`). The steps of that document's put section that P2 and P5 carry

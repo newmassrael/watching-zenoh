@@ -1,15 +1,13 @@
-# RFC 0001 A lane lands alone, and a verdict is keyed by what it read
+# Landing by lane, with verdicts keyed by what they read
 
-**Status**: proposal, 2026-11-26. The owner's instruction for this design: «land 도 비용 무시하고 가장
-장기적으로 궁극적인 방법으로, 학술적으로 교과서적으로 나누게 설계하고 병렬로 진행해». It is the first
-document of `docs/rfc/`; the numbering follows the bx repository's (four digits, then the rule the
-document states). Like every file under `docs/` it is a design note, not parsed by the atomic store.
-Line citations are at `add7382f4`. What bx has to change is written as a boundary and points at the bx
-RFC that owns it (section 6.5); this document does not decide bx's design.
+Status: in progress, 2026-12-22.
 
-It extends `docs/verdicts-in-the-fleet.md` (where the full gate gives its verdict) and the queue of bx
-RFC 0024 (one integrator per branch). It changes neither: it says what a landing unit is, what a
-verdict is keyed by, which lanes a change needs, and which stage judges what.
+RFC 0001 of `docs/rfc/` says what a landing unit is, what a verdict is keyed by, which lanes a
+change needs, and which stage judges what. It extends `docs/verdicts-in-the-fleet.md` (where the
+full gate gives its verdict) and the queue of bx RFC 0024 (one integrator per branch), and changes
+neither; what bx has to change is written as a boundary that points at the bx RFC owning it
+(section 6.5). Stages M1, M2, M3 and M7 have landed (section 10). Line citations are at
+`add7382f4`.
 
 ## 1. Summary
 
@@ -46,7 +44,7 @@ verdict is keyed by, which lanes a change needs, and which stage judges what.
   unit's defect or quarantined by a unit of its own, released after a stress sample and two consecutive
   green main runs, the rule `deploy/soft_jobs.json` already holds (section 8).
 - **One round per landing unit** (section 9), and a staged migration with a check and a rollback for
-  each stage (section 10). The gate-ledger lane now in progress is stages M1 (in part), M2 and M3.
+  each stage (section 10).
 - **Lanes run after a landing, not in front of it.** `land.sh` submits to the queue and runs no lane;
   the lanes a landing moved run once on the new `main`, by digest, into receipts, and a red re-runs
   that lane alone (section 7).
@@ -634,14 +632,10 @@ M1 to M4 need nothing from bx and proceed as parallel lanes; M1 and M2 share onl
 digest function, which M1 defines first. M5 waits on bx RFC 0034 and 0033. M6 needs M5 for its cost to
 fall, though its reading of the verdict file does not. M7 needs M2's store for its log.
 
-**The gate-ledger lane**, in progress beside this document, is the first cut of M1 (its layer lanes: the
-lane set and their inputs), M2 (content-addressed receipts; `verify-once.sh` with `--changed`,
-`--only-red` and `--all --reason`) and M3 (`verify-once.sh` as the post-merge run; `land.sh` runs no lane). To be those stages it holds
-what sections 4 and 5 require: receipts keyed by D(L, t), not by commit or by a HEAD fingerprint (the shape
-of `run-ci.sh --resume`, `scripts/run-ci.sh:369-375`, which invalidates on any edit); inputs derived from
-`cargo metadata` and the lane bodies, not from a trigger list; publication by `link(2)` with no overwrite;
-no receipt from a dirty tree; and author receipts never read as an admission. Where it differs, the
-difference is a follow-up unit of M1 to M3, not a reason to hold it.
+M1, M2, M3 and M7 have landed: `scripts/lib/lanes.toml` and its gate, `scripts/lib/lane_digest.py`,
+`scripts/lib/lane_input_closure.py`, `scripts/verify-once.sh` as the author stage and the post-merge
+run, and `deploy/quarantine.json` with `scripts/lib/quarantine_gate.py`. M4's bounds
+(`scripts/lib/land_unit.toml`) are not written.
 
 ## 11. Alternatives not taken
 

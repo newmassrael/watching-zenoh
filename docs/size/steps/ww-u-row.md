@@ -135,7 +135,7 @@ Every step keeps the tests that read a link's life, its receive and its close gr
 writes the record R1 leaves.
 
 R5 is withdrawn on a measurement. Naming the row by its place is the form
-`e2d-face-site-steps.md` 8.2 built first and measured in 8.7: each read by place checks the place
+`face-site-out-of-session-record.md` 8.2 built first and measured in 8.7: each read by place checks the place
 against the rows' count, reads the row's made mark and multiplies by the row's stride, about 35 B
 inlined at 46 reads in api, so that step stood at +509 B api by place and at -388 B with the one
 handle on the row (`3e925ea266`), nostd +1,203 against +31. `DirectPlaced` keeps that handle

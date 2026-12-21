@@ -1,4 +1,6 @@
-# Extension capabilities: the tests and gates that hold each one
+# Tests and gates that hold each extension capability
+
+Status: reference, 2026-12-15.
 
 An extension capability is a capability of a C ABI crate that the original the
 crate stands in for does not turn on: its row of `deploy/wz-config.toml` names
@@ -55,7 +57,7 @@ The first of these the reading found, and how many tests of that kind:
   it; `engine-not` and `engine-branch`, as in (a), shown where the ABI crate
   has none of the others.
 
-**(c) Shipped profiles** (`wz-capi-pico`): `both` for
+**(c) Full-capability profiles** (`wz-capi-pico`): `both` for
 `configs/profiles/host-peer-ext-admin.conf` and its single-threaded twin
 `host-peer-ext-admin-st.conf`, `mt` or `st` for one, `—` for neither.
 
@@ -200,7 +202,7 @@ them (`advanced`).
 | `switch-doors` | 13 | door ×4: `crates/wz-capi-c/src/session/coop_engine.rs:7864` `wz_capi_c_put_ext` | none | none | — | none |
 | `lease-expiry-close` | — | engine wz-session-core `lease-expiry-close` ×1: `crates/wz-session-core/src/session_actions/bundle_tests.rs:8856` | engine-not wz-session-core `lease-expiry-close` ×1: `crates/wz-session-core/src/session_actions/bundle_tests.rs:8903` | no door | — | none |
 
-The two shipped profiles are of the pico ABI, so column (c) is empty here, and
+The two full-capability profiles are of the pico ABI, so column (c) is empty here, and
 the register `docs/abi/capi-c/register.toml` has no `[[capability]]` row.
 
 ## 4. What holds every row at once
@@ -288,11 +290,11 @@ held to the `cfg` each door stands under and to the register, with the default
 library exporting no door of the table and the library a lane builds with
 capabilities on exporting the doors of those and of no other.
 
-**(c) Shipped profiles.** 61 capabilities are on in both, `session-step`,
-`config-drive` in the multi-threaded one alone, and 38 in neither. Shipped with
+**(c) Full-capability profiles.** 61 capabilities are on in both, `session-step`,
+`config-drive` in the multi-threaded one alone, and 38 in neither. On in them with
 no `door` or `form` test in the ABI crate: `declarations-synced-event`,
 `remote-declaration-watch`, `link-tls`, `tx-expiry-run`,
-`multicast-locator-keys`. Shipped with `none` under (b) behaviour: 26 of the 29
+`multicast-locator-keys`. On in them with `none` under (b) behaviour: 26 of the 29
 above.
 
 **(d) Register.** Every row of `wz-capi-pico` has an id. No row of `wz-capi-c`
@@ -431,7 +433,7 @@ Each row is read four times:
 3. **X as built against R**, for a row with a policy: the policy is at its
    default, which is upstream's, so the library that carries the capability
    puts upstream's bytes on the wire. This is the claim of section 4's fourth
-   line, read on the wire, and it is the form a deployment with extensions
+   line, read on the wire, and it is the form a build with extensions
    runs.
 4. **X with the capability acting against R: the control.** The two differ,
    in the way the row states. Without it a program that never reaches the

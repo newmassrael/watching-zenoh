@@ -49,7 +49,7 @@ Writable statics:
 
 | item | RAM B | replaced by | after | step |
 |---|---:|---|---:|---|
-| `wz_capi_coop::engine::owners::PROCESS` (`OwnerPool`) | 1,552 | the pool made at the first open and reached through one word (3.8) | 8 | RL-6 |
+| `wz_capi_coop::engine::owners::PROCESS` (`OwnerPool`) | 1,552 | its places as many as the build states (3.8.1); who owns a face said once, in the session's rows (3.8.2) | about 74 B a place, less 24 | RL-6 |
 | `wz_node_time::instruments::PROCESS` | 200 | read in 3.8: kept only where the C ABI's contract names a process-wide instrument | 8 or 200 | RL-6 |
 
 ## 3. The structures
@@ -198,11 +198,75 @@ No wz body changes for it here.
 
 Owner ruling 2026-12-19: one engine, allocation only at open; process-wide state belongs in the
 open-time context unless the C ABI's contract requires a process static. The owner pool is shared
-by every session of the process by design (one receive pool, as upstream's receive runtime); it is
-made at the first open and reached through one word, its width the program named kept as a word
-beside it, so a library no program opens holds 16 B. The instruments are opened by a door of
-their own, before any session; whether that door's contract names a process-wide instrument is
-read in the step, and cited there, before it is moved.
+by every session of the process by design (one receive pool, as upstream's receive runtime) and
+outlives any one session, so it stays a static: a pool made on the heap at the first open moves
+its bytes from `.bss` to the heap and takes none off (withdrawn, 2026-12-21). What the step takes
+off is the pool's own body: its places, and the second and third copies it keeps of who owns a
+face. The instruments are opened by a door of their own, before any session; whether that door's
+contract names a process-wide instrument is read in the step, and cited there, before it is moved.
+
+#### 3.8.1 The pool's places, as many as the build states (RL-6, step 1)
+
+- **Form.** `MOST_OWNERS` is the limit `MOST_RECEIVE_OWNERS` (`deploy/wz-config.toml`, Kconfig
+  `CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`), default 16, the bound the pool had. The per-owner arrays
+  and the state's slots are that many places. The width is a policy apart (owner's ruling
+  2026-12-22): the program's name, else `ZENOH_RUNTIME`'s rx workers, else 2, whatever the host's
+  CPUs (`OwnerPool::width`), as upstream's receive runtime has two workers unless the variable
+  names more. A width named past the places is refused, not narrowed: `name_read_team` answers
+  `ReadTeamRefused` and keeps the width it had, and an open under a variable that names more
+  answers `RuntimeVariableRefused::PastPlaces`, as every open after it. On a host of three CPUs or
+  more the default width is 2 where it was the CPUs; the test that holds it is
+  `the_pool_is_two_wide_where_nothing_names_a_width_whatever_the_cpus`.
+- **zenoh-pico.** No pool: each session's transport runs its own read task
+  (`src/transport/unicast/read.c:379`), as many as the sessions; `[limit.pico]` says so.
+- **Bytes.** The default images hold no pool (no `read-team`): 0 B. A build with the pool holds
+  about 74 B a place (34 B of per-owner words, 35 with `driven-reader`, and a slot of about 40 B):
+  a profile that states 2 takes about 1,036 B off, and runs the default width; a program or
+  variable that names more is then refused at the name or the open.
+
+#### 3.8.2 Who owns a face, said once (RL-6, step 2)
+
+The pool records which owner holds a face three times: the row's mark in the session's record
+(`Owners::give`, `owns`, `hand`, `release`, an atomic word a row in the session's own memory),
+the pool's `Slot::faces` (a `Vec<Face>` a place, under the pool's lock), and the owner's
+`OwnerLoop::entries`, which `OwnerPool::sync` rebuilds from the second at every change of the
+owner's share. zenoh-pico keeps one list, its transport's `_peers`
+(`include/zenoh-pico/transport/transport.h:230`), which its read task walks.
+
+- **Form.** The row's mark is the one record. A giver marks the row (`Owners::give`) and tells
+  the owner; the owner takes in the rows of the registered runs marked its own, each held in its
+  set by the owner itself; `choose` counts an owner's faces by the marks of the registered runs'
+  rows (at most `MAX_FACE_SETS` a run, read only at a give). A per-place count of faces would be
+  a second copy and is not kept unless a measured cost asks for it.
+- **The wait entry (`on`).** The entry a set holds is not always the face's present one: a
+  group's entry can change while the face is owned, and the owner's turn finds that by comparing
+  (`direct.rs` `own_pass`, `group_entry(..) != Some(owned.on)`) and gives the face back. So the
+  entry held is the owner's own fact, kept beside its set in `Owned::on`, and set by the owner's
+  own hold: the owner reads the face's present entry from the session (`site.facts().wait()`, the
+  value `give_owner` reads today) when it takes the row in, and holds that. A hold the set refuses
+  releases the mark and gives the row back to the seat, as a refused give does today.
+- **Ordering.** The giver's mark is a `Release` store (`Owners::give`) before the share's
+  `fetch_add(Release)` (`OwnerPool::tell`); the owner loads its share with `Acquire`
+  (`owner_turn`) before it loads the rows' marks with `Acquire`, so a share seen moved shows
+  every mark made before it.
+- **A stuck owner's faces.** `take_stuck` moves a face by the row's mark alone
+  (`PooledSession::hand`, a compare-exchange under the row's read slot, as today); the taker holds
+  the face in its own set at its next take-in. The stuck owner, back from its turn, finds the row
+  no longer marked its own (`own_pass` asks `owns` before each face's turn, as today) and lets go
+  of its own entry. Until then the link is held in both sets, which only the stuck owner's set, not
+  waited on while it is stuck, holds in excess.
+- **Stop and reclaim.** `reclaim` releases the calling owner's marks of the run
+  (`Owners::release`) and lets go of its own entries; it waits until no row of the run is marked
+  (`release_run` and the marks read in place of `holds_of` over `Slot::faces`), every other owner
+  giving its rows back as it finds the run over (`own_pass`, `wait_ms: None`).
+- **Deleted.** `struct Face`, `Slot::faces` (a `Slot` keeps its thread alone), the rebuild in
+  `OwnerPool::sync` from `Slot::faces`, `held` and `holds_of` over `Slot::faces`, the
+  `slot.faces` moves of `take_stuck` and `reclaim`, and the hold made by the giver in `give_held`.
+  `Registered::faces`, a count of the same marks, goes as well where reading the marks answers
+  every use of it, which the step reads first.
+- **Bytes.** Static: a `Vec`'s 24 B a place, 384 B at 16 places, 48 B at 2. Heap: a `Face` of
+  40 B (three words and a 16 B `WaitOn`) for each owned face, in a `Vec` a place whose first
+  growth reserves four. Read from the types, not measured.
 
 ## 4. What does not change
 

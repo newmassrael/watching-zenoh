@@ -1,5 +1,5 @@
 title = "the selector's parameters read once, into one value every reader takes"
-design = "docs/design/f5-get-one-row.md"
+design = "docs/design/get-as-one-session-row.md"
 section = "4"
 status = "withdrawn"
 families = ["query"]

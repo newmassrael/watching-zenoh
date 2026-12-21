@@ -362,18 +362,42 @@ impl StandingHome {
     }
 }
 
-/// The time source a node's clock reads, behind a pointer so the node can be handed a source other
-/// than the system clock (the application's own clock, or a frozen one in a test) without the
-/// type of the clock changing.
+/// The time source a node's clock reads. The system clock, or the process's registry in a build
+/// that reads one, lies in the clock itself, so the clock a session opens takes no memory of its
+/// own; a source the application owns (its own clock, or a frozen one in a test) lies behind a
+/// pointer, so the type of the clock does not change with it.
 #[cfg(feature = "time-hlc")]
-struct NodeEpoch(alloc::boxed::Box<dyn wz_session_core::epoch::EpochSource + Send + Sync>);
+enum NodeEpoch {
+    /// The system clock (`SystemEpoch`).
+    #[cfg(not(feature = "clock-source"))]
+    System,
+    /// The registered sources, or the system clock when there are none.
+    #[cfg(feature = "clock-source")]
+    Registered(crate::clock_registry::RegisteredOrSystem),
+    /// A source the application owns.
+    Own(alloc::boxed::Box<dyn wz_session_core::epoch::EpochSource + Send + Sync>),
+}
+
+#[cfg(feature = "time-hlc")]
+impl NodeEpoch {
+    /// The application's `source`.
+    fn own(source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static) -> Self {
+        Self::Own(alloc::boxed::Box::new(source))
+    }
+}
 
 #[cfg(feature = "time-hlc")]
 impl wz_session_core::epoch::EpochSource for NodeEpoch {
     fn try_since_epoch(
         &self,
     ) -> Result<wz_session_core::epoch::SinceEpoch, wz_session_core::epoch::EpochUnavailable> {
-        self.0.try_since_epoch()
+        match self {
+            #[cfg(not(feature = "clock-source"))]
+            Self::System => crate::timestamp_source::SystemEpoch.try_since_epoch(),
+            #[cfg(feature = "clock-source")]
+            Self::Registered(registry) => registry.try_since_epoch(),
+            Self::Own(source) => source.try_since_epoch(),
+        }
     }
 }
 
@@ -663,7 +687,7 @@ impl PlacedNodeHlc {
                     zid,
                     whatami,
                     enabled,
-                    crate::clock_registry::RegisteredOrSystem(registry),
+                    NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem(registry)),
                     StandingHome::Shared(registry),
                     stamping,
                     max_delta,
@@ -675,7 +699,7 @@ impl PlacedNodeHlc {
                     zid,
                     whatami,
                     enabled,
-                    crate::timestamp_source::SystemEpoch,
+                    NodeEpoch::System,
                     StandingHome::Own(alloc::boxed::Box::default()),
                     stamping,
                     max_delta,
@@ -704,7 +728,7 @@ impl PlacedNodeHlc {
             zid,
             whatami,
             enabled,
-            crate::clock_registry::RegisteredOrSystem(registry),
+            NodeEpoch::Registered(crate::clock_registry::RegisteredOrSystem(registry)),
             StandingHome::Shared(registry),
             policy.clock_quality_stamping(),
             limits,
@@ -727,7 +751,7 @@ impl PlacedNodeHlc {
             zid,
             whatami,
             enabled,
-            source,
+            NodeEpoch::own(source),
             StandingHome::Own(alloc::boxed::Box::default()),
             policy.clock_quality_stamping(),
             limits,
@@ -742,7 +766,7 @@ impl PlacedNodeHlc {
         zid: &[u8],
         whatami: WhatAmI,
         enabled: TimestampingEnabled,
-        source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
+        source: NodeEpoch,
         standing: StandingHome,
         stamping: wz_session_core::policy::ClockQualityStamping,
         limits: &RuntimeLimits,
@@ -770,7 +794,7 @@ impl PlacedNodeHlc {
         zid: &[u8],
         whatami: WhatAmI,
         enabled: TimestampingEnabled,
-        source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
+        source: NodeEpoch,
         standing: StandingHome,
         stamping: wz_session_core::policy::ClockQualityStamping,
         max_delta: Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused>,
@@ -934,7 +958,13 @@ impl NodeHlc {
         max_delta: Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused>,
     ) -> Self {
         PlacedNodeHlc::over_source_bounded(
-            zid, whatami, enabled, source, standing, stamping, max_delta,
+            zid,
+            whatami,
+            enabled,
+            NodeEpoch::own(source),
+            standing,
+            stamping,
+            max_delta,
         )
         .into()
     }
@@ -1730,12 +1760,12 @@ impl core::fmt::Debug for NodeHlcRef<'_> {
 #[cfg(feature = "time-hlc")]
 fn build_clock(
     zid: wz_session_core::sample::TimestampZid,
-    source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
+    source: NodeEpoch,
     standing: StandingHome,
     max_delta: wz_session_core::ntp64::Ntp64,
 ) -> NodeClock {
     NodeClock {
-        hlc: wz_session_core::hlc::Hlc::new(NodeEpoch(alloc::boxed::Box::new(source)), max_delta),
+        hlc: wz_session_core::hlc::Hlc::new(source, max_delta),
         zid,
         standing,
         unstamped: core::sync::atomic::AtomicU32::new(0),

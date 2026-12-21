@@ -27,7 +27,7 @@ use std::time::Duration;
 use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
     zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
-    zext_transport_new, zext_transport_t, ZEXT_LINK_OK,
+    zext_transport_new, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_OK,
 };
 use wz_capi_pico::closures::{
     zext_closure_replay_sample, zext_closure_replay_sample_move,
@@ -134,7 +134,16 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             now_ns: Some(now_ns),
             drop: None,
         };
-        assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+        assert_eq!(
+            zext_time_base_new(
+                &mut time_base,
+                Box::leak(Box::new(
+                    wz_capi_pico::time_base::zext_time_base_storage_t::new()
+                )),
+                &calls
+            ),
+            Z_OK
+        );
 
         let mut transport: zext_owned_transport_t = core::mem::zeroed();
         let links = zext_transport_t {
@@ -148,7 +157,14 @@ fn a_subscriber_dropped_after_a_step_ended_its_session_returns() {
             datagram_facts: 0,
             reserved: 0,
         };
-        assert_eq!(zext_transport_new(&mut transport, &links), Z_OK);
+        assert_eq!(
+            zext_transport_new(
+                &mut transport,
+                Box::leak(Box::new(zext_transport_storage_t::new())),
+                &links
+            ),
+            Z_OK
+        );
 
         let mut config: z_owned_config_t = core::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
