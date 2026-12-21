@@ -66,7 +66,7 @@ mod rows;
 use crate::duty_outbox::DutyOutbox;
 use crate::limit_binding::Quota;
 use crate::text_out::TextOut as _;
-use rows::{Mark, Place, Rows, EVERY_ROW};
+use rows::{Mark, Place, Rows};
 pub(crate) use rows::{ReadyWord, Retired, RunKeep};
 
 /// The id every link's machine is built under (SCE ADR 0045: the host gives a machine its id). A
@@ -463,53 +463,11 @@ impl Owed {
 }
 
 /// What a call on a link may leave due: the counts of what the rows hold due ([`Owed`]), and where
-/// the link's coming is marked ([`Mark`]), which every wake of a side of it sets, so no side that
-/// came is told to a waiter and left unmarked for its session's step.
+/// the link is marked as having something to read ([`Mark`]), which every wake of a side of it
+/// raises, so no side that came is told to a waiter and left unmarked for its session's step.
 struct Dues<'a> {
     owed: &'a mut Owed,
     mark: Mark,
-}
-
-/// The rows of a session's links that had something come since it last took them
-/// ([`crate::app_transport::ReadyAt::take`]): input, room, a link accepted, the answer to
-/// an open or the end. Each row is a bit, and one bit stands for every row: a row past the others,
-/// and every link of a session that lent the table no rows. What comes with time alone (a lease or
-/// a keep-alive due) marks nothing: the session reads its own due beside these.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ReadyRows(u32);
-
-impl ReadyRows {
-    /// No row.
-    pub const NONE: Self = Self(0);
-
-    /// Every row.
-    pub const ALL: Self = Self(EVERY_ROW);
-
-    /// The rows of the bits of a ready word, as its take answered them.
-    pub(crate) const fn of_bits(bits: u32) -> Self {
-        Self(bits)
-    }
-
-    /// The bits of a ready word these are.
-    pub(crate) const fn bits(self) -> u32 {
-        self.0
-    }
-
-    /// Whether no row is in these.
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
-    /// Whether the link of `handle` is to be read: its row is in these, or every row is.
-    pub fn holds(self, handle: LinkHandle) -> bool {
-        self.0 & (rows::bit_of(handle) | EVERY_ROW) != 0
-    }
-
-    /// These and `other`.
-    #[must_use]
-    pub fn with(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
 }
 
 /// What a table method left for the host to do, with no lock held: whether anything is due. What
@@ -1050,6 +1008,14 @@ impl Link {
         waiting || !self.rx.is_empty() || self.is_gone()
     }
 
+    /// Lower the `mark` of a link that holds bytes or datagrams once a read left it nothing more to
+    /// read.
+    fn lower_if_read(&self, mark: Mark) {
+        if !self.is_readable(false) {
+            mark.lower();
+        }
+    }
+
     /// Whether the program would take bytes sent on the link now, or the link has ended, which the
     /// send that follows meets.
     fn is_writable(&self) -> bool {
@@ -1142,7 +1108,7 @@ impl Link {
     /// there is one, kept to be woken once the host does what is due.
     fn wake(&mut self, dues: &mut Dues<'_>, waker: Option<Waker>) -> Effects {
         // Marked whether or not anyone waits: a step reads its session's rows by their marks.
-        dues.mark.set();
+        dues.mark.raise();
         match waker {
             Some(waker) => {
                 if self.wake_due.push(waker) {
@@ -1818,8 +1784,8 @@ impl AppLinkTable {
         self.rows.take_retired()
     }
 
-    /// Where the rows of `lender`'s run are marked as their links have something come, while the
-    /// run is linked: the word stays where it is until the run retires, after its lender withdrew
+    /// Where the rows of `lender`'s run are marked while their links have something to read, while
+    /// the run is linked, or `None` for a run of more rows than a word has bits: the word stays where it is until the run retires, after its lender withdrew
     /// it ([`Self::withdraw`]).
     pub(crate) fn ready_word(&self, lender: Lender) -> Option<NonNull<ReadyWord>> {
         self.rows.ready_of(lender)
@@ -2010,6 +1976,8 @@ impl AppLinkTable {
         row.handle = handle;
         row.link.reset(kind, queue);
         row.link.rows_of = lender;
+        // What the row's last link left marked is not the new one's, which has nothing to read.
+        Mark::of(lender.and_then(|lender| self.rows.ready_of(lender)), handle).lower();
         Some(handle)
     }
 
@@ -2132,11 +2100,12 @@ impl AppLinkTable {
     /// that came up answers `Open` whatever happened to it since, so the answer does not depend
     /// on when the session looks: its end is the link's, which its reads meet.
     pub fn poll_open(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> OpenProgress {
-        let Some(link) = self.link_mut(handle) else {
+        let Some((link, dues)) = self.link_owed(handle) else {
             return OpenProgress::Closed;
         };
         match link.state() {
             AppLinkState::Opening => {
+                dues.mark.lower();
                 keep(&mut link.opener, waker);
                 OpenProgress::Opening
             }
@@ -2390,14 +2359,10 @@ impl AppLinkTable {
         link.queued = link.queued.saturating_sub(copied);
         if copied > 0 {
             link.note_read(&mut dues);
-            // What the buffer had no room for is read at the session's next step.
-            if !link.rx.is_empty() {
-                dues.mark.set();
-            }
-            return StreamRead::Bytes(copied);
         }
-        if buf.is_empty() {
-            return StreamRead::Bytes(0);
+        link.lower_if_read(dues.mark);
+        if copied > 0 || buf.is_empty() {
+            return StreamRead::Bytes(copied);
         }
         if link.is_gone() {
             return StreamRead::End;
@@ -2473,10 +2438,7 @@ impl AppLinkTable {
             source,
         });
         link.datagram_read(&mut dues, len);
-        // The datagrams behind it are read at the session's next step.
-        if !link.rx.is_empty() {
-            dues.mark.set();
-        }
+        link.lower_if_read(dues.mark);
         DatagramRead::Datagram(taken)
     }
 
@@ -2501,6 +2463,7 @@ impl AppLinkTable {
             if link.is_gone() {
                 return DatagramRead::End;
             }
+            dues.mark.lower();
             keep(&mut link.reader, waker);
             return DatagramRead::Empty;
         }
@@ -2530,12 +2493,13 @@ impl AppLinkTable {
     ) -> AcceptRead<T> {
         // With no accepted link waiting, the listener's own row is all there is to read.
         if self.accepted_waiting == 0 {
-            let Some(link) = self.link_mut(listener) else {
+            let Some((link, dues)) = self.link_owed(listener) else {
                 return AcceptRead::End;
             };
             if link.is_gone() {
                 return AcceptRead::End;
             }
+            dues.mark.lower();
             keep(&mut link.reader, waker);
             return AcceptRead::Empty;
         }
@@ -2570,14 +2534,15 @@ impl AppLinkTable {
             if own.link.is_gone() {
                 return AcceptRead::End;
             }
+            mark.lower();
             keep(&mut own.link.reader, waker);
             return AcceptRead::Empty;
         };
         row.link.accepted_by = 0;
         self.accepted_waiting = self.accepted_waiting.saturating_sub(1);
-        // The links accepted behind it are taken at the session's next step.
-        if behind {
-            mark.set();
+        // A link accepted behind it, or the listener's end, is still to read.
+        if !own.link.is_readable(behind) {
+            mark.lower();
         }
         AcceptRead::Accepted(take(row.handle, row.link.remote.as_str()))
     }
@@ -4948,6 +4913,33 @@ mod tests {
         assert_eq!(gone.load(Ordering::SeqCst), 2, "each given back once");
     }
 
+    /// A run that keeps nothing is listed by no retirement: its lender may let its storage go as
+    /// soon as the run retires, so the table lists only a run whose keep it still gives back. The
+    /// CONTROL is a run lent with a keep, listed until its keep is taken. Turned red by a
+    /// retirement that lists a run that keeps nothing (`Rows::retire_if_done`), whose head the
+    /// table then reads in storage given back.
+    #[test]
+    fn a_run_that_keeps_nothing_is_listed_by_no_retirement() {
+        let queue = Quota::at_most(64);
+        let gone = Arc::new(AtomicUsize::new(0));
+        let (kept_storage, kept) = lent_storage(1, 0, queue);
+        let (bare_storage, bare) = lent_storage(1, 0, queue);
+        let mut table = AppLinkTable::new();
+        let kept = table
+            .lend_rows(kept, || RunKeep::of(Keep(Arc::clone(&gone))))
+            .expect("a tag");
+        let bare = table.lend_rows(bare, || None).expect("a tag");
+        table.withdraw(bare);
+        assert_eq!(table.rows.retired_runs(), 0, "the run that keeps nothing");
+        drop(bare_storage);
+        table.withdraw(kept);
+        assert_eq!(table.rows.retired_runs(), 1, "CONTROL: the run that keeps");
+        drop(table.take_retired());
+        assert_eq!(gone.load(Ordering::SeqCst), 1, "its keep given back once");
+        assert_eq!(table.rows.retired_runs(), 0, "taken");
+        drop(kept_storage);
+    }
+
     /// A table that goes while a session's rows are still lent to it drops each row where it
     /// lies, and with it what the row kept: a reader's waker is let go once. A run that retires
     /// drops its rows the same way. Turned red by a table whose drop leaves the lent rows
@@ -5583,156 +5575,149 @@ mod tests {
         assert_eq!(next_bytes(&mut table, any_port), None);
     }
 
-    /// The rows `lender`'s run marked since the last take, cleared, as its lease takes them.
-    fn take_ready(table: &AppLinkTable, lender: Lender) -> ReadyRows {
-        let word = table.ready_word(lender).expect("a linked run");
+    /// Whether `link`'s row is marked as having something to read, as its lease tells it.
+    fn marked(table: &AppLinkTable, lender: Lender, link: LinkHandle) -> bool {
+        let word = table.ready_word(lender).expect("a linked run with a word");
         // SAFETY: the run stays linked while the test holds its table and has not withdrawn it.
-        ReadyRows::of_bits(unsafe { word.as_ref() }.take())
+        unsafe { word.as_ref() }.marked(link)
     }
 
-    /// Each call of the program's that brings a link something marks that link's row and no
-    /// other's: the answer to its open, bytes, a link accepted on a listener, the end. A take
-    /// clears what it answers. Turned red by a wake that marks nothing (`Link::wake`), a mark of
-    /// the wrong row (`Mark::of`), or a take that leaves the word as it was (`ReadyWord::take`).
-    #[test]
-    fn a_program_call_marks_the_row_of_its_link_and_a_take_clears_it() {
+    /// A table whose session lent it `rows` rows of queues and one of none, a dial of the session's
+    /// for each that came up and was read empty, its storage kept past it.
+    fn lent_dials(rows: usize) -> (TestSpan, AppLinkTable, Lender, Vec<LinkHandle>) {
         let queue = Quota::at_most(64);
-        let (_storage, queues) = lent_storage(3, 1, queue);
+        let (storage, queues) = lent_storage(rows, 1, queue);
         let mut table = AppLinkTable::new();
         let lender = table.lend_rows(queues, || None).expect("a tag");
-        let dial = table
-            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
-            .unwrap();
-        let listener = table
-            .reserve_lent(AppLinkKind::StreamListen, queue, lender)
-            .unwrap();
-        let _ = take_ready(&table, lender);
-
-        let _ = table.opened(dial, ProgramOpen::Up);
-        let ready = take_ready(&table, lender);
-        assert!(
-            ready.holds(dial),
-            "the open's answer marks the dial: {ready:?}"
-        );
-        assert!(!ready.holds(listener), "and not the listener: {ready:?}");
-        assert_eq!(
-            take_ready(&table, lender),
-            ReadyRows::NONE,
-            "the take cleared it"
-        );
-
-        let _ = table.received(dial, b"abc", None).unwrap();
-        let ready = take_ready(&table, lender);
-        assert!(ready.holds(dial) && !ready.holds(listener), "{ready:?}");
-
-        let _ = table.opened(listener, ProgramOpen::Up);
-        let _ = take_ready(&table, lender);
-        let (accepted, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
-        let ready = take_ready(&table, lender);
-        assert!(
-            ready.holds(listener),
-            "an accept marks its listener: {ready:?}"
-        );
-        assert!(!ready.holds(dial), "{ready:?}");
-        assert_ne!(ready, ReadyRows::ALL, "no row past the word's bits");
-
-        let _ = table.event(accepted, ProgramEvent::Closed).unwrap();
-        let ready = take_ready(&table, lender);
-        assert!(ready.holds(accepted), "the end marks the link: {ready:?}");
-        assert!(!ready.holds(dial), "{ready:?}");
-    }
-
-    /// Of a run longer than the word's bits each of the first rows marks a bit of its own, and
-    /// every row past them the bit that stands for every row, which holds each link. Turned red by
-    /// a bit that wraps past the word (`ready_bit`), when a later row marks a first row's bit, or
-    /// a row past the bits that marks none.
-    #[test]
-    fn a_row_past_the_words_bits_marks_every_row() {
-        let queue = Quota::at_most(64);
-        let (_storage, queues) = lent_storage(33, 0, queue);
-        let mut table = AppLinkTable::new();
-        let lender = table.lend_rows(queues, || None).expect("a tag");
-        let links: Vec<LinkHandle> = (0..33)
+        let dials: Vec<LinkHandle> = (0..rows)
             .map(|_| {
-                table
+                let dial = table
                     .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
-                    .unwrap()
+                    .unwrap();
+                let _ = table.opened(dial, ProgramOpen::Up);
+                let empty = table.read_stream(dial, &mut [0u8; 4], None);
+                assert_eq!(empty, StreamRead::Empty);
+                dial
             })
             .collect();
-        let mut own = 0u32;
-        let mut every = 0usize;
-        for &link in &links {
-            let _ = take_ready(&table, lender);
-            let _ = table.opened(link, ProgramOpen::Up);
-            let ready = take_ready(&table, lender);
-            assert!(ready.holds(link), "link {link}: {ready:?}");
-            if ready == ReadyRows::ALL {
-                every += 1;
-                assert!(links.iter().all(|&other| ready.holds(other)));
-            } else {
-                assert_eq!(ready.bits().count_ones(), 1, "one row's bit: {ready:?}");
-                assert_eq!(own & ready.bits(), 0, "no two rows share a bit");
-                own |= ready.bits();
-            }
-        }
-        assert_eq!(
-            every, 2,
-            "the two rows past the word's 31 bits mark every row"
-        );
-        assert_eq!(own, EVERY_ROW - 1, "each of the 31 bits is a row's");
+        (storage, table, lender, dials)
     }
 
-    /// A read that leaves something queued marks its row again, so the next step reads the rest;
-    /// one that reads the queue empty does not. A stream read past its buffer and a datagram with
-    /// another behind it alike. Turned red by a read that does not mark again (`read_stream`,
-    /// `read_datagram`), or one that marks the row it read empty.
+    /// The answer to an open and the bytes that came each mark the row of their link and no
+    /// other's, the mark stands however often it is looked at, and the read that finds the row
+    /// with nothing more lowers it. Turned red by a wake that marks nothing (`Link::wake`), a bit
+    /// of another row (`ReadyWord::bit_of`), or a look that lowers what it finds
+    /// (`ReadyWord::marked`).
     #[test]
-    fn a_read_that_leaves_something_queued_marks_its_row_again() {
-        let queue = Quota::at_most(64);
-        let (_storage, queues) = lent_storage(2, 0, queue);
-        let mut table = AppLinkTable::new();
-        let lender = table.lend_rows(queues, || None).expect("a tag");
-        let stream = table
-            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
-            .unwrap();
-        let datagram = table
-            .reserve_open_lent(AppLinkKind::Datagram, queue, lender)
-            .unwrap();
-        let _ = table.opened(stream, ProgramOpen::Up);
-        let _ = table.opened(datagram, ProgramOpen::Up);
+    fn a_row_is_marked_from_what_the_program_brings_until_it_is_read_empty() {
+        let (_storage, mut table, lender, dials) = lent_dials(2);
+        let [fed, quiet] = dials[..] else {
+            unreachable!("two dials")
+        };
+        assert!(!marked(&table, lender, fed), "CONTROL: read empty");
+        let _ = table.received(fed, b"abc", None).unwrap();
+        for _ in 0..2 {
+            assert!(marked(&table, lender, fed), "a look lowers nothing");
+            assert!(!marked(&table, lender, quiet));
+        }
+        let mut buf = [0u8; 8];
+        assert_eq!(table.read_stream(fed, &mut buf, None), StreamRead::Bytes(3));
+        assert!(!marked(&table, lender, fed), "read empty");
+    }
 
+    /// Of three rows that came, a read of one leaves the other two marked: what one read passes
+    /// over is found by the next. Turned red by a read that lowers a row it did not read
+    /// (`Mark::lower`).
+    #[test]
+    fn a_read_of_one_row_leaves_the_others_that_came_marked() {
+        let (_storage, mut table, lender, dials) = lent_dials(3);
+        for &dial in &dials {
+            let _ = table.received(dial, b"in", None).unwrap();
+        }
+        let mut buf = [0u8; 8];
+        for (read, &dial) in dials.iter().enumerate() {
+            assert_eq!(
+                table.read_stream(dial, &mut buf, None),
+                StreamRead::Bytes(2)
+            );
+            for (at, &other) in dials.iter().enumerate() {
+                assert_eq!(marked(&table, lender, other), at > read, "row {at}");
+            }
+        }
+    }
+
+    /// A run of as many rows as a word has bits gives each a bit of its own; one row more, and the
+    /// run has no word, so the table is asked for each of its links and no bit two rows share is
+    /// lowered by the read of one. Turned red by a bit that wraps onto another row's
+    /// (`ReadyWord::bit_of`) or a run past the word that keeps it (`Run::ready_word`).
+    #[test]
+    fn a_run_of_more_rows_than_the_word_has_bits_has_no_word() {
+        let (_storage, mut table, lender, dials) = lent_dials(31);
+        for &dial in &dials {
+            let _ = table.received(dial, b"in", None).unwrap();
+            for &other in &dials {
+                assert_eq!(marked(&table, lender, other), other == dial);
+            }
+            let read = table.read_stream(dial, &mut [0u8; 8], None);
+            assert_eq!(read, StreamRead::Bytes(2));
+        }
+
+        let (_storage, mut table, lender, dials) = lent_dials(32);
+        assert!(table.ready_word(lender).is_none(), "33 rows");
+        let last = dials[31];
+        assert!(!table.poll_readable(last, None), "CONTROL: nothing came");
+        let _ = table.received(last, b"in", None).unwrap();
+        assert!(table.poll_readable(last, None));
+    }
+
+    /// A read that leaves something queued does not lower its row's mark, so the next step reads
+    /// the rest; one that reads the queue empty does. A stream read past its buffer and a datagram
+    /// with another behind it alike. Turned red by a read that lowers the mark over what it left
+    /// (`Link::lower_if_read`), or leaves it on the row it read empty.
+    #[test]
+    fn a_read_that_leaves_something_queued_leaves_its_row_marked() {
+        let (_storage, mut table, lender, dials) = lent_dials(2);
+        let stream = dials[0];
         let _ = table.received(stream, &[1u8; 10], None).unwrap();
-        let _ = take_ready(&table, lender);
         let mut buf = [0u8; 4];
         assert_eq!(
             table.read_stream(stream, &mut buf, None),
             StreamRead::Bytes(4)
         );
-        let ready = take_ready(&table, lender);
-        assert!(ready.holds(stream), "six bytes are left: {ready:?}");
+        assert!(marked(&table, lender, stream), "six bytes are left");
         let mut rest = [0u8; 64];
         assert_eq!(
             table.read_stream(stream, &mut rest, None),
             StreamRead::Bytes(6)
         );
-        assert_eq!(take_ready(&table, lender), ReadyRows::NONE, "read empty");
+        assert!(!marked(&table, lender, stream), "read empty");
 
+        let queue = Quota::at_most(64);
+        let (_lent, queues) = lent_storage(1, 0, queue);
+        let mut table = AppLinkTable::new();
+        let lender = table.lend_rows(queues, || None).expect("a tag");
+        let datagram = table
+            .reserve_open_lent(AppLinkKind::Datagram, queue, lender)
+            .unwrap();
+        let _ = table.opened(datagram, ProgramOpen::Up);
         let _ = table.received(datagram, b"one", None).unwrap();
         let _ = table.received(datagram, b"two", None).unwrap();
-        let _ = take_ready(&table, lender);
         let read = |table: &mut AppLinkTable| table.read_datagram(datagram, None, |_| ());
         assert!(matches!(read(&mut table), DatagramRead::Datagram(_)));
-        let ready = take_ready(&table, lender);
-        assert!(ready.holds(datagram), "a datagram is left: {ready:?}");
+        assert!(marked(&table, lender, datagram), "a datagram is left");
         assert!(matches!(read(&mut table), DatagramRead::Datagram(_)));
-        assert_eq!(take_ready(&table, lender), ReadyRows::NONE, "read empty");
+        assert!(!marked(&table, lender, datagram), "read empty");
+        let _ = table.event(datagram, ProgramEvent::Writable).unwrap();
+        assert!(matches!(read(&mut table), DatagramRead::Empty));
+        assert!(!marked(&table, lender, datagram), "found empty");
     }
 
-    /// A listener that holds another accepted link once one is taken is marked again; one whose
-    /// last is taken is not. Turned red by a take of an accepted link that does not mark its
-    /// listener again (`next_accepted`), or one that marks it with none left.
+    /// A listener is marked while a link it accepted waits to be taken, of two accepted until the
+    /// second is, and the link accepted marks its own row with its bytes. Turned red by a take of
+    /// an accepted link that lowers its listener's mark over the one behind (`next_accepted`), or
+    /// leaves it with none behind.
     #[test]
-    fn a_listener_with_an_accepted_link_left_is_marked_again() {
+    fn a_listener_is_marked_until_its_last_accepted_link_is_taken() {
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(2, 1, queue);
         let mut table = AppLinkTable::new();
@@ -5741,77 +5726,73 @@ mod tests {
             .reserve_lent(AppLinkKind::StreamListen, queue, lender)
             .unwrap();
         let _ = table.opened(listener, ProgramOpen::Up);
+        let next = |table: &mut AppLinkTable| table.next_accepted(listener, None, |link, _| link);
+        assert_eq!(next(&mut table), AcceptRead::Empty);
+        assert!(!marked(&table, lender, listener), "none accepted");
         let (first, _) = table.accepted(listener, "tcp/198.51.100.9:40005").unwrap();
         let (second, _) = table.accepted(listener, "tcp/198.51.100.9:40006").unwrap();
-        let _ = take_ready(&table, lender);
-        let next = |table: &mut AppLinkTable| table.next_accepted(listener, None, |link, _| link);
+        assert!(marked(&table, lender, listener));
         assert_eq!(next(&mut table), AcceptRead::Accepted(first));
-        let ready = take_ready(&table, lender);
-        assert!(ready.holds(listener), "the second waits: {ready:?}");
+        assert!(marked(&table, lender, listener), "the second waits");
         assert_eq!(next(&mut table), AcceptRead::Accepted(second));
-        assert_eq!(take_ready(&table, lender), ReadyRows::NONE, "none left");
+        assert!(!marked(&table, lender, listener), "none left");
     }
 
-    /// The rows taken hold a link by its own bit or the bit for every row; a link of the heap,
-    /// which no run marks, only by the bit for every row, which a session that lent no rows reads.
-    /// Turned red by a heap link held by a run's bit (`rows::bit_of`), or the bit for every row
-    /// not read as every link (`ReadyRows::holds`).
+    /// The end of a link is something to read: a close the program reports, its answer closed or
+    /// failed to a send, and the close of a link accepted and not taken, each with no byte beside
+    /// it, marks the row, and a read that finds the end leaves it so. Turned red by an end that
+    /// wakes no side of the link (`Link::drive`), or a read that lowers the mark of a link that
+    /// ended (`Link::is_readable`).
     #[test]
-    fn rows_taken_hold_a_heap_link_only_as_every_row() {
-        let queue = Quota::at_most(64);
-        let (_storage, queues) = lent_storage(1, 0, queue);
-        let mut table = AppLinkTable::new();
-        let lender = table.lend_rows(queues, || None).expect("a tag");
-        let lent = table
-            .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
-            .unwrap();
-        let heap = table.reserve(AppLinkKind::StreamDial, queue);
-        let _ = table.opened(heap, ProgramOpen::Up);
-        assert_eq!(
-            take_ready(&table, lender),
-            ReadyRows::NONE,
-            "a heap link marks no run"
-        );
-        let _ = table.opened(lent, ProgramOpen::Up);
-        let ready = take_ready(&table, lender);
-        assert!(ready.holds(lent) && !ready.holds(heap), "{ready:?}");
-        for link in [lent, heap] {
-            assert!(ReadyRows::ALL.holds(link), "every row holds link {link}");
-            assert!(!ReadyRows::NONE.holds(link));
+    fn an_end_alone_marks_the_row_and_stays() {
+        let (_storage, mut table, lender, dials) = lent_dials(3);
+        let [closed, refuses, fails] = dials[..] else {
+            unreachable!("three dials")
+        };
+        let _ = table.event(closed, ProgramEvent::Closed).unwrap();
+        for (link, answer) in [(refuses, ProgramSend::Closed), (fails, ProgramSend::Failed)] {
+            let SendGate::Go(ticket) = table.begin_send(link, None) else {
+                unreachable!("the link is up")
+            };
+            let _ = table.send_answered(ticket, 1, answer);
         }
-        assert!(!ReadyRows::of_bits(EVERY_ROW - 1).holds(heap));
-        assert_eq!(ready.with(ReadyRows::ALL).bits(), ready.bits() | EVERY_ROW);
+        for link in [closed, refuses, fails] {
+            assert!(marked(&table, lender, link));
+            let end = table.read_stream(link, &mut [0u8; 4], None);
+            assert_eq!(end, StreamRead::End);
+            assert!(marked(&table, lender, link), "an end is never read off");
+        }
     }
 
     /// The program's answer to a dial marks the dial's row whichever it is and whenever it comes:
-    /// up in the open's call, up later, refused. Turned red by an answer that wakes no side of the
-    /// link and so marks nothing (`AppLinkTable::opened`, `AppLinkTable::event`).
+    /// up in the open's call, up later, refused. A dial taking the row of a link that ended marked
+    /// is not marked by it. Turned red by an answer that wakes no side of the link and so marks
+    /// nothing (`AppLinkTable::opened`, `AppLinkTable::event`), or a row handed on with its last
+    /// link's mark (`AppLinkTable::take_row`).
     #[test]
-    fn an_answer_to_a_dial_marks_its_row() {
+    fn an_answer_to_a_dial_marks_its_row_and_a_row_taken_anew_is_unmarked() {
         let queue = Quota::at_most(64);
         let (_storage, queues) = lent_storage(3, 0, queue);
         let mut table = AppLinkTable::new();
         let lender = table.lend_rows(queues, || None).expect("a tag");
-        let mut dial = || {
+        let dial = |table: &mut AppLinkTable| {
             table
                 .reserve_open_lent(AppLinkKind::StreamDial, queue, lender)
                 .unwrap()
         };
-        let (now, later, refused) = (dial(), dial(), dial());
-        let _ = take_ready(&table, lender);
-        for (link, answer) in [
-            (now, ProgramOpen::Up),
-            (later, ProgramOpen::Pending),
-            (refused, ProgramOpen::Refused),
-        ] {
-            let _ = table.opened(link, answer);
-        }
-        let ready = take_ready(&table, lender);
-        assert!(ready.holds(now) && ready.holds(refused), "{ready:?}");
-        assert!(!ready.holds(later), "an open still under way: {ready:?}");
+        let (now, later, refused) = (dial(&mut table), dial(&mut table), dial(&mut table));
+        let _ = table.opened(now, ProgramOpen::Up);
+        let _ = table.opened(later, ProgramOpen::Pending);
+        let _ = table.opened(refused, ProgramOpen::Refused);
+        assert!(marked(&table, lender, now) && marked(&table, lender, refused));
+        assert!(!marked(&table, lender, later), "an open still under way");
+        assert_eq!(table.poll_open(later, None), OpenProgress::Opening);
         let _ = table.event(later, ProgramEvent::Connected).unwrap();
-        let ready = take_ready(&table, lender);
-        assert!(ready.holds(later) && !ready.holds(now), "{ready:?}");
+        assert!(marked(&table, lender, later));
+
+        let _ = table.release(refused);
+        let again = dial(&mut table);
+        assert!(!marked(&table, lender, again), "the row's last link ended");
     }
 
     /// The ready word lies in the bytes a run's head left over: the head is as long as it was
@@ -5822,9 +5803,9 @@ mod tests {
         assert_eq!(core::mem::size_of::<rows::Run>(), 40);
     }
 
-    /// A row a step finds marked shows it what the program wrote before the mark, in every
+    /// A row a look finds marked shows it what the program wrote before the mark, in every
     /// schedule and every store each read may take that the model checker searches. Turned red by
-    /// a mark with no release (`ReadyWord::mark`) or a take with no acquire (`ReadyWord::take`).
+    /// a mark with no release (`Mark::raise`) or a look with no acquire (`ReadyWord::marked`).
     #[cfg(feature = "model")]
     #[test]
     fn a_row_found_marked_shows_what_was_written_before_its_mark() {
@@ -5836,11 +5817,11 @@ mod tests {
                 let shared = Arc::clone(&shared);
                 spawn_fn(move || {
                     shared.0.store(42, Order::Relaxed);
-                    shared.1.mark(1 << 3);
+                    mark_in(&shared.1).raise();
                 })
                 .expect("a thread of the model")
             };
-            if shared.1.take() & (1 << 3) != 0 {
+            if shared.1.marked(in_row_3()) {
                 assert_eq!(
                     shared.0.load(Order::Relaxed),
                     42,
@@ -5851,32 +5832,85 @@ mod tests {
         });
     }
 
-    /// A program's mark made while a step takes the word and marks again a row it did not read is
-    /// kept, and so is the step's: neither overwrites the other, in every schedule the model
-    /// checker searches. Turned red by a take that reads and clears in two steps
-    /// (`ReadyWord::take`) or a mark that stores over the word (`ReadyWord::mark`).
+    /// The link the model checker's searches mark: the one in row 3 of a run.
     #[cfg(feature = "model")]
-    #[test]
-    fn a_mark_made_while_a_step_takes_and_marks_again_is_kept() {
-        use wz_host_sync::{model, spawn_fn};
-        model::check(|| {
-            let word = Arc::new(ReadyWord::new());
-            word.mark(1);
+    fn in_row_3() -> LinkHandle {
+        Place::at(1, 3).name(1)
+    }
+
+    #[cfg(feature = "model")]
+    fn mark_in(word: &ReadyWord) -> Mark {
+        Mark::of(Some(NonNull::from(word)), in_row_3())
+    }
+
+    /// Bytes the program brings while a step reads the row empty, in every schedule the model
+    /// checker searches: whichever comes first, the row is left marked where it holds bytes.
+    /// `raised_within` and `lowered_within` say whether each side moves the mark inside the hold of
+    /// the table it moved the bytes in, the program after it wrote them, as `Link::wake` and
+    /// `Link::lower_if_read` do.
+    #[cfg(feature = "model")]
+    fn search_a_read_beside_a_write(raised_within: bool, lowered_within: bool) {
+        use wz_host_sync::{model, spawn_fn, Mutex};
+        model::check(move || {
+            let shared = Arc::new((Mutex::new(1u32), ReadyWord::new()));
+            mark_in(&shared.1).raise();
             let program = {
-                let word = Arc::clone(&word);
-                spawn_fn(move || word.mark(1 << 2)).expect("a thread of the model")
+                let shared = Arc::clone(&shared);
+                spawn_fn(move || {
+                    let (queued, word) = &*shared;
+                    if !raised_within {
+                        mark_in(word).raise();
+                    }
+                    let mut queued = queued.lock();
+                    *queued += 1;
+                    if raised_within {
+                        mark_in(word).raise();
+                    }
+                })
+                .expect("a thread of the model")
             };
-            let taken = word.take();
-            word.mark(taken & 1);
+            let (queued, word) = &*shared;
+            if word.marked(in_row_3()) {
+                let mut left = queued.lock();
+                *left = 0;
+                if lowered_within {
+                    mark_in(word).lower();
+                }
+                drop(left);
+                if !lowered_within {
+                    mark_in(word).lower();
+                }
+            }
             program.join();
-            let left = word.take();
-            assert_eq!(left & 1, 1, "the row the step marked again was lost");
-            assert_eq!(
-                (taken | left) & (1 << 2),
-                1 << 2,
-                "the program's mark was lost"
+            assert!(
+                *queued.lock() == 0 || word.marked(in_row_3()),
+                "bytes are queued and no mark says so"
             );
         });
+    }
+
+    /// No schedule loses input: the mark moves with the bytes, in one hold of the table.
+    #[cfg(feature = "model")]
+    #[test]
+    fn a_row_left_holding_bytes_is_left_marked_in_every_schedule() {
+        search_a_read_beside_a_write(true, true);
+    }
+
+    /// CONTROL: a mark lowered once the hold that read the row empty is let go of lowers what came
+    /// since.
+    #[cfg(feature = "model")]
+    #[test]
+    #[should_panic(expected = "bytes are queued and no mark says so")]
+    fn a_mark_lowered_outside_the_hold_loses_input() {
+        search_a_read_beside_a_write(true, false);
+    }
+
+    /// CONTROL: a mark raised before the bytes are written is lowered by a read that finds none.
+    #[cfg(feature = "model")]
+    #[test]
+    #[should_panic(expected = "bytes are queued and no mark says so")]
+    fn a_mark_raised_before_the_write_loses_input() {
+        search_a_read_beside_a_write(false, true);
     }
 
     /// A listener takes its accepted links oldest first wherever their rows lie, none of another

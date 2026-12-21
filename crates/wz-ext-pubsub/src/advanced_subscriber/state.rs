@@ -1479,7 +1479,7 @@ pub struct State {
         feature = "advanced-recovery",
         any(test, feature = "callback-outlet", not(feature = "engine-host"))
     ))]
-    _own_hold: Option<Box<OwnHold>>,
+    _own_hold: Option<super::held::Leaked<OwnHold>>,
     /// What the hold-back does with a sample it has no room for (`HoldBack`).
     #[cfg(feature = "advanced-recovery")]
     overflow: Overflow,
@@ -1579,17 +1579,19 @@ impl State {
     /// [`Self::new`] over a sample callback in either of its forms.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     pub fn delivering_to(on_sample: OnSample, miss_handlers: MissHandlers) -> Self {
-        // The box stays where it is as it moves into the state, and the share with it.
+        // Kept where it is as it moves into the state, and the share with it.
         #[cfg(feature = "advanced-recovery")]
-        let mut own = Box::new(OwnHold {
+        let own = super::held::Leaked::new(OwnHold {
             share: None,
             span: PendingSpan::empty(),
         });
-        // SAFETY: the span is the share's alone while the state lives.
+        // SAFETY: the span is the share's alone while the state lives; `own` is this frame's alone
+        // until the state keeps it.
         #[cfg(feature = "advanced-recovery")]
         let held = unsafe {
-            own.share = lent_table(PendingSpan::at(NonNull::from(&mut own.span)));
-            Held::over(&mut own.share)
+            let at = own.at().as_ptr();
+            (*at).share = lent_table(PendingSpan::at(NonNull::from(&mut (*at).span)));
+            Held::over(&mut (*at).share)
         };
         Self {
             sources: Sources::new(),

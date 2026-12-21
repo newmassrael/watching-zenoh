@@ -530,6 +530,11 @@ mod tests {
     /// a closed session's refusal read as another.
     #[cfg(all(feature = "peer", feature = "link-tcp", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_open_sessions_entities_are_read_and_changed_through_their_doors() {
         use crate::abi::z_loaned_keyexpr_t;
         use crate::session::{

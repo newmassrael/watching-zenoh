@@ -184,7 +184,7 @@ mod tests {
         event: &DeclWatchEvent<'_>,
     ) {
         // The id is handed as the argument's address, which the test's call reads as a number.
-        let id = event.declaration_id().unwrap_or(0) as usize as *const core::ffi::c_void;
+        let id = core::ptr::without_provenance(event.declaration_id().unwrap_or(0) as usize);
         // SAFETY: the test's call reads its argument as a number, never through it.
         unsafe { call(id, context) };
     }
@@ -193,7 +193,7 @@ mod tests {
     unsafe extern "C" fn sum_ids(id: *const core::ffi::c_void, context: *mut core::ffi::c_void) {
         // SAFETY: as `count_call`.
         let counts = unsafe { &*context.cast::<[AtomicUsize; 2]>() };
-        counts[0].fetch_add(id as usize, Ordering::SeqCst);
+        counts[0].fetch_add(id.addr(), Ordering::SeqCst);
     }
 
     /// A C program's drop: counts in the second counter.

@@ -13,11 +13,12 @@
 (* the mark again from 0 and drops the program's read.                     *)
 (*                                                                         *)
 (* The program holds the time base; a session's engine holds it as well,   *)
-(* by the room of its word that the clock moved on, which it takes at its  *)
-(* open. Each thread that reads the session's clock beside it holds the    *)
-(* ENGINE for its readings, so the engine closes only after them; the      *)
-(* close lets go of the PARTS of its state, any of which may read the      *)
-(* clock as it goes, and of the word's room LAST.                          *)
+(* by the watch of its word that the clock moved on (TimeBaseWatch, a node *)
+(* of the time base's one list of watches), which it takes at its open.    *)
+(* Each thread that reads the session's clock beside it holds the ENGINE   *)
+(* for its readings, so the engine closes only after them; the close lets  *)
+(* go of the PARTS of its state, any of which may read the clock as it     *)
+(* goes, and of the word's watch LAST.                                     *)
 (*                                                                         *)
 (* Each constant that is a part of the protocol can be switched off, and   *)
 (* TLC must then find a violation.                                         *)
@@ -44,8 +45,8 @@
 (*   The open's watch of the session's wake is replaced before the parts   *)
 (*     go (crates/wz-capi-coop/src/engine/open.rs:304); that order is the  *)
 (*     wake's, not the clock's, and is not modelled.                       *)
-(*   A wait of a room holds the time base as a hold does (time_base.rs:831)*)
-(*     and is not modelled apart.                                          *)
+(*   A wait holds no time base and is not modelled: once the last hold     *)
+(*     goes, it reads the time base as past every deadline.                *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -56,7 +57,7 @@ CONSTANTS Readers,       \* the threads that read the session's clock beside it:
           MaxTime,       \* the program's latest time, for a finite exploration
           MaxLeases,     \* the leases installed one after another
           MaxReads,      \* the readings each thread makes
-          LastHoldOrder, \* the word's room goes after every part (open.rs:300-304)
+          LastHoldOrder, \* the word's watch goes after every part (open.rs:300-304)
           EngineHold,    \* a reading thread holds the engine (owners.rs:1239, :1265)
           EpochCheck,    \* a reading of another lease gives Top (time_base.rs:610)
           MarkReset,     \* the last hold's drop starts the mark from 0 (time_base.rs:720)
@@ -153,8 +154,8 @@ ProgramDrop ==
     /\ LetGo
     /\ UNCHANGED <<clock, given, engine, sref, eheld, closing, rd, hist>>
 
-\* A session opens on the first lease: the room of its word is a hold
-\* (crates/wz-capi-coop/src/time_base.rs:102, TimeBaseHold::reserve, time_base.rs:801).
+\* A session opens on the first lease: the watch of its word is a hold
+\* (crates/wz-capi-coop/src/time_base.rs, clock_moves; TimeBaseWatch::new).
 Open ==
     /\ engine = "none" /\ progHold /\ epoch = 1
     /\ engine' = "open"
@@ -174,7 +175,7 @@ Leave(r) ==
     /\ UNCHANGED <<tb, progHold, engine, sref, closing, rd, hist>>
 
 \* The engine's last hold goes: its state is let go of (open::let_go_state, open.rs:252), the
-\* word's room taken out of the config first (:300-304) and dropped after every part.
+\* word's watch taken out of the config first (:300-304) and dropped after every part.
 Close_ ==
     /\ engine = "open"
     /\ EngineHold => \A r \in Readers : ~eheld[r]
@@ -189,7 +190,7 @@ PartsDone ==
     /\ engine' = IF LastHoldOrder THEN engine ELSE "closed"
     /\ UNCHANGED <<tb, progHold, sref, eheld, rd, hist>>
 
-\* The word's room goes, a hold let go of.
+\* The word's watch goes, a hold let go of.
 WordDrop ==
     /\ closing = "word"
     /\ LetGo

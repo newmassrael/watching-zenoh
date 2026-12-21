@@ -124,7 +124,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Option<TakenGet<F, P>> {
         let (handle, end) = self.next_to_end(picked, cursor)?;
         let claim = matches!(picked, GetsPicked::Claim(_));
-        let row = self.kept_pending_get_mut(handle)?;
+        // Read in place: a call that runs names the whole row, which a reference that may change
+        // it would end.
+        let row = self.kept_pending_get(handle)?;
         // A stop is written before anything is lent or begun, so no call made after it hands.
         let end = match picked.stops() {
             Some(stop) => {
@@ -141,7 +143,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "storage-profile")]
         let (held, hands) = {
             let mut chain = if claim && end.hands_held(at_deadline) {
-                core::mem::take(&mut row.held)
+                row.held.take()
             } else {
                 crate::reply_hold::HeldChain::default()
             };

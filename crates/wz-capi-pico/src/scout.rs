@@ -253,7 +253,9 @@ pub(crate) struct HelloState {
 #[repr(C)]
 pub(crate) struct OwnedHello {
     hello: HelloState,
-    _locators: Box<OwnedStringArray>,
+    /// The box of the array, held by its place: a box moved in would end the pointer the hello
+    /// lends. Let go at the drop.
+    locators: core::ptr::NonNull<OwnedStringArray>,
 }
 
 #[cfg(test)]
@@ -276,10 +278,18 @@ impl OwnedHello {
         whatami: z_whatami_t,
         locators: Box<OwnedStringArray>,
     ) -> Result<Box<Self>, NoRoom> {
-        try_box(Self {
-            hello: HelloState::lent(zid, whatami, &locators),
-            _locators: locators,
-        })
+        let locators = core::ptr::NonNull::from(Box::leak(locators));
+        // SAFETY: the array just let go of by its box, which the hello holds until its drop.
+        let hello = HelloState::lent(zid, whatami, unsafe { locators.as_ref() });
+        try_box(Self { hello, locators })
+    }
+}
+
+#[cfg(test)]
+impl Drop for OwnedHello {
+    fn drop(&mut self) {
+        // SAFETY: the box `Self::owning` let go of, taken back once.
+        drop(unsafe { Box::from_raw(self.locators.as_ptr()) });
     }
 }
 
@@ -1881,6 +1891,10 @@ mod tests {
     /// past what `zext_scout_storage_size` answers.
     #[cfg(feature = "os-host")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test scouts over the host's interfaces and sockets, which isolation keeps from the interpreter"
+    )]
     fn a_window_writes_nothing_outside_the_storage_it_is_lent() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2049,6 +2063,10 @@ mod tests {
     /// because another thread scouts.
     #[cfg(feature = "os-host")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test scouts over the host's interfaces and sockets, which isolation keeps from the interpreter"
+    )]
     fn two_threads_that_scout_at_once_both_complete() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 

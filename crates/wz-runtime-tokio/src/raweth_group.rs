@@ -281,6 +281,11 @@ mod tests {
     /// A put leaves for the destination its key maps to, from the link's own MAC, and arrives
     /// as one datagram attributed to that MAC.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test sends through a pair of datagram sockets, which the interpreter does \
+                  not have"
+    )]
     async fn a_put_goes_where_its_key_maps_and_is_attributed_to_its_source() {
         let (mut left, mut right) = pair(
             "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,demo/b/**#02:00:00:00:00:bb#0005",
@@ -320,6 +325,11 @@ mod tests {
 
     /// A frame from a source the whitelist does not name is not delivered, and the next one is.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test sends through a pair of datagram sockets, which the interpreter does \
+                  not have"
+    )]
     async fn a_source_the_whitelist_does_not_name_is_dropped() {
         let (left, mut right) = pair(
             "reth/02:00:00:00:00:01",
@@ -359,6 +369,11 @@ mod tests {
     /// route of `None` per fragment) sends them to the first entry and reds the assert.
     #[cfg(feature = "transport-fragmentation")]
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test sends through a pair of datagram sockets, which the interpreter does \
+                  not have"
+    )]
     async fn the_fragments_of_a_message_go_where_its_key_maps() {
         let endpoint =
             "reth/02:00:00:00:00:01#mapping=demo/a#02:00:00:00:00:aa#,demo/b/**#02:00:00:00:00:bb#";
@@ -412,6 +427,11 @@ mod tests {
     /// The link frames to what a raweth frame holds, the widest header its mapping makes taken
     /// off.
     #[tokio::test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test sends through a pair of datagram sockets, which the interpreter does \
+                  not have"
+    )]
     async fn the_frame_budget_is_the_frame_less_its_widest_header() {
         let (plain, tagged) = pair(
             "reth/02:00:00:00:00:01",

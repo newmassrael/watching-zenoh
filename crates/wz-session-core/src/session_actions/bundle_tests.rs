@@ -1039,7 +1039,7 @@ fn a_send_through_a_stale_handle_is_writer_gone_and_closes_the_gate() {
 /// the link open, and a frame handed over once the link was retired, whose writer reads as gone.
 /// Handed straight to the seam every frame leaves by, so no window or gate of a send stands
 /// between. Turned red by a cause the emit does not count, or by a written frame counted.
-#[cfg(all(feature = "link-loss-count", feature = "codec-push"))]
+#[cfg(all(feature = "link-loss-count", feature = "codec-push", wz_emits_bytes))]
 #[test]
 fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
     let (actions, link) = bundle();
@@ -1891,7 +1891,7 @@ fn an_unbatched_link_opens_no_window_whoever_asks() {
 /// A query's `Final` written with the default QoS, the one zenoh-pico's carries, beside another
 /// sender on the same conduit, under a queue that drops a message that may be dropped at once
 /// behind a sender (`HeldDrop::DropAtOnce`), in every schedule of the two senders: a queue that
-/// sends every Final as one that may not be dropped (`TxQueueConf::finals_block`, pico's) has it
+/// sends every Final as one that may not be dropped (`TxQueueConf::answers_block`, pico's) has it
 /// wait for a holder it meets, so both reach the link in each of them; one that sends it by the
 /// QoS it carries (zenoh's) drops it where it meets the holder, which some schedule does: the
 /// CONTROL that the search holds the conduit in front of it. The other sender's Final blocks, and
@@ -1913,7 +1913,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
             let link = Arc::new(CountingLink::default());
             let mut params = params();
             params.tx_queue.held_drop = HeldDrop::DropAtOnce;
-            params.tx_queue.finals_block = blocks;
+            params.tx_queue.answers_block = blocks;
             let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
                 sink_of(&link),
                 params,
@@ -1967,7 +1967,7 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
         assert_eq!(
             dropped.load(Ordering::SeqCst) > 0,
             !blocks,
-            "a queue whose finals_block is {blocks}: whether a schedule dropped the Final"
+            "a queue whose answers_block is {blocks}: whether a schedule dropped the Final"
         );
     }
 }
@@ -6770,7 +6770,10 @@ mod staged_replies {
     #[cfg(all(feature = "query-reply-err", feature = "pubsub-encoding"))]
     use crate::session_actions::SentReply;
 
-    fn staged<'a>(keyexpr: &'a str, responder: Option<(&'a [u8], u32)>) -> ReplyParts<'a> {
+    pub(super) fn staged<'a>(
+        keyexpr: &'a str,
+        responder: Option<(&'a [u8], u32)>,
+    ) -> ReplyParts<'a> {
         ReplyParts {
             rid: 5,
             keyexpr,
@@ -7963,16 +7966,25 @@ mod facts_lock {
     }
 
     /// A wait for room stated for the link is the one its senders read, none read as the
-    /// session's, and a reopen keeps it. Turned red by `wait_before_close` read off the session's
-    /// parameters alone, or a reopen that clears the stated wait.
+    /// session's, and a reopen keeps it; a sender that holds its message waits it whole, and one
+    /// that waits inside its call within what the lease leaves the KeepAlive. Turned red by
+    /// `wait_before_close` read off the session's parameters alone or bounded by the lease, or a
+    /// reopen that clears the stated wait.
     #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
     #[test]
     fn a_stated_send_wait_is_the_links_and_kept_by_a_reopen() {
         let (actions, _link) = bundle();
-        let session =
-            core::time::Duration::from_micros(super::params().tx_queue.wait_before_close_us);
+        let session_us = super::params().tx_queue.wait_before_close_us;
+        assert!(
+            actions.lease_left_us() < session_us,
+            "CONTROL: the lease leaves less than the session's wait"
+        );
         assert_eq!(actions.stated_send_wait_us(), None, "the session's");
-        assert_eq!(actions.wait_before_close(), session);
+        assert_eq!(
+            actions.wait_before_close(),
+            core::time::Duration::from_micros(session_us)
+        );
+        assert_eq!(actions.blocking_wait_us(), actions.lease_left_us());
         actions.state_send_wait(150_000);
         assert_eq!(actions.stated_send_wait_us(), Some(150_000));
         assert_eq!(
@@ -8153,6 +8165,45 @@ mod facts_lock {
                     "{value:?}: the lease the OpenSyn advertised, {advertised}"
                 );
                 assert_eq!(actions.adopted_lease_ms(), held, "{value:?}: {advertised}");
+            }
+        }
+        assert!(read > 0, "the build's domain holds a value of link-lease");
+    }
+
+    /// A line that spoke just after its keep-alive's tick began is silent two intervals before its
+    /// KeepAlive is due, and a message that may not be dropped then keeps that KeepAlive behind
+    /// its whole wait for room (`wait_before_close`): the two together stay inside the lease the
+    /// peer may hold a dialled link for, the smaller of its own and the one the peer's OpenAck
+    /// advertised (`SessionLinkActions::paced_lease_ms`), at the session's default times and
+    /// where the peer's is the shorter, under either `link-lease` rule. CONTROL: the session's wait
+    /// is longer than what each lease leaves past two intervals. Turned red by a wait bounded by
+    /// the session's parameters alone, or by a lease as a whole.
+    #[cfg(feature = "codec-open-body")]
+    #[test]
+    fn a_keep_alive_behind_a_blocking_wait_leaves_within_the_lease_the_peer_holds() {
+        use crate::policy::LinkLease;
+        let own = super::params().lease_ms;
+        let wait_us = super::params().tx_queue.wait_before_close_us;
+        let mut read = 0;
+        for advertised in [own * 2 / 5, own] {
+            for value in [LinkLease::Peers, LinkLease::DiallerAdopts] {
+                let Some((actions, _link)) = super::bundle_with_link_lease(value) else {
+                    continue;
+                };
+                read += 1;
+                assert!(actions.admit_open_ack(actions.kernel_peer(), advertised, 0, Ok(None)));
+                let held_us = advertised.min(own) * 1_000;
+                let interval_us = actions.keepalive_interval_ms() * 1_000;
+                assert!(
+                    wait_us > held_us - 2 * interval_us,
+                    "CONTROL: {value:?}: {advertised}"
+                );
+                let waited_us = actions.blocking_wait_us();
+                let silent_us = 2 * interval_us - 1 + waited_us;
+                assert!(
+                    silent_us < held_us,
+                    "{value:?}: silent {silent_us} us where the peer holds the link {held_us} us"
+                );
             }
         }
         assert!(read > 0, "the build's domain holds a value of link-lease");
@@ -8546,6 +8597,49 @@ mod batch_budget {
             usize::from(below),
             "a peer below both bounds is the budget"
         );
+    }
+}
+
+/// A frame of one byte handed to `link` by `route` as the build hands its frames over: as bytes
+/// where it hands them beside a ring's records (`wz_emits_bytes`), and written in the link's ring
+/// record otherwise, as every frame of such a build is (`TxRoute::send_lent_on`).
+#[cfg(all(
+    feature = "transport-keepalive",
+    any(
+        wz_emits_bytes,
+        all(
+            feature = "tx-lend-only",
+            feature = "session-unicast",
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        )
+    )
+))]
+fn hand_frame(
+    route: &crate::transport_tx::TxRoute<'_, PlainRuntime>,
+    link: &crate::transport_tx::LinkTx<PlainRuntime>,
+    class: Reliability,
+    priority: crate::qos::Priority,
+) {
+    #[cfg(wz_emits_bytes)]
+    route.emit(
+        link,
+        &[0x04],
+        None,
+        class,
+        priority,
+        crate::transport_tx::Handover::Queued,
+    );
+    #[cfg(not(wz_emits_bytes))]
+    {
+        let one = crate::transport_tx::lent_write(|room: &mut [u8]| {
+            let to = room
+                .first_mut()
+                .ok_or(sce_forge_runtime::codec::CodecError::BufferOverflow)?;
+            *to = 0x04;
+            Ok(1)
+        });
+        let _ = route.send_lent_on(link, class, priority, 1, &one);
     }
 }
 
@@ -9776,6 +9870,9 @@ mod link_stamps {
         u64,
     ) {
         let (actions, link) = bundle();
+        // A build whose link writes every frame in its ring's record writes its KeepAlive there.
+        #[cfg(wz_ring_place)]
+        link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
         actions.enter_established();
         actions.link.arm_keepalive();
         assert_eq!(
@@ -10237,7 +10334,18 @@ mod link_stamps {
     /// feature has no other kind of link. Turned red by a hand-over that leaves the line unmarked
     /// (the mark compiled only with the feature), or by a deadline read from anything but the
     /// establishment and the tick.
-    #[cfg(feature = "transport-keepalive")]
+    #[cfg(all(
+        feature = "transport-keepalive",
+        any(
+            wz_emits_bytes,
+            all(
+                feature = "tx-lend-only",
+                feature = "session-unicast",
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            )
+        )
+    ))]
     #[test]
     fn every_frame_handed_to_a_link_that_writes_inline_marks_its_line() {
         use crate::qos::Priority;
@@ -10252,14 +10360,7 @@ mod link_stamps {
         ];
         for (n, (class, priority)) in frames.into_iter().enumerate() {
             actions.link.tx.transmitted.clear();
-            actions.tx.emit_on_link(
-                &actions.link.tx,
-                &[0x04],
-                None,
-                class,
-                priority,
-                crate::transport_tx::Handover::Queued,
-            );
+            super::hand_frame(&actions.route(), &actions.link.tx, class, priority);
             assert!(
                 actions.link.tx.transmitted.spoke(),
                 "frame {n} marks the line"
@@ -10278,15 +10379,23 @@ mod link_stamps {
     }
 
     /// A link with a writer queue that has written nothing yet, and a carriage of its own for
-    /// best-effort frames.
-    #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+    /// best-effort frames, handed each frame as bytes (`wz_emits_bytes`).
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
     #[derive(Default)]
     struct QueuedLink {
         /// How many writes the session handed the link.
         written: core::sync::atomic::AtomicUsize,
     }
 
-    #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
     impl crate::link::BoxedLinkDriver for QueuedLink {
         fn send_blocking(
             &self,
@@ -10320,7 +10429,11 @@ mod link_stamps {
     /// by its own writes: one judge at the end of the first tick sends one keepalive on the link
     /// and one on its companion. Turned red by a build with the feature that marks the line for a
     /// queued data frame or for a frame carried apart, or that sends no companion keepalive.
-    #[cfg(all(feature = "transport-keepalive", feature = "link-wire-reports"))]
+    #[cfg(all(
+        feature = "transport-keepalive",
+        feature = "link-wire-reports",
+        wz_emits_bytes
+    ))]
     #[test]
     fn a_link_that_reports_its_writes_keeps_each_carriage_by_its_own_writes() {
         use crate::lease::KeepAliveCheckOutcome as K;
@@ -10407,6 +10520,9 @@ mod keep_alive_pace {
         u64,
     ) {
         let link = alloc::sync::Arc::new(super::CountingLink::default());
+        // A build whose link writes every frame in its ring's record writes its KeepAlive there.
+        #[cfg(wz_ring_place)]
+        link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
         let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
         let mut params = super::params();
         params
@@ -10451,13 +10567,11 @@ mod keep_alive_pace {
         if route.clock.is_some() {
             route.clock = Some(&clock);
         }
-        route.emit(
+        super::hand_frame(
+            &route,
             &actions.link.tx,
-            &[0x04],
-            None,
             crate::reliability::Reliability::Reliable,
             crate::qos::Priority::Control,
-            crate::transport_tx::Handover::Queued,
         );
     }
 
@@ -13352,6 +13466,29 @@ mod room_ask {
         }
     }
 
+    /// A reply whose frame its link's stream took no byte of is named as gone nowhere, so its
+    /// queryable is told, and is not counted as one the session could not write, nor answered by an
+    /// Err in its place; the next one goes. CONTROL: the reply was handed over. Turned red by a reply
+    /// its link let go of named as sent, which lets a get end as answered without it.
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_reply_its_stream_took_nothing_of_is_named_as_gone_nowhere() {
+        use crate::session_actions::SentReply;
+        let (link, actions) = untaken(true);
+        let reply =
+            || actions.send_reply_or_err(&super::staged_replies::staged("demo/asked", None));
+        assert_eq!(reply(), None);
+        assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+        assert_eq!(actions.unwritable_replies(), 0);
+        link.untaken.store(false, Ordering::SeqCst);
+        assert_eq!(reply(), Some(SentReply::Own));
+        assert_eq!(link.sent().len(), 1);
+    }
+
     /// A chain of fragments ends at the first its stream took nothing of: none behind it is handed
     /// to the link, as zenoh-pico's chain ends where its socket failed. CONTROL: the message is
     /// longer than a frame, which the same put on a link that takes it shows. Turned red by a chain
@@ -13425,17 +13562,31 @@ mod room_ask {
         );
     }
 
-    /// A Final its link has no room for, on a session that waits, written with the default QoS,
-    /// which names the congestion control that drops: a queue that sends it by that QoS (zenoh's)
-    /// waits for room as a droppable message does (CONTROL), and one that sends every Final as one
-    /// that may not be dropped (`TxQueueConf::finals_block`, pico's) as a blocking put does, so its
-    /// Final is never the congestion drop of a message that may be dropped. With room, the two
-    /// queues write the same bytes: the class a Final is sent in is not written. Turned red by a
-    /// Final sent in the class of the QoS it carries under pico's queue, or by that class written
+    /// A reply and a Final their link has no room for, on a session that waits, each written with the
+    /// default QoS, which names the congestion control that drops: a queue that sends it by that QoS
+    /// (zenoh's) waits for room as a droppable message does (CONTROL), and one that sends every answer
+    /// as one that may not be dropped (`TxQueueConf::answers_block`, pico's) as a blocking put does,
+    /// so its answer is never the congestion drop of a message that may be dropped. With room, the
+    /// two queues write the same bytes: the class an answer is sent in is not written. Turned red by
+    /// an answer sent in the class of the QoS it carries under pico's queue, or by that class written
     /// into it.
-    #[cfg(all(feature = "codec-response-final", feature = "pubsub-qos"))]
+    #[cfg(all(
+        feature = "codec-response",
+        feature = "storage-profile",
+        feature = "codec-response-final",
+        feature = "pubsub-qos",
+        not(feature = "tx-lend-only")
+    ))]
     #[test]
-    fn a_final_of_picos_queue_waits_for_room_as_a_blocking_message() {
+    fn an_answer_of_picos_queue_waits_for_room_as_a_blocking_message() {
+        use crate::response_sink::ResponseSink;
+        type Answer = fn(&dyn ResponseSink);
+        let reply: Answer = |sink| {
+            sink.send_reply_parts(super::staged_replies::staged("demo/asked", None));
+        };
+        let last: Answer = |sink| {
+            sink.send_response_final(7, crate::sample::QosLevel::DEFAULT);
+        };
         let qos = crate::sample::QosLevel::DEFAULT;
         let blocking = {
             let link = RoomLink::new(false);
@@ -13448,35 +13599,40 @@ mod room_ask {
             !blocking.is_empty() && blocking != [drop_wait_us()],
             "CONTROL: a blocking put waits otherwise than a droppable one: {blocking:?}"
         );
-        // The Final of a session over `link` whose queue sends every Final blocking when `blocks`.
-        let send_final = |link: &Arc<RoomLink>, blocks: bool| {
+        // An answer of a session over `link` whose queue sends every answer blocking when `blocks`.
+        let send = |link: &Arc<RoomLink>, blocks: bool, answer: Answer| {
             let mut params = params();
-            params.tx_queue.finals_block = blocks;
+            params.tx_queue.answers_block = blocks;
             let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
             let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
                 sink, params, StillClock,
             )
             .expect("the heap has room");
             actions.enter_established();
-            actions.send_response_final(7, qos);
+            answer(&*actions);
         };
-        for (blocks, waited) in [(false, alloc::vec![drop_wait_us()]), (true, blocking)] {
-            let link = RoomLink::new(false);
-            send_final(&link, blocks);
-            assert_eq!(
-                link.asked(),
-                waited,
-                "the wait of the Final (blocks: {blocks})"
-            );
-            assert!(link.sent().is_empty(), "nothing left (blocks: {blocks})");
+        for (named, answer) in [("reply", reply), ("Final", last)] {
+            for (blocks, waited) in [
+                (false, alloc::vec![drop_wait_us()]),
+                (true, blocking.clone()),
+            ] {
+                let link = RoomLink::new(false);
+                send(&link, blocks, answer);
+                assert_eq!(
+                    link.asked(),
+                    waited,
+                    "the wait of the {named} (blocks: {blocks})"
+                );
+                assert!(link.sent().is_empty(), "nothing left (blocks: {blocks})");
+            }
+            let written = [false, true].map(|blocks| {
+                let link = RoomLink::new(true);
+                send(&link, blocks, answer);
+                link.sent()
+            });
+            assert_eq!(written[0].len(), 1, "the {named} left once there was room");
+            assert_eq!(written[0], written[1], "the same bytes from both queues");
         }
-        let written = [false, true].map(|blocks| {
-            let link = RoomLink::new(true);
-            send_final(&link, blocks);
-            link.sent()
-        });
-        assert_eq!(written[0].len(), 1, "the Final left once there was room");
-        assert_eq!(written[0], written[1], "the same bytes from both queues");
     }
 
     /// A token's answer to an Interest that its link has no room for, on a session that waits, waits

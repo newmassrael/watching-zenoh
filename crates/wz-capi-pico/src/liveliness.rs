@@ -700,7 +700,7 @@ mod tests {
     /// the closure's.
     #[test]
     fn a_liveliness_rows_callback_calls_the_c_closure_it_holds_and_drops_it_once() {
-        let context = 0x5c_usize as *mut c_void;
+        let context = core::ptr::without_provenance_mut::<c_void>(0x5c);
         let closure = crate::pubsub::CClosure::uncounted(context, Some(noted), Some(dropped));
         let sink = liveliness_sink(closure, None);
         wz_session_core::callbacks::LivelinessCallback::hand(
@@ -767,6 +767,11 @@ mod tests {
     /// take over (a count of three).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_tokens_door_declares_its_whole_key_and_its_record_holds_it_once() {
         use crate::session::{
@@ -825,6 +830,11 @@ mod tests {
     /// standing, a block that counts the engine, or a block that holds anything but the handle.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_tokens_block_holds_its_row_and_its_undeclaration_retracts_it_once() {
         use crate::entity_handle::entity_of;

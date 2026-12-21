@@ -2252,22 +2252,16 @@ pub struct SubscriberRow<Key, Cb> {
     /// What [`KeyFacts`] reads of the key, read once at the declaration so that a sample or a
     /// query matched against it does not scan the key again.
     facts: KeyFacts,
-    /// The origins of what it hears, or of the queries it answers.
-    origin: RowFact<Locality>,
-    /// A queryable's: whether it answers for its whole key.
-    complete: RowFact<bool>,
-    /// A liveliness subscriber's: whether it asked for the tokens alive when it was declared. A
-    /// queryable's: whether it answers for a history cache, which the rows kept for caches count.
-    history: bool,
+    /// What its ask stated: the origins of what it hears or of the queries it answers, a
+    /// queryable's completeness, a liveliness subscriber's asking for the tokens alive or a
+    /// queryable's answering for a history cache, which the rows kept for caches count, and
+    /// whether a subscriber under an aggregate is told to no peer ([`EntityAsk::untold`]).
+    stated: RowFacts,
     /// What the ABI that declared the entity keeps of it ([`KeyLoan`]).
     loan: KeyLoan,
     /// The links its entity hears, answers and is told through ([`RowLinks::admits`]): every link
     /// unless the entity was declared on a set (`link-sets`).
     links: RowLinks,
-    /// Whether its entity is told to no peer: a subscriber's under an aggregate, which the
-    /// aggregate's row is told for ([`EntityAsk::untold`]).
-    #[cfg(feature = "declaration-aggregation")]
-    untold: RowFact<bool>,
     callback: Cb,
 }
 
@@ -2289,19 +2283,19 @@ impl<Key, Cb> SubscriberRow<Key, Cb> {
 
     /// The origins of the samples it hears, or of the queries it answers.
     pub fn origin(&self) -> Locality {
-        self.origin.get()
+        self.stated.origin.get()
     }
 
     /// Whether it answers for its whole key: a queryable's that said so, no other kind's.
     pub fn complete(&self) -> bool {
-        self.complete.get()
+        self.stated.complete.get()
     }
 
     /// Whether its entity is told to no peer: a subscriber's under an aggregate
     /// ([`EntityAsk::untold`]).
     #[cfg(feature = "declaration-aggregation")]
     pub fn untold(&self) -> bool {
-        self.untold.get()
+        self.stated.untold.get()
     }
 
     /// Its callback.
@@ -2322,7 +2316,7 @@ impl<Key, S, L, T, Q, M, Lt> SubscriberRow<Key, Latched<Listener<S, L, T, Q, M>,
         Some(LivelinessSubscriberRow {
             id: self.id,
             key: &self.key,
-            history: self.history,
+            history: self.stated.history,
             links: self.links,
             callback,
         })
@@ -4075,6 +4069,7 @@ impl<F: RowCallbacks> EntityAsk<'_, F> {
 /// kind reads the kind as data: the facts are moved into the row as they were made, and the
 /// callback is made into the row's by one call ([`Self::try_make`]).
 pub struct ListenerAsk<C> {
+    kind: ListenerKind,
     facts: RowFacts,
     callback: C,
 }
@@ -4082,18 +4077,18 @@ pub struct ListenerAsk<C> {
 impl<C> ListenerAsk<C> {
     /// The entity's kind.
     pub const fn kind(&self) -> ListenerKind {
-        self.facts.kind
+        self.kind
     }
 
     /// The origins a subscriber hears or a queryable answers; any for a token and a liveliness
     /// subscriber.
-    pub const fn origin(&self) -> Locality {
-        self.facts.origin
+    pub fn origin(&self) -> Locality {
+        self.facts.origin.get()
     }
 
     /// Whether a queryable answers for the whole of its key.
-    pub const fn complete(&self) -> bool {
-        self.facts.complete
+    pub fn complete(&self) -> bool {
+        self.facts.complete.get()
     }
 
     /// Whether a liveliness subscriber asks for the tokens alive, or a queryable answers for a
@@ -4130,8 +4125,8 @@ impl<C> ListenerAsk<C> {
     /// ([`Self::untold`]).
     #[cfg(feature = "declaration-aggregation")]
     pub fn make_untold(&mut self) {
-        if self.facts.kind == ListenerKind::Samples {
-            self.facts.untold = true;
+        if self.kind == ListenerKind::Samples {
+            self.facts.untold = RowFact::new(true);
         }
     }
 }
@@ -4140,58 +4135,46 @@ impl<C> ListenerAsk<C> {
 // then moves one value of every kind, where an ask per kind was taken apart and made again.
 impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
     /// A subscriber taking what `origin` admits.
-    pub const fn subscriber(origin: Locality, callback: S) -> Self {
+    pub fn subscriber(origin: Locality, callback: S) -> Self {
         Self {
-            facts: RowFacts::of_origin(ListenerKind::Samples, origin),
+            kind: ListenerKind::Samples,
+            facts: RowFacts::of_origin(origin),
             callback: EntityCallback::Samples(callback),
         }
     }
 
     /// A queryable answering what `origin` admits, the whole of its key with `complete`, a
     /// history cache's with `history` ([`EntityAsk::queryable`]).
-    pub const fn queryable(origin: Locality, complete: bool, history: bool, callback: Q) -> Self {
+    pub fn queryable(origin: Locality, complete: bool, history: bool, callback: Q) -> Self {
         Self {
-            facts: RowFacts {
-                kind: ListenerKind::Queries,
-                origin,
-                complete,
-                history,
-                links: RowLinks::ANY,
-                #[cfg(feature = "declaration-aggregation")]
-                untold: false,
-            },
+            kind: ListenerKind::Queries,
+            facts: RowFacts::new(origin, complete, history),
             callback: EntityCallback::Queries(callback),
         }
     }
 
     /// The session's own liveliness token, which calls nothing: `token` stands for it where a
     /// build keeps tokens.
-    pub const fn token(token: T) -> Self {
+    pub fn token(token: T) -> Self {
         Self {
-            facts: RowFacts::of_origin(ListenerKind::Token, Locality::Any),
+            kind: ListenerKind::Token,
+            facts: RowFacts::of_origin(Locality::Any),
             callback: EntityCallback::Token(token),
         }
     }
 
     /// A liveliness subscriber, handed the tokens alive when it is declared with `history`.
-    pub const fn liveliness_subscriber(history: bool, callback: L) -> Self {
+    pub fn liveliness_subscriber(history: bool, callback: L) -> Self {
         Self {
-            facts: RowFacts {
-                kind: ListenerKind::Tokens,
-                origin: Locality::Any,
-                complete: false,
-                history,
-                links: RowLinks::ANY,
-                #[cfg(feature = "declaration-aggregation")]
-                untold: false,
-            },
+            kind: ListenerKind::Tokens,
+            facts: RowFacts::new(Locality::Any, false, history),
             callback: EntityCallback::Tokens(callback),
         }
     }
 
     /// The ask of a queryable, marked a history cache's; an ask of another kind as it was.
     pub fn history_cache(mut self) -> Self {
-        if self.facts.kind == ListenerKind::Queries {
+        if self.kind == ListenerKind::Queries {
             self.facts.history = true;
         }
         self
@@ -4209,10 +4192,25 @@ impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
         token: impl FnOnce(W, T) -> Result<T2, (W, T)>,
         queries: impl FnOnce(W, Q) -> Result<Q2, (W, Q)>,
     ) -> Result<ListenerAsk<EntityCallback<S2, L2, T2, Q2>>, (W, Self)> {
-        let Self { facts, callback } = self;
+        let Self {
+            kind,
+            facts,
+            callback,
+        } = self;
         match callback.try_make(with, samples, tokens, token, queries) {
-            Ok(callback) => Ok(ListenerAsk { facts, callback }),
-            Err((with, callback)) => Err((with, Self { facts, callback })),
+            Ok(callback) => Ok(ListenerAsk {
+                kind,
+                facts,
+                callback,
+            }),
+            Err((with, callback)) => Err((
+                with,
+                Self {
+                    kind,
+                    facts,
+                    callback,
+                },
+            )),
         }
     }
 }
@@ -4454,7 +4452,7 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
             #[cfg(feature = "liveliness-get")]
             interest: self.interest,
             #[cfg(feature = "storage-profile")]
-            held: crate::reply_hold::HeldChain::default(),
+            held: crate::reply_hold::HeldChainCell::default(),
             #[cfg(feature = "addressed-gets")]
             answerer: None,
             #[cfg(feature = "pubsub-ts-stack")]
@@ -4478,15 +4476,6 @@ pub trait KeyIdRule {
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
     fn admits(&self, id: ExprId) -> bool {
         self(id)
-    }
-}
-
-/// A rule lent to the steps that ask it more than once ([`KeyIdRule`]), one type for each.
-pub(crate) struct LentRule<'r, R>(pub(crate) &'r R);
-
-impl<R: KeyIdRule> KeyIdRule for LentRule<'_, R> {
-    fn admits(&self, id: ExprId) -> bool {
-        self.0.admits(id)
     }
 }
 
@@ -4874,34 +4863,33 @@ fn admit_key<P: Storage>(
     Ok((key, id, lent))
 }
 
-/// What a row of the one table of entities keeps beside its key and its callback: its kind, which
-/// the admission reads the kind's bound by, and the fields each kind reads: the origins a
-/// subscriber hears or a queryable answers, whether a queryable answers for its whole key, whether
-/// a liveliness subscriber asked for the tokens alive.
-#[derive(Clone, Copy)]
+/// What a row of the one table of entities keeps of its ask beside its key, its links and its
+/// callback: the origins a subscriber hears or a queryable answers, whether a queryable answers for
+/// its whole key, whether a liveliness subscriber asked for the tokens alive.
+#[derive(Debug)]
 struct RowFacts {
-    kind: ListenerKind,
-    origin: Locality,
-    complete: bool,
+    origin: RowFact<Locality>,
+    complete: RowFact<bool>,
     history: bool,
-    /// The links the entity is limited to, every one for an entity that states no set.
-    links: RowLinks,
     /// A subscriber's under an aggregate: told to no peer, the aggregate's row told for it.
     #[cfg(feature = "declaration-aggregation")]
-    untold: bool,
+    untold: RowFact<bool>,
 }
 
 impl RowFacts {
-    /// A row of `kind` that reads none of them but its origin, on every link.
-    const fn of_origin(kind: ListenerKind, origin: Locality) -> Self {
+    /// The facts of a row that reads none of them but its origin.
+    fn of_origin(origin: Locality) -> Self {
+        Self::new(origin, false, false)
+    }
+
+    /// The facts of a row hearing or answering `origin`, `complete` and with `history`.
+    fn new(origin: Locality, complete: bool, history: bool) -> Self {
         Self {
-            kind,
-            origin,
-            complete: false,
-            history: false,
-            links: RowLinks::ANY,
+            origin: RowFact::new(origin),
+            complete: RowFact::new(complete),
+            history,
             #[cfg(feature = "declaration-aggregation")]
-            untold: false,
+            untold: RowFact::new(false),
         }
     }
 }
@@ -5223,7 +5211,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .count()
         } else {
             self.entity_rows()
-                .filter(|(_, row)| Quota::of_entity(row.callback.kind(), row.history) == quota)
+                .filter(|(_, row)| {
+                    Quota::of_entity(row.callback.kind(), row.stated.history) == quota
+                })
                 .count()
         };
         (held, self.kept_under(table, quota))
@@ -5305,7 +5295,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         apart: bool,
         usable: impl KeyIdRule,
     ) -> Result<KeyexprDeclared, RegisterError> {
-        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable)
+        self.declare_keyexpr_on(key, RowLinks::ANY, apart, usable, None)
     }
 
     /// [`Self::declare_keyexpr_where`] told to the links of `links` alone: the declaration the
@@ -5313,6 +5303,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// key on other links, or on none, is not taken for it. So a declaration on a set is never
     /// taken for one on every link, which would name the key by an id the links outside the set
     /// were never told.
+    ///
+    /// Where the caller hands `evicted`, a full table makes room of a declaration the session keeps
+    /// for the peers until its close, written there, whose retraction the caller tells before
+    /// anything else of the declaration, refused or not; without it a full table refuses the key.
+    // Out of line: the program's declaration of a key and every entity's own are this body.
     #[inline(never)]
     pub fn declare_keyexpr_on(
         &mut self,
@@ -5320,11 +5315,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         links: RowLinks,
         apart: bool,
         usable: impl KeyIdRule,
+        evicted: Option<&mut Option<KeyexprGone>>,
     ) -> Result<KeyexprDeclared, RegisterError> {
         // Find, then insert: the key the text is kept as already is looked up, taking no room, and
         // the declaration found by it; a key is made only once the table has room for its row, so
         // a refusal is counted where the caller is refused for it alone.
-        let lookup = KeyMaker::lookup(&self.keys, key);
+        let mut lookup = KeyMaker::lookup(&self.keys, key);
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction removes the row it emptied, and a count that holds none even so takes no
@@ -5364,7 +5360,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
             None => {}
         }
-        self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full())?;
+        let mut room = self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full());
+        if let Some(evicted) =
+            evicted.filter(|_| RETIRES && matches!(room, Err(RegisterError::TableFull)))
+        {
+            *evicted = self.evict_retired_keyexpr();
+            if evicted.is_some() {
+                // The row taken out let go of its key: the text is looked up again.
+                lookup = KeyMaker::lookup(&self.keys, key);
+                room = self.table_room(ToldTable::Keyexprs, self.keyexprs.is_full());
+            }
+        }
+        room?;
         // A key longer than its row can state is refused as one longer than a row keeps.
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
@@ -5814,20 +5821,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         key: &str,
         form: KeyForm,
-        facts: &RowFacts,
+        (stated, links): (RowFacts, RowLinks),
         mut callback: ListenerCallback<F>,
         left: &mut Option<TakenRow<F>>,
     ) -> Result<Declared<kind::Subscriber>, RegisterError> {
-        let RowFacts {
-            kind,
-            origin,
-            complete,
-            history,
-            links,
-            #[cfg(feature = "declaration-aggregation")]
-            untold,
-        } = *facts;
-        debug_assert_eq!(callback.kind(), kind, "declared as another kind");
+        let kind = callback.kind();
         // A listener is named on no wire, so it spends none of the bounded ids.
         let spends = kind != ListenerKind::Matching;
         // A kind the tables keep no row of has no room for one.
@@ -5835,7 +5833,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             true => self.subscriber_bounds.of_kind(kind),
             false => 0,
         };
-        let quota = Quota::of_entity(kind, history);
+        let quota = Quota::of_entity(kind, stated.history);
         let (vacant, (key, id, lent)) = match self.admit(quota, bound, spends, key, form) {
             Ok(admitted) => admitted,
             Err(why) => {
@@ -5850,13 +5848,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             facts: KeyFacts::of(key.as_str()),
             id,
             key,
-            origin: RowFact::new(origin),
-            complete: RowFact::new(complete),
-            history,
+            stated,
             loan: KeyLoan::zero(),
             links,
-            #[cfg(feature = "declaration-aggregation")]
-            untold: RowFact::new(untold),
             callback: Latched::new(callback),
         });
         // SAFETY: the row was written here, so no loan of it was handed out; its key stays where
@@ -5880,11 +5874,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         key: &str,
         form: KeyForm,
-        facts: &RowFacts,
+        stated: (RowFacts, RowLinks),
         callback: ListenerCallback<F>,
     ) -> Result<Declared<kind::Subscriber>, Refused<TakenRow<F>>> {
         let mut left = None;
-        self.write_listener(key, form, facts, callback, &mut left)
+        self.write_listener(key, form, stated, callback, &mut left)
             .map_err(|why| Refused::new(why, left.unwrap_or(TakenRow::Token)))
     }
 
@@ -5897,8 +5891,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
         callback: F::Subscriber,
     ) -> Result<Declared<kind::Subscriber>, Refused<TakenRow<F>>> {
-        let facts = RowFacts::of_origin(ListenerKind::Samples, origin);
-        self.put_listener(key, form, &facts, Listener::Samples(callback))
+        let facts = RowFacts::of_origin(origin);
+        self.put_listener(
+            key,
+            form,
+            (facts, RowLinks::ANY),
+            Listener::Samples(callback),
+        )
     }
 
     /// Declare the entity `ask` names on `key`, of whichever kind it is: one answer for every
@@ -5932,17 +5931,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
         let (facts, callback) = match ask {
             // Tables that keep no token have no room for one.
-            EntityAsk::Listener(ListenerAsk { facts, callback }) => match callback
+            EntityAsk::Listener(ListenerAsk {
+                facts, callback, ..
+            }) => match callback
                 .into_listener(|()| <F::LivelinessPresence as Presence>::uncalled().ok_or(()))
             {
                 Ok(callback) => (facts, callback),
                 Err(_) => return Err(Refused::new(RegisterError::TableFull, TakenRow::Token)),
             },
             #[cfg(feature = "declaration-aggregation")]
-            EntityAsk::Aggregate => (
-                RowFacts::of_origin(ListenerKind::Aggregate, Locality::Any),
-                Listener::Aggregate,
-            ),
+            EntityAsk::Aggregate => (RowFacts::of_origin(Locality::Any), Listener::Aggregate),
             EntityAsk::WriteFilter {
                 plane,
                 count_local,
@@ -5976,8 +5974,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     .map_err(|why| Refused::new(why, TakenRow::WriteFilter));
             }
         };
-        let table = DeclaredTable::of_listener(facts.kind);
-        self.put_listener(key, form, &RowFacts { links, ..facts }, callback)
+        let table = DeclaredTable::of_listener(callback.kind());
+        self.put_listener(key, form, (facts, links), callback)
             .map(|declared| declared.entity_in(table))
     }
 
@@ -6004,17 +6002,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: F::Queryable,
     ) -> Result<Declared<kind::Queryable>, Refused<TakenRow<F>>> {
         // Tables that keep no queryable have no room for one.
-        let facts = RowFacts {
-            kind: ListenerKind::Queries,
-            origin,
-            complete,
-            history: false,
-            links: RowLinks::ANY,
-            #[cfg(feature = "declaration-aggregation")]
-            untold: false,
-        };
-        self.put_listener(key, form, &facts, Listener::Queries(callback))
-            .map(Declared::retag)
+        let facts = RowFacts::new(origin, complete, false);
+        self.put_listener(
+            key,
+            form,
+            (facts, RowLinks::ANY),
+            Listener::Queries(callback),
+        )
+        .map(Declared::retag)
     }
 
     /// Declare a liveliness token on `key`. A token calls nothing, so its refusal hands back
@@ -6028,8 +6023,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let Some(uncalled) = <F::LivelinessPresence as Presence>::uncalled() else {
             return Err(Refused::new(RegisterError::TableFull, TakenRow::Token));
         };
-        let facts = RowFacts::of_origin(ListenerKind::Token, Locality::Any);
-        self.put_listener(key, form, &facts, Listener::Token(uncalled))
+        let facts = RowFacts::of_origin(Locality::Any);
+        self.put_listener(key, form, (facts, RowLinks::ANY), Listener::Token(uncalled))
             .map(Declared::retag)
     }
 
@@ -6042,17 +6037,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         callback: F::LivelinessSubscriber,
     ) -> Result<Declared<kind::LivelinessSubscriber>, Refused<TakenRow<F>>> {
         // Tables that keep no liveliness subscriber have no room for one.
-        let facts = RowFacts {
-            kind: ListenerKind::Tokens,
-            origin: Locality::Any,
-            complete: false,
-            history,
-            links: RowLinks::ANY,
-            #[cfg(feature = "declaration-aggregation")]
-            untold: false,
-        };
-        self.put_listener(key, form, &facts, Listener::Tokens(callback))
-            .map(Declared::retag)
+        let facts = RowFacts::new(Locality::Any, false, history);
+        self.put_listener(
+            key,
+            form,
+            (facts, RowLinks::ANY),
+            Listener::Tokens(callback),
+        )
+        .map(Declared::retag)
     }
 
     /// The id of the entity `row` names and the one declaration its row holds
@@ -6306,8 +6298,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return None;
         }
         let found = entry.get().filter(|found| found.callback.kind() == kind)?;
-        let (id, links, origin) = (found.id, found.links, found.origin.get());
-        let quota = Quota::of_entity(kind, found.history);
+        let (id, links, origin) = (found.id, found.links, found.stated.origin.get());
+        let quota = Quota::of_entity(kind, found.stated.history);
         let listens = listener_of::<F, P>(found).map(|on| (on.filter, on.owns_filter()));
         // Read while the row's hold stands: a declaration it holds last still names the key now. One
         // announced on another's declaration than the one it holds is read off that one besides.
@@ -6464,7 +6456,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let what = match found.callback.kind() {
             ListenerKind::Samples => GroupDeclaration::Subscriber,
             ListenerKind::Queries => GroupDeclaration::Queryable {
-                complete: found.complete.get(),
+                complete: found.stated.complete.get(),
             },
             ListenerKind::Token => GroupDeclaration::Token,
             #[cfg(feature = "declaration-aggregation")]
@@ -6474,7 +6466,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(EntityDeclaration {
             id: found.id,
             key: &found.key,
-            origin: found.origin.get(),
+            origin: found.stated.origin.get(),
             what,
         })
     }
@@ -6782,11 +6774,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return Err(RegisterError::TableFull);
             }
         };
-        let facts = RowFacts::of_origin(ListenerKind::Matching, Locality::Any);
+        let facts = RowFacts::of_origin(Locality::Any);
         let declared = self.write_listener(
             "",
             KeyForm::default(),
-            &facts,
+            (facts, RowLinks::ANY),
             Listener::Matching(row),
             left,
         )?;
@@ -6915,7 +6907,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             return false;
         }
         self.entity_rows().any(|(_, row)| {
-            (!local_only || row.origin.get().allows_local())
+            (!local_only || row.stated.origin.get().allows_local())
                 && match plane {
                     Plane::Subscribers => {
                         row.callback.samples().is_some()
@@ -6925,7 +6917,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                         row.callback.queries().is_some()
                             && answers(
                                 text(&row.key.key),
-                                row.complete.get(),
+                                row.stated.complete.get(),
                                 key,
                                 complete_required,
                             )
@@ -7534,7 +7526,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let consolidated = crate::reply_hold::consolidate(
             row.mode,
             tie,
-            &mut self.held.lend(held).of(&mut row.held),
+            &mut self.held.lend(held).of(row.held.get_mut()),
             reply,
             &mut |_| {},
         );
@@ -7619,7 +7611,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         mark(&row.callback);
         // The row may stay pinned for a call that runs on; nothing reads its chain after this.
         #[cfg(feature = "storage-profile")]
-        let mut held = row.held;
+        let mut held = row.held.get();
         if !(row.callback.retire() || entry.pin()) {
             return None;
         }
@@ -7936,7 +7928,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     ) -> impl Iterator<Item = (SubscriberHandle, &'a Subscriber<F, P>)> + 'a {
         self.entity_rows().filter(move |(_, row)| {
             row.callback.samples().is_some()
-                && admits(row.origin.get(), local)
+                && admits(row.stated.origin.get(), local)
                 && keyexpr_intersects(text(&row.key.key), key)
         })
     }
@@ -7949,7 +7941,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         local: bool,
     ) -> impl Iterator<Item = (QueryableHandle, &'a Subscriber<F, P>)> + 'a {
         self.queryables().iter().filter(move |(_, row)| {
-            admits(row.origin.get(), local) && keyexpr_intersects(text(&row.key.key), key)
+            admits(row.stated.origin.get(), local) && keyexpr_intersects(text(&row.key.key), key)
         })
     }
 
@@ -8150,7 +8142,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let mut handed_rows = PlannedRows::EMPTY;
         for (handle, row) in self.entity_rows() {
             let place = handle.place();
-            if row_hears(row.origin.get(), row.links, heard) && walk.meets(place, row, key, facts) {
+            if row_hears(row.stated.origin.get(), row.links, heard)
+                && walk.meets(place, row, key, facts)
+            {
                 let held = handed_rows.insert(place);
                 debug_assert!(held, "a set of rows has a bit for every place of the table");
             }
@@ -8953,7 +8947,7 @@ impl<
                 && f(RowRef {
                     pattern: text(&row.key.key),
                     facts: row.facts,
-                    origin: row.origin.get(),
+                    origin: row.stated.origin.get(),
                     links: row.links,
                 })
         })
@@ -9014,7 +9008,7 @@ impl<
                     let found = RowRef {
                         pattern: text(&row.key.key),
                         facts: row.facts,
-                        origin: row.origin.get(),
+                        origin: row.stated.origin.get(),
                         links: row.links,
                     };
                     f(
@@ -9031,7 +9025,7 @@ impl<
                 let found = RowRef {
                     pattern: text(&row.key.key),
                     facts: row.facts,
-                    origin: row.origin.get(),
+                    origin: row.stated.origin.get(),
                     links: row.links,
                 };
                 if let Some(callback) = row.callback.samples_mut() {
@@ -9083,7 +9077,11 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
     fn for_each_subscription(&self, to: FaceLink, f: &mut dyn FnMut(u64, &str, Locality)) {
         for (_, row) in self.entity_rows() {
             if row.callback.samples().is_some() && row.links.admits(to) {
-                f(u64::from(row.id), text(&row.key.key), row.origin.get());
+                f(
+                    u64::from(row.id),
+                    text(&row.key.key),
+                    row.stated.origin.get(),
+                );
             }
         }
     }
@@ -9096,7 +9094,11 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
         self.entity_rows().any(|(_, row)| {
             row.callback.samples().is_some()
                 && row.links.admits(to)
-                && f(u64::from(row.id), text(&row.key.key), row.origin.get())
+                && f(
+                    u64::from(row.id),
+                    text(&row.key.key),
+                    row.stated.origin.get(),
+                )
         })
     }
 
@@ -9268,7 +9270,7 @@ fn token_reaches<Key: KeyBacking, Cb>(
     key: &str,
     historical: bool,
 ) -> bool {
-    (!historical || row.history) && keyexpr_intersects(text(&row.key.key), key)
+    (!historical || row.stated.history) && keyexpr_intersects(text(&row.key.key), key)
 }
 
 /// What a walk of the one table of entities reads of each row it passes ([`SessionTables::pin`]):
@@ -9356,7 +9358,7 @@ impl FanReach {
             Self::Samples { remote, .. } => {
                 handed(row, KindRecord::Sample)
                     && row_hears(
-                        row.origin.get(),
+                        row.stated.origin.get(),
                         row.links,
                         HeardFrom::remote_through(remote, face),
                     )
@@ -9364,7 +9366,7 @@ impl FanReach {
             Self::Tokens { historical } => {
                 handed(row, KindRecord::Token)
                     && row.links.admits(face)
-                    && (!historical || row.history)
+                    && (!historical || row.stated.history)
             }
         }
     }
@@ -9626,9 +9628,9 @@ fn queryable_ref<Key: KeyBacking, Cb>(row: &SubscriberRow<Key, Cb>) -> Queryable
         id: u64::from(row.id),
         pattern: text(&row.key.key),
         facts: row.facts,
-        origin: row.origin.get(),
+        origin: row.stated.origin.get(),
         links: row.links,
-        complete: row.complete.get(),
+        complete: row.stated.complete.get(),
     }
 }
 
@@ -9666,9 +9668,9 @@ where
                 id: u64::from(row.id),
                 pattern: text(&row.key.key),
                 facts: row.facts,
-                origin: row.origin.get(),
+                origin: row.stated.origin.get(),
                 links: row.links,
-                complete: row.complete.get(),
+                complete: row.stated.complete.get(),
             };
             if let Some(callback) = row.callback.queries_mut() {
                 f(found, handle.tag(), RowAccess::Held(callback));

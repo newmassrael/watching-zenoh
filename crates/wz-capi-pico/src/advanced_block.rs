@@ -41,7 +41,7 @@ use wz_session_core::sample::SampleKind;
 use crate::advanced::AdvPubState;
 #[cfg(feature = "advanced-lent-storage")]
 use crate::history_storage::HistoryStorage;
-use crate::pubsub::{declare_publisher_part, PicoLevels, QosLevels};
+use crate::pubsub::{declare_publisher_part, z_publisher_options_default, z_publisher_options_t};
 use crate::query::PlainQueryable;
 #[cfg(feature = "advanced-lent-storage")]
 use crate::result::Z_EINVAL;
@@ -326,16 +326,17 @@ fn pico_publish(options: &mut PublishOptions<'_>) {
 /// options, and a sporadic one blocking (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
 /// `heatbeat_opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;`): a sporadic beacon is sent
 /// only when the counter moved, so a dropped one is not sent again, where a periodic one is.
-fn beacon_qos(sporadic: bool) -> QosLevels {
-    let defaults = QosLevels::pico_default();
-    QosLevels {
-        congestion_control: if sporadic {
-            wz_session_core::qos::CongestionControl::Block
-        } else {
-            defaults.congestion_control
-        },
-        ..defaults
+fn beacon_declared(sporadic: bool) -> z_publisher_options_t {
+    let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
+    // SAFETY: the default writes every field of the options.
+    let mut options = unsafe {
+        z_publisher_options_default(options.as_mut_ptr());
+        options.assume_init()
+    };
+    if sporadic {
+        options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
     }
+    options
 }
 
 /// When a numbered sample takes its number: before its time in the zenoh-pico preset, as
@@ -706,7 +707,10 @@ impl Block {
     pub(crate) unsafe fn begin(
         session: PicoSession<'_>,
         keyexpr: &str,
-        declared: (QosLevels, Option<&crate::encoding::OwnedEncoding>),
+        declared: (
+            *const z_publisher_options_t,
+            Option<&crate::encoding::OwnedEncoding>,
+        ),
         options: &BlockOptions<'_>,
         cache: &mut PendingCache,
         adv_keyexpr: &mut AdvKey,
@@ -751,7 +755,10 @@ impl Block {
             None if cache.storage.is_some() => return Err(Z_EINVAL),
             None => {}
         }
-        let publisher = declare_publisher_part(session, keyexpr, declared, options.links)?;
+        // SAFETY: the caller's: `declared` holds the program's options and the encoding taken from
+        // them.
+        let publisher =
+            unsafe { declare_publisher_part(session, keyexpr, declared, options.links) }?;
         let eid = publisher.entity_id(session.engine);
         write_own_key(adv_keyexpr, session.engine, keyexpr, options, eid);
         Ok(publisher)
@@ -861,12 +868,11 @@ impl Block {
         let Some((period_ms, sporadic)) = options.heartbeat else {
             return Ok(());
         };
-        let beacon = declare_publisher_part(
-            session,
-            adv_keyexpr,
-            (beacon_qos(sporadic), None),
-            options.links,
-        )?;
+        let declared = beacon_declared(sporadic);
+        // SAFETY: the options were written whole and hold no moved encoding.
+        let beacon = unsafe {
+            declare_publisher_part(session, adv_keyexpr, (&declared, None), options.links)
+        }?;
         // SAFETY: the caller's: the beacon is written once, before the job that reads it stands;
         // the job's keep, parted into its context, holds the place until `beacon_let_go` takes it
         // back, once, after the last run, and the beacon's atomics and publisher may be used from
@@ -1127,6 +1133,11 @@ mod time_number_tests {
     use wz_session_core::time_range::{core_float, DECIMAL_TEXT};
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
     fn the_c_librarys_reader_reads_a_time_as_core_does() {
         const HALF: &str = "1.00000000000000011102230246251565404236316680908203125";
         let zeros = "0".repeat(DECIMAL_TEXT);
@@ -1190,6 +1201,11 @@ mod time_number_tests {
 #[cfg(all(test, feature = "os-host", any(unix, windows)))]
 mod time_head_tests {
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
     fn the_c_librarys_reader_reads_the_head_of_a_duration() {
         assert_eq!(super::time_head("10ms"), 10.0);
         assert_eq!(super::time_head("-1.5e3s"), -1_500.0);
@@ -1210,6 +1226,11 @@ mod time_head_tests {
 ))]
 mod time_locale_tests {
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
     fn a_time_is_read_with_a_point_whatever_locale_the_program_set() {
         let test = concat!(
             "advanced_block::time_locale_tests::",
@@ -1223,6 +1244,11 @@ mod time_locale_tests {
 
     #[cfg(feature = "advanced-time-grammar")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads numbers with the C library's strtod_l, which the interpreter \
+                  cannot call"
+    )]
     fn a_time_literal_is_read_with_a_point_whatever_locale_the_program_set() {
         let test = concat!(
             "advanced_block::time_locale_tests::",
@@ -1273,6 +1299,11 @@ mod tests {
     /// let-go that keeps the place.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_beacon_that_runs_after_its_publisher_went_sends_nothing_and_ends() {
         use crate::object_slot::{keep_entity, retire_entity, Answering, Kind, Slot};
@@ -1343,6 +1374,11 @@ mod tests {
     /// place after the refusal.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_heartbeat_whose_job_is_refused_refuses_the_declaration() {
         use crate::object_slot::{Kind, Slot};
@@ -1396,7 +1432,7 @@ mod tests {
                     slot,
                     handle,
                     "demo/beat/refused",
-                    (QosLevels::pico_default(), None),
+                    (core::ptr::null(), None),
                     &options,
                     #[cfg(feature = "advanced-lent-storage")]
                     None,
@@ -1429,6 +1465,11 @@ mod tests {
     /// periodic beacon waits for the first sample.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn the_doors_periodic_beacon_beats_before_the_first_sample() {
         use crate::session::{
@@ -1441,12 +1482,16 @@ mod tests {
             .expect("an open session has its handle");
         let pico = PicoSession::of(handle);
         for (sporadic, beats) in [(false, true), (true, false)] {
-            let publisher = declare_publisher_part(
-                pico,
-                "demo/beacon/@adv/pub/1/2/_",
-                (beacon_qos(sporadic), None),
-                EntityLinks::ANY,
-            )
+            let options = beacon_declared(sporadic);
+            // SAFETY: the options were written whole and hold no moved encoding.
+            let publisher = unsafe {
+                declare_publisher_part(
+                    pico,
+                    "demo/beacon/@adv/pub/1/2/_",
+                    (&options, None),
+                    EntityLinks::ANY,
+                )
+            }
             .expect("the beacon's publisher");
             let kept = AdvPubKept {
                 beacon: Some(Beacon {
@@ -1466,16 +1511,19 @@ mod tests {
     }
 
     /// A sporadic heartbeat's publisher is declared blocking and a periodic one with zenoh-pico's
-    /// defaults, which drop; the rest of each is the defaults. Turned red by `beacon_qos` declaring
-    /// both with the defaults, or the sporadic one blocking past its congestion control.
+    /// defaults, which drop; the rest of each is the defaults. Turned red by `beacon_declared`
+    /// declaring both with the defaults, or the sporadic one blocking past its congestion control.
     #[test]
     fn a_sporadic_beacon_is_declared_blocking_and_a_periodic_one_dropping() {
+        use crate::pubsub::{PicoLevels, QosLevels};
         use wz_session_core::qos::CongestionControl;
+        // SAFETY: the options were written whole and hold no moved encoding.
+        let levels = |sporadic| unsafe { QosLevels::declared_by(&beacon_declared(sporadic)) };
         let defaults = QosLevels::pico_default();
-        let periodic = beacon_qos(false);
+        let periodic = levels(false);
         assert_eq!(periodic, defaults);
         assert_eq!(periodic.congestion_control, CongestionControl::Drop);
-        let sporadic = beacon_qos(true);
+        let sporadic = levels(true);
         assert_eq!(sporadic.congestion_control, CongestionControl::Block);
         assert_eq!(
             QosLevels {

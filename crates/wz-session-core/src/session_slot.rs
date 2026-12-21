@@ -72,6 +72,7 @@
 use core::cell::{Cell, RefCell, UnsafeCell};
 use core::mem::MaybeUninit;
 use core::ops::Deref;
+use core::ptr::NonNull;
 
 use wz_runtime_core::TimeSource;
 
@@ -83,7 +84,8 @@ use crate::session_init_params::SessionInitParams;
 
 /// What every handle to one slot shares: how many handles are out, and how to
 /// free the slot when the last of them goes. The first field of its cell
-/// (`repr(C)`), so a reference to it is a reference to the cell.
+/// (`repr(C)`), so the cell starts where it does; a handle reaches it by a
+/// [`HeadAt`], which reaches the whole cell.
 struct SlotHead {
     /// Handles out, counting the claim. Zero for a slot that is free and for one
     /// that is being freed.
@@ -95,23 +97,54 @@ struct SlotHead {
     /// function pointer in its initial value is a non-zero byte, which makes the linker
     /// place the WHOLE table in `.data` (flash and RAM) where an all-zero one is `.bss`
     /// (RAM only). On the T2G image that was 73 KB of flash for two slots.
-    release: Cell<Option<unsafe fn(&'static SlotHead)>>,
+    release: Cell<Option<unsafe fn(HeadAt)>>,
 }
 
-impl SlotHead {
+/// A slot whose first field is its [`SlotHead`].
+///
+/// # Safety
+///
+/// The implementor is `repr(C)` and its first field is a `SlotHead`.
+unsafe trait Headed {}
+
+// SAFETY: `repr(C)`, `head` first.
+unsafe impl<R: SessionRuntime, T: TimeSource, D, E> Headed for SlotCell<R, T, D, E> {}
+
+// SAFETY: `repr(C)`, `head` first.
+unsafe impl<D: 'static> Headed for DriverSlot<D> {}
+
+/// The head of a slot, by a pointer made from the whole slot. The release reaches
+/// the rest of the slot through it, which a reference to the head alone does not
+/// cover: it is made from the head's bytes and reaches no byte past them.
+#[derive(Clone, Copy)]
+struct HeadAt(NonNull<SlotHead>);
+
+impl HeadAt {
+    /// The head of `slot`.
+    fn of<S: Headed>(slot: &'static S) -> Self {
+        Self(NonNull::from(slot).cast::<SlotHead>())
+    }
+
+    fn head(self) -> &'static SlotHead {
+        // SAFETY: made from a `'static` slot whose first field is the head (`Headed`).
+        unsafe { self.0.as_ref() }
+    }
+
     /// Count one more handle.
-    fn retain(&'static self) {
-        self.refs.set(self.refs.get().saturating_add(1));
+    fn retain(self) {
+        let head = self.head();
+        head.refs.set(head.refs.get().saturating_add(1));
     }
 
     /// Count one handle fewer, freeing the slot when it was the last.
-    fn drop_one(&'static self) {
-        let left = self.refs.get().saturating_sub(1);
-        self.refs.set(left);
+    fn drop_one(self) {
+        let head = self.head();
+        let left = head.refs.get().saturating_sub(1);
+        head.refs.set(left);
         if left == 0 {
             // `claim` set it before the first handle existed, so a handle that
             // reaches zero always finds it.
-            if let Some(release) = self.release.get() {
+            if let Some(release) = head.release.get() {
                 // SAFETY: `release` is the one `claim` set for this cell, called with
                 // that cell's own head, and exactly once: the count has just reached
                 // zero, no handle holds the slot, and the slot cannot be claimed
@@ -122,14 +155,39 @@ impl SlotHead {
     }
 }
 
+/// What a handle names in its slot, kept as a pointer and not as a reference: the last handle's
+/// drop drops what it names, and a reference field of a handle passed by value still guards its
+/// referent while that drop runs.
+struct SlotView<X: ?Sized + 'static>(NonNull<X>);
+
+impl<X: ?Sized + 'static> SlotView<X> {
+    fn of(at: &'static X) -> Self {
+        Self(NonNull::from(at))
+    }
+
+    fn get(&self) -> &X {
+        // SAFETY: a handle keeps a `SlotView` with a count on its slot, which keeps what it names
+        // until the last count goes, and the handle is borrowed for the reference.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl<X: ?Sized + 'static> Clone for SlotView<X> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<X: ?Sized + 'static> Copy for SlotView<X> {}
+
 /// A count held on a slot, and nothing else. What the handles are made of.
 struct SlotGuard {
-    head: &'static SlotHead,
+    head: HeadAt,
 }
 
 impl SlotGuard {
     /// Take a new count on `head`.
-    fn retain(head: &'static SlotHead) -> Self {
+    fn retain(head: HeadAt) -> Self {
         head.retain();
         Self { head }
     }
@@ -199,10 +257,10 @@ impl<R: SessionRuntime, T: TimeSource, D, E> SlotCell<R, T, D, E> {
 ///
 /// `head` is the head of a `SlotCell<R, T, D, E>` whose `refs` has reached zero,
 /// and which has not been released since it was last claimed.
-unsafe fn release_cell<R: SessionRuntime, T: TimeSource, D, E>(head: &'static SlotHead) {
-    // SAFETY: `head` is the first field of a `repr(C)` `SlotCell<R, T, D, E>`
-    // (the contract above), so the cell starts where it does.
-    let cell = unsafe { &*(head as *const SlotHead).cast::<SlotCell<R, T, D, E>>() };
+unsafe fn release_cell<R: SessionRuntime, T: TimeSource, D, E>(head: HeadAt) {
+    // SAFETY: `head` heads a `SlotCell<R, T, D, E>` (the contract above) and was
+    // made from the whole cell, which is `'static`.
+    let cell = unsafe { head.0.cast::<SlotCell<R, T, D, E>>().as_ref() };
     let state = cell.state.get();
     // SAFETY: the state says which parts were written, and each is written once
     // per claim; nothing else holds a reference into the slot any more.
@@ -444,8 +502,8 @@ where
         // the reference it hands out.
         let driver: &'static D = unsafe { (*self.cell.driver.get()).assume_init_ref() };
         SlotDriver {
-            guard: SlotGuard::retain(&self.cell.head),
-            driver,
+            guard: SlotGuard::retain(HeadAt::of(self.cell)),
+            driver: SlotView::of(driver),
         }
     }
 
@@ -500,8 +558,8 @@ where
             )
         };
         let sink = SlotSink {
-            head: &cell.head,
-            driver,
+            head: HeadAt::of(cell),
+            driver: SlotView::of(driver),
             counted: false,
         };
         let placed: &'static SessionLinkActions<R, T> = {
@@ -517,9 +575,11 @@ where
         // The claim's count becomes the handle's; the claim must not give it back.
         core::mem::forget(self);
         let handle = SlotRef {
-            guard: SlotGuard { head: &cell.head },
-            actions: placed,
-            peers: &cell.peers,
+            guard: SlotGuard {
+                head: HeadAt::of(cell),
+            },
+            actions: SlotView::of(placed),
+            peers: SlotView::of(&cell.peers),
         };
         (handle, entropy)
     }
@@ -529,7 +589,7 @@ impl<R: SessionRuntime + 'static, T: TimeSource + 'static, D: 'static, E: 'stati
     for SlotClaim<R, T, D, E>
 {
     fn drop(&mut self) {
-        self.cell.head.drop_one();
+        HeadAt::of(self.cell).drop_one();
     }
 }
 
@@ -547,14 +607,14 @@ pub struct SlotsFull<D, E> {
 /// `ActionsHandle`. Cloning counts; the slot is freed when the last one drops.
 pub struct SlotRef<R: SessionRuntime + 'static, T: TimeSource + 'static> {
     guard: SlotGuard,
-    actions: &'static SessionLinkActions<R, T>,
-    peers: &'static RefCell<PeerTables>,
+    actions: SlotView<SessionLinkActions<R, T>>,
+    peers: SlotView<RefCell<PeerTables>>,
 }
 
 impl<R: SessionRuntime + 'static, T: TimeSource + 'static> SlotRef<R, T> {
     /// Where the bundle lies, for a caller that compares two handles.
     pub fn as_ptr(&self) -> *const SessionLinkActions<R, T> {
-        self.actions
+        self.actions.0.as_ptr().cast_const()
     }
 
     /// The tables this session's PEER writes, or that are owed to it: its keyexpr
@@ -567,7 +627,7 @@ impl<R: SessionRuntime + 'static, T: TimeSource + 'static> SlotRef<R, T> {
     /// while another is live is the caller's bug and panics, as it would on any
     /// other `RefCell`.
     pub fn peers(&self) -> &RefCell<PeerTables> {
-        self.peers
+        self.peers.get()
     }
 }
 
@@ -585,7 +645,7 @@ impl<R: SessionRuntime + 'static, T: TimeSource + 'static> Deref for SlotRef<R, 
     type Target = SessionLinkActions<R, T>;
 
     fn deref(&self) -> &SessionLinkActions<R, T> {
-        self.actions
+        self.actions.get()
     }
 }
 
@@ -600,15 +660,15 @@ impl<R: SessionRuntime + 'static, T: TimeSource + 'static> Deref for SlotRef<R, 
 /// `D` is the driver's own type, which the profile that holds it in a slot knows: the sink names
 /// it so the session's calls through the link are direct.
 pub struct SlotSink<D: BoxedLinkDriver + ?Sized + 'static> {
-    head: &'static SlotHead,
-    driver: &'static D,
+    head: HeadAt,
+    driver: SlotView<D>,
     counted: bool,
 }
 
 impl<D: BoxedLinkDriver + ?Sized + 'static> SlotSink<D> {
     /// The driver, for as long as this sink is borrowed.
     pub fn driver(&self) -> &D {
-        self.driver
+        self.driver.get()
     }
 }
 
@@ -685,8 +745,8 @@ impl<D: BoxedLinkDriver + 'static> DriverSlot<D> {
         self.head.release.set(Some(release_driver::<D>));
         self.head.refs.set(1);
         Ok(SlotSink {
-            head: &self.head,
-            driver,
+            head: HeadAt::of(self),
+            driver: SlotView::of(driver),
             counted: true,
         })
     }
@@ -698,9 +758,10 @@ impl<D: BoxedLinkDriver + 'static> DriverSlot<D> {
 ///
 /// `head` is the head of a `DriverSlot<D>` whose `refs` has reached zero, not released since its
 /// driver was placed.
-unsafe fn release_driver<D: 'static>(head: &'static SlotHead) {
-    // SAFETY: `head` is the first field of a `repr(C)` `DriverSlot<D>` (the contract above).
-    let slot = unsafe { &*(head as *const SlotHead).cast::<DriverSlot<D>>() };
+unsafe fn release_driver<D: 'static>(head: HeadAt) {
+    // SAFETY: `head` heads a `DriverSlot<D>` (the contract above) and was made from the
+    // whole place, which is `'static`.
+    let slot = unsafe { head.0.cast::<DriverSlot<D>>().as_ref() };
     // SAFETY: the driver was placed and not dropped, and no sink names it any more.
     unsafe { (*slot.driver.get()).assume_init_drop() };
     slot.head.release.set(None);
@@ -712,7 +773,7 @@ unsafe fn release_driver<D: 'static>(head: &'static SlotHead) {
 /// seam.
 pub struct SlotDriver<D: 'static> {
     guard: SlotGuard,
-    driver: &'static D,
+    driver: SlotView<D>,
 }
 
 impl<D: 'static> Clone for SlotDriver<D> {
@@ -728,7 +789,7 @@ impl<D: 'static> Deref for SlotDriver<D> {
     type Target = D;
 
     fn deref(&self) -> &D {
-        self.driver
+        self.driver.get()
     }
 }
 

@@ -3412,6 +3412,36 @@ impl Sim {
         .inspect(|engine| opened_on(engine, host))
     }
 
+    /// [`Self::open_ip`] taken only as far as its first dial (`OpenUntil::DialBegun`): a session
+    /// its program drives over the world's streams, whose handshake the test's steps bring up and
+    /// whose links are given room by those steps alone.
+    #[cfg(all(feature = "push", feature = "app-transport"))]
+    pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
+        use crate::open_source::OpenSource;
+        opening(&config);
+        let policy = crate::engine::resolve_policy(&config);
+        let storage = crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        };
+        let engine = config
+            .open_with(|input| {
+                Session::assemble(
+                    self.ip_links(SESSION_HOST),
+                    self.clock(),
+                    self.entropy_on(SESSION_HOST),
+                    input,
+                    policy,
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            })
+            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
+            .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
     /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
     /// owner, as [`Self::open_ip`] opens a session over.
     pub(super) fn ip_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
@@ -6041,6 +6071,55 @@ fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
             sim.clock().now_us(),
             dialled,
             "a read's wait spent the clock before the dial's answer was read"
+        );
+    });
+}
+
+/// A session whose link was lost dials again over a dial the program answers between two steps, each
+/// bounded at nothing, with the clock standing where it was when the dial began. The CONTROL is
+/// the steps before the answer, which leave the session down, and the one dial. Turned red by a
+/// step that leaves the dial to its paced look: one that makes no wait that finds the answer
+/// (`Session::dial_answered`), or, where a step bounded at nothing makes none, one that does not
+/// ask the dial (`Session::ask_dial_at_step`).
+#[cfg(feature = "dial-in-flight")]
+#[test]
+fn steps_bounded_at_nothing_read_a_dial_answered_between_them() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let dials = Dials::new();
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_dialling(
+            sim.config().with(|config| CoopConfig {
+                redial_ms: Some(core::num::NonZeroU64::MIN),
+                ..config
+            }),
+            &dials,
+        );
+        dials.plan(DialPlan::MadeWhenTold);
+        router.send(Command::Close);
+        drop(router);
+        let _router = sim.stand_in(CatchAll::None);
+        sim.steps_with_time(&engine, 0, "the lost link to be dialled again", || {
+            dials.count() >= 1
+        });
+        let _ = sim.take_waits();
+        sim.rest(&engine);
+        let waits = sim.take_waits();
+        assert!(
+            waits.iter().all(|&us| us == 0),
+            "a step bounded at nothing waits for no dial's answer: {waits:?}"
+        );
+        assert_eq!(engine.faces_up(), 0, "CONTROL: the dial is not answered");
+        let dialled = sim.clock().now_us();
+        answer_told_dials();
+        sim.steps_until(&engine, 0, "the session to stand on its link again", || {
+            engine.faces_up() == 1
+        });
+        assert_eq!(dials.count(), 1, "CONTROL: one dial was begun");
+        assert_eq!(
+            sim.clock().now_us(),
+            dialled,
+            "the steps read the answer only once the clock moved"
         );
     });
 }

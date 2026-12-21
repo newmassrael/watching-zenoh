@@ -298,8 +298,8 @@ mod tests {
         /// What the call does to the hook from inside it: the codes of the doors it called.
         inside: Cell<Option<(ZResult, ZResult)>>,
         replace_from_inside: Cell<bool>,
-        /// The address of the tally of the closures set from inside the call.
-        then: Cell<usize>,
+        /// The tally of the closures set from inside the call.
+        then: Cell<Option<core::ptr::NonNull<Tally>>>,
     }
 
     unsafe extern "C" fn on_expiry(event: *const Lent, context: *mut c_void) {
@@ -309,7 +309,11 @@ mod tests {
             .last
             .set(Some(*event.cast::<zext_supervision_expiry_t>()));
         if tally.replace_from_inside.get() {
-            let next = &*(tally.then.get() as *const Tally);
+            let next = tally
+                .then
+                .get()
+                .expect("the tally to set from inside")
+                .as_ref();
             let mut first = closure(next);
             let mut second = closure(next);
             let codes = (
@@ -419,7 +423,7 @@ mod tests {
         let _serial = SERIAL.get().lock();
         let (outer, next) = (Tally::default(), Tally::default());
         outer.replace_from_inside.set(true);
-        outer.then.set(&next as *const Tally as usize);
+        outer.then.set(Some(core::ptr::NonNull::from(&next)));
         assert_eq!(set(&mut closure(&outer)), Z_OK);
         expire(2);
         assert_eq!(outer.inside.get(), Some((Z_OK, Z_ERR_GENERIC)));

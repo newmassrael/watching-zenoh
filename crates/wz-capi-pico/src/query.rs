@@ -790,7 +790,7 @@ unsafe fn free_query_marshal(handle: *mut c_void) {
 /// `dst` is a nulled owned query; `src` a query's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
 unsafe fn keep_query(dst: *mut u8, src: *const c_void, into: crate::bytes::LayIn<'_>) -> ZResult {
-    match clone_query_marshal(&*src.cast::<*const QueryMarshal>().read(), into) {
+    match clone_query_marshal(src.cast::<*const QueryMarshal>().read(), into) {
         Ok(kept) => {
             dst.cast::<*mut c_void>().write(kept);
             crate::result::Z_OK
@@ -813,14 +813,21 @@ unsafe fn query_holding(cell: *const c_void) -> crate::abi::Holding {
 
 /// The kept query of the query `marshal`: one count more of a query kept already, the same object,
 /// and of a callback's query an escaped copy in a place of its own.
-fn clone_query_marshal(
-    marshal: &QueryMarshal,
+///
+/// # Safety
+/// `at` is a live `QueryMarshal`'s handle, as the cell that names it holds it.
+unsafe fn clone_query_marshal(
+    at: *const QueryMarshal,
     into: crate::bytes::LayIn<'_>,
 ) -> Result<*mut c_void, ZResult> {
+    // SAFETY: the caller's.
+    let marshal = unsafe { &*at };
     // A query kept already is the one object every clone of it holds: one count more of it.
     if let Some(deferred) = marshal.deferred.as_ref() {
         deferred.hold_once_more()?;
-        return Ok(core::ptr::from_ref(marshal).cast_mut().cast::<c_void>());
+        // The handle as the cell holds it, not one made of the borrow above: the last owner drops
+        // the marshal through it.
+        return Ok(at.cast_mut().cast::<c_void>());
     }
     // Only a marshal the DISPATCH built is escaped by a copy: the session it must reply through,
     // held weakly by the copy, and the call the keep is taken through both come from there. A
@@ -2600,7 +2607,7 @@ mod tests {
     /// sink that calls nothing, or one whose drop is not the closure's.
     #[test]
     fn a_queryable_rows_callback_calls_the_c_closure_and_drops_it_once() {
-        let context = 0x5a_usize as *mut c_void;
+        let context = core::ptr::without_provenance_mut::<c_void>(0x5a);
         let closure = CQueryClosure::uncounted(context, Some(row_call), Some(row_drop));
         let sink = queryable_sink(closure, no_session(), None);
         let view = FakeQuery {
@@ -2796,6 +2803,11 @@ mod tests {
     /// declaration outlives the undeclaration.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queryables_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -2956,6 +2968,11 @@ mod tests {
     /// judges the key, which answers `Z_ERR_SYSTEM_OUT_OF_MEMORY` for no key.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queryable_judges_its_key_before_the_session_takes_a_row() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -3010,6 +3027,11 @@ mod tests {
     /// caller or drops it twice.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_queryables_door_consumes_its_closure_once_on_every_path() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
@@ -3440,7 +3462,7 @@ mod kept_query_tests {
     fn a_clone_outlives_the_original_and_the_final_leaves_with_the_last() {
         let seen = Seen::default();
         let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
-        let mut asked: Vec<Box<Asking>> = Vec::new();
+        let mut asked: Vec<std::rc::Rc<Asking>> = Vec::new();
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
@@ -3475,8 +3497,8 @@ mod kept_query_tests {
 
             // The dialler asks once, under parameters that name the get.
             {
-                let asking = Box::new(Asking::default());
-                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+                let asking = std::rc::Rc::new(Asking::default());
+                let get_context = std::rc::Rc::as_ptr(&asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
                 asked.push(asking);
                 let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
@@ -3579,7 +3601,7 @@ mod kept_query_tests {
         use wz_session_core::policy::HeldRepliesAtDeadline;
         let seen = Seen::default();
         let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
-        let mut asked: Vec<Box<Asking>> = Vec::new();
+        let mut asked: Vec<std::rc::Rc<Asking>> = Vec::new();
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
@@ -3613,9 +3635,9 @@ mod kept_query_tests {
             world.turns_to_rest();
 
             // A latest get under parameters that name it, ended by its Final or by `timeout_ms`.
-            let ask = |asked: &mut Vec<Box<Asking>>, timeout_ms: u64| {
-                let asking = Box::new(Asking::default());
-                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+            let ask = |asked: &mut Vec<std::rc::Rc<Asking>>, timeout_ms: u64| {
+                let asking = std::rc::Rc::new(Asking::default());
+                let get_context = std::rc::Rc::as_ptr(&asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
                 asked.push(asking);
                 let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
@@ -3641,7 +3663,7 @@ mod kept_query_tests {
                 );
             };
             // The query kept, the get whose parameters it reads, after it was replied to.
-            let take_replied = |asked: &[Box<Asking>]| -> (z_owned_query_t, usize) {
+            let take_replied = |asked: &[std::rc::Rc<Asking>]| -> (z_owned_query_t, usize) {
                 let copy = seen
                     .kept
                     .lock()
@@ -3758,7 +3780,7 @@ mod kept_query_tests {
 
         let seen = Seen::default();
         let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
-        let mut asked: Vec<Box<Asking>> = Vec::new();
+        let mut asked: Vec<std::rc::Rc<Asking>> = Vec::new();
         // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
         // outlive both sessions, whose callbacks read them.
         unsafe {
@@ -3808,8 +3830,8 @@ mod kept_query_tests {
             // The querier asks once, under parameters that name the get and with a token of its
             // own, which the program never cancels.
             {
-                let asking = Box::new(Asking::default());
-                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+                let asking = std::rc::Rc::new(Asking::default());
+                let get_context = std::rc::Rc::as_ptr(&asking).cast_mut().cast::<c_void>();
                 let named = CString::new(format!("n={}", asked.len())).expect("parameters");
                 asked.push(asking);
                 let mut reply: z_owned_closure_reply_t = core::mem::zeroed();

@@ -525,6 +525,12 @@ impl WindowsTcpListener {
     /// The stream a connection taken on `socket` is, written into `into` and set up there as a
     /// dialled one is; nothing to take where it was reset before the set-up.
     fn taken(&self, socket: ws::SOCKET, into: &mut Option<WindowsTcpSocket>) -> Taken {
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "a connection accepted: socket {socket:#x} on listener {:#x} on thread {}",
+            self.socket,
+            thread_id()
+        );
         // Owned by the caller's place from here, so a connection that gave up is closed by
         // emptying the place.
         let unlearnt = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
@@ -716,10 +722,16 @@ impl StreamSocket for WindowsTcpSocket {
     const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
 
     unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
+        let asked = !buf.is_empty();
         // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
         // posted into it needs.
         match unsafe { self.posted.read(buf) } {
-            Some(Ok(got)) => Ok(got),
+            Some(Ok(got)) => {
+                if asked && got == Some(0) {
+                    self.read_end("posted receive");
+                }
+                Ok(got)
+            }
             Some(Err(code)) => Err(WindowsNetError::Recv(self.failed("posted receive", code))),
             None => self.try_read(buf),
         }
@@ -766,6 +778,14 @@ impl StreamSocket for WindowsTcpSocket {
     // connection whose receiving half is shut while input is queued on it or arrives after
     // (`SD_RECEIVE`), and a reset throws away what the stream had still to send.
     fn shutdown(&self) {
+        // Told as a close is (`close_as`): the peer reads this as the end of the stream, so a
+        // link lost on both ends is traced to the end whose close shut it.
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "a link's close: socket {:#x} shut for sending on thread {}",
+            self.socket,
+            thread_id()
+        );
         // SAFETY: value arguments on this socket's own handle. A stream already shut is not an
         // error worth reporting here: the link is ending either way.
         unsafe { ws::shutdown(self.socket, ws::SD_SEND) };
@@ -799,7 +819,22 @@ impl WindowsTcpSocket {
                 other => Err(WindowsNetError::Recv(self.failed("receive", other))),
             };
         }
+        if got == 0 && !buf.is_empty() {
+            self.read_end("receive");
+        }
         Ok(Some(got as usize))
+    }
+
+    /// The end of the peer's stream, read by the stream's `what` as no bytes where some were asked
+    /// for, told on the link diagnostics at debug level with its handle and the thread: the FIN a
+    /// link lost on both ends is traced to, beside the close of the end that sent it.
+    fn read_end(&self, what: &'static str) {
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "{what} read 0 on socket {:#x} on thread {}",
+            self.socket,
+            thread_id()
+        );
     }
 
     /// `code`, a failure of the stream's `what`, told on the link diagnostics at debug level

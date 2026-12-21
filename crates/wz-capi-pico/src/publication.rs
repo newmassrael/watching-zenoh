@@ -3800,7 +3800,8 @@ mod tests {
     /// block as it was.
     #[test]
     fn a_publisher_refused_for_its_statement_takes_its_encoding_and_leaves_its_block_null() {
-        const STALE: *mut core::ffi::c_void = 0xAA as *mut core::ffi::c_void;
+        const STALE: *mut core::ffi::c_void =
+            core::ptr::without_provenance_mut::<core::ffi::c_void>(0xAA);
         let mut encoding = crate::encoding::z_owned_encoding_t::null_value();
         // SAFETY: a live encoding block and a NUL-terminated text.
         let made =
@@ -4973,9 +4974,12 @@ mod sessions {
                     let mut options: z_put_options_t = core::mem::zeroed();
                     z_put_options_default(&mut options);
                     let mut once = byte();
-                    options.attachment = z_bytes_move(&mut once);
+                    // One move of it, handed to both: a second borrow of the owned value would
+                    // end the first move's pointer before the put reads it.
+                    let moved_once = z_bytes_move(&mut once);
+                    options.attachment = moved_once;
                     let stated = zext_put_options_t {
-                        attachment: z_bytes_move(&mut once),
+                        attachment: moved_once,
                         ..zext_put_options_t::default()
                     };
                     let mut bytes = byte();
@@ -5043,15 +5047,19 @@ mod sessions {
                             )
                         },
                     );
-                    silence.refused("z_query_reply, a key not in canon form", Z_EINVAL, || {
-                        let mut bytes = byte();
-                        z_query_reply(
-                            query,
-                            &key("demo/asked//x"),
-                            z_bytes_move(&mut bytes),
-                            core::ptr::null(),
-                        )
-                    });
+                    silence.refused(
+                        "z_query_reply, a key not in canon form, so outside the query",
+                        Z_ERR_KEYEXPR_NOT_MATCH,
+                        || {
+                            let mut bytes = byte();
+                            z_query_reply(
+                                query,
+                                &key("demo/asked//x"),
+                                z_bytes_move(&mut bytes),
+                                core::ptr::null(),
+                            )
+                        },
+                    );
                     silence.refused(
                         "z_query_reply_del, a key outside the query",
                         Z_ERR_KEYEXPR_NOT_MATCH,
@@ -5252,11 +5260,7 @@ mod sessions {
                 };
                 assert_eq!(
                     zext_publisher_set_settings(z_publisher_loan(&publisher), &any),
-                    if cfg!(feature = "local-subscriber") {
-                        Z_EINVAL
-                    } else {
-                        ZEXT_ERR_UNSUPPORTED
-                    },
+                    Z_EINVAL,
                     "a publisher for one node is given no reach of the session's own"
                 );
             }

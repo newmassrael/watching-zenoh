@@ -4665,6 +4665,10 @@ mod tests {
     /// it and a name outside ASCII included. Turned red by a file door with a reader of its own.
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which the interpreter keeps from its run"
+    )]
     fn a_file_is_read_as_its_text_is() {
         let file = TestFile::new("every.json5", EVERY_MEMBER.as_bytes());
         let mut config = Config::new();
@@ -4687,6 +4691,11 @@ mod tests {
     /// its bound, or a name zenoh would refuse.
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn the_file_door_refuses_each_file_it_cannot_take() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_GENERIC};
         let mut config = Config::new();
@@ -4891,6 +4900,11 @@ mod build_default_tests {
     /// session does not read as its policy says.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_that_states_nothing_is_opened_with_one_reader() {
         if !ConcurrentReads::STATED {
             assert_eq!(opened_has_one_reader(|_| {}), Some(true));

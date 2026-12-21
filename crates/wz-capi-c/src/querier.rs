@@ -1002,6 +1002,11 @@ mod engine_tests {
 
     /// The querier holds the session's own engine, and its id names the engine's zid.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_querier_holds_its_sessions_engine() {
         // SAFETY: a session and a querier this test declares, loaned for each call.
         unsafe {
@@ -1040,6 +1045,11 @@ mod engine_tests {
     /// to lend from), by an accessor that answers a copy of its own (another address), or by a
     /// record left past the querier.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn every_querier_is_recorded_and_lends_its_key_from_the_record() {
         // SAFETY: a session and queriers this test declares, loaned for each call.
         unsafe {
@@ -1084,6 +1094,11 @@ mod engine_tests {
     /// Turned red by an accessor that reads the record of an open session alone (null past the
     /// close under `keep`), or one that answers a key past the close under `take`.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_queriers_key_past_the_close_is_lent_where_the_close_keeps_it() {
         use crate::session::{z_close, z_session_drop, z_session_loan_mut};
 
@@ -1119,6 +1134,11 @@ mod engine_tests {
 
     /// A closed session refuses a querier whatever it asks, and the slot stays the gravestone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closed_session_declares_no_querier() {
         for destination in [
             crate::publisher::ZC_LOCALITY_ANY,
@@ -1156,6 +1176,11 @@ mod engine_tests {
     /// `local-queryable`.
     #[cfg(all(feature = "queryable", feature = "local-queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_querier_is_matched_only_where_it_asks() {
         matched_only_where_it_asks("peer");
     }
@@ -1167,6 +1192,11 @@ mod engine_tests {
         feature = "router-node"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_querier_is_matched_only_where_it_asks() {
         matched_only_where_it_asks("router");
     }

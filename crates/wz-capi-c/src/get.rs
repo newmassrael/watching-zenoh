@@ -449,12 +449,12 @@ fn encoding_hint_from_wire(
 unsafe fn reply_marshal<'a>(this_: *const z_loaned_reply_t) -> Option<&'a ReplyMarshal> {
     // SAFETY: the caller's contract — the first word at `this_` is the marshal's address,
     // whether `this_` is the marshal or the owned value that holds it (`crate::loan_at`).
-    let at = unsafe { crate::loan_at::state_addr(this_ as *const c_void) };
-    if at == 0 {
+    let at = unsafe { crate::loan_at::state_at(this_ as *const c_void) };
+    if at.is_null() {
         return None;
     }
     // SAFETY: as above.
-    Some(unsafe { &*(at as *const ReplyMarshal) })
+    Some(unsafe { &*at.cast::<ReplyMarshal>() })
 }
 
 /// Escape a borrowed reply onto the heap, bound at its final address — what a
@@ -918,7 +918,7 @@ pub unsafe extern "C" fn z_reply_take_from_loaned(
     match unsafe { crate::loan_at::take_slot(src as *mut c_void, z_owned_reply_t::null_value()) } {
         Some(handle) => {
             // SAFETY: the caller's contract — `dst` is writable. The word moved is not followed.
-            unsafe { *dst = z_owned_reply_t::from_handle(handle as Handle) }
+            unsafe { *dst = z_owned_reply_t::from_handle(handle) }
         }
         // SAFETY: the caller's contract, delegated.
         None => unsafe { z_reply_clone(dst, src as *const z_loaned_reply_t) },
@@ -1960,7 +1960,9 @@ mod tests {
             // Non-null, so `z_get_options_default` writing the null back is a
             // real observation rather than a value that was already there.
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-            cancellation_token: 99 as *mut crate::cancellation::z_moved_cancellation_token_t,
+            cancellation_token: core::ptr::without_provenance_mut::<
+                crate::cancellation::z_moved_cancellation_token_t,
+            >(99),
         };
         // SAFETY: `opts` is a live local.
         unsafe { z_get_options_default(&mut opts) };

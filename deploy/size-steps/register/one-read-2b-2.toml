@@ -1,0 +1,13 @@
+title = "one read, step 2b-2: a sole reader's rows lent under its seat, one hold of a step, and the refusal by name"
+design = "docs/design/one-read.md"
+section = "3.10"
+status = "branch"
+branch = "one-read-2b2"
+change = "I6a55c176e80e5a6a45d67d00ddccc7b1d5dca9cf"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Not measured yet: the release images without concurrent-reads take no lock of a row's slot.
+deletes = ["Session::read_nothing", "Session::seat_slot's wait for a held slot", "the take of a read slot at a sole reader's turn"]
+adds = ["form::lend_guarded", "LockForm::data_ptr", "direct::took_nothing", "StepRefused::ReadUnderWay"]
+after = ["one-read-2c-2"]

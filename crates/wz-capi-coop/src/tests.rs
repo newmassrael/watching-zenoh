@@ -3364,7 +3364,7 @@ fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
 /// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
 /// `told`), a put that names a held-back declaration (the told filter of
 /// `SessionTables::named_at`, which every link's put reads), or an entity told before its key
-/// (`SessionTables::declare_own`).
+/// (`SessionTables::declare`).
 #[test]
 #[cfg(feature = "push")]
 fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
@@ -7090,7 +7090,7 @@ fn hold_dropped(what: &'static str) {
 }
 
 /// A program's word that its clock moved on, whose drop is the session's let-go of its hold of the
-/// time base (the room the word is watched from, `time_base::clock_moves`): it writes its drop to
+/// time base (the watch of the word, `time_base::clock_moves`): it writes its drop to
 /// [`HOLD_DROPS`], and each watch of it, a watch of a waker that wakes nothing as "unwatched".
 #[cfg(all(feature = "connectivity", feature = "time-base"))]
 struct WordWritesItsDrop;

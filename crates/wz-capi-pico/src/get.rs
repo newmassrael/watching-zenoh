@@ -392,9 +392,12 @@ impl ReplyMarshal {
         // it, as nothing was there to read.
         unsafe {
             (*at).sample.held = crate::pubsub::Held::OfReply;
-            (*at)
-                .sample
-                .write_cell(UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell)));
+            let cell = UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell));
+            (*at).sample.write_cell(cell);
+            // The handle names the reply, of which the sample is the first field, so a reader of
+            // the reply's fields past the sample reads them through it ([`reply_part_holding`]);
+            // one made of the sample's borrow reaches the sample alone.
+            core::ptr::addr_of_mut!((*cell).handle).write(at.cast::<c_void>());
             UnsafeCell::raw_get(core::ptr::addr_of!((*at).err_cell))
                 .write(crate::abi::Cell::lending(at.cast_const()));
         }
@@ -505,12 +508,19 @@ unsafe fn let_go_of_reply(handle: *mut c_void) -> bool {
 /// replies, bound at its final address. Every door that keeps a reply past its callback makes it,
 /// the reply's and the error's alike, whose cells name the one marshal.
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is full or the copy's bytes find no room.
-fn keep_reply_of(
-    marshal: &ReplyMarshal,
+///
+/// # Safety
+/// `at` is a live `ReplyMarshal`'s handle, as the cell that names it holds it.
+unsafe fn keep_reply_of(
+    at: *const ReplyMarshal,
     into: crate::bytes::LayIn<'_>,
 ) -> Result<*mut c_void, ZResult> {
+    // SAFETY: the caller's.
+    let marshal = unsafe { &*at };
     if marshal.holders.hold_once_more()? {
-        return Ok(core::ptr::from_ref(marshal).cast_mut().cast::<c_void>());
+        // The handle as the cell holds it, not one made of the borrow above: the last owner gives
+        // the place back through it.
+        return Ok(at.cast_mut().cast::<c_void>());
     }
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -529,7 +539,7 @@ fn keep_reply_of(
 /// `dst` is a nulled owned reply or error reply.
 pub(crate) unsafe fn keep_reply_into(
     dst: *mut u8,
-    marshal: &ReplyMarshal,
+    marshal: *const ReplyMarshal,
     into: crate::bytes::LayIn<'_>,
 ) -> ZResult {
     match keep_reply_of(marshal, into) {
@@ -547,7 +557,7 @@ pub(crate) unsafe fn keep_reply_into(
 /// `dst` is a nulled owned reply; `src` a reply's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
 unsafe fn keep_reply(dst: *mut u8, src: *const c_void, into: crate::bytes::LayIn<'_>) -> ZResult {
-    keep_reply_into(dst, &*src.cast::<*const ReplyMarshal>().read(), into)
+    keep_reply_into(dst, src.cast::<*const ReplyMarshal>().read(), into)
 }
 
 /// How the reply cell `cell` holds the reply it names: an owned reply's is one of the owners of
@@ -2165,7 +2175,8 @@ mod tests {
             let roomy = crate::bytes::Reservation::reserve(1, 1024).expect("room");
             let free = arena_free_bytes();
             let mut claim = short.claim().expect("the slot");
-            let refused = lent_reply(&view, |lent| {
+            // SAFETY: a marshal as a callback is lent it, live for the call.
+            let refused = lent_reply(&view, |lent| unsafe {
                 keep_reply_of(lent, crate::bytes::LayIn::slot(&mut claim))
             });
             assert_eq!(refused, Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY));
@@ -2177,7 +2188,8 @@ mod tests {
             );
             drop(claim);
             let mut claim = roomy.claim().expect("the slot");
-            let kept = lent_reply(&view, |lent| {
+            // SAFETY: as above.
+            let kept = lent_reply(&view, |lent| unsafe {
                 keep_reply_of(lent, crate::bytes::LayIn::slot(&mut claim))
             })
             .expect("a copy in the slot");
@@ -2218,7 +2230,7 @@ mod tests {
                 keep_reply_of(lent, crate::bytes::LayIn::ARENA).expect("a copy")
             });
             assert_eq!((*kept.cast::<ReplyMarshal>()).holders.held(), 1);
-            let again = keep_reply_of(&*kept.cast::<ReplyMarshal>(), crate::bytes::LayIn::ARENA)
+            let again = keep_reply_of(kept.cast::<ReplyMarshal>(), crate::bytes::LayIn::ARENA)
                 .expect("one owner more");
             assert_eq!(again, kept, "the one object, no place of its own");
             let mut err = z_owned_reply_err_t {
@@ -3295,6 +3307,11 @@ mod tests {
     /// get's place, or by a callback dropped twice or never.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_get_takes_no_place_and_its_callback_is_its_end() {
         use crate::object_slot::{Kind, Slot};

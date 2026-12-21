@@ -202,8 +202,9 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
         Self::count(&self.unwritable)
     }
 
-    /// Every message the group dropped before it took a frame number: the session's own of every
-    /// conduit and the replies.
+    /// Every message the group dropped for want of room or of a slot: the session's own of every
+    /// conduit and the replies, before a frame took them or with the datagram of their own the
+    /// socket had no room for, which the send place answered congested.
     pub fn drops_total(&self) -> u32 {
         self.drops
             .iter()
@@ -276,9 +277,9 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     }
 
     /// Every message the group accepted in this join and did not put on the wire, for any cause on
-    /// its own side: the ones dropped before a frame took them ([`Self::drops_total`]) and every
-    /// message of a datagram the send place gave up or the stack failed, a message sent in
-    /// fragments counted once. Saturating.
+    /// its own side: the ones it dropped ([`Self::drops_total`]) and every other message of a
+    /// datagram the send place gave up or the stack failed, a message sent in fragments counted
+    /// once. Saturating.
     #[cfg(feature = "link-loss-count")]
     pub fn messages_lost_this_life(&self) -> u32 {
         self.drops_total()
@@ -287,7 +288,7 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
 
     /// The data messages the group lost in this join after a frame had taken them, as a link counts
     /// its own (`wz_session_core::transport_tx::LinkTx::framed_data_lost_this_life`): none of the
-    /// messages dropped before a frame took them, and no control message.
+    /// messages it dropped ([`Self::drops_total`]), and no control message.
     #[cfg(feature = "link-loss-detail")]
     pub fn framed_data_lost_this_life(&self) -> u32 {
         Self::count(&self.framed_data_lost)
@@ -421,8 +422,9 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         self.counts.drops(priority)
     }
 
-    /// Every message the group dropped before it took a frame number: the session's own of every
-    /// conduit and the replies. A datagram the send place gave up once its frames had their
+    /// Every message the group dropped for want of room or of a slot: the session's own of every
+    /// conduit and the replies, before a frame took them or with the datagram of their own the
+    /// socket had no room for, which the send place answered congested. A datagram the send place gave up once its frames had their
     /// numbers is the transport's drop, counted once where it is given up (`transport-stats`).
     pub fn drops_total(&self) -> u32 {
         self.counts.drops_total()

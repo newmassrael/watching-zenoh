@@ -167,8 +167,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The step of a turn and the gather of the wait after it: the session's wake made quiet, so
     /// a wake the driver found ready, which a step of no wait may not look at, does not end the
-    /// driver's next wait at once again; the dials asked as a program's step asks them; the read
-    /// with no wait; then the wait the read would make next, with the session's wake among its
+    /// driver's next wait at once again; the read with no wait, as a program's step; then the wait the read would make next, with the session's wake among its
     /// handles whatever the links' wait named, so a stop, a close or a due the bookkeeping lowered
     /// ends the driver's wait as it ends a read task's.
     fn driven_step(
@@ -183,8 +182,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(wake) = wake {
             self.rooms.waits().wait(&[wake], 0);
         }
-        self.ask_dials_at_step();
-        self.read_within(0, &mut 0)?;
+        #[cfg(not(any(feature = "listen", feature = "group")))]
+        self.ask_dial_at_step();
+        super::direct::took_nothing(self.read_within(0, &mut 0))?;
         let ms = self.driven_waits(super::step_bound_us(most_ms), |wait| {
             waits.push(handle_of(wait));
         })?;

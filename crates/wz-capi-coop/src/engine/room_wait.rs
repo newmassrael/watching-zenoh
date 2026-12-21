@@ -321,11 +321,17 @@ impl SendWait {
         self.left.replace(false)
     }
 
-    /// The message's deadline under the session's queue `conf` and lease `lease_ms`, before any
-    /// of its wait is spent or any fragment of it left: a blocking message's whole wait bounded by
-    /// the lease, its no-progress window as `conf` names it.
+    /// The message's deadline under the session's queue `conf`, lease `lease_ms` and keep-alive
+    /// `keep_alive`, before any of its wait is spent or any fragment of it left: a blocking
+    /// message's whole wait bounded by what the lease leaves its KeepAlive
+    /// (`super::blocking_wait_us`), its no-progress window as `conf` names it.
     #[cfg(wz_send_waits)]
-    fn deadline(&self, conf: &TxQueueConf, lease_ms: u64) -> PushDeadline {
+    fn deadline(
+        &self,
+        conf: &TxQueueConf,
+        lease_ms: u64,
+        keep_alive: &KeepAliveConf,
+    ) -> PushDeadline {
         #[cfg(wz_promises)]
         self.turned.set(false);
         #[cfg(wz_promises)]
@@ -342,7 +348,7 @@ impl SendWait {
             return PushDeadline::new(true, conf);
         }
         let within_lease = TxQueueConf {
-            wait_before_close_us: blocking_wait_us(conf.wait_before_close_us, lease_ms),
+            wait_before_close_us: blocking_wait_us(conf.wait_before_close_us, lease_ms, keep_alive),
             ..*conf
         };
         PushDeadline::new(false, &within_lease)
@@ -689,7 +695,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *spending = None;
         }
         let spending = spending.get_or_insert_with(|| {
-            Spending::new(wait.deadline(&config.tx_queue, config.lease_ms), now_us)
+            Spending::new(
+                wait.deadline(&config.tx_queue, config.lease_ms, &config.keep_alive),
+                now_us,
+            )
         });
         spending.after_pass(now_us, wait);
         // A set that names every face names no place to read a link's own wait at.
@@ -946,8 +955,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// from that fragment then, as upstream's queue waits for each fragment's batch, rather than
     /// being sent again from its first: a chain past the link's bound is sent whole once over the
     /// steps it takes. The program is the one sender that comes back, so one name serves all of
-    /// its sends: any other message of its lets the cut chain go, and no send of the session waits
-    /// on a put the program gave up.
+    /// its sends: any other message of its that its link takes lets the cut chain go, and no send
+    /// of the session waits on a put the program gave up; one its link has no room for either is
+    /// refused and leaves the cut chain to go on.
     pub(super) fn program_sender(&self) -> Option<u64> {
         self.program_drives().then_some(PROGRAM_SENDER)
     }
@@ -1094,7 +1104,10 @@ mod tests {
     use super::{LegFate, SendWait, Spending};
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::session_init_params::TxQueueConf;
+    use wz_session_core::session_init_params::{KeepAliveConf, TxQueueConf};
+
+    /// zenoh-pico's keep-alive, three in a lease.
+    const PICO: KeepAliveConf = KeepAliveConf::PICO;
 
     /// A queue whose blocking message waits 2000 us in all and a droppable one 100 us, extended
     /// up to 1000 us over its fragments, with the no-progress window `no_progress_us`.
@@ -1111,7 +1124,7 @@ mod tests {
     /// A blocking send's wait under a window of 500 us, read at the first pass that found no room
     /// at 10 us, as `until_room` reads it.
     fn windowed(wait: &SendWait) -> Spending {
-        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60_000), 10);
+        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60_000, &PICO), 10);
         spending.after_pass(10, wait);
         spending
     }
@@ -1261,7 +1274,7 @@ mod tests {
     #[test]
     fn a_wait_to_the_end_ends_only_a_lease_after_the_last_fragment_left() {
         let wait = SendWait::to_the_end();
-        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60), 0);
+        let mut spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO), 0);
         for (sent, at) in [(1, 50_000), (2, 100_000), (3, 150_000)] {
             wait.kept(Some(sent - 1), Some(sent));
             spending.after_pass(at, &wait);
@@ -1287,7 +1300,7 @@ mod tests {
         assert!(!wait.turned_to_the_end());
         wait.go_to_the_end();
         assert!(wait.turned_to_the_end());
-        let spending = Spending::new(wait.deadline(&queue(Some(500)), 60), 5_000);
+        let spending = Spending::new(wait.deadline(&queue(Some(500)), 60, &PICO), 5_000);
         assert_eq!(spending.left_us(), 60_000, "a whole lease");
         assert!(!wait.turned_to_the_end(), "read once");
     }
@@ -1300,13 +1313,17 @@ mod tests {
     #[test]
     fn a_wait_without_the_window_is_the_whole_wait_or_the_drop_wait() {
         let blocking = SendWait::of(false);
-        let whole = Spending::new(blocking.deadline(&queue(None), 60_000), 0);
+        let whole = Spending::new(blocking.deadline(&queue(None), 60_000, &PICO), 0);
         assert_eq!(whole.left_us(), 2_000);
-        let leased = Spending::new(blocking.deadline(&queue(None), 1), 0);
-        assert_eq!(leased.left_us(), 1_000, "a lease of 1 ms bounds the wait");
+        let leased = Spending::new(blocking.deadline(&queue(None), 3, &PICO), 0);
+        assert_eq!(
+            leased.left_us(),
+            1_000,
+            "what a lease of 3 ms leaves past two keep-alives bounds the wait"
+        );
 
         let droppable = SendWait::of(true);
-        let mut drop = Spending::new(droppable.deadline(&queue(Some(50)), 60_000), 0);
+        let mut drop = Spending::new(droppable.deadline(&queue(Some(50)), 60_000, &PICO), 0);
         drop.after_pass(0, &droppable);
         assert_eq!(drop.left_us(), 100, "the window bounds no droppable wait");
         droppable.kept(None, Some(1));

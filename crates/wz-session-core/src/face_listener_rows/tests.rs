@@ -8,6 +8,37 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use std::sync::Mutex as StdMutex;
 
+/// The rows a listener reaches back into, by the pointer the test hands it once it is declared.
+struct RowsAt<L>(*const ListenerRows<L>);
+
+impl<L> RowsAt<L> {
+    fn of(rows: &ListenerRows<L>) -> Self {
+        Self(core::ptr::from_ref(rows))
+    }
+
+    /// The rows.
+    ///
+    /// # Safety
+    /// The rows outlive the borrow, as a test's rows outlive every listener of it.
+    unsafe fn rows<'a>(self) -> &'a ListenerRows<L> {
+        // SAFETY: the caller's.
+        unsafe { &*self.0 }
+    }
+}
+
+impl<L> Clone for RowsAt<L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<L> Copy for RowsAt<L> {}
+
+// SAFETY: the rows are read through it alone, and they are `Sync` as the test's listeners are.
+unsafe impl<L> Send for RowsAt<L> {}
+// SAFETY: as `Send`.
+unsafe impl<L> Sync for RowsAt<L> {}
+
 /// What the listeners of a test did, in order: each by its name.
 #[derive(Default)]
 struct Log(StdMutex<Vec<(&'static str, &'static str)>>);
@@ -33,7 +64,7 @@ struct Heard {
     transport: Option<([u8; 16], bool)>,
     name: &'static str,
     log: Arc<Log>,
-    undeclares: Arc<StdMutex<Option<(usize, usize)>>>,
+    undeclares: Arc<StdMutex<Option<(RowsAt<Heard>, usize)>>>,
 }
 
 impl FaceListener for Heard {
@@ -50,7 +81,7 @@ impl FaceListener for Heard {
         let undeclares = self.undeclares.lock().expect("an unpoisoned lock").take();
         if let Some((rows, id)) = undeclares {
             // SAFETY: the rows the address names outlive every call of the test.
-            unsafe { &*(rows as *const ListenerRows<Heard>) }.undeclare(id);
+            unsafe { rows.rows() }.undeclare(id);
             self.log.push(self.name, "undeclared");
         }
     }
@@ -193,8 +224,7 @@ fn a_listener_undeclared_inside_its_call_ends_as_the_call_returns() {
         .declare(ListenerPlane::Links, first)
         .ok()
         .expect("a row");
-    let address = core::ptr::from_ref::<ListenerRows<Heard>>(&rows) as usize;
-    *undeclares.lock().expect("an unpoisoned lock") = Some((address, id));
+    *undeclares.lock().expect("an unpoisoned lock") = Some((RowsAt::of(&rows), id));
     rows.tell(FaceEventKind::Up, &told(0));
     assert_eq!(
         log.taken(),
@@ -226,7 +256,7 @@ fn a_listener_undeclared_inside_its_call_ends_as_the_call_returns() {
 /// `inside` says so.
 struct LooksAtGate {
     log: Arc<Log>,
-    at: Arc<StdMutex<Option<(usize, usize)>>>,
+    at: Arc<StdMutex<Option<(RowsAt<LooksAtGate>, usize)>>>,
     inside: bool,
 }
 
@@ -234,7 +264,7 @@ impl LooksAtGate {
     fn rows_and_id(&self) -> Option<(&ListenerRows<LooksAtGate>, usize)> {
         let (rows, id) = (*self.at.lock().expect("an unpoisoned lock"))?;
         // SAFETY: the rows the address names outlive every listener of the test.
-        Some((unsafe { &*(rows as *const ListenerRows<LooksAtGate>) }, id))
+        Some((unsafe { rows.rows() }, id))
     }
 }
 
@@ -295,8 +325,7 @@ fn a_listener_ends_past_its_rows_gate() {
             .declare(ListenerPlane::Links, listener)
             .ok()
             .expect("a row");
-        let address = core::ptr::from_ref::<ListenerRows<LooksAtGate>>(&rows) as usize;
-        *at.lock().expect("an unpoisoned lock") = Some((address, id));
+        *at.lock().expect("an unpoisoned lock") = Some((RowsAt::of(&rows), id));
         if inside {
             rows.tell(FaceEventKind::Up, &told(0));
         } else {

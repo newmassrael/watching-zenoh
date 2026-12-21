@@ -86,6 +86,7 @@ mod session_check;
 mod session_groups;
 mod session_groups_sockets;
 mod session_memory_door;
+mod session_step_beside_a_read;
 mod session_step_report;
 mod session_task_door;
 mod stream_supervision_doors;

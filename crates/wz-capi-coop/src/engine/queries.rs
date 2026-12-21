@@ -57,6 +57,7 @@ pub(super) trait QueryFace {
     /// raised the hold.
     fn hold_answers(&self) -> bool;
     /// Let go of the hold [`Self::hold_answers`] raised, when `raised`, and send what it held.
+    #[cfg(not(wz_holds_in_call))]
     fn release_answers(&self, raised: bool);
     /// Leave `to`, the Final of the Request the step refused for want of a row, on the reader's
     /// stack, for the face's mark to keep once the session's lock is let go of
@@ -105,6 +106,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
             .is_some_and(wz_session_core::response_sink::ResponseSink::hold_replies)
     }
 
+    #[cfg(not(wz_holds_in_call))]
     fn release_answers(&self, raised: bool) {
         if let Some(sink) = self.answer.sink() {
             wz_session_core::response_sink::ResponseSink::release_replies(sink, raised);
@@ -335,16 +337,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.answering(generation, rid, accept, qos);
         }
         self.call_pinned(Some(&mut calls), whole, walk, false);
+        // Where each send ends in its call the held replies leave before the Final is owed, so the
+        // loss of one is read before its query is ended.
+        #[cfg(wz_holds_in_call)]
+        if replies {
+            self.answer(generation, rid, super::query::Release::Turn, true);
+        }
         // A session closed by a callback sends nothing more. The query's row lies under the plane's
         // own lock and the Final's send asks the session again, so the session is taken here only
         // where its lock is what the held replies are let go of under.
-        #[cfg(all(wz_one_lock, feature = "query-replies-with-final"))]
+        #[cfg(all(
+            wz_one_lock,
+            feature = "query-replies-with-final",
+            not(wz_holds_in_call)
+        ))]
         let _held = self.lock_called();
         if !self.is_closed() {
             records.owe_query_final(rid, qos);
         }
+        #[cfg(not(wz_holds_in_call))]
         records.release_answers(replies);
-        #[cfg(test)]
+        #[cfg(all(test, not(wz_holds_in_call)))]
         if replies {
             self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
         }

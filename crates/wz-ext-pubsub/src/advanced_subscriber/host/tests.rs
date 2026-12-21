@@ -735,7 +735,7 @@ impl wz_capi_port::SessionApi for Script {
         // A cancellation made inside a walk of the owner's column waits for no call: a call of
         // a get waits for the column this thread holds.
         let held_here = self.walking.lock().unwrap().iter().any(|&(at, thread)| {
-            wz_capi_port::GetsOwner::of_place(at as *const u8) == owner
+            wz_capi_port::GetsOwner::of_place(core::ptr::without_provenance::<u8>(at)) == owner
                 && thread == std::thread::current().id()
         });
         let wait = wait && !held_here;
@@ -3029,7 +3029,7 @@ fn a_get_the_engine_refuses_ends_at_once() {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
     script.gets_refused.store(true, Ordering::SeqCst);
-    shared.walk(Entry::Sample(&sample(0, 10).record()));
+    super::walk(shared.walker(), Entry::Sample(&sample(0, 10).record()));
     assert_eq!(
         script.get_count(),
         0,
@@ -3385,7 +3385,7 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     let shared = shared_on_key(&script, &delivered, &base);
     let mut live = sample(0, 10);
     live.keyexpr = base.clone();
-    shared.walk(Entry::Sample(&live.record()));
+    super::walk(shared.walker(), Entry::Sample(&live.record()));
     assert_eq!(
         script.get_count(),
         0,
@@ -3637,10 +3637,9 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     let held = unsafe { &*core.0.as_ptr() }
         .held()
         .expect("a hold-back laid");
+    let lent_range = words.as_ptr_range();
     assert!(
-        words
-            .as_ptr_range()
-            .contains(&(held.first_block_address() as *const u64)),
+        (lent_range.start.addr()..lent_range.end.addr()).contains(&held.first_block_address()),
         "the hold-back's blocks lie in the lent bytes"
     );
 
@@ -3804,7 +3803,7 @@ fn a_subscriber_gives_its_session_share_back_whole_with_what_it_held() {
             .expect("a share free"),
     );
     for (sn, byte) in [(0, 10), (2, 12), (3, 13)] {
-        shared.walk(Entry::Sample(&sample(sn, byte).record()));
+        super::walk(shared.walker(), Entry::Sample(&sample(sn, byte).record()));
     }
     assert!(
         delivered.lock().unwrap().is_empty(),

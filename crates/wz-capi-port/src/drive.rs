@@ -100,6 +100,9 @@ pub enum StepRefused {
     /// The session's read task runs: the task steps the session, so a program that chose its read
     /// task at the open, or started it since, does not step it as well.
     ReadTaskRuns,
+    /// Another read of the session is under way, or the step was made inside a callback the
+    /// session runs: one read is made at a time, so this one read nothing.
+    ReadUnderWay,
     /// The session's engine runs the session on a thread of its own, so there is no step for the
     /// program to make.
     Unsupported,

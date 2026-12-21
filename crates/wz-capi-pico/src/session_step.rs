@@ -25,7 +25,8 @@ use wz_capi_port::StepRefused;
 /// The result code of a step: `Z_OK`, or why the session was not stepped.
 pub(crate) fn result_of(stepped: Result<(), StepRefused>) -> ZResult {
     match stepped {
-        Ok(()) => Z_OK,
+        // The other read serves the session, so a program's loop takes its step as made.
+        Ok(()) | Err(StepRefused::ReadUnderWay) => Z_OK,
         Err(StepRefused::Closed) => Z_ERR_SESSION_CLOSED,
         Err(StepRefused::ReadTaskRuns) => ZEXT_ERR_READ_TASK_RUNS,
         Err(StepRefused::Unsupported) => ZEXT_ERR_UNSUPPORTED,
@@ -88,9 +89,12 @@ unsafe impl SizedOut for zext_session_step_report_t {
 /// closed session; `ZEXT_ERR_UNSUPPORTED` for a session whose engine runs it on a thread of its
 /// own; `Z_ERR_NULL` for a null session; `Z_EINVAL` for a report whose `struct_size` is short
 /// of the struct, the session not stepped then. `report` is written only with `Z_OK`. A session
-/// has one reader at a time: a step made while another thread's step reads it reads nothing and
-/// answers `Z_OK`, having waited for that step for at most `timeout_ms` and the session's wait
-/// for input.
+/// has one reader at a time: a step made while another thread's read or step reads it, or from
+/// inside a callback, reads nothing and answers `Z_OK` at once, its report written. Under the
+/// `concurrent-reads` policy a step with a `timeout_ms` waits for the other to finish instead.
+///
+/// `timeout_ms` bounds the step's wait, for input or for the answer to a dial under way. A step
+/// with 0 makes no wait and returns at once, a dial under way or not.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null; `report` is null or a struct of
@@ -260,6 +264,7 @@ mod tests {
             result_of(Err(StepRefused::ReadTaskRuns)),
             ZEXT_ERR_READ_TASK_RUNS
         );
+        assert_eq!(result_of(Err(StepRefused::ReadUnderWay)), Z_OK);
         assert_eq!(
             result_of(Err(StepRefused::Unsupported)),
             ZEXT_ERR_UNSUPPORTED

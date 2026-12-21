@@ -193,6 +193,8 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
             at: 3,
             in_call: true,
             raised: false,
+            #[cfg(feature = "query-replies-with-final")]
+            short: false,
         }),
         "CONTROL: what a row holds before its answer is written"
     );
@@ -227,6 +229,73 @@ fn a_rows_answer_is_read_by_any_reply_and_its_raised_hold_once() {
         (ReplyKeyExpr::Any, qos),
         "kept with its row"
     );
+}
+
+/// A hold of a link's replies that ended with a frame lost leaves each query of that link with a
+/// reply in it short: the query takes no other reply, and the last to let go of it is handed no
+/// Final, its row given back all the same. CONTROL: a query of the link with no reply in the hold,
+/// one of another link, and one whose hold ended with nothing lost, each ended by its Final. Turned
+/// red by a Final due of a query short of a reply, a row kept for it, or a loss read by another query.
+#[cfg(feature = "query-replies-with-final")]
+#[test]
+fn a_query_whose_held_reply_was_lost_takes_no_other_and_owes_no_final() {
+    let mut holds = holds(4);
+    let queries = [(1, 7), (1, 8), (2, 7), (2, 8)];
+    for (link, rid) in queries {
+        assert!(holds.arrive(link, rid, 0));
+        assert!(!holds.has_held(link, rid));
+    }
+    for (link, rid) in [(1, 7), (2, 7), (2, 8)] {
+        holds.joined_held(link, rid);
+        assert!(holds.has_held(link, rid));
+    }
+    holds.end_held(1, true);
+    holds.end_held(2, false);
+    // A hold ended later with nothing lost leaves the query short.
+    holds.end_held(1, false);
+    let ended = queries.map(|(link, rid)| {
+        assert!(!holds.has_held(link, rid), "the hold is over");
+        let short = holds.answer_of(link, rid).expect("the row").short;
+        (short, holds.end_owing(link, rid, QosLevel::DEFAULT))
+    });
+    let whole = (false, Some(QosLevel::DEFAULT));
+    assert_eq!(ended, [(true, None), whole, whole, whole]);
+    assert!(holds.is_empty(), "each row went with its last hold");
+}
+
+/// A query marked short of a reply its program was told went is read so by that query alone, and
+/// still once its Final, kept in its row, has begun to leave, which is where an engine that keeps
+/// its Finals reads it before it sends one. The CONTROL is the query beside it, of the same request
+/// id on another link, ended by its Final. Turned red by a mark another query reads, or by one the
+/// row's Final leaving clears.
+#[test]
+fn a_query_short_of_a_reply_told_as_sent_is_handed_no_final() {
+    let mut holds = holds(2);
+    assert!(holds.arrive(1, 7, 0));
+    assert!(holds.arrive(2, 7, 0));
+    let of = |generation| UnsentFinal::of(generation, 7, 0, QosLevel::DEFAULT);
+    assert!(!holds.is_short(&of(1)));
+    holds.fall_short(&of(1));
+    assert!(
+        holds.is_short(&of(1)),
+        "the query lost a reply told as sent"
+    );
+    assert!(!holds.is_short(&of(2)), "CONTROL: the other link's query");
+    assert_eq!(
+        holds.end_owing(2, 7, QosLevel::DEFAULT),
+        Some(QosLevel::DEFAULT),
+        "CONTROL: the other link's query is ended by its Final"
+    );
+    let due = holds.keeping_finals(|holds| holds.end_owing(1, 7, QosLevel::DEFAULT));
+    // Where the replies are held for the Final the rows end such a query themselves.
+    if cfg!(feature = "query-replies-with-final") {
+        assert_eq!(due, None, "no Final of the query short of a reply");
+    } else {
+        assert_eq!(due, Some(QosLevel::DEFAULT), "kept in its row");
+        assert!(holds.is_short(&of(1)), "read as its Final leaves");
+        assert!(holds.final_left(&of(1)));
+    }
+    assert!(holds.is_empty());
 }
 
 /// A hold a reply raised on its link's replies is marked in its query's row only while a call of

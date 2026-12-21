@@ -832,6 +832,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_missing_library_names_the_path_it_could_not_open() {
         let err = DynamicVolume::load("/nonexistent/wz-not-a-volume.so").unwrap_err();
         let msg = err.to_string();
@@ -842,6 +847,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_library_without_the_entry_symbol_is_refused_by_name() {
         // libc / libm are real, loadable shared objects that are emphatically not
         // wz volumes — the honest negative, rather than a file crafted to fail.
@@ -861,6 +871,11 @@ mod tests {
     /// the ABI gate would pass while doing it (the plugin's descriptor carries the
     /// plugin's own layout numbers).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_wz_plugin_so_is_not_accepted_as_a_volume() {
         let p = example_plugin();
         let err =
@@ -874,6 +889,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn the_real_example_loads_and_declares_itself() {
         let so = example_volume();
         let vol = DynamicVolume::load(&so).expect("the example volume loads");
@@ -883,6 +903,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn an_unconfigured_volume_is_volatile_and_hosts_nothing() {
         let so = example_volume();
         let _guard = volume_guard();
@@ -914,6 +939,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_refusing_configure_is_an_error_that_names_the_volume() {
         let so = example_volume();
         let _guard = volume_guard();
@@ -929,6 +959,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test loads a volume's shared library and keeps its store in the \
+                  host's temporary directory, neither of which the interpreter does"
+    )]
     fn the_configured_volume_round_trips_through_the_abi_and_is_durable() {
         let so = example_volume();
         let _guard = volume_guard();
@@ -1007,6 +1042,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test loads a volume's shared library and keeps its store in the \
+                  host's temporary directory, neither of which the interpreter does"
+    )]
     fn the_encoding_and_zid_round_trip_across_the_boundary() {
         let so = example_volume();
         let _guard = volume_guard();
@@ -1048,6 +1088,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test loads a volume's shared library and keeps its store in the \
+                  host's temporary directory, neither of which the interpreter does"
+    )]
     fn a_delete_crosses_the_abi_and_does_not_come_back() {
         let so = example_volume();
         let _guard = volume_guard();
@@ -1092,6 +1137,11 @@ mod tests {
     /// `ERR`. Removing the directory (rather than chmod-ing it) is what makes
     /// the fixture uid-independent — root can write into a read-only directory.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test loads a volume's shared library and keeps its store in the \
+                  host's temporary directory, neither of which the interpreter does"
+    )]
     fn a_put_the_volume_refuses_is_reported_and_not_served() {
         let so = example_volume();
         let _guard = volume_guard();
@@ -1127,6 +1177,11 @@ mod tests {
     /// vtable, so a test can establish the host really called THROUGH it rather
     /// than asking the mechanism under test to vouch for itself.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test loads a volume's shared library and keeps its store in the \
+                  host's temporary directory, neither of which the interpreter does"
+    )]
     fn the_volumes_own_counters_confirm_the_host_called_through_the_vtable() {
         let so = example_volume();
         // The counters are process-global, so the DELTA is only this leg's while

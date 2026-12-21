@@ -1053,15 +1053,21 @@ mod tests {
 
     impl FanCanceller for DropsInTell {
         fn cancel_fan(&self, key: FanKey) {
-            if let Some(link) = self.link.lock().unwrap().take() {
-                if self.moves {
+            let mut slot = self.link.lock().unwrap();
+            // The box is not moved while its link is on the token: a move of a box claims its
+            // contents whole, and the token still reaches the link by the place it registered.
+            if self.moves {
+                if let Some(link) = slot.as_deref() {
                     link.leave_token();
+                }
+                if let Some(link) = slot.take() {
                     let moved: TokenLink = *link;
                     drop(moved);
-                } else {
-                    drop(link);
                 }
+            } else {
+                *slot = None;
             }
+            drop(slot);
             self.seen.cancel_fan(key);
         }
         fn fan_over(&self, key: FanKey) {
@@ -1083,8 +1089,10 @@ mod tests {
                 ..DropsInTell::default()
             }));
             let key = FanKey::serial();
-            let link = Box::new(TokenLink::new());
-            // SAFETY: the link lies in its box until the engine moves it off its token.
+            let mut slot = engine.link.lock().unwrap();
+            let link = slot.insert(Box::new(TokenLink::new()));
+            // SAFETY: the link lies in its box, in the engine's slot, until the engine moves it
+            // off its token.
             assert!(unsafe {
                 link.register(
                     TokenRef::shared(token.clone()),
@@ -1092,7 +1100,7 @@ mod tests {
                     key,
                 )
             });
-            *engine.link.lock().unwrap() = Some(link);
+            drop(slot);
             token.cancel();
             assert_eq!(
                 engine.seen.taken(),

@@ -1873,6 +1873,16 @@ gossip = [
     "dep:wz-router-core",
     "wz-router-core/gossip",
 ]
+# `zenoh-session-rules`: the rules of a session that zenoh's transport and session follow and
+# zenoh-pico's does not, each a value of a policy of its own (`link-lease`, `open-initial-sn` and
+# the others deploy/wz-config.toml names), which the build's domain then holds beside zenoh-pico's
+# value; the engine runs each under its policy (`wz-capi-coop`'s `zenoh-session-rules`). Off in a
+# build that names nothing and in the zenoh-pico preset, whose sessions hold zenoh-pico's value of
+# each; a package profile turns it on and states the values its sessions run.
+zenoh-session-rules = [
+    "wz-capi-coop?/zenoh-session-rules",
+    "wz-session-core/carries-zenoh-session-rules",
+]
 # `multi-thread` (`Z_FEATURE_MULTI_THREAD`, on as upstream's is): which of pico's two header arms
 # this library is the drop-in for. On: the read and lease task doors (`zp_start_read_task`, ...),
 # the host mutex, condvar and task (`z_mutex_*`, `z_condvar_*`, `z_task_*`), the three-field
@@ -2192,6 +2202,7 @@ pinning-lock = [
     "task-attributes",
     "task-deadlines",
     "gossip",
+    "zenoh-session-rules",
     "multi-thread",
     "single-thread",
     "model",

@@ -3480,7 +3480,9 @@ mod shared_half_tests {
     test,
     feature = "shared-application-half",
     feature = "query-queryable",
-    feature = "codec-push"
+    feature = "codec-push",
+    wz_lent_records,
+    feature = "codec-response-final"
 ))]
 mod shared_half_window_tests {
     use super::*;

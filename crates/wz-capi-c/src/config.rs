@@ -2420,6 +2420,11 @@ mod tests {
     /// Turned red by a door that does not read the variable (the missing path would give the
     /// default) or reads an empty value as a path.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens the file ZENOH_CONFIG names, a host file the interpreter \
+                  keeps from its run"
+    )]
     fn the_environment_s_config_path_is_read_and_an_empty_one_is_unset() {
         let mut missing = z_owned_config_t::null_value();
         let mut empty = z_owned_config_t::null_value();

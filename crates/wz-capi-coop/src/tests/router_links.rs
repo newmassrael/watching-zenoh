@@ -141,7 +141,7 @@ fn a_node_routes_between_two_faces_over<L: CoopLinks + 'static>(
             .expect("a put the link carries");
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(node.route_faces(), 2, "the node's router holds both faces");
+    assert_eq!(node.links_routed(), 2, "the node's router holds both faces");
     bound
 }
 
