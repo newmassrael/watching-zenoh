@@ -1,8 +1,10 @@
-# A pico config read from one file
+# A zenoh-pico config read from one file
+
+Status: reference, 2026-12-13.
 
 A pico C ABI program hands one file to its config and the sessions opened from it take their mode,
 their endpoints, their scouting and the `zext` member (profile, policies, limits, key ids) from it.
-This note fixes the API, the members read and the four rules, before the code.
+This note states the API, the members read and the four rules.
 
 ## 1. API
 
@@ -132,20 +134,19 @@ of the config's text than once, and a value `zp_config_get` lent stays where it 
 Reason: a half-applied file opens a session on a mixture of the old config and the new file, which
 neither the program nor the file stated; zenoh-c's door makes a config or none.
 
-## 4. Where the code goes
+## 4. Where the code is
 
-- `src/config_policy.rs`: the walker learns the general members (the table above, in a module of its
+Paths are of `crates/wz-capi-pico`.
+
+- `src/config_policy.rs`: the walker reads the general members (the table above, in a module of its
   own, `src/config_members.rs`), and the document door applies keys and layer as rule 4 says.
 - `src/config.rs`: methods only, no field: one on the config's key table that writes several values
   or none (the room check of rule 4 reads the table's private text) and its wrapper on the config.
   A field would meet the whole destructure of `ConfigState`'s copy, which other work extends.
 - `src/os/windows.rs` and `src/os/unix.rs`: the read of a config file (rule 3).
-- `zext/config.h`, the package README, two sample documents beside a C example (profile `standard` over
-  the system's sockets, and `zext/transport: "application"` for a program that hands its config
-  its own transport).
-- What assumed a document's general members are stepped over, changed in the same lane: the tests
-  that state `mode` beside `zext` (`config_policy.rs`, `tests/no_heap_after_open.rs`), the comment
-  of `examples/c/profiles.c` and the codes the fuzz target `pico_config` holds the door to.
+- `zext/config.h`, two sample documents beside a C example (profile `standard` over the system's
+  sockets, and `zext/transport: "application"` for a program that hands its config its own
+  transport), and the codes the fuzz target `pico_config` holds the door to.
 
 ## 5. Left for later
 

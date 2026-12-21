@@ -18,7 +18,7 @@
 //! (docs/design/tokio-engine-exit.md, section 6, decision 4), so the first claim is the
 //! partitioned one there: the callbacks of two peers run at the same time where the pool has two
 //! threads or more, the other faces of a thread whose callback waits being taken by another
-//! (docs/design/coop-fanin-cost.md, 4.4), and one after the other where it has one. The other two
+//! (docs/design/coop-fanin-message-cost.md, 4.4), and one after the other where it has one. The other two
 //! claims hold on every drive.
 
 #![cfg(feature = "peer")]

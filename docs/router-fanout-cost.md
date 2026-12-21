@@ -1,10 +1,10 @@
 # The cost of a router fan-out, per subscriber
 
+Status: in progress, 2026-12-06.
+
 What one Put that arrives on one face and leaves on N subscriber faces costs the wz router preset,
-read from the code, set beside what upstream's router does with the same Put at the pinned version,
-and ordered by what removing each cost is expected to give. The first reading of the AP superiority
-matrix (decision D13, `docs/ap-superiority-matrix.md`) is the reason; section 5 names what has
-been changed for each row since.
+read from the code beside upstream's router at the pinned version and ordered by expected gain; the
+reason is the first D13 reading (`docs/ap-superiority-matrix.md`); section 5 names what changed.
 
 ## 1. What was measured
 
@@ -53,7 +53,7 @@ Once per Put, before the change of row 4 (section 5):
   of the message. A literal that names no source is now lent, and any other Put is encoded re-keyed
   without a copy (section 5, row 4).
 
-Once per subscriber, before this round's change (`deliver_to_client_subscribers`,
+Once per subscriber, before the change of row 2 (`deliver_to_client_subscribers`,
 `crates/wz-runtime-tokio/src/router_forward.rs:9561`):
 
 - The carrier was copied for the face (`carrier.clone()`: the key text and the extension list are
@@ -114,7 +114,7 @@ taken in this round. Each row says how to confirm it.
 | # | Cost, per subscriber unless said | Evidence | Upstream | Estimated share of the fan-out gap | Textbook fix |
 |---|---|---|---|---|---|
 | 1 | The routing thread writes each subscriber's frame to its socket itself. Once one Put takes the routing thread longer than 8 us, every subscriber's link has been quiet that long by the next Put, so each Put to each subscriber is a write system call on the one thread, with no batch | `flush_inline` and its thresholds (section 2); the TCP link installs the inline write (`crates/wz-runtime-tokio/src/link_pipeline.rs:837`) | the producer only notifies; the face's task writes, in batches | largest, if confirmed: a write call costs microseconds where upstream's per-face cost is an encode into memory; the feedback (slower Put, more inline writes) fits a gap that grows with N | the routing thread never does a destination's I/O: a send made on behalf of a fan-out stages and wakes, and the inline write is kept for a sender's own lone message. **Done** (section 5): a router marks the link of every face it holds as its writer's alone, by the node's role and not by a timing threshold. The gain is to be read off the D13 cells and a count of write calls per thread on the router (`perf trace -s`) against Puts routed |
-| 2 | The carrier was copied, boxed, measured and encoded for every subscriber: 4 of the 5 allocations and 400 of the 444 bytes a subscriber added (measured after the change, section 5), two walks of the message | `crates/wz-runtime-tokio/tests/router_hot_path_cost.rs:263`; the steps of section 2 | a stack `Push` and a reference count | second; all of the per-subscriber allocation a forward made but one | encode once, share the bytes: **done in this round** for a Put the credit stage sends (section 5) |
+| 2 | The carrier was copied, boxed, measured and encoded for every subscriber: 4 of the 5 allocations and 400 of the 444 bytes a subscriber added (measured after the change, section 5), two walks of the message | `crates/wz-runtime-tokio/tests/router_hot_path_cost.rs:263`; the steps of section 2 | a stack `Push` and a reference count | second; all of the per-subscriber allocation a forward made but one | encode once, share the bytes: **done** for a Put the credit stage sends (section 5) |
 | 3 | Locks and atomics per subscriber: the egress chain's read lock, the held queue's mutex, the chain mark (`SeqCst`), the conduit's mutex, the staged counter and the flush flag | section 2 | the stage's one mutex and one notify | small to moderate; each is uncontended, and cache lines move between the routing thread and the writers | read the egress chain once per fan-out; read the held queue's emptiness from an atomic beside it; `Acquire` where no total order is read |
 | 4 | Per Put, not per subscriber: the tables taken per message rather than per frame, the key resolved to an owned `String`, the carrier deep-copied, the memo read by hashing key text | section 2; 5 of the 10 allocations of a forward to one subscriber | one read lock, a mapping-id lookup, a cached `Arc` route | most of the 1-subscriber and 8 B gap (3.3 and 3.2 times), little of the 16-subscriber one | take the tables once per frame; key the client memo by the inbound face's mapping id; forward a literal Put's received bytes when nothing in it changes. **Done** (section 5): an aliased Put, and one that names a source, are encoded re-keyed from the Put as received, and copied only for a face that must be sent a message of its own |
 | 5 | A frame buffer allocated per frame on a path that lends no slot (the immediate path, `crates/wz-session-core/src/session_actions.rs:11059` for the staged one) | the fifth per-subscriber allocation of the record | batches reused through a refill ring | small; zero where the link lends slots (`transport-tx-lend`) | a pool of batch buffers per link, which the lending links already have: confirm the router's links take that path under fan-out |
@@ -150,8 +150,7 @@ The tests: `a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_rout
 `crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs`. The first routes a burst of 64
 blocking Puts to 16 client faces over the production stream driver and queue, and asserts that the
 routing thread was asked for no write, that every face was written on its writer's thread, and that
-each face took at most one write for eight Puts. No throughput figure of the D13 cells was taken
-after the change.
+each face took at most one write for eight Puts.
 
 ### Row 2: the carrier encoded once
 
@@ -249,7 +248,7 @@ Four changes, each its own commit with the count that holds it.
   `an_aliased_fan_out_to_sixteen_clients_makes_no_copy_of_its_carrier` in `router_forward.rs`;
   and `an_aliased_carrier_is_copied_only_for_a_face_sent_a_message_of_its_own` in `held_route.rs`.
 
-Not done in this round:
+Not done:
 
 - Every client face is still sent the literal key form (row 6): the split encoding takes another
   form's head, and the router has no per-face form to give it yet.

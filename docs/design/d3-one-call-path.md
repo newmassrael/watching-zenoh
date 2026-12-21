@@ -1,6 +1,8 @@
-# D3: one call path from a C door to the session (the façade collapsed onto L3)
+# One call path from a C door to the session (the façade collapsed onto L3)
 
-Status: built: section 11.12 reads each step in main's code, and no step that moves the image is
+Status: reference, 2026-12-21.
+
+Design D3, built: section 11.12 reads each step in main's code, and no step that moves the image is
 left. Design of 2026-12-02, on `origin/main` `2ba62534de`, kept below as it was written. Deliverable 1 of the D3 lane: the design the
 owner rules before any of its code is written. It is step S3 of
 `claudedocs/size-whole-image-breakdown-2026-12-02.md` (section 6; the report) and finishes step 5 of
@@ -281,12 +283,12 @@ open's request and region assembly are U1 R1 and U2 S1/S2, interlocks.
 ### 2.10 Process objects (bytes, encodings, configs, hellos, strings)
 
 No session is crossed; nothing of D3 applies. Their excess is `doors/payload` and the language row, the
-lanes `docs/c-abi-migration/twin-doors-data.md` and S11 of the report.
+lane of S11 of the report.
 
 ### 2.11 Advanced (`ze_*`)
 
 The advanced plane is hosted over the port (`EngineSubscriber<E: EngineHolder = Arc<dyn SessionEngine>>`;
-contract row C20). It moves onto L3 kinds with U4 (`u456-advanced-group-kinds.md`); until then it keeps the
+contract row C20). It moves onto L3 kinds with U4 (`advanced-group-kinds.md`); until then it keeps the
 contract trait as a generic bound (section 4.2) and is the reason the trait survives in a build with
 `advanced`. Its bytes are U4's.
 
@@ -484,13 +486,13 @@ line whose undoing turns a test red. Order follows dependencies; steps in one ro
 |---|---|---|---|
 | **D3-0** | Baselines under the 12-02 ruler: both cases' stripped ALLOC bytes against zenoh-pico at its best build, per area and job; callgrind receive, open, fragment; the doors' cells of criterion 5 (`scripts/pico-compare.sh opprofile put declare-sub`, already in the tree); stack bound; MCU footprint; static RAM; the coordinator takes every reading (section 11); the capability-cost gate made able to hold a `REMOVED` name by its file (4.3), with its selftest; the amendments of section 8 that do not wait on 11.2 | the ruler's reference build (owner's step 7 of 12-02) | 0 |
 | **D3-1** | Plain data at the seam, held when the port is compiled: what a declaration answers (`Declared<EntityRow>`, `Refusal`) needs no drop, and `Refusal` is one byte. Read at D3-1 against the tree: all of it holds already (`Declared`, `EntityRow`, `KeyView` and `Refusal` are `Copy`; `Refusal`'s statement packs into its byte), and the api image's one drop glue of a port value is `EntityOrder`'s (284 B, `nm-api-w2`), the request carrying the sinks, whose drop is K3's refusal path; it moves with the sinks in D3-3. So D3-1 adds the assertions alone | none | 0 / 0 (the design's -3 to -8 / -1 to -2 rested on drop glue the image does not have) |
-| **D3-2** | One declare, one take: `declare_request`'s key step moves into L3's `declare` (`OwnDeclaration`, `settle`, `KeyHold` gone from the path); `EntityOrder` and `DeclareRequest` become L3's `Declaration`. Measured in the cooperative engine and not dominating (6.1): the coordinator's ruling of 12-02 lands no code for it, and its one declare becomes the insert of the entity relation D2 designs for `session_tables` (`docs/design/d9-entity-relation.md`), whose acceptance carries it | D3-1; U1 K1 (one entity row table); the entity relation's insert | -2 to -4 KB / -1 to -2 KB predicted; measured +2,032 B / +976 B in the one form read on both (6.1) |
+| **D3-2** | One declare, one take: `declare_request`'s key step moves into L3's `declare` (`OwnDeclaration`, `settle`, `KeyHold` gone from the path); `EntityOrder` and `DeclareRequest` become L3's `Declaration`. Measured in the cooperative engine and not dominating (6.1): the coordinator's ruling of 12-02 lands no code for it, and its one declare becomes the insert of the entity relation D2 designs for `session_tables` (`docs/design/entity-relation.md`), whose acceptance carries it | D3-1; U1 K1 (one entity row table); the entity relation's insert | -2 to -4 KB / -1 to -2 KB predicted; measured +2,032 B / +976 B in the one form read on both (6.1) |
 | **D3-3** | Callbacks typed by the ABI (F7a, F7b of `arch-l4-facade.md` 4.7): `AbiCallbacks` in L3, `PicoCallbacks` in L4, the port's sinks only in the shared set | D3-1 | -1 to -3 KB / -0.3 to -0.8 KB; receive Ir -2 to -8 a subscriber |
 | **D3-4** | The answered query by view: the queryable callback reads L3's query row; replies `session.reply(row, ..)`; `Deferred`, `reply_held`, `QueryHolder`, `&mut dyn ReplyOut` gone | U6-3b (query row) | -3 to -5 KB / 0 |
 | **D3-5** | The get by one call: the get's record is L3's get row (closure column, fan entry); `GetPlace`, `ReplyCallback`, `keep_reply_copy`, the door's reply gate gone; a kept reply a count | U2 G1, U6-2 (one reply stage) | -4 to -7 KB / 0 |
 | **D3-6** | The port's stores into L3 rows, in the row layout D5 owns: `ext_listeners`, `decl_watch`, `listeners`, `face_record`/`face_rows`, `observation`, `held_tick`, `held_key`, `held_slab`; D5 is told which stores move, in one message, before the step | U1 K1, D3-2, D5.2 | -3 to -6 KB / -0.5 to -1.5 KB |
 | **D3-7** | The platform out of the port: `os`, `sync`, `tls_material` to L0 (`wz-platform`), `time_base` to `wz-node-time`, `runtime_limits` to L3's `process_limits` (11.3) | none | 0 (structure) |
-| **D3-8** | The doors over `SessionApi`: the contract crate holds the one trait, the doors are generic over it, the pico release instantiates it with the cooperative session; `impl SessionEngine/KeyHolds/Tickers/SessionDrive for CoopEngine` go | D3-2 to D3-6 | -3 to -8 KB / -1 to -3 KB (the read-back halves of the 17 / 11 engine bodies) |
+| **D3-8** | The doors over `SessionApi`: the contract crate holds the one trait, the doors are generic over it, the pico library instantiates it with the cooperative session; `impl SessionEngine/KeyHolds/Tickers/SessionDrive for CoopEngine` go | D3-2 to D3-6 | -3 to -8 KB / -1 to -3 KB (the read-back halves of the 17 / 11 engine bodies) |
 | **D3-9** | With P5: the tokio engine path of the C libraries deleted; the contract trait leaves the pico crate graph | P5's preconditions | 0 in the image; the tokio legs leave the tests |
 | **D3-10** | The door's wait goes (to `REMOVED`): the join is L3's one path (D1.6); the self case's detection is the engine's `Deliveries`, and the door's mark of a thread in a callback has no room since D1.6b (G4); `zext_callbacks_refused` behind the `zext` door's features, answering 0 | D1.6 | the client: the table went with D1.6b, the wait to measure; the api twin: to measure |
 
@@ -533,7 +535,7 @@ measured forms are kept on the branches `d3-2-two-locks` (`04d4917903`) and `d3-
 
 Ruled 2026-12-03 (11.4's question): D3-4 lands now, in every engine and every ABI, and the in-callback
 reply reads the thread's innermost answer record, so a query's row stays sixteen bytes. The query half of
-`edge-parity-2.md` DR2 is carried here.
+`edge-doors-scouting-links-advanced.md` DR2 is carried here.
 
 **The structure after the step.**
 
@@ -813,7 +815,7 @@ are the logic itself).
 | same | P11 | its parenthetical on zenoh-pico reads the pin: the undeclaration waits on the entity's callback-drop group (K1); the self case is kept in every build, known by the threading arm's cheapest mark (K5) | the pin read and the ruling of 12-02 (11.2) |
 | `docs/c-abi-migration/arch-l4-facade.md` | 3.5, 4.7 | F7 is carried as D3-3, F8 as D3-4/D3-5, F10 as D3-2/D3-8, F11 as D3-9 | one owner per step |
 | `docs/design/u1-one-session-core.md` | 3.5 | the door's receiver is `SessionApi` over the cooperative session (D3-8), not a naming question | 3.2 |
-| `docs/design/u2-doors-as-data.md` | 2, row "the port's per-door forwarding" | goes by D3-8 | one owner |
+| `docs/design/doors-as-data.md` | 2, row "the port's per-door forwarding" | goes by D3-8 | one owner |
 | `docs/c-abi-migration/contract-switches.md` | 4 | the join and the self case recorded as kept in every build, with the pin's evidence (K1, K5); no row of section 3, since neither is a switch | the ruling of 12-02 (11.2) |
 
 ## 9. Alternatives considered and rejected
@@ -919,7 +921,7 @@ that waits on another lane, read again against that tree:
 
 | step | waited on | on main `027519cb22` | verdict |
 |---|---|---|---|
-| D3-2 | the entity relation's insert (`d9-entity-relation.md`) | not on main: the note and its code stay on their branch | no code, as ruled |
+| D3-2 | the entity relation's insert (`entity-relation.md`) | not on main: the note and its code stay on their branch | no code, as ruled |
 | D3-3 | D5 laying out L3's rows | not on main: the region is still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked |
 | D3-4 | U6-3b (the query row) | landed: one row table per session (`crates/wz-session-core/src/query_rows.rs` @ `pub struct FinalHold {`), `FinalStage` deleted (`aed019d8b6`), a kept query answered under its caller's keep (`b718fc21f7`) | unblocked; its scope is open (below) |
 | D3-5 | U2 G1, U6-2 | neither: no `GetFacts` in the tree; the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) and its get place stand. The observer's drains are the answering side's, not the get's, and the cooperative engine reaches none of them (`receive-one-reader.md` 8.8) | blocked |
@@ -946,7 +948,7 @@ bear on how much the step changes:
   either grows the row by the answer (a reply key acceptance and a QoS) or keeps the callback's answer
   in the record of the thread's innermost answer (`answering::HEADS`), which the in-callback reply
   reads.
-- `docs/design/edge-parity-2.md` DR2 names the same cut from the door's side ("a query lent to a
+- `docs/design/edge-doors-scouting-links-advanced.md` DR2 names the same cut from the door's side ("a query lent to a
   queryable is a view of the held query row and a kept query a count of it").
 
 The coordinator chose D3-4 for every engine now (2026-12-03); section 6.2 holds the step.
@@ -969,7 +971,7 @@ them (section 6.2). Every step left waits on a lane that is still not on main:
 ### 11.6 D3-2 re-read after lane D9 (main `3e8febb7e2`)
 
 The branch merged main at `3e8febb7e2` (`9a91774b8e`), which holds lane D9's landing
-(`docs/design/d9-entity-relation.md`). D9 does not land the relation: its section 10 refuses every
+(`docs/design/entity-relation.md`). D9 does not land the relation: its section 10 refuses every
 step by its readings (D9.1, the kind byte with `insert` and `undo` whole, +4,619 B client and +4,469 B
 api against its base; D9 complete at every ceiling still +2,645 B client) and folds the session tables
 and the engine's declaration back to main's, keeping the declaration's contract tests

@@ -1,9 +1,11 @@
-# One entity machine for the session's kinds (entity-machine)
+# One entity machine for the session's kinds
+
+Status: in progress, 2026-11-29.
 
 The API twin `pico-api-coop-nostd` spends 223,349 B in its sessions area against zenoh-pico's
 55,128 (4.05x, main's reading of 11-29); the client `pico-client-coop-nostd` 49,263 against
 27,508 (the newest whole-case explain of both, 11-28). This note is the L3 row of the owner's
-ruling (`twin-budget.md` section 3.0: one session, every face a row, entities and gets rows, the
+ruling (`api-twin-budget.md` section 3.0: one session, every face a row, entities and gets rows, the
 kind data, one receive walk, one sink, one transmit walk; shared state holds data only) applied to
 the part of the sessions area that is per kind: the declaration, the retraction, the telling, the
 peers' declarations, the fan of a record to its rows and the doors. It reads how zenoh-pico does
@@ -11,8 +13,9 @@ each job and what it spends, lists the wz bodies the structure deletes with thei
 byte target per case before any code, and settles the one behaviour the structure would change
 (a peer token's report, section 4).
 
-It replaces nothing of `kinds-cost.md`: K1 stands (landed), and K2 to K6 are steps of section 5
-here, renumbered E1 to E6 in the order the structure needs them.
+K1 of the kinds' cost reading (one let-go walk, `SessionTables::release_drained_row`) is landed;
+its K2 to K6 are steps of section 5 here, renumbered E1 to E6 in the order the structure needs
+them.
 
 ## 1. Readings
 
@@ -37,9 +40,9 @@ The steps whose sessions share is the kinds' (twin, per feature, 11-29):
 The sessions area is not all the kinds'. Its largest owners in the twin's explain: the engine
 44,246, `engine::direct` (the link walk) 24,771, `session_tables` 15,227, `slot_map` 13,727,
 `engine::group` 13,610, `row_pool` 9,947, `multicast_dispatch` 9,737, `engine::registry`
-5,864, `time_range` 5,769, `face` 5,429. The group's second session (`twin-sessions.md`, B2),
+5,864, `time_range` 5,769, `face` 5,429. The group's second session (`group-as-face.md`, B2),
 the walk and sinks (B), the table cores (B6, T6c) and the selector's time range (a behaviour
-section 2.4 of `twin-budget.md` prices) are other lanes' rows. This lane's part is section 2.
+section 2.4 of `api-twin-budget.md` prices) are other lanes' rows. This note's part is section 2.
 
 ## 2. What zenoh-pico spends, and what wz spends, per job
 
@@ -179,7 +182,7 @@ gives today (no call after `z_undeclare` returns) stands where zenoh-pico's is w
 pin-at-a-time walk and its cursor go; the undeclared-row test keeps its meaning against the
 one-hold pin (a row undeclared after the pin and before its call is not handed).
 
-## 5a. The form of each send the shipped cases link (E1)
+## 5a. The form of each send the two cases link (E1)
 
 `session_actions.rs` writes each of `send_declare_subscriber`, `send_declare_queryable` and
 `send_declare_token` three times (`not(alloc)`; `alloc` with `tx-lend-only`; `alloc`
@@ -250,7 +253,7 @@ estimate. Every step deletes its old path in the same commit; no step leaves two
 
 | step | the structure | the bodies it deletes | twin | client | receive Ir |
 |---|---|---|---:|---:|---|
-| E1 (K2) | one tell: `told` and `Retract::tell` build one `LentDeclaration` from the row and send it once | `SubscriberRow::declare`, `QueryableRow::declare`, `liveliness::declare_token`, the three retracts; the per-kind arms of `send_declare_*` and `send_undeclare_*` in the form the shipped cases build | -600 to -1,200 | 0 to -150 | 0 (a send, not a read) |
+| E1 (K2) | one tell: `told` and `Retract::tell` build one `LentDeclaration` from the row and send it once | `SubscriberRow::declare`, `QueryableRow::declare`, `liveliness::declare_token`, the three retracts; the per-kind arms of `send_declare_*` and `send_undeclare_*` in the form the two cases build | -600 to -1,200 | 0 to -150 | 0 (a send, not a read) |
 | E2 (K3) | tokens as `DeclKind::Token` rows of `RemoteDeclPeer`, per token (section 4) | `PeerTokens`' table and bodies (`bind_declared`, `unbind_undeclared`, `take_lent_token`'s table half, `sourced_id`), `DeclaredKeys` as a peer table, the `Keyed<KeyRef>` line of `PeerSlot::Tokens` | -1,500 to -2,500 | 0 | must not rise (a token's Declare: one row insert, as today) |
 | E3 (K4) | one pinned fan over a row kind | `hand_token_row_by_row` 383+166, `pin_next_liveliness_subscriber`, `end_liveliness_call` | -400 to -700 | 0 | must not rise |
 | E4 (T5) | one hand-off of a record to the rows: **withdrawn** (section 5c, measured) | was: `hand_push`, `hand_request`, `hand_response`, `hand_declare` (10,142 at `f9c1237d46`) to one | measured +249 (api), +103 (peer) | measured -8 | unchanged: each kind's entry takes the session once for its read |
@@ -304,27 +307,19 @@ way: no record is read by two kinds. The step is not taken. The tests written fo
 four entries: `every_lent_kind_is_read_under_one_take_of_the_session` and
 `a_frames_records_are_handed_in_its_order_whatever_their_kinds` (`tests/direct_receive.rs`).
 
-## 6. Order and what main reads
+## 6. Order
 
-1. E2 first (largest deletion of this lane's own, and its behaviour is now settled), then E1, E3,
-   E5; E4 is withdrawn, and the record's one key resolve and ext read with it (section 5c); E6
-   with B2.
-2. The cfg form E1 replaces is read in section 5a: both shipped cases link the lent form with
-   `alloc` and `tx-lend-only`; E1 writes one lent body per direction and no fourth form.
-3. At each step's SHA: both cases' whole-library explain, the sessions area and the families of
-   section 2 by name; a step that does not shrink both cases is taken back.
-
-## 7. What this note does not claim
-
-- Nothing here was built or measured by this lane; every wz figure is an explain reading named in
-  section 1, every step figure an estimate.
-- The families of section 2 are matched by body name; a body inlined into another family's body is
-  counted where it was inlined.
+E2 first (the largest deletion of this note's own, and its behaviour is now settled), then E1, E3,
+E5; E4 is withdrawn, and the record's one key resolve and ext read with it (section 5c); E6 with
+B2. At each step's SHA both cases' whole-library explain reads the sessions area and the families
+of section 2 by name; a step that does not shrink both cases is taken back. The families of
+section 2 are matched by body name; a body inlined into another family's body is counted where it
+was inlined.
 
 ## 8. The undeclare family and the interest answers, priced (twin)
 
 Reading: the whole-library explain of `pico-api-coop-nostd` main took at 17:57 on 11-29 (check tree
-`chk-g-1129`, per-body JSON), the nearest per-body reading to this lane's base; bodies summed by
+`chk-g-1129`, per-body JSON), the nearest per-body reading to this note's base; bodies summed by
 name over the areas the line tables split them into, the doors' undeclare bodies included on both
 sides. Main's explain at `8c474756bc` against `c48b25780b` replaces these figures.
 
@@ -346,7 +341,7 @@ What the readings say:
   9,303, because a peer's interest is answered by the one tell (`replay::told`, priced in section 2
   under "tell") and the group's stage, not by a body per kind as zenoh-pico's
   `_z_interest_send_decl_*` are. A walk of its own over the entity table would add a body, not
-  remove one: this lane writes none.
+  remove one: none is written.
 
 The structure that removes the undeclare excess is the row of section 3 taken whole: **every
 entity a row of one table**. The queryables and the session's own tokens become rows of the one
@@ -367,7 +362,7 @@ Target for the family, fixed before the code: the twin's undeclare bodies from 1
 unchanged (no step touches the receive), the client not grown.
 
 Reading of U1 and U2 (main's per-body dumps at `d6f4c47f00`, against the base the target was
-fixed from; the base is not an ancestor of the lane, so only the bodies the lane wrote are read):
+fixed from; the base is not an ancestor of the steps, so only the bodies the steps wrote are read):
 
 | family | twin before | twin after | client before | client after |
 |---|---:|---:|---:|---:|

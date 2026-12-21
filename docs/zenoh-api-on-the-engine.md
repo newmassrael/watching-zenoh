@@ -1,14 +1,14 @@
 # The zenoh Rust API over wz's engine (the seam of the top crate)
 
-Status: design note, second draft after an independent review that found its first draft wrong in
-eleven places of fact and unproven in its central choice. It states what is measured, what is
-decided, what is a hypothesis to be tried before it is decided, and what is open. It is not a
-specification and the atomic store does not parse it. It is the seam that
-the build configuration's decision C13a (the `zenoh` crate stands on wz's engine and is not a
-second implementation of upstream) requires to be written and reviewed before any path of the top
-crate is: no file of `crates/wz-zenoh` carries an item until the acceptance test of section 5 has
-been run. Decisions follow the standing criterion of this tree (the long-term correct design, cost
-not counted); the reason for each is next to it.
+Status: in progress, 2026-12-13.
+
+What is measured, what is decided, what was a hypothesis to try before deciding it, and what is
+open, for the seam between the surface of upstream's `zenoh` crate and wz's engine. The build
+configuration's decision C13a (the `zenoh` crate stands on wz's engine and is not a second
+implementation of upstream) requires this seam to be written and reviewed before any path of the
+top crate is: no file of `crates/wz-zenoh` carried an item until the acceptance test of section 5
+had been run. Decisions follow the standing criterion of this tree (the long-term correct design,
+cost not counted); the reason for each is next to it.
 
 ## 1. The question
 
@@ -973,14 +973,14 @@ Each lands whole with its surface lines, tests and faults in one round.
   `io/zenoh-transport/src/multicast/link.rs` @ `ext_shm: None,`, and reads a member's as
   `join.ext_shm.is_some()` only for the report of its transports; the descriptor of a group is
   read by any member that holds a reader, announced or not), so a Join that announced it would
-  differ from upstream's. The design, the rules by which a buffer falls back to its bytes and the
-  stages left are `docs/shm-transport.md`: a reply in shared memory, from the registry and from a
-  node, and the `query` and `reply` lists of the optimisation have landed since; an error reply
-  goes as its bytes, as upstream's codec writes it, and a differential holds an upstream session
-  and a wz session in one process to what two upstream sessions hand each other over TCP.
-  **Owed:** what that note's section 7 lists as owed (the differential over a group, one
-  shared-memory system per process), and a unit test of a group's descriptor in the engine (the
-  upstream file is its test).
+  differ from upstream's. The design and the rules by which a buffer falls back to its bytes are
+  `docs/shm-transport.md`, whose stages have all landed: a reply in shared memory, from the
+  registry and from a node, the `query` and `reply` lists of the optimisation, one shared-memory
+  system per process, and the differential over TCP and over a group. An error reply goes as its
+  bytes, as upstream's codec writes it, and a differential holds an upstream session and a wz
+  session in one process to what two upstream sessions hand each other over TCP.
+  **Owed:** a unit test of a group's descriptor in the engine (the upstream file is its
+  test).
 - **Z8. The graph.** Upstream's tests and examples and `zenoh-ext` built and run against the
   patched graph, on Linux and on Windows. A test that cannot pass is a recorded difference with its
   reason, never a deleted test.
@@ -1234,7 +1234,7 @@ Each lands whole with its surface lines, tests and faults in one round.
       on it. `session` is 9 of 9 (5 before). The two lists of aggregated keys of upstream's `init`
       builder are not here: nothing in the crate reads them.
     - **Windows (2026-11-08):** the suite, run on the Windows host at the head of the main line
-      (33 files, the tree shipped with the rust backends of the code generator and a disk of
+      (33 files, the tree came with the rust backends of the code generator and a disk of
       46 GB free; a build directory of 26 GB fills a smaller one): 31 files hold their row, with
       `keyexpr` 16, `atexit` 4 and `session` 8. `session` loses 1 of 9 and `shm` 2 of 10 to a link
       that cannot open (`LinkFailed`), the failure the first Windows run traced to the group

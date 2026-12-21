@@ -102,7 +102,7 @@ members = [
     # zenoh-pico's single-threaded arm does, with no runtime thread of its own.
     "crates/wz-capi-coop",
     # The session's control plane, written once over values: built against the session core alone, so
-    # it names no link stack, clock source or ABI (docs/design/control-plane-one-body.md).
+    # it names no link stack, clock source or ABI (docs/design/control-plane-non-generic.md).
     "crates/wz-session-control",
     # The cooperative engine's read made by tasks of a tokio runtime (driver form C,
     # docs/design/tokio-engine-exit.md 2.5): a session's turns waited on with the reactor's

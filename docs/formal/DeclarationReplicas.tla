@@ -1,7 +1,7 @@
 ------------------------- MODULE DeclarationReplicas -------------------------
 (***************************************************************************)
 (* How a session keeps the promise of DeclarationReplicaService (level 2   *)
-(* of SCE ADR 0115, D2): docs/design/d4-declarations-once.md, sections 3.2 *)
+(* of SCE ADR 0115, D2): docs/design/declarations-sent-once.md, sections 3.2 *)
 (* and 3.3.                                                                *)
 (*                                                                         *)
 (* The tables are the only state. A change is a delta (one message) put on *)

@@ -1,15 +1,16 @@
-# U3: one closed set of concrete link types
+# One closed set of concrete link types
+
+Status: reference, 2026-12-07.
 
 The L0 ruling of 2026-11-29: the links a build keeps are one closed set of concrete types. No
-`dyn BoxedLinkDriver` and no `Box<dyn GroupTransport>` on a release build's path; the links form an
+`dyn BoxedLinkDriver` and no `Box<dyn GroupTransport>` on a preset build's path; the links form an
 enum chosen by the build's features, a stream link and a datagram link differ only in their read
 and their write, and the links' storage is one cell type. This note reads where the cooperative
-engine stands against that ruling at the twin's scale, names every implementor and caller the
-change reaches, and lays the steps in the order they land. It is lane T-LINK's design
-(`docs/size/readings/twin-areas.md` section 9 is its reading of the faces' links; its steps
-TL1 to TL4 are folded in below). Section 8 carries the lane past the closed set: the residue
-the size justification ledger of 2026-12-03 leaves in the links job, and lane S10's one endpoint
-grammar for the text job, as one design.
+engine stood against that ruling at the twin's scale, names every implementor and caller the
+change reached, and records each step (`docs/size/readings/twin-areas.md` section 9 is the reading
+of the faces' links; its steps TL1 to TL4 are folded in below). Section 8 carries the work past the
+closed set: the residue the size justification ledger of 2026-12-03 left in the links job, and one
+endpoint grammar for the text job. The state of every step is 4.1 and 8.5.1.
 
 ## 1. Reading
 
@@ -97,7 +98,7 @@ Two forms stand out beside the open boxes:
 ### 2.2 Where the open forms stay, and why
 
 P5 (`docs/c-abi-architecture.md`): trait objects appear only at the edges a program supplies at
-run time. So these keep a table, and nothing on a release build of a preset reaches them:
+run time. So these keep a table, and no build of a preset reaches them:
 
 - `AppLinks` (`app_link.rs`): links a program registers at run time (`zext` link doors); its group
   and its listener stay boxed.
@@ -185,10 +186,6 @@ Together -6,450 to -12,600, which is plan 5.2's -12,000 at its upper end only wi
 the steps that change what a face holds. The closing steps alone (G1, G2, L1, C1, C2) read
 -1,650 to -3,600: the open boxes are few on the twin, and what makes the link job 2.2 times
 zenoh-pico's is the faces' holding of their links and the open's text, not dispatch.
-
-Order: G1 first (the ruling names it, it is a type change with no behaviour, and C2 needs the
-group's driver to be the build's own type); L1 and G2 beside it; TL1a before C1 (C1 moves the fields
-TL1b's place holds); TL3 and TL4 after TL1b; C3 last.
 
 ### 4.1 State of the steps
 
@@ -474,8 +471,7 @@ the face's slot and its send place.
 **The enum is a transition, not the end state.** U3's end is the closed set: one cell type and no
 `dyn` on a cooperative build's path. The `Cell` arm and the open-set `D` (`dyn BoxedLinkDriver`)
 leave in the closed-set step, which closes every sink a cooperative build holds into the set; a
-build that still names `CoopPlace::Cell` after that step is a defect of this lane, not a form it
-keeps.
+build that still names `CoopPlace::Cell` after that step is a defect, not a form it keeps.
 
 **TL1bc, as written** (one step, main session's ruling of 2026-11-30: soundness over the table's
 crate scope). A handle that counts nothing must point into something that outlives every copy of
@@ -840,7 +836,7 @@ above its base is paid inside the step before the next lands. Section 8's readin
 and the client's at `7e1cd6bf3e` as 8.1 states; its targets and its steps' bytes are estimates read
 against zenoh-pico's bodies, and are judged on the finished replacement (8.8).
 
-## 8. The residue past the closed set: links and text (lanes U3 and S10)
+## 8. The residue past the closed set: links and text
 
 The closed set (section 6) took the open forms off the cooperative engine's path; it did not
 bring the link job to zenoh-pico's size. The size justification ledger of 2026-12-03 (the main
@@ -848,9 +844,9 @@ session's reading of main `7e1cd6bf3e`, section 9) reads, after every lane now r
 above parity that no running lane closes: links +13.9 KB ("the open set of links and the IP stack
 are split over `posix::net`, `coop::link_storage` and `stream_link`"), named to this lane with a
 target of -10 to -14 KB, and text +6.0 KB ("address text, locator grammar and interface
-enumeration apart"), named to S10, one locator grammar, with this lane, -4 to -6 KB. This section is
-the design of both, one lane: the link's open reads the endpoint's text, and both replace the same
-seam (a link made from an endpoint). Nothing of it is written before the main session's GO.
+enumeration apart"), one locator grammar, -4 to -6 KB. This section is the design of both as one:
+the link's open reads the endpoint's text, and both replace the same seam (a link made from an
+endpoint).
 
 ### 8.1 Reading
 
@@ -1036,8 +1032,7 @@ Those move bytes between jobs; they are not removed. Text, -5.2 to -6.5 KB, meet
 ### 8.5 Steps
 
 Each step is a commit (or a few) that builds and keeps every test of the area; each is measured on
-the twin and the client by the main session. U3's code lands on U1 (`orw-s3-1130`), which edits
-`stream_link`, `udp_link`, `owned_session`, `session_drive` and the posted read of a socket.
+the twin and the client.
 
 | step | change | crates | estimate (api), B | tests |
 |---|---|---|---:|---|
@@ -1057,8 +1052,7 @@ the twin and the client by the main session. U3's code lands on U1 (`orw-s3-1130
 | T5 | one ZID reader and writer | wz-session-core, wz-capi-pico | -600 to -900 | a ZID written and read back; a key text's identity read as now |
 | J | the ledger's rules (the main session's): `wz_runtime_coop::(pump_rows\|sync\|runtime_impl\|executor\|gates\|held_gates\|...)` to their jobs | `deploy/size_ledger.json` | 0 (moves 2,028 and U1's) | the ledger's own check |
 
-Order: L1, L2, L3, L4 (the link), L3s once measured, then L5 and L6 (no second form left), L7 at any point; T1, T2, T3
-beside L4 (the open reads the view), T4 and T5 at any point. The Miri units for
+The Miri units for
 `scripts/lib/verify_plan.py`:
 
     Unit("link-body", "wz-runtime-coop", "args", (), lanes=MIRI,
@@ -1093,11 +1087,10 @@ Totals: 15 done, 0 partly, 0 open, 0 withdrawn. With 4.1 the note holds 23 done,
 open and 2 withdrawn. What can start now: outside the rows, the wide zid text's reader onto the
 byte loop of `zid_from_key_text`.
 
-### 8.6 Where it meets the other lanes
+### 8.6 Where it meets the other work
 
-- **U1** (`orw-s3-1130`, landing): the coop round's form, the reader seat, `wz_lent` out of the
-  arena, held sessions' gates and a socket's posted read. U3's code starts on U1 merged; the posted
-  read (`read_posted`, `posted_read`) is an op of `SocketOps` and `read_batch` keeps its contract.
+- **U1**: the coop round's form, the reader seat, `wz_lent` out of the arena, held sessions'
+  gates and a socket's posted read. The posted read (`read_posted`, `posted_read`) is an op of `SocketOps` and `read_batch` keeps its contract.
 - **D1** (one reader): D1 owns who reads which face and when, and the dispatch of a batch; U3 owns
   the bytes from the socket to one whole batch. The seam is `SessionDatagramLink::recv_with` /
   `take_input`, kept as it is; `faces.rs`' idle wait is D1's.
@@ -1149,7 +1142,7 @@ Judged on the finished replacement (L1 to L7, T1 to T5), not step by step:
    session reads U3's merge against).
 2. **client** (`pico-client-coop-nostd`): links at least 1,500 B lower, text not higher, the image
    not larger.
-3. **Receive Ir**: the window harness of `docs/size/win-budget/ir-receive.md` (shipped nostd form) per
+3. **Receive Ir**: the window harness of `docs/size/win-budget/ir-receive.md` (nostd form) per
    received message not above its base; the send count of a put not above its base.
 4. **No old path beside the new**: none of `UdpDriver`, `StreamDriver`, `FixedUdpDriver`,
    `FixedStreamDriver`, `IpDriver`, `UdpStack`, `AddedLink`, `Kinds`, `PlacesLink`,

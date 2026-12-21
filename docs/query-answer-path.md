@@ -1,7 +1,10 @@
-# The query answer path: decided once, walked once, copied once
+# The query answer path
 
-Status: design, 2026-10-27. Nothing below is built except S0. Owner order the same day: the
-longest-lived, textbook structure, cost ignored, Kconfig and SCE used actively.
+Status: in progress, 2026-11-19.
+
+Why the fixed client answered a GET slower than single-threaded zenoh-pico on the T2G kit, the
+structure that removes it (decided once, walked once, copied once), and what the kit read after the
+first steps (section 5a); `deploy/upstream_parity.json` owns the parity cells.
 
 ## 1. The question, measured
 
@@ -83,9 +86,7 @@ As built (1836935b5, section 5a): `KeyFacts { wild, key }`, where `key` is the v
 `text_is_a_key` (not empty, no leading, trailing or doubled `/`, and on a fixed backing no deeper
 than it holds); there is no `CheckedKey` type, the length is read from the text where two keys are
 compared, and no switch was added, because the step measured better and is on in every build. The
-scan was written by hand in `wz-session-core` `keyexpr_match.rs` until 2026-11-19, and the
-document this paragraph names did not exist; since then it is `sources/algorithms/key_facts.scxml`,
-which returns the record of `key_facts_schema.scxml`, and `KeyFacts::of` calls the generated
+scan is `sources/algorithms/key_facts.scxml`, which returns the record of `key_facts_schema.scxml`, and `KeyFacts::of` calls the generated
 function (`out/wz-session-core/key_facts.rs`).
 
 **L1. One fold of the extensions (P3).** `RequestFacts { sliced_value, target, qos, .. }` is built

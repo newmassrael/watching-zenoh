@@ -1,6 +1,8 @@
-# One layer per declaration (replacement ONE-decl-layer)
+# One layer per declaration
 
-Declaring an entity is two layers in wz: the engine's `declare_row`
+Status: in progress, 2026-12-20.
+
+Replacement `ONE-decl-layer`. Declaring an entity is two layers in wz: the engine's `declare_row`
 (`crates/wz-capi-coop/src/engine.rs`) takes the session, has the tables' `SessionTables::declare`
 (`crates/wz-session-core/src/session_tables/own_key.rs`) name the key and write the row, then
 tells the peers. zenoh-pico does both in one body per kind. This note reads the two side by side,

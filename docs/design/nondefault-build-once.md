@@ -1,7 +1,9 @@
 # Non-default test legs: build once, test many
 
-Status: design, 2026-12-01. Nothing is built yet; section 9 is the order of the work and section 10
-the questions that need an answer before the code.
+Status: in progress, 2026-12-19.
+
+Section 9 is the order of the work (`scripts/lib/nondefault_legs.py` holds what is built) and
+section 10 the questions that need an answer before the code.
 
 ## 1. What is asked
 

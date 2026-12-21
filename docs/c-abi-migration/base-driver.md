@@ -1,13 +1,14 @@
-# Driver area of the minimal case against zenoh-pico (lane base-driver)
+# The driver area of the minimal client build, body by body
+
+Status: reference, 2026-11-27.
 
 The driver area of the size ledger's case `pico-client-coop-nostd` (`wz-capi-pico-lib` with
 `os-host,link-udp` and no default features, profile `capi-nostd`; `deploy/size_ledger.json`),
 body by body against the zenoh-pico build of the same capabilities (`vendor/zenoh-pico`, 1.10.2),
-and the steps that take its excess out, largest first. Read from the ledger's `--explain`
-document of main measured on 2026-11-27 (schema 5): the case is 205,921 bytes against 170,500
-(1.21), and four areas lose (sessions, doors, transport, driver). The driver area is 28,932 bytes
-against 16,049 (+12,883, 1.80). `docs/size/win-budget/size.md` section 3.4 read the same area a day
-earlier (30,060); its lock design has landed and is kept here.
+the steps that take its excess out, and each step's behaviour with and without its capability
+(sections 4 to 10). Read from the ledger's `--explain` document of 2026-11-27 (schema 5): the
+case is 205,921 bytes against 170,500 (1.21); the driver area is 28,932 bytes against 16,049
+(+12,883, 1.80). Current figures are the size register's (`docs/size/README.md`).
 
 Bytes are each side's in the area, as the ledger places them: an inlined function's bytes are its
 own file's, so a body's row below counts only what of it lies in the driver area (`link_turn` is
@@ -42,7 +43,7 @@ preset contract: a behaviour visible on the wire is pico's in that preset too.
 | dial: the refusal names its endpoint | `EndpointRefusal::new` 151, `EndpointTexts::write` 75, `EndpointTexts::text` 25 | none: an error code | 251 | 0 | work: wz only (the refused endpoint's text) | L0 6b-4 |
 | dial: the face's dial row | `DirectSlot::take_dial_answer` 291, `LinkSupervisor::new` 183, `z_open` 175, `LinkSupervisor::end_dial` 86, `LinkSupervisor::put_dial` 79, 5 more 140 | (transport area: `_z_new_transport_client`) | 954 | 0 | shape: overlapping layers (the dial held in three rows, arch-l0-driver section 2) | L0 6b-3 |
 | stream: receive a batch | `StreamDriver::recv_with` 991 | `_z_tcp_read_exact`, `_z_tcp_read`, `_z_f_link_read_exact_tcp`, `_z_link_recv_exact_zbuf`, `_z_link_socket_recv_zbuf`, `_z_link_recv_zbuf` | 991 | 272 | shape: over-generalization (a framing trait, a batch kept where it lies across reads that do not wait); the receive path | - |
-| stream: send a frame, owe its rest, answer room | `StreamDriver::tx_slot_send` 708, `StreamDriver::write_owed` 522, `StreamDriver::wait_for_room` 300, `StreamDriver::tx_slot_acquire` 296, `StreamDriver::service` 278, 5 more 325 | `_z_link_send_wbuf`, `_z_f_link_write_tcp` | 2,429 | 281 | work: wz only (frames owed and written later, room asked of the stream) | W1 (landed with this file) |
+| stream: send a frame, owe its rest, answer room | `StreamDriver::tx_slot_send` 708, `StreamDriver::write_owed` 522, `StreamDriver::wait_for_room` 300, `StreamDriver::tx_slot_acquire` 296, `StreamDriver::service` 278, 5 more 325 | `_z_link_send_wbuf`, `_z_f_link_write_tcp` | 2,429 | 281 | work: wz only (frames owed and written later, room asked of the stream) | W1 (landed) |
 | stream: the two tables' other entries | `StreamDriver::link_ends` 71, `StreamDriver::link_mtu_for` 69, `StreamDriver::input_wait` 31, `StreamDriver::try_recv` 28, `StreamDriver::set_idle_flush` 25, 28 more 284 | `_z_f_link_close_tcp`, `_z_f_link_free_tcp`, `_z_f_link_read_tcp`, `_z_f_link_write_all_tcp`, `_z_f_link_tcp_read_socket`, `_z_get_link_mtu_tcp` | 508 | 81 | shape: over-generalization (two tables a driver) | S6 |
 | udp: receive a datagram | `UdpDriver::recv_with` 393, `PosixUdpSocket::receive` 273, `UdpDriver::admit` 25 | `_z_udp_unicast_read_exact`, `_z_udp_unicast_read`, `_z_f_link_read_exact_udp_unicast` | 691 | 319 | same work; the receive path | - |
 | udp: the link's own wait in its loop | `UdpDriver::service_within` 362, `UdpDriver::wait_for_datagram` 276, `UdpDriver::service` 149, `UdpDriver::uses_wake_budget` 11 | none in a client whose read task waits (`_z_socket_wait_readable`, below) | 798 | 0 | shape: over-generalization (the loop's own wait kept by the table in a build whose owner waits for every link) | S2 |
@@ -89,7 +90,7 @@ it up is not landed.
 | order | step | kind | change | rows (wz B now) | estimate | receive | lane |
 |---:|---|---|---|---:|---:|---|---|
 | - | L0 | shape: overlapping layers | the face's life, link and rows each kept once (`docs/c-abi-migration/arch-l0-driver.md` steps 6b-2 to 6b-6) | 7,531 | -1,300 to -2,750 | 6b-6 is on it; its own lane reads it | arch-l0-driver |
-| 1 | **W1** (landed with this file) | work: switch `tx-stream-owed` | off: a stream link writes each frame whole, the send waiting for its stream (`StreamSocket::write_all`), as `_z_link_send_wbuf` waits in `send`; no owed ring, no question of room asked of the stream | 2,429 + 179 | -1,100 to -1,500 | 0: the datagram receive reaches none of it; a stream link's `service` per turn drops a `RefCell` borrow | base-driver |
+| 1 | **W1** (landed, section 4) | work: switch `tx-stream-owed` | off: a stream link writes each frame whole, the send waiting for its stream (`StreamSocket::write_all`), as `_z_link_send_wbuf` waits in `send`; no owed ring, no question of room asked of the stream | 2,429 + 179 | -1,100 to -1,500 | 0: the datagram receive reaches none of it; a stream link's `service` per turn drops a `RefCell` borrow | base-driver |
 | 2 | **W2** (landed, section 7) | work: switch `dial-in-flight` | off: a dial connects and waits in one call, walking the host's addresses there, as `_z_tcp_open` does; `Dial::answer_on`'s later answer and `HostWalk::pass_on` go | 2,215 (+ part of the dial row) | -800 to -1,200 | 0 (an open, never a message) | base-driver, with arch-l0-driver 6b-1 to 6b-3 (the life's `DialStage::Pending`) |
 | 3 | S2 | shape: over-generalization | whether the owner waits for every link becomes the stack's type, so a driver of such a stack has no wait of its own (`size.md` 3.4, first item) | 798 + about 120 of the stream's `service` | -800 to -1,000 | 0 or less (the `owner_waits` load goes) | base-driver; touches every heap link family |
 | 4 | **S4** (changed into the switch `dial-address-reader`, section 8) | shape: overlapping layers | on a stack that `RESOLVES`, a literal address goes to the host's resolver (one `getaddrinfo` asked for a numeric host) and wz's literal parser is not linked; a stack without a resolver keeps it | 994 | -600 to -850 | 0 | base-driver |
@@ -133,9 +134,7 @@ gated on the feature; five run without it (`nondefault-tests-gate.sh`, the `-def
 `session_room` `a_droppable_message_on_a_full_stream_is_written_by_a_send_that_waits` and
 `a_blocking_message_on_a_full_stream_is_written_and_closes_nothing`.
 
-Measured by the main session on the case's explain report: the driver row and the
-`wz_runtime_coop::stream_link` owner line (2,755 now); the step is reverted if the area does not
-fall by at least 1,000.
+Expected: the `wz_runtime_coop::stream_link` owner line (2,755 before) falls by at least 1,000.
 
 ## 5. Step S2: who waits for a datagram link's input, as the stack's type
 
@@ -159,8 +158,7 @@ The pico library names the waited links in its chain of link types (`WaitedSocke
 engine's tests do (`PosixLinks` in `crates/wz-capi-coop/src/tests.rs`). Test:
 `udp_link::tests::a_link_of_a_stack_its_owner_waits_for_has_no_wait_of_its_own`.
 
-The stream link's share (about 120 bytes of `StreamDriver::service`), built in two commits (not
-built or run by this lane), as read below with one change. "Carry the stack's input waiter to
+The stream link's share (about 120 bytes of `StreamDriver::service`) is built in two commits. "Carry the stack's input waiter to
 stream links": the GAT takes `W`, `StreamDriver` takes `W = WaitsInLoop` after its framing, and
 `IpLinks` hands its `W` to every stream link it makes (`LinkPlace::stream`, and the pending
 dial, the `tcp/` and the `tls/` listeners, which carry it as the `udp/` listener does); the
@@ -172,21 +170,10 @@ the stream's input wait as a type fact": the POSIX, Windows and Zephyr TCP strea
 `stream_link::tests::a_link_of_a_stack_its_owner_waits_for_has_no_wait_of_its_own` (red if
 `owner_waits_input` drops `W::OWNER && S::NAMES_INPUT_WAIT`) and, on Linux,
 `wz-runtime-posix` `stream::tests::a_stream_link_its_owner_waits_for_names_the_streams_wait_unasked`
-(red if the POSIX stream's constant is left out). The read as it stood before the build:
-A stream link's type is its stream's (`StreamSocket::Link`), so carrying `W` there touches each
-stream family and the secure channel's. Its change, read in the code and not built: the GAT takes
-the waiter, `type Link<B: RxStore + 'static, X: TxStore + 'static, W: InputWaiter>`;
-`StreamDriver` takes `W = WaitsInLoop` as `UdpDriver` does (a `PhantomData` field, written by
-`framed_in`), and its `service` reads `(W::OWNER && S::NAMES_INPUT_WAIT) || self.owner_waits`,
-with `StreamSocket::NAMES_INPUT_WAIT` beside the datagram socket's; `StreamLink`, `link_over`
-and `link_over_in` carry `W`, and `LinkPlace::stream` names the stack's. The impls that state the
-GAT are eight outside the tests (`NoStream`, the app's, the pipe's, and those of
-`wz-runtime-posix` for POSIX and Windows, `wz-runtime-zephyr`, `wz-session-lwip` and
-`wz-tls-mbedtls`) and six in tests: each a one-line change, but four of the crates are compiled
-only by a build of their own target, so the step waits for a build loop that compiles them.
+(red if the POSIX stream's constant is left out).
 
-Measured on the case's explain report: the driver row and the `wz_runtime_coop::udp_link` owner
-line; expected -700 to -790, the receive's instructions a message unchanged or fewer.
+Expected on the `wz_runtime_coop::udp_link` owner line: -700 to -790, the receive's instructions a
+message unchanged or fewer.
 
 ## 6. Step S5: a datagram link written where it lies
 
@@ -204,11 +191,7 @@ value in, which `NoStream` keeps), and `link_over_in` is what the stack's `LinkP
 the pipe's `PipeShape::link`, the app's `place_stream` and the WebSocket's link open with. Test:
 `stream_link::tests::a_stream_link_written_where_it_lies_is_the_link_a_value_is` (red if
 `framed_in` leaves a field unwritten or writes one other than `framed` did). Expected: the
-`ip_stack` owner line -150 to -217, the receive untouched (an open). Not built or measured by this
-lane.
-
-Measured on the case's explain report: `begin_initiator` and the `wz_runtime_coop::ip_stack`
-owner line; expected -150 to -270, the receive untouched (an open).
+`ip_stack` owner line -150 to -270, the receive untouched (an open).
 
 ## 7. Step W2: a dial that does not hold the session, as a capability
 
@@ -248,9 +231,8 @@ if `answer_on` passes a later refusal on) and
 `ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun` (red if
 `begin_initiator` begins the stream without waiting).
 
-Measured by the main session on the case's explain report: the driver row and the
-`wz_runtime_coop::faces`, `wz_runtime_coop::dial`, `wz_runtime_coop::ip_stack` and
-`wz_runtime_posix::stream` owner lines; expected -1,000 to -1,300, the receive untouched (an open).
+Expected on the `wz_runtime_coop::faces`, `dial`, `ip_stack` and `wz_runtime_posix::stream`
+owner lines: -1,000 to -1,300, the receive untouched (an open).
 
 ## 8. Step S4: the reader of a dial's address, as a capability
 
@@ -302,9 +284,8 @@ network without a resolver, which reads an address in either form. `wz-capi-coop
 `tests::a_dial_refused_at_once_names_its_endpoint_and_its_cause` refuses a text of no port without
 the feature, which no resolver is asked about.
 
-Measured by the main session on the case's explain report: the driver row and the
-`wz_runtime_coop::locator_text` and `wz_runtime_coop::dial` owner lines; expected -600 to -900,
-the receive untouched (an open).
+Expected on the `wz_runtime_coop::locator_text` and `dial` owner lines: -600 to -900, the receive
+untouched (an open).
 
 ## 9. Step S6: one table a link, carried by the closed link set's design
 
@@ -323,8 +304,8 @@ receive's three bodies (`copied_receive`, its closure and the closure's call shi
 S6 as written here, the session's sends and the loop's pump through one `dyn` entry set a driver,
 is the same job by a second route: it would merge `SessionDatagramLink` into `BoxedLinkDriver`'s
 table in every driver and in the session core's `dyn BoxedLinkDriver` runtime, and size.md 9.2
-step 3 then leaves the closed set no table on the receive or the put at all. So this lane does not
-carry it: the rows are measured against size.md 9.2's steps in that lane, whose design already
+step 3 then leaves the closed set no table on the receive or the put at all. So it is not
+carried here: the rows are measured against size.md 9.2's steps in that lane, whose design already
 names the receive's count (`recv_with` reached through the table now, through the enum's match
 after step 3) as the instruction reading it must hold.
 

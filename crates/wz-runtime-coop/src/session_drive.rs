@@ -4793,8 +4793,7 @@ impl<
     /// chains with its owner, which sweeps it. `None` when nothing is armed. A session whose
     /// machine finished is due at once: the service that ends it is all it owes
     /// ([`Self::service_due`]), and a step that finished it by what it took serves nothing.
-    // Out of line: a link's look asks it before the walk and the walk again after, and at each
-    // unit the walk takes.
+    // Out of line: a link's look asks it before the walk and the walk again after.
     #[inline(never)]
     pub fn due_ms<R>(&mut self, transport: &mut UnicastTransport<R>, now_ms: u64) -> Option<u64> {
         if self.engine.is_in_final_state() {
@@ -5075,17 +5074,6 @@ impl<
         self.transport
             .on_time(&mut self.session.engine, &actions, now_ms, sink);
         false
-    }
-
-    fn time_now(&mut self) -> (u64, bool) {
-        let now_ms = self.session.now_ms();
-        // A request from outside the loop is the opening's to raise, which the walk does not
-        // make: the next step raises it, after the run of units the link already holds.
-        let due = self
-            .session
-            .due_ms(self.transport, now_ms)
-            .is_some_and(|due| due <= now_ms);
-        (now_ms, due)
     }
 
     fn holds_input(&self) -> bool {

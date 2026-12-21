@@ -1,5 +1,5 @@
 title = "a peer's query answered at the place its arrival read, with no second lookup"
-design = "docs/design/f5-get-one-row.md"
+design = "docs/design/get-as-one-session-row.md"
 section = "4"
 status = "branch"
 branch = "sz-f6"

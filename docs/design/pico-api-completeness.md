@@ -1,17 +1,19 @@
-# zenoh-pico's own API tests on the pico C ABI: the two that read pico's internals
+# zenoh-pico API tests that read its internals
+
+Status: reference, 2026-11-30.
 
 Two of zenoh-pico's `tests/z_api_*_test.c` do not run against wz's pico C ABI in the integration
 lane (`crates/wz-integration-tests/tests/it/files/pico_upstream_api_tests_on_wz.rs`, run-ci Layer
 Z): `z_api_source_info_test` and `z_api_admin_space_test`. Each is held by a pin test naming the
 pico-private symbols it cannot link against wz, and the real library runs both
-(`Control::RunsBesideAZenohd`). This note records what each program reads, what wz delivers of
+(`Control::RunsBesideAZenohd`). This note records what each program reads, what wz implements of
 the behaviour it is named for, and how the two are classified.
 
-## The decision
+## 1. The decision
 
 wz's contract is zenoh-pico's PUBLIC C ABI: the calls and the types its headers give a program to
 use. It is not pico's private struct layouts nor its `_z_*` internals. Both programs fail on wz
-only where they read those, and both behaviours they are named for are delivered through the
+only where they read those, and both behaviours they are named for are implemented through the
 public API and held by legs of public calls. So the two programs are classified as reaching the
 private layer, the category the program lane already has (`NOT_RUN` in
 `scripts/lib/pico_upstream_programs.py`, the `_PRIVATE` reason, each with the reads it makes),
@@ -25,7 +27,7 @@ Laying the sample out as pico's `_z_sample_t` and exporting `_z_bytes_*` and
 it put about 120 bytes on every sample marshal, kept sample and reply in every image, the size twin
 `pico-api-coop-nostd` included, to carry pico's internals for two tests that read them.
 
-## `z_api_source_info_test`
+## 2. `z_api_source_info_test`
 
 ### What it reads that is private
 
@@ -35,7 +37,7 @@ members, and the payload with `_z_bytes_len` and `_z_bytes_to_buf` (`collections
 `z_loaned_sample_t` is a view whose head reproduces `_z_sample_t` only through `payload` (for
 upstream's `z_pong.c`); the two readers are not exported. The pin names them.
 
-### What wz delivers through the public API
+### What wz implements through the public API
 
 Every assertion the program makes through public calls is a behaviour wz has:
 
@@ -55,7 +57,7 @@ Every assertion the program makes through public calls is a behaviour wz has:
   `pico_source_info_twice_and_diff` and `pico_source_info_remaining_planes_twice_and_diff`
   (`crates/wz-integration-tests/tests/it/files/`).
 
-## `z_api_admin_space_test`
+## 3. `z_api_admin_space_test`
 
 ### What it reads that is private
 
@@ -72,7 +74,7 @@ Every assertion the program makes through public calls is a behaviour wz has:
 Mirroring `_z_session_t` under `_val` would mean a second, pico-shaped copy of the session's
 transport, link and peers kept up to date for reads no public call makes; it is not done.
 
-### What wz delivers through the public API
+### What wz implements through the public API
 
 - `zp_start_admin_space`, `zp_stop_admin_space` and `z_open_options_t.auto_start_admin_space`
   (`crates/wz-capi-pico/src/admin_space.rs`, feature `admin-space`): one queryable on
@@ -85,7 +87,7 @@ transport, link and peers kept up to date for reads no public call makes; it is 
   tree in pico's order, the root document byte for byte, an exact query, another session's key
   space, escaping, link flags), and `crates/wz-capi-pico/tests/snapshot_admin_space.rs`.
 
-### Not delivered, and owned separately
+### Not implemented, and owned separately
 
 The admin space's connectivity half: with `Z_FEATURE_CONNECTIVITY` and both session-local
 switches, pico also answers a session-local query on `@/<zid>/session/**` (a transport document at
@@ -109,7 +111,7 @@ test's private reads; its design when it is taken up:
   its profile (`configs/profiles/host-peer.conf`) has neither `admin-space` nor the session-local
   switches.
 
-## How it is read
+## 4. How it is read
 
 - The program lane: `NOT_RUN` gives each program its own `_PRIVATE` reason naming its reads;
   `private_internals()` is the three API tests that read pico's internals (the two here and

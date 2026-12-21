@@ -269,7 +269,7 @@ unattributed bytes within their limits, the frames record kept). It prints the r
 `size-ledger-landing: {...}` (the case, the day, the digest of its library and its wz bytes by
 job), and the total of the jobs beside the sum of their ceilings and of their targets. Layer C1tw
 runs it on the API twin at every tip of main the postsubmit tier judges
-(docs/design/twin-reading-per-landing.md), so the landing that grows a job is the one its reading
+(docs/design/api-twin-reading-per-landing.md), so the landing that grows a job is the one its reading
 fails at.
 
 A case's ceilings are the last landed reading: the postsubmit sheriff reads that line from the
@@ -3692,7 +3692,7 @@ def lowered(at_most: Mapping[str, object], reading: Mapping[str, int]) -> dict[s
     ceiling is unfilled: the one rule a ceiling moves down by, which a run prints and the
     postsubmit sheriff commits (module doc, "The ratchet at every landing"). A reading with a job
     over its ceiling lowers none and only fills the unfilled ones: the ceilings are the last
-    reading at which every job passed (docs/design/twin-reading-per-landing.md 3.3), and a ceiling
+    reading at which every job passed (docs/design/api-twin-reading-per-landing.md 3.3), and a ceiling
     lowered from a red one holds main to a tree no passing reading judged, so the landings that
     went in after that tree, inside the ceilings they landed under, read red at once."""
     red = bool(over_ceilings(at_most, reading))

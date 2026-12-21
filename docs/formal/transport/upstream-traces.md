@@ -1,14 +1,16 @@
 # Upstream zenohd runs as traces of the transport chart
 
+Status: in progress, 2026-12-22.
+
 This page is the recording half of one verification step: runs of the pinned upstream router
 (zenohd 1.10.2, the version `scripts/build-zenohd.sh` builds) judged as behaviours of the proposed
 transport chart (`sources/session/proposed/transport.scxml`, its seams beside it, and the model of
-[README.md](README.md)). The judge and its trace schema are being written in SCE as an ADR for
-observed-only traces; until that ADR lands nothing here is judged against the model, and the port
-from a capture to a trace is not written. What is here: the catalogue of behaviours, the lane that
-records them, the mapping from the wire to the chart, and the steps the wire cannot show.
+[README.md](README.md)). SCE ADR 0190 states the judge of such a run seen from outside and its
+observed-run schema; the port from a capture to that schema is not written, so nothing here is
+judged against the model yet. What is here: the catalogue of behaviours, the lane that records
+them, the mapping from the wire to the chart, and the steps the wire cannot show.
 
-## Method
+## 1. Method
 
 Trace validation under partial observation (Cirstea, Kuppe and Merz, 2018). An implementation run
 yields a sequence of observed events; the run is accepted when some behaviour of the specification,
@@ -31,7 +33,7 @@ chart). The steps no capture holds are listed under "Hidden steps"; the judge in
 the timestamps bound the timers among them (a `lease.check` that expires a row cannot come before
 `lease_ms` of silence from the peer).
 
-## The lane
+## 2. The lane
 
 `scripts/formal/upstream_traces.py`, declared to bx as the command `upstream-traces`:
 
@@ -99,7 +101,7 @@ Settings common to every scenario: endpoints on 127.0.0.1, lease 2000 ms with `k
 keep-alive every 500 ms), the dialer's retry from 500 ms doubling to 2000 ms, multicast scouting and
 gossip off; routers unless a row says otherwise.
 
-## The catalogue
+## 3. The catalogue
 
 | Row | Scenario: processes and what makes it happen | Chart run (inputs in brackets are hidden) | Checked on the wire | Upstream |
 |---|---|---|---|---|
@@ -142,7 +144,7 @@ zenohd itself never sends Close(0) when it is stopped: it parks its main thread 
 signal handler (`zenohd/src/main.rs` @ `std::thread::park();`), so SIGTERM ends it with the
 links reset. That is why close-generic uses a client program, whose dropped session closes.
 
-## From the wire to the chart
+## 4. From the wire to the chart
 
 | On the wire (as `wz-analyze` names it) | Sender's row: `transport_seam` operation | Receiver's row: chart input |
 |---|---|---|
@@ -162,7 +164,7 @@ The session seam's operations (`enable_rx_tx_regions`, `record_established_at`, 
 `leave_established`, `free_pool_slots`, `enter_running`, `init_rx_seq`, `emit_peer_lost`) have no
 wire image. They follow the state the chart enters, and zenohd's debug log is their only witness.
 
-## Hidden steps
+## 5. Hidden steps
 
 - **The chart's timers**, its delayed sends: `dial`, `open_bound`, `step` (the handshake's per-step
   bounds), `accept_bound`, `lease`, `keepalive`, `closing`, `backoff` and `beacon` (`join.tick`).
@@ -178,25 +180,18 @@ wire image. They follow the state the chart enters, and zenohd's debug log is th
 - **The host's own events**: the stimuli are observed (the lane records them), but what a stopped
   process would have done is not; a SIGSTOP removes a row's steps, it adds none.
 
-## What the captures will show against the chart
+## 6. What the captures will show against the chart
 
 Read from the pinned source; each is the judge's to confirm on a capture:
 
-1. Unicast lease expiry sends no frame upstream (lease-expiry): the chart's Closing on
-   `lease.check` sends Close(5) before the link goes. Either the chart lets that Closing send
-   nothing, or wz differs from the preset on purpose and the judge must be told so.
+1. Unicast lease expiry sends no frame upstream (lease-expiry): a capture is a behaviour of the
+   chart's lease-silent model (`TransportChart`, `lease-expiry-close` off), whose lease lets the
+   link go with no Close, not of the closing one, whose Closing on `lease.check` sends Close(5).
 2. Admission refusals (close-self, close-max-sessions, close-max-links) are answered upstream with
-   Close(7), Close(2) and Close(4) in place of OpenAck. The chart's Accepting.SentInitAck has no
-   input that writes 7 or 4 and writes 2 only on `framing.error`: admission is not modelled.
+   Close(7), Close(2) and Close(4) in place of OpenAck: the inputs `admission.to_self`,
+   `admission.session_cap` and `admission.link_cap` of Accepting.SentInitAck write those reasons
+   (`TR-CLOSE-REASON`, README.md).
 3. A refused dialer does not answer a Close in the handshake
    (`io/zenoh-transport/src/unicast/establishment/open.rs` @ `Received a close message (reason {}) in response to an OpenSyn on`, which returns no reason to send back), which is the chart's
    `peer.close` in Opening.GotInitAck.
 4. Multicast member loss is silent on the wire: the only observation is the gap in Joins.
-
-## The judge
-
-Waits on SCE's ADR for observed-only traces: its trace schema decides what a capture is turned into
-(which observations, which clock), and its judge runs the chart's model against it. Neither is
-written here, nor is the port from a capture to that schema. This lane stays the recorder; its
-`scenario.json` already names, per row, the chart run a trace of that capture must be a behaviour
-of.

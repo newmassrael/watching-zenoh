@@ -517,7 +517,7 @@ impl CoopSession {
             _ => config,
         };
         // The arena in the system's fresh pages: reserved whole here and resident only as the
-        // session writes it (docs/design/coop-open-memory.md).
+        // session writes it (docs/design/coop-zenoh-c-open-memory.md).
         let until = if program_turns {
             wz_capi_coop::OpenUntil::DialBegun
         } else {

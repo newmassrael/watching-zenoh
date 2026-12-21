@@ -1,41 +1,26 @@
-# The life of a red: from the run that saw it to the run that saw it go
+# The life of a red
 
-Status: design, 2026-12-10, branch `redverify-1210`. Owner ruling (2026-12-10): "ignore cost, the
-most long-term correct, textbook, ultimate structure" for the infrastructure that tells whether a
-repaired red is repaired. Two standing rules bound it: no lane runs before a landing (hosted CI
-judges main after it, docs/design/two-tier-verification.md 11), and a pass after a fail is a fail
-(a retry never makes a red green). Section 11 is the order of the work.
+Status: in progress, 2026-12-13.
+
+A red's life from the run that saw it to the run that saw it go. Owner ruling (2026-12-10): "ignore
+cost, the most long-term correct, textbook, ultimate structure" for the infrastructure that tells
+whether a repaired red is repaired. Two standing rules bound it: no lane runs before a landing
+(hosted CI judges main after it, docs/design/two-tier-verification.md 11), and a pass after a fail
+is a fail (a retry never makes a red green).
 
 This note is the SSOT of a red's life, of the confirmation run and of the plan's soundness check.
 What a hosted verdict is, and how it is keyed and reused, stays in docs/design/commit-verdicts.md.
 What a lane's key reads stays in docs/design/verify-incremental.md. This note builds on both and
 restates neither.
 
-## 0. What is there, and what is missing (read from main at 66025eb6bf)
+## 0. What it answers
 
-- **Observations.** Every hosted run's units, judged at a commit, are read from the runs by
-  `commit_verdict.py` (one commit) and `hosted_ranges.py` (push ranges and change-run culprits).
-  The manifest of `lane-verdicts.yml` keeps the newest verdict at each key for 30 days.
-- **A ledger of reds that nothing feeds.** `deploy/red-lanes.json` holds a row per unit red on main
-  (`red_lanes.py`). A commit names the unit it repays with the trailer `Repays: <unit>`
-  (COMMIT_FORMAT.md 3a), and pre-push gate 0t refuses a landing that moves a red unit without one.
-  The rows are written only by the fleet's postsubmit sheriff (`git config wz.postsubmit-sheriff`),
-  and no clone holds that setting since hosted CI took the postsubmit tier
-  (two-tier-verification.md 11). So the file has no row while hosted runs show reds every day.
-  Gate 0t then refuses every `Repays:` (STALE), and no hosted red has a record of its owner, its
-  fix or its end.
-- **Defect a, a retry turns a key green.** `lane_verdicts.record` replaces the entry at a key with
-  the newest verdict. A key that failed is run again by the next plan ("a red is judged again"), and
-  if that run passes, its pass replaces the fail and the plan after it reuses the pass. The same
-  happens with a re-run of a failed job (attempt 2). A pass after a fail at the same inputs is a
-  flake, and the manifest keeps it as a pass.
-- **Defect b, a flaky commit reads green.** `commit_verdict.fold` gives a unit the newest of its
-  observations at a commit and marks it `flaky` when they disagree. So a fail then a pass reads as
-  `pass`.
-
-What is missing is what the brief names: (1) the life of each red, readable in one command; (2) a
-run that is sure to judge a repaired unit again; (3) a check, at every run, that the plan skipped
-only what its rule lets it skip; (4) all three per test case, not only per lane step.
+(1) the life of each red, readable in one command; (2) a run that is sure to judge a repaired unit
+again; (3) a check, at every run, that the plan skipped only what its rule lets it skip; (4) all
+three per test case, not only per lane step. Before it, `deploy/red-lanes.json` was fed by no clone
+once hosted CI took the postsubmit tier, a retry replaced a fail at its key with a pass (defect a)
+and a commit whose observations disagreed read as its newest (defect b); section 8 is the rule that
+replaced both.
 
 ## 1. The textbook pieces
 
@@ -307,40 +292,21 @@ red opened nothing. Three readings keep the part the unit everywhere:
   one nothing on main names the first red tip of. Of a carried part, a leg red now and not at the
   tip before is named under the part (`new_legs`, read from the log the failed run kept).
 
-## 11. Steps (each a commit; each selftest case written red first)
+## 11. Steps
 
-1. This note, and the pointers from commit-verdicts.md 2 and two-tier-verification.md 7.
-2. Defect a: `Manifest.flaky`, kept by `record`, read by `decide`. Red first: a fail then a pass
-   at one key is not reused; two attempts of one run, fail then pass, are flaky.
-3. Defect b: `commit_verdict.fold` gives a flaky unit `fail`. Red first: fail then pass at one
-   commit reads `fail`, `flaky`.
-4. `red_lanes.py`: `job:<id>` units, the optional fields `owner`, `run`, `job`, `line`, the
-   file's `sheriff` field, MOVES held to test-case rows, and the refusal UNMOVED. Red first: a
-   `Repays:` of a unit the landing does not move is refused, one of a moved unit is not, and a lane
-   row no longer refuses a landing that moves the lane.
-5. `scripts/lib/red_life.py`: the observations of main's first parents, `life`, the summary, and
-   `--sheriff` (the rows the sheriff opens and closes, written with `red_lanes.closed` and
-   `opened`). Red first: each state of section 4 from fixture observations, and a recurrence from a
-   fixture history of the file.
-6. `red_life.py --sheriff --land` and its timer (`deploy/red-sheriff/`; a derive action at first,
-   taken out, section 5). Red first: an unreadable reading writes the `sheriff` field and no row; a
-   reading that changes no row lands nothing; one that does is one commit of the file alone.
-7. `red_life.py --confirm` and its step in `night-dispatch.yml`. Red first: a nightly unit's
-   claim with no night past it is asked once per title at the newest landing, and a push unit's
-   claim asks nothing.
-8. `lane_verdicts.py --sound` (P1 to P4), its step in `jobs-judged.yml`, and `commit_verdict`
-   reading the status. Red first: a reused unit whose source run failed, and one whose fingerprint
-   moved, are each unsound.
-9. Per test case (section 10). Now: the test case id in the rows, the trailer and gate 0t, and a
-   leg's failed tests in its lane row's evidence (`test_legs.FAILED`, `red_life.failed_tests`).
-   On the testenv lane's test key: a row, a claim, `life` and `--confirm` per test case, and a
-   confirmation that runs the failing tests by name first.
+Built: the flaky key of the manifest and the commit's flaky verdict (section 8), the job units, the
+optional fields and gate 0t's MOVES and UNMOVED (sections 3, 5 and 6), `scripts/lib/red_life.py`
+with `--sheriff --land` and its timer (sections 4 and 5), `--confirm` (section 9) and
+`lane_verdicts.py --sound` (section 7), each with its selftest cases. Step 9, per test case, is
+built as far as the test case id in the rows, the trailer and gate 0t, and a leg's failed tests in
+its lane row's evidence; a row, a claim, `life` and `--confirm` per test case wait for the testenv
+lane's test key (section 10).
 
 ## 12. Boundaries
 
 - **testenv lane** (`lane_digest`, `wz-plan`): the keys, including a test target's. This lane only
   reads them.
-- **The DLL lanes** (`dll_lanes.py --reds/--pick`): they read the clone's receipts, never a hosted
+- **The lanes of `dll_lanes.py`** (`--reds/--pick`): they read the clone's receipts, never a hosted
   verdict, and a flaky unit is red there.
 - **The hosted reds being repaid now** are the first user: their repays name the unit in
   `Repays:` once the sheriff has written its row.
