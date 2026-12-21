@@ -6174,6 +6174,9 @@ pub(super) trait SessionRow<
 >
 {
     fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool;
+
+    #[cfg(wz_face_writes)]
+    fn up_when_read(&self, reached: &DroppedOn) -> bool;
 }
 
 #[cfg(all(wz_fans_out, any(wz_face_places, wz_send_lock)))]
@@ -6186,6 +6189,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool {
         reached.names(at, self.words.up_from_take.load(Ordering::Relaxed))
+    }
+
+    /// [`Self::reached_by`] of a place a walk read off the set itself, or found the set names:
+    /// whether the face took the link its place holds now before the set was read.
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn up_when_read(&self, reached: &DroppedOn) -> bool {
+        self.words.up_from_take.load(Ordering::Relaxed) <= reached.as_of()
     }
 }
 
@@ -16151,30 +16162,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // offers the leg again to or else those the take found up, a word copied once and its bits
         // taken lowest first, and no other row is read, as zenoh-pico's put reads its one
         // transport and walks no table. A set that stands for every face names no place by its
-        // bits: its words are every row the walk reaches, up to the last made.
+        // bits: it has no words to walk, and its places are the masks past them, every row the
+        // walk reaches up to the last made; a set of words reads no mask, and its end ends the walk.
         let walked = again.unwrap_or(reached);
-        let words = walked.held();
-        let every_to = walked.is_every().then(|| {
-            self.direct
+        let (words, every_to): (&[u64], usize) = if walked.is_every() {
+            let to = self
+                .direct
                 .walked_at()
                 .last()
-                .map_or(0, |(at, _)| at.wrapping_add(1))
-        });
-        let mut first = 0usize;
+                .map_or(0, |(at, _)| at.wrapping_add(1));
+            (&[], to)
+        } else {
+            (walked.held(), 0)
+        };
+        let mut words = words.iter();
+        let mut next = 0usize;
         loop {
-            let mut word = match every_to {
-                None => match words.get(first / 64) {
-                    Some(word) => *word,
-                    None => break,
-                },
-                Some(to) => match to.saturating_sub(first) {
+            let mut word = match words.next() {
+                Some(word) => *word,
+                None => match every_to.saturating_sub(next) {
                     0 => break,
                     left if left < 64 => !u64::MAX.wrapping_shl(left as u32),
                     _ => u64::MAX,
                 },
             };
-            let base = first;
-            first = first.wrapping_add(64);
+            let base = next;
+            next = next.wrapping_add(64);
             while word != 0 {
                 let at = base.wrapping_add(word.trailing_zeros() as usize);
                 word &= word.wrapping_sub(1);
@@ -16183,7 +16196,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let Some(face) = self.direct.store().get(at) else {
                     continue;
                 };
-                if !face.reached_by(reached, at) {
+                // The place is one of the set walked, so the take's set names it unless a pass
+                // before chose it: what is left to ask of the face is when it took its link.
+                if !face.up_when_read(reached) || again.is_some_and(|_| !reached.contains(at)) {
                     continue;
                 }
                 #[cfg(wz_behind_waiters)]
@@ -16361,10 +16376,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
-    /// `leg` on `face`, the face at place `at`, under a hold of its send place
-    /// (`Self::leg_place_of`), a `droppable` one's place tried. `Ok(None)`, with `leg` not run,
-    /// while the place holds no parts, or holds a link the take that read `reached` did not find
-    /// up; `Err` as `Self::leg_place_of` answers it.
+    /// `leg` on `face`, the face at place `at`, one of the places `reached` names, under a hold of
+    /// its send place (`Self::leg_place_of`), a `droppable` one's place tried. `Ok(None)`, with
+    /// `leg` not run, while the place holds no parts, or holds a link the take that read `reached`
+    /// did not find up; `Err` as `Self::leg_place_of` answers it.
     #[cfg(wz_face_writes)]
     #[inline(always)]
     fn face_leg(
@@ -16379,7 +16394,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(None);
         };
         // Read with the place held: a link given the place since the take is not the one it found.
-        if !face.reached_by(reached, at) {
+        if !face.up_when_read(reached) {
             return Ok(None);
         }
         // Let go of before the send, so the mark is cleared under the hold.
@@ -17912,8 +17927,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::on_face_legs`).
     #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
     pub(crate) fn legs_of_take(&self, reached: &DroppedOn) -> usize {
+        self.legs_of_pass(reached, None)
+    }
+
+    /// How many legs a pass of the walk over the faces a take read as `reached` hands out now,
+    /// offered again to `again` where a pass before chose them (`Self::on_face_legs`).
+    #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
+    pub(crate) fn legs_of_pass(&self, reached: &DroppedOn, again: Option<&DroppedOn>) -> usize {
         let legs = core::cell::Cell::new(0);
-        let _ = self.on_face_legs(false, reached, None, &mut |_: LinkTxOf<'_, C, L>| {
+        let _ = self.on_face_legs(false, reached, again, &mut |_: LinkTxOf<'_, C, L>| {
             legs.set(legs.get() + 1);
             Ok(0)
         });
