@@ -322,6 +322,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/scout_port.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout_port/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/secure_material.rs` | S7 | |
+| `crates/wz-capi-coop/src/session_time.rs` | S7 | |
 | `crates/wz-capi-coop/src/start_window.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules.rs` | excluded: test | Test-only file by its name. |
@@ -342,6 +343,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/receive_table.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/replay_names.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/row_timers.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/scouting_clock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_holders.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
@@ -817,6 +819,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/pages.rs` | S9 | |
 | `crates/wz-host-sync/src/raw.rs` | S9 | |
 | `crates/wz-host-sync/src/std_thread.rs` | S9 | |
+| `crates/wz-host-sync/src/takes.rs` | excluded: test | The call each release of a hold of the host's lock makes, which a test that counts the holds an operation costs names; compiled only with the `count-takes` feature, which a test build turns on and no library a program links carries (`lib.rs`). |
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
@@ -1398,6 +1401,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/handshake_axes.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_bound.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_sieve.rs` | S1 | |
+| `crates/wz-session-core/src/joined_names.rs` | S3 | |
 | `crates/wz-session-core/src/peer_row.rs` | S10 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
 | `crates/wz-session-core/src/promises.rs` | S1 | |

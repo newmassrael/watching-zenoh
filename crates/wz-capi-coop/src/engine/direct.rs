@@ -14159,19 +14159,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         let mark = self.direct.get(at).map(|face| &face.words.owes);
         let kept_by = mark.filter(|_| refused);
-        // The next Final its row owes the place, once one was read: read again with the last let
-        // go of.
+        // The next Final its row owes the place and whether its query fell short, once one was
+        // read: read again with the last let go of.
         let mut next = None;
         loop {
             let reply = mark
                 .filter(|mark| mark.holds_replies())
                 .and_then(|mark| self.answers_owed.first_at(at).map(|of| (mark, of)));
             let kept = kept_by.and_then(owed::OwesMark::first_refused);
-            let owed = reply.map(|(_, of)| of).or(kept).or_else(|| {
-                next.take()
-                    .unwrap_or_else(|| self.plane.with_holds(|holds| holds.owed_at(at)))
-            });
-            let Some(of) = owed else {
+            // A refused query holds no row, so none of its is short.
+            let owed = reply
+                .map(|(_, of)| (of, false))
+                .or(kept.map(|of| (of, false)))
+                .or_else(|| {
+                    next.take()
+                        .unwrap_or_else(|| self.plane.with_holds(|holds| holds.owed_at_short(at)))
+                });
+            let Some((of, short)) = owed else {
                 return true;
             };
             let Some(answered) = answers(&of) else {
@@ -14199,7 +14203,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             } else {
                 // A query short of a reply its program was told went is ended with no Final, so its
                 // requester waits out its get rather than take the answer for whole.
-                let short = self.plane.with_holds(|holds| holds.is_short(&of));
                 let sent = match on {
                     Some(_) if short => owed::Sent::Lost,
                     Some(OwedOn::Link(actions)) => {
@@ -14215,7 +14218,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         None => {
                             next = Some(self.plane.with_holds(|holds| {
                                 let _ = holds.final_left(&of);
-                                holds.owed_at(at)
+                                holds.owed_at_short(at)
                             }));
                         }
                     }

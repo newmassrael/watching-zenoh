@@ -87,7 +87,7 @@ use crate::result::ZEXT_ERR_POLICY_OFF;
     feature = "publisher-settings"
 ))]
 use crate::result::ZEXT_ERR_UNSUPPORTED;
-#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
+#[cfg(feature = "publication-options")]
 use crate::result::Z_EINVAL;
 #[cfg(feature = "publication-options")]
 use crate::result::Z_ERR_NULL;

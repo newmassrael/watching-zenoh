@@ -1492,6 +1492,39 @@ mod tests {
         assert!(freed);
     }
 
+    /// Whether the transport is bound, and whether a thread may call the program, is read with no
+    /// hold of the table: answered while another thread holds it, as at every look of a step.
+    /// CONTROL: the same answers with the table free. Turned red by a reading that takes the
+    /// table's lock, which waits out the hold and answers nothing within the bound.
+    #[test]
+    fn the_binding_is_read_with_no_hold_of_the_table() {
+        let (_, transport) = bindable();
+        let word = transport.bind_drive().expect("binds");
+        let read = || {
+            (
+                transport.is_bound(),
+                transport.waits_are_looks(),
+                transport.may_call(),
+            )
+        };
+        let free = std::thread::scope(|scope| scope.spawn(read).join().expect("the other thread"));
+        assert_eq!(free, (true, true, false), "CONTROL: the table free");
+        let (tell, told) = std::sync::mpsc::channel();
+        let held = std::thread::scope(|scope| {
+            transport.with(|_| {
+                scope.spawn(|| tell.send(read()).expect("the test waits"));
+                told.recv_timeout(std::time::Duration::from_secs(10)).ok()
+            })
+        });
+        assert_eq!(
+            held,
+            Some((true, true, false)),
+            "answered under another's hold"
+        );
+        transport.release_drive(word);
+        assert!(!transport.is_bound(), "the binder let it go");
+    }
+
     /// A call into the program of a bound transport is marked for its length on the calling thread
     /// alone, nested calls included, and the mark is gone once the call returns or unwinds. The
     /// CONTROL is the transport before it is bound, which reads no mark. Turned red by a mark left
