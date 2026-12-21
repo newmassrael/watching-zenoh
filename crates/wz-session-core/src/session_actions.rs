@@ -2810,6 +2810,13 @@ pub struct PushParts<'a> {
     pub head: Option<crate::lent_push::PutHead>,
 }
 
+/// A publisher's head judged once to write every plain Put on its key over a link
+/// ([`SessionLinkActions::kept_head`]), which each send of such a Put writes as it is
+/// ([`SessionLinkActions::send_kept`]).
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptHead(crate::lent_push::PutHead);
+
 /// The form a Push is written in ([`PushParts::form`]).
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Clone, Copy)]
@@ -14659,35 +14666,68 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.rewrites_originated_keys() {
             return None;
         }
+        let class = self.push_class(key, parts.kind, parts.value.len(), parts.meta);
+        let write = PushWire {
+            named: (key.wire().id(), key.wire().suffix()),
+            value: &parts.value,
+            qos: push_qos(parts.meta.qos),
+            form,
+        };
+        self.put_written(&write, class, send, ask)
+    }
+
+    /// The class a Push of `kind` on `key`, `len` bytes of payload with `meta` beside them, is
+    /// counted in; one nothing reads where the build counts nothing (`transport-stats`).
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
+    fn push_class(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        kind: crate::sample::SampleKind,
+        len: usize,
+        meta: &crate::metadata::PushMetadata<'_>,
+    ) -> crate::stats::NetworkStatsClass {
+        #[cfg(feature = "transport-stats")]
+        {
+            self.stats_keys_of(
+                crate::network_message::publication_stats_class(
+                    0,
+                    Some(key.text()),
+                    kind,
+                    len,
+                    meta,
+                    |_| None,
+                ),
+                || Some(key.text()),
+            )
+        }
+        #[cfg(not(feature = "transport-stats"))]
+        {
+            let _ = (key, kind, len, meta);
+            crate::stats::NetworkStatsClass::unread()
+        }
+    }
+
+    /// The one tail of every Push's send, from a Push its form was judged for ([`Self::put_by`])
+    /// or kept with ([`Self::send_kept`]): `write` sized and handed to the transport's one send
+    /// of a network message, counted in `class`, at the stage `ask` names, as [`Self::put_by`]
+    /// says.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    fn put_written(
+        &self,
+        write: &PushWire<'_>,
+        class: crate::stats::NetworkStatsClass,
+        send: SendAs,
+        ask: PutAsk,
+    ) -> Option<Result<Probed, SendWireError>> {
         let SendAs {
             reliable,
             express,
             priority,
         } = send;
-        let value = &parts.value;
-        let qos = push_qos(parts.meta.qos);
-        let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
-        #[cfg(feature = "transport-stats")]
-        let class = self.stats_keys_of(
-            crate::network_message::publication_stats_class(
-                0,
-                Some(key.text()),
-                parts.kind,
-                value.len(),
-                parts.meta,
-                |_| None,
-            ),
-            || Some(key.text()),
-        );
-        #[cfg(not(feature = "transport-stats"))]
-        let class = crate::stats::NetworkStatsClass::unread();
-        let write = PushWire {
-            named: (mapping_id, suffix),
-            value,
-            qos,
-            form,
-        };
-        let encode: &dyn crate::tx_buf::WireWrite = &write;
+        let (mapping_id, suffix) = write.named;
+        let (value, qos, form) = (write.value, write.qos, write.form);
+        let encode: &dyn crate::tx_buf::WireWrite = write;
         // The Push's own size, worked out from its parts where they say it: a Push has no size
         // constant (its payload's bound is a u32 length), and the link lends a slot of this size,
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
@@ -14755,6 +14795,68 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             stage = DispatchStage::Fresh;
             owner_asks = true;
+        }
+    }
+
+    /// The head `parts` write their Put on `key` from over this link, kept for every plain Put of
+    /// their publisher there ([`Self::send_kept`]): what the one judgement of a Push's form
+    /// (`PushParts::form`) answers, where this link writes a Push from borrowed parts at all,
+    /// which a link that rewrites the keys it originates does not
+    /// ([`Self::rewrites_originated_keys`]). `None` for a Push not written from its head.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn kept_head(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: &PushParts<'_>,
+    ) -> Option<KeptHead> {
+        match parts.form(key)? {
+            PushForm::Head(head) if !self.rewrites_originated_keys() => Some(KeptHead(*head)),
+            _ => None,
+        }
+    }
+
+    /// A Put of `value` on `key` from the head [`Self::kept_head`] kept, sent as `send` says and
+    /// asked as `how` says, as [`Self::send_put`] sends one: the head written as it was judged,
+    /// its form not asked again. Where the link's egress gate may refuse the Put or give it
+    /// another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
+    pub fn send_kept(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        kept: &KeptHead,
+        value: crate::byte_run::RunRef<'_>,
+        send: SendAs,
+        how: PushAsk,
+    ) -> Option<Result<Probed, SendWireError>> {
+        #[cfg(wz_egress_gate)]
+        {
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(kept.0.qos()),
+                ..Default::default()
+            };
+            let parts = PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value,
+                meta: &meta,
+                head: Some(kept.0),
+            };
+            self.send_put(key, parts, send, how)
+        }
+        #[cfg(not(wz_egress_gate))]
+        {
+            let write = PushWire {
+                named: (key.wire().id(), key.wire().suffix()),
+                value: &value,
+                qos: kept.0.qos(),
+                form: PushForm::Head(&kept.0),
+            };
+            let class = self.push_class(
+                key,
+                crate::sample::SampleKind::Put,
+                value.len(),
+                &crate::metadata::PushMetadata::default(),
+            );
+            self.put_written(&write, class, send, PutAsk::Asked(how))
         }
     }
 
