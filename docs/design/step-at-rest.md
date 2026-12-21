@@ -90,18 +90,49 @@ of either session takes no lock of the session, walks no row and turns nothing
 
 ### 4.3 rest-3: the links' marks read with no lock in every form
 
-A session that lent the transport no rows has its links in rows of the table's own, which carry
-no mark word, so its look asks the table under its lock (`Found::pending`, `AppWaits::ready`).
-The table keeps one mark word for the rows of its own as it keeps one for each lent run, and the
-waits read it as they read a run's. Deletes the table's lock in a look that finds nothing, in
-every form. Target: an empty step of the receiving session takes no lock at all, at or below
-zenoh-pico's 981 Ir. Not started; its design is read against the table's rows before any code
-(`crates/wz-session-core/src/app_link_table.rs`, `ready_word`, `ReadyWord`).
+A session that lent the transport no rows has its links in rows of the table's own, which carried
+no mark word, so its look asked the table under its lock (`Found::pending`, `AppWaits::ready`).
+
+The rows. A lent run keeps its word in its head (`Run::ready_word`), a bit for each of at most 32
+rows; a bit is a state of its row, raised by the program's call that brings it something and
+lowered by the read that leaves it nothing, both under the table's lock (`Mark`), and looked at
+with none. The heap's rows are one growing vector (`Rows::heap`), shared by every session that
+lent nothing, each row reached by the index its handle holds (`Place`).
+
+The design. The table keeps one more word beside the heap's vector (`Rows::heap_ready`), whose
+bits are the heap's first 32 rows', by index, as a run's are its rows'. It lies beside the vector
+and not in it, so the vector growing moves no word, and it stands for as long as the table, which
+the waits hold (`Arc<AppTransport>`). Every reach that hands a row its `Mark` (`find_marked`,
+`iter_marked_mut`, a new link's row in `word_of`) hands a heap row below the bits this word and
+one past them none, so raising and lowering stay where they were. A handle tells which word marks
+its row (`ReadyWord::marked_in`): the heap's, its run's, or none. The waits carry both words
+(`LinkMarks`, read once at the links' making, the lent one set at the lend), and a look reads
+the marks with no lock where every entry's row has a word and none waits for room; it reads
+whether all are told before it reads any, as its look at the wake takes the wake. A row no word
+marks, a run of more than 32 rows, a heap row past 32 or room, is asked of the table as before.
+A bit a row's last link left, or its open's answer raised, costs one read, which lowers it.
+
+zenoh-pico's empty read against the step after this one, line by line:
+
+| zenoh-pico (`_zp_unicast_read`, not a single read) | wz empty step (`seat_wait`, `Found::pending`) |
+|---|---|
+| `_z_zbuf_reset(&ztu->_common._zbuf)` | `face_entries`: the faces' entries off their rows, no lock |
+| `_z_unicast_client_read` @ `_z_link_socket_recv_zbuf`: one receive on the socket | the session's own entries kept from the last wait (`kept_ms`, rest-2) |
+| `_z_zbuf_len(...) < _Z_MSG_LEN_ENC_SIZE`: `return false` | `LinkMarks::marked`: one acquire load of the word per entry |
+| `return _Z_NO_DATA_PROCESSED` | `pump_wait`: quiet, waited, nothing found: the pass ends |
+
+Neither takes a lock. zenoh-pico pays a system call where wz loads a word; wz pays the walk of
+its entries, one per link and port.
+
+Deletes the table's lock in a look that finds nothing, in every form whose rows have a word,
+the pico forms included. Adds one word (4 bytes) to the table and the marks' second pointer to
+the waits. Target: an empty step of the receiving session takes no lock at all, at or below
+zenoh-pico's 981 Ir. Branch `rest3-1221`.
 
 ## 5. Bytes and RAM
 
 Steps 1 and 2 delete code and add none. Step 3 adds one word to the table for the rows of its own
-and deletes the asks of a look; its bytes are measured with it.
+and a pointer to the waits, and deletes the asks of a look; its bytes are measured with it.
 
 ## 6. Order and the other lanes
 
