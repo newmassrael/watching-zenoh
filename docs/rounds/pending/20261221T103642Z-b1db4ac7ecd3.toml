@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The receive's step RX-5'c is withdrawn: wz's per-frame reads and latch pair one for one with zenoh-pico's mutex and reference count, so nothing would be deleted.
+'''
+changes = '''
+rx-per-message.md 4.5' records the line-by-line reading and why the reads count and the per-frame latch stay; the receive gap is placed in the drive steps.
+'''
+verification = '''
+Documentation only; commit hook, reason_citation, prose_dep_graph and prose_feature gates rc 0.
+'''
+carry = '''
+Closes RX-5'c with its reason; no register row.
+'''
