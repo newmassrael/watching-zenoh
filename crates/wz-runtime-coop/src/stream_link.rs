@@ -3579,6 +3579,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // what the link owes written first, and the link ends.
                 // A send that holds the send half now writes what is owed itself.
                 Front::Closed => {
+                    wz_session_core::diag_debug!(
+                        target: wz_session_core::diag::LINK_TARGET,
+                        "closed-by-peer decided at the framing: its peer's end among {held} bytes"
+                    );
                     self.write_rest_last();
                     self.end(LostCause::PeerClosed);
                     break None;
@@ -3634,6 +3638,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     let room = self.room_end(bytes, held, need, pooled);
                     match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
+                            // With the room the read was asked for: a read of no room reads no
+                            // bytes whatever its peer did.
+                            wz_session_core::diag_debug!(
+                                target: wz_session_core::diag::LINK_TARGET,
+                                "closed-by-peer decided at the receive's read: 0 bytes into a room \
+                                 of {}, {held} held of a part that needs {need}",
+                                room.saturating_sub(held)
+                            );
                             self.end(LostCause::PeerClosed);
                             break None;
                         }
@@ -3759,6 +3771,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     return true;
                 }
                 Some(Err(())) => {
+                    wz_session_core::diag_debug!(
+                        target: wz_session_core::diag::LINK_TARGET,
+                        "closed-by-peer decided at the opening: its answer refused"
+                    );
                     self.end(LostCause::PeerClosed);
                     return false;
                 }
@@ -3770,8 +3786,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.end(LostCause::Unreadable);
                 return false;
             }
+            let asked = room.len();
             match self.read_room(room, pooled) {
                 Ok(Some(0)) => {
+                    wz_session_core::diag_debug!(
+                        target: wz_session_core::diag::LINK_TARGET,
+                        "closed-by-peer decided at the opening's read: 0 bytes into a room of {asked}"
+                    );
                     self.end(LostCause::PeerClosed);
                     return false;
                 }

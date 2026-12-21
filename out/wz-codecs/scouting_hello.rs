@@ -587,7 +587,7 @@ pub static ADMISSION_STRICT_READ_PAST: ::sce_forge_runtime::codec::AdmissionSet 
 /// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait ScoutingHelloHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::hello::HelloHook<'f> + super::ext_entry::ExtEntryHook<'f> {
+pub trait ScoutingHelloHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::shared_bodies::SetBodiesHook<'f> + super::hello::HelloHook<'f> + super::ext_entry::ExtEntryHook<'f> {
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -606,9 +606,28 @@ pub trait ScoutingHelloHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::hello::HelloHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::ext_entry::ExtEntryHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
-impl<'f, H: ?Sized> ScoutingHelloHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::hello::HelloHook<'f> + super::ext_entry::ExtEntryHook<'f> {}
+impl<'f, H: ?Sized> ScoutingHelloHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::shared_bodies::SetBodiesHook<'f> + super::hello::HelloHook<'f> + super::ext_entry::ExtEntryHook<'f> {}
 
 /// A `ScoutingHelloHook` as the hook the table of `ScoutingHelloView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
@@ -624,6 +643,17 @@ impl<'f, H: ?Sized + ScoutingHelloHook<'f>> ::sce_forge_runtime::table::TableHoo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as ScoutingHelloHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn read_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) {
+        <H as ScoutingHelloHook<'f>>::read_table_body(self.0, reader, admit, entry_of, rank, entry);
     }
 }
 
@@ -681,8 +711,13 @@ pub const SCOUTING_HELLO_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite 
 #[allow(dead_code)]
 pub type ScoutingHelloExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-// The chain `extensions` is scanned by the rule other chains of its set state
-// alike, printed once in the set's module of shared bodies (docs/adr/0225, D3).
+
+/// The rule of the site of the chain `extensions` (docs/adr/0225, D7): the site
+/// its entries are shown to a hook at, and the places of its scan, of what
+/// it admits and of the slot and the kind its view keeps and notes the
+/// entry of each rank by, which the view's read hands the walk of its hook.
+const SCOUTING_HELLO_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&SCOUTING_HELLO_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_D9399BE04C368C94));
+
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -757,11 +792,15 @@ impl<'a> ScoutingHelloView<'a> {
     /// [`Self::read_with`] into `_out`, the place the caller names
     /// (docs/adr/0227): each field is written there once and each body the
     /// view holds, an arm of its variant or an embedded body, is read where it
-    /// stands in `_out`, in place where `_out` holds that arm or a present
-    /// body already, as a destination read into frame after frame does. An arm
-    /// `_out` does not hold, or a gated body it holds none of, is first made
-    /// holding its body's default, so each body is read by one call, and this
-    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
+    /// 2026-12-13).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     pub fn read_into_with<H: ScoutingHelloHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
@@ -786,7 +825,8 @@ impl<'a> ScoutingHelloView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &super::ext_entry::CHAIN_ADMIT_969097BE8EC00A80, &SCOUTING_HELLO_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::nothing(), None);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, SCOUTING_HELLO_EXTENSIONS_SITE_RULE, &mut _keep);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;

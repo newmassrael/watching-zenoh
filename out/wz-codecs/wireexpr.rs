@@ -714,6 +714,25 @@ pub trait WireexprHook<'f>: super::wireexpr_nonlocal::WireexprNonlocalHook<'f> +
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::wireexpr_nonlocal::WireexprNonlocalHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::wireexpr_local::WireexprLocalHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 impl<'f, H: ?Sized> WireexprHook<'f> for H where H: super::wireexpr_nonlocal::WireexprNonlocalHook<'f> + super::wireexpr_local::WireexprLocalHook<'f> {}
@@ -732,6 +751,17 @@ impl<'f, H: ?Sized + WireexprHook<'f>> ::sce_forge_runtime::table::TableHook<'f>
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as WireexprHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn read_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) {
+        <H as WireexprHook<'f>>::read_table_body(self.0, reader, admit, entry_of, rank, entry);
     }
 }
 
@@ -859,11 +889,15 @@ impl<'a> WireexprView<'a> {
     /// [`Self::read`] into `_out`, the place the caller names
     /// (docs/adr/0227): each field is written there once and each body the
     /// view holds, an arm of its variant or an embedded body, is read where it
-    /// stands in `_out`, in place where `_out` holds that arm or a present
-    /// body already, as a destination read into frame after frame does. An arm
-    /// `_out` does not hold, or a gated body it holds none of, is first made
-    /// holding its body's default, so each body is read by one call, and this
-    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
+    /// 2026-12-13).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     ///
@@ -882,13 +916,17 @@ impl<'a> WireexprView<'a> {
         // caller (parent codec) extracted from its own flag carrier
         // and passed in. The type is fixed at u8 — matches the parent's
         // `<sce:flag>` width upper bound.
-        // Dispatch on the tag field; each arm reads its body's view where
-        // `_out.body` holds it (docs/adr/0227), by one call: where it holds
-        // another arm, the arm is first made holding its body's default, as
-        // the eager form installs it, so the body is read in place by its read
-        // into place alone and no value read of it is reached from here
-        // (docs/adr/0227, amendment of 2026-12-13). A destination read into
-        // frame after frame holds the arm already and is read as it is. The
+        // Dispatch on the tag field; each arm makes `_out.body` hold its body's
+        // view by one call (docs/adr/0227). A body whose view is read by its
+        // value read, which its read into place stores whole, is read so and
+        // made the arm once where `_out.body` stands, whatever arm it held: no
+        // default of the body is made first (docs/adr/0227, amendment of
+        // 2026-12-18). A body whose view is read where it stands is read in
+        // place where `_out.body` holds its arm, as a destination read into
+        // frame after frame does; where it holds another, the arm is first made
+        // holding the body's default, the one payload safe Rust makes an enum
+        // hold before a body is read into it, so no value read of the body is
+        // reached from here (docs/adr/0227, amendment of 2026-12-13). The
         // default arm (when declared) carries the runtime tag value so encode
         // can round-trip it back onto the wire.
         match tag {

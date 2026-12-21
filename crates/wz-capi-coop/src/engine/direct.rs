@@ -66,7 +66,17 @@ use core::mem::MaybeUninit;
 use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
 
-#[cfg(any(wz_leaders, test))]
+#[cfg(any(
+    wz_leaders,
+    all(
+        test,
+        feature = "std",
+        any(
+            all(feature = "group", feature = "app-transport"),
+            all(feature = "listen", feature = "reassembly-router")
+        )
+    )
+))]
 use crate::form::try_lock_ranked;
 use crate::form::{lend_guarded, LentGuarded};
 #[cfg(any(wz_leaders, test, debug_assertions))]
@@ -5431,7 +5441,17 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         &self,
     ) -> wz_host_sync::MutexGuard<'_, Option<wz_session_core::resource_snapshot::BuildMessageReading>>;
 
-    #[cfg(any(wz_leaders, test))]
+    #[cfg(any(
+        wz_leaders,
+        all(
+            test,
+            feature = "std",
+            any(
+                all(feature = "group", feature = "app-transport"),
+                all(feature = "listen", feature = "reassembly-router")
+            )
+        )
+    ))]
     fn try_slot(&self) -> Option<HeldSlot<'_, L, C, Abi>>;
 
     fn end_handle(&self) -> DirectEnd;
@@ -5808,8 +5828,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// [`Self::hold_slot`], without waiting: `None` while another holds it, which only a read that
     /// stood up with the face claimed does. Made under any of the session's locks. A session of one
     /// reader has no such read, so its callers hold the slot under the seat; a test asks it there to
-    /// see the slot a read lent.
-    #[cfg(any(wz_leaders, test))]
+    /// see the slot a read lent. Compiled with the reads that lead and the tests that ask it.
+    #[cfg(any(
+        wz_leaders,
+        all(
+            test,
+            feature = "std",
+            any(
+                all(feature = "group", feature = "app-transport"),
+                all(feature = "listen", feature = "reassembly-router")
+            )
+        )
+    ))]
     #[inline]
     fn try_slot(&self) -> Option<HeldSlot<'_, L, C, Abi>> {
         try_lock_ranked(&self.slot, HoldRank::ReadSlot)
@@ -18492,6 +18522,11 @@ fn refuse_with_reason<B: LinkBody<N>, N: wz_runtime_coop::link_cells::CountKind>
     let Some(close) = written.ok().and_then(|len| storage.get(..len)) else {
         return;
     };
+    wz_session_core::diag_debug!(
+        target: wz_session_core::diag::LINK_TARGET,
+        "close sent at a port's refusal of a link it has no room for reason={}",
+        wz_session_core::close_reason::CloseReason::MaxLinks as u8
+    );
     let _ = opened.sink().tx_last(
         close,
         wz_session_core::reliability::Reliability::Reliable,

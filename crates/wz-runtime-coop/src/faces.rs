@@ -5267,6 +5267,10 @@ impl<
         faces: &mut P,
         drain: CloseDrain<'_, W>,
     ) {
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "the session's end tells each of its links its end"
+        );
         self.regenerated();
         self.moved();
         #[cfg(feature = "listen")]

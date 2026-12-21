@@ -712,7 +712,7 @@ pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_fo
 /// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait QueryHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::query_ext_entry::QueryExtEntryView<'f>> + super::query_ext_entry::QueryExtEntryHook<'f> {
+pub trait QueryHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::query_ext_entry::QueryExtEntryView<'f>> + super::shared_bodies::SetBodiesHook<'f> + super::query_ext_entry::QueryExtEntryHook<'f> {
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -728,9 +728,27 @@ pub trait QueryHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::query_
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::query_ext_entry::QueryExtEntryHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
-impl<'f, H: ?Sized> QueryHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::query_ext_entry::QueryExtEntryView<'f>> + super::query_ext_entry::QueryExtEntryHook<'f> {}
+impl<'f, H: ?Sized> QueryHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::query_ext_entry::QueryExtEntryView<'f>> + super::shared_bodies::SetBodiesHook<'f> + super::query_ext_entry::QueryExtEntryHook<'f> {}
 
 /// A `QueryHook` as the hook the table of `QueryView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
@@ -746,6 +764,17 @@ impl<'f, H: ?Sized + QueryHook<'f>> ::sce_forge_runtime::table::TableHook<'f> fo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as QueryHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn read_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) {
+        <H as QueryHook<'f>>::read_table_body(self.0, reader, admit, entry_of, rank, entry);
     }
 }
 
@@ -819,36 +848,13 @@ impl<'f, H: super::query_ext_entry::QueryExtEntryHook<'f>> ::sce_forge_runtime::
     }
 }
 
-/// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
-/// the value of its entries' carrier it reserves and the read of each body a
-/// codec of its own reads, which its admission is ruled by.
-const QUERY_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: ::sce_forge_runtime::codec::read_body::<super::source_info_ext::SourceInfoExtWalk> }]);
 
-/// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
-/// the identities it knows, ascending, each with what a second entry of it does;
-/// the bits of the entry's carrier an identity is; and the flag that marks an
-/// entry mandatory. A participant's read judges each entry by it before its
-/// hook is shown the entry.
-static QUERY_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
-    &[(0x4, ::sce_forge_runtime::codec::Repeat::Last), (0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last), (0x45, ::sce_forge_runtime::codec::Repeat::Last)],
-    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-    ::sce_forge_runtime::codec::Span::range(4, 1),
-).ruled(QUERY_EXTENSIONS_RULES);
+/// The rule of the site of the chain `extensions` (docs/adr/0225, D7): the site
+/// its entries are shown to a hook at, and the places of its scan, of what
+/// it admits and of the slot and the kind its view keeps and notes the
+/// entry of each rank by, which the view's read hands the walk of its hook.
+const QUERY_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&QUERY_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_891402C943AB3983, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_795F7C62931A8383).placing(super::shared_bodies::SetChains::PLACES_170EA7F5EAB774AF, ::sce_forge_runtime::codec::NO_PLACES));
 
-/// How a view scans the chain `extensions` (docs/adr/0173): where it ends,
-/// its depth and the bits of its entry's carrier that end it, as data the
-/// runtime's one scan reads, handed beside what the chain admits and the site
-/// its entries are shown to a hook at.
-static QUERY_EXTENSIONS_SCAN: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        1,
-    ),
-    0,
-);
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -962,7 +968,8 @@ impl<'a> QueryView<'a> {
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
             let mut _law = ::sce_forge_runtime::codec::Judging::<QueryExtensionsLaw, _>::new(());
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<QueryExtensionsWalk, _, _, 1>(cursor, &QUERY_EXTENSIONS_SCAN, &QUERY_EXTENSIONS_ADMIT, &QUERY_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [0] }, ::sce_forge_runtime::codec::Kept::new(&const { QUERY_EXTENSIONS_ADMIT.kept_by_rank::<4>(&[(0x41, 0), (0x43, 1), (0x45, 2)]) }, &mut _slots_extensions), Some(&mut _law));
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::query_ext_entry::QueryExtEntryView<'_>, 1, _, _> = ::sce_forge_runtime::codec::Kept::new([0]).keeping(&mut _slots_extensions).judging(&mut _law);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<QueryExtensionsWalk, _, 1>(_hook, cursor, QUERY_EXTENSIONS_SITE_RULE, &mut _keep);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [0])).ok_or(CodecError::TooManyElements).and_then(|_l| _law.lawful(_l).ok_or(CodecError::PresentIfMismatch)).map(Some));
         } else {
             extensions = None;

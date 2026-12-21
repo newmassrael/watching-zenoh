@@ -351,16 +351,18 @@ std::thread_local! {
     static MARKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
+#[cfg(feature = "supervision")]
 wz_session_core::thin_fn_mut! {
     /// One of the program's callbacks as [`InCallback::run`] hands it to the mark of the thread.
     struct CallbackBody: FnMut();
 }
 
 /// The program's callbacks, run with the calling thread marked as inside one for as long as each
-/// runs: what a question that names no session asks of the thread (an interface run in a
-/// callback, a supervision hook replaced from inside one). A wait on a session's own calls asks
-/// that session instead (`wz_capi_port::EngineDeliveries`). Every thread is marked, however many run callbacks at once, so no
-/// callback is refused for want of room.
+/// runs where a question that names no session asks it of the thread: the supervision hook's
+/// replacement from inside a hook, the one asker, so a build without the supervisor marks none. A
+/// wait on a session's own calls asks that session instead (`wz_capi_port::EngineDeliveries`).
+/// Every thread is marked, however many run callbacks at once, so no callback is refused for want
+/// of room.
 pub(crate) struct InCallback;
 
 impl InCallback {
@@ -370,10 +372,18 @@ impl InCallback {
     // copy behind a vtable's `call_once`.
     #[inline(always)]
     pub(crate) fn run(mut call: impl FnMut()) {
+        #[cfg(feature = "supervision")]
         Self::run_thin(CallbackBody::new(&mut call));
+        #[cfg(not(feature = "supervision"))]
+        {
+            #[cfg(test)]
+            MARKS.with(|marks| marks.set(marks.get().wrapping_add(1)));
+            call();
+        }
     }
 
     // Out of line: every site that calls the program would otherwise hold its own copy of the mark.
+    #[cfg(feature = "supervision")]
     #[inline(never)]
     fn run_thin(call: CallbackBody<'_>) {
         #[cfg(test)]
@@ -421,7 +431,7 @@ impl InCallback {
     }
 
     /// Whether the calling thread is inside one of the program's callbacks.
-    #[cfg(any(test, feature = "supervision"))]
+    #[cfg(feature = "supervision")]
     pub(crate) fn here() -> bool {
         callback_depth::here()
     }
@@ -439,16 +449,16 @@ pub extern "C" fn zext_callbacks_get_refused() -> usize {
 
 // The form of the mark this build links, under one name for `InCallback`. The three forms' modules
 // are named apart, so no two module declarations of the file share a name in any build.
-#[cfg(not(feature = "multi-thread"))]
+#[cfg(all(feature = "supervision", not(feature = "multi-thread")))]
 use one_thread_depth as callback_depth;
-#[cfg(feature = "multi-thread")]
+#[cfg(all(feature = "supervision", feature = "multi-thread"))]
 use thread_set_depth as callback_depth;
 
 /// The threads inside the program's callbacks in a library without `std` and with threads: a set
 /// each thread is in for as long as its outermost callback runs, by its word while it is the only
 /// one and by a link in its own frame beside it, since an MCU kernel gives a Rust image no
 /// thread-local storage and a session takes no heap after it opens.
-#[cfg(feature = "multi-thread")]
+#[cfg(all(feature = "supervision", feature = "multi-thread"))]
 mod thread_set_depth {
     use wz_platform::os::ThreadSet;
 
@@ -458,7 +468,6 @@ mod thread_set_depth {
         IN_CALLBACK.within(|| call.call());
     }
 
-    #[cfg(any(test, feature = "supervision"))]
     pub(super) fn here() -> bool {
         IN_CALLBACK.holds_current()
     }
@@ -468,7 +477,7 @@ mod thread_set_depth {
 /// single-threaded arm: the program calls from one thread at a time, as zenoh-pico's arm without
 /// threads asks, and no task of the library's runs a callback, so one count is every thread's.
 /// Read and written in two steps, with no read-modify-write a target without one would lack.
-#[cfg(not(feature = "multi-thread"))]
+#[cfg(all(feature = "supervision", not(feature = "multi-thread")))]
 mod one_thread_depth {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -483,7 +492,6 @@ mod one_thread_depth {
         call.call();
     }
 
-    #[cfg(any(test, feature = "supervision"))]
     pub(super) fn here() -> bool {
         DEPTH.load(Ordering::Relaxed) > 0
     }
@@ -501,7 +509,8 @@ mod one_thread_depth {
     }
 }
 
-#[cfg(test)]
+// The mark is made where its one asker is built (`InCallback`).
+#[cfg(all(test, feature = "supervision"))]
 mod tests {
     use super::InCallback;
 

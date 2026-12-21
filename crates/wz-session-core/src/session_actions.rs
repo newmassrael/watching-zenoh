@@ -5948,7 +5948,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Under the condition of its one caller, the read of a unit that is not a Frame.
     #[cfg(all(feature = "codec-close", feature = "codec-frame"))]
     pub(crate) fn answer_peer_close(&self) {
+        self.note_close_sent("the answer to its peer's Close", CloseReason::Expired as u8);
         self.write_close_on_this_link(CloseReason::Expired as u8);
+    }
+
+    /// Tell at debug that this end hands its link a Close of `reason` from `at`, and to which
+    /// peer: the line a peer's end that reads the link as closed by its peer is matched with.
+    #[cfg(feature = "codec-close")]
+    #[inline(always)]
+    pub(crate) fn note_close_sent(&self, at: &str, reason: u8) {
+        crate::diag_debug!(
+            target: crate::diag::LINK_TARGET,
+            "close sent at {at} reason={reason} to {:02x?}",
+            self.peer_session_zid().as_deref()
+        );
     }
 
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
@@ -7984,6 +7997,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// dropped.
     #[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
     pub fn send_link_close(&self, reason: u8) {
+        self.note_close_sent("the refusal of a link to its session's set", reason);
         self.send_close_bytes(
             reason,
             /*session=*/ false,
@@ -10594,6 +10608,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.note_action(|t| {
                 t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
             });
+            self.note_close_sent(
+                "the take-down of a session its node does not hold",
+                reason as u8,
+            );
             self.hand_close(reason as u8, crate::transport_tx::Unframed::CloseAtOnce);
         }
         #[cfg(not(all(feature = "codec-close", feature = "transport-keepalive")))]
@@ -18270,6 +18288,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // worker emit) must take the same pre-drain.
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
+            self.note_close_sent("the session's own ask", reason as u8);
             self.write_close_on_this_link(reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
@@ -18296,6 +18315,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.flush_open_batch();
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
+            self.note_close_sent("the link's end told from outside the machine", reason as u8);
             self.write_close_on_this_link(reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
@@ -20430,6 +20450,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             if self.inner.ends_establishment_silently() {
                 return;
             }
+            self.inner
+                .note_close_sent("the machine's Closing", staged.unwrap_or_default() as u8);
             // The close rides the link whose drive loop reached Closing, and its scope follows
             // that: the sibling `release_link` action removes only this link.
             self.inner

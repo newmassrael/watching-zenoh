@@ -3598,6 +3598,10 @@ pub(crate) struct Takes {
     /// thread's delivery entered once (`repeats`).
     #[cfg(wz_push_runs)]
     pub(crate) repeat_deliveries: core::sync::atomic::AtomicUsize,
+    /// The stretches of repeats a link's read asked its run for, whether one was handed or none
+    /// was found (`repeats`).
+    #[cfg(wz_push_runs)]
+    pub(crate) stretches: core::sync::atomic::AtomicUsize,
     /// Set by a test: a link's read keeps no Push, and reads each.
     #[cfg(wz_push_runs)]
     pub(crate) repeats_off: core::sync::atomic::AtomicBool,
@@ -17103,7 +17107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|core| {
                 tables(&core.0.app)
                     .keyexprs()
-                    .iter()
+                    .declarations()
                     .map(|(_, row)| (row.id(), String::from(row.key())))
                     .collect()
             })
@@ -17125,11 +17129,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for (_, row) in tables.write_filters().iter() {
             recorded.extend(row.own());
         }
-        let held = tables.keyexprs().iter().filter_map(|(handle, row)| {
-            let records = recorded.iter().filter(|held| **held == handle).count();
-            let program = row.holds() as isize - records as isize;
-            (program != 0).then(|| (String::from(row.key()), program))
-        });
+        let held = tables
+            .keyexprs()
+            .declarations()
+            .filter_map(|(handle, row)| {
+                let records = recorded.iter().filter(|held| **held == handle).count();
+                let program = row.holds() as isize - records as isize;
+                (program != 0).then(|| (String::from(row.key()), program))
+            });
         Some(held.collect())
     }
 

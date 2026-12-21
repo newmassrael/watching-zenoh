@@ -1336,8 +1336,8 @@ wz_session_core::thin_fn_mut! {
 /// and id ([`HeldFace`]), and the faces held beside it. A face whose place is kept for its
 /// departure untold holds no row any walk or lookup reads.
 pub(super) trait FaceSets {
-    /// The set of the face `face` names, while that face holds its place: read by a Push's peer,
-    /// the gets' legs (`query`), the tokens' history (`liveliness`) and the synced event.
+    /// The set of the face `face` names, while that face holds its place: read by the gets' legs
+    /// (`query`), the tokens' history (`liveliness`) and the synced event.
     #[cfg(wz_face_set_reads)]
     fn set(&self, face: HeldFace) -> Option<&FaceRow>;
 
@@ -2800,9 +2800,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
     /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
     /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
-    /// the session held (`KeptNaming::lend`). `plan` is written what the delivery plan of the Push's
-    /// key named, where the Push names a key its peer declared by its id alone
-    /// (`SessionTables::read_plan`).
+    /// the session held (`KeptNaming::lend`). `came` is written, for the walk of the subscribers
+    /// after it: what the delivery plan of the Push's key named, where the Push names a key its
+    /// peer declared by its id alone (`SessionTables::read_plan`); the class the face's peer is
+    /// gated by and the link it is heard through, read in the one lookup of the face the lend
+    /// makes.
     #[cfg(feature = "push")]
     pub(super) fn lend_push<'r, 'a: 'r>(
         &mut self,
@@ -2810,7 +2812,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
         room: &'r mut PeerRoom,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
-        plan: &mut Option<wz_session_core::session_tables::Planned>,
+        came: &mut (
+            Option<wz_session_core::session_tables::Planned>,
+            Option<wz_session_core::key_gate::ClassId>,
+            wz_session_core::link_restriction::FaceLink,
+        ),
         #[cfg(wz_pushes_apart)] kept: Option<&mut wz_session_core::pubsub::KeptNaming>,
     ) -> LentPush<'r> {
         // Once in `u32::MAX` moves of the rows: every face's plans are forgotten as the tables'
@@ -2829,6 +2835,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             face,
         ) {
             Some(set) => {
+                (came.1, came.2) = (
+                    set.peer.subscribers().class(),
+                    super::link_sets::face_link(set),
+                );
+                let plan = &mut came.0;
                 let side = set.peer.subscribers_mut();
                 let tables = &self.state.app.tables;
                 #[cfg(wz_pushes_apart)]
@@ -2958,13 +2969,19 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     }
 
     /// The owned projection of the Push of face `face` that `record` lends, which the lent form
-    /// does not represent (`OwedToProjection`): the sample its owned form delivers.
-    /// A face the face table no longer holds projects nothing.
+    /// does not represent (`OwedToProjection`): the sample its owned form delivers, `came`'s
+    /// class and link written as [`Self::lend_push`] writes them; no plan is read for it. A face the face table no longer holds projects
+    /// nothing.
     #[cfg(feature = "push")]
     pub(super) fn project_push(
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        came: &mut (
+            Option<wz_session_core::session_tables::Planned>,
+            Option<wz_session_core::key_gate::ClassId>,
+            wz_session_core::link_restriction::FaceLink,
+        ),
     ) -> Option<wz_session_core::sample::Sample> {
         let set = face_set(
             #[cfg(all(test, feature = "std"))]
@@ -2972,6 +2989,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             &mut self.state.faces,
             face,
         )?;
+        (came.1, came.2) = (
+            set.peer.subscribers().class(),
+            super::link_sets::face_link(set),
+        );
         let peer = &mut set.peer;
         peer.subscribers_mut()
             .project_in_place(&self.state.app.tables, record)

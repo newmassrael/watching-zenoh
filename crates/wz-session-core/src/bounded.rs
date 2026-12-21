@@ -156,6 +156,9 @@ impl<T> core::error::Error for CapacityFull<T> {}
 
 /// An integer a row keeps a key's length in ([`Storage::KeyLen`]).
 pub trait KeyLength: Copy + core::fmt::Debug + 'static {
+    /// The length of no bytes.
+    const ZERO: Self;
+
     /// `len` in this integer, `None` past what it holds.
     fn of(len: usize) -> Option<Self>;
 
@@ -164,6 +167,8 @@ pub trait KeyLength: Copy + core::fmt::Debug + 'static {
 }
 
 impl KeyLength for u16 {
+    const ZERO: Self = 0;
+
     fn of(len: usize) -> Option<Self> {
         u16::try_from(len).ok()
     }
@@ -174,6 +179,8 @@ impl KeyLength for u16 {
 }
 
 impl KeyLength for u32 {
+    const ZERO: Self = 0;
+
     fn of(len: usize) -> Option<Self> {
         u32::try_from(len).ok()
     }
@@ -244,9 +251,9 @@ pub trait Storage: 'static {
     /// ([`SpanSlots`](crate::slot_map::SpanSlots)), whose rows the table's set lends it for each
     /// operation ([`Self::Lend`]). The on-use policy's rows' column is taken a page at a time
     /// (`on_use::PagedRows`).
-    type SlotColumns<T, const N: usize>: crate::slot_map::SlotColumns<
-        T,
-        Lend = Self::Lend<crate::slot_map::SlotRows<T, N>>,
+    type SlotColumns<C: crate::slot_map::SlotCell, const N: usize>: crate::slot_map::SlotColumns<
+        C,
+        Lend = Self::Lend<crate::slot_map::CellRows<C, N>>,
         Layout = Self::Layout,
     >;
 
@@ -1092,13 +1099,13 @@ impl Storage for Heap {
     type Scratch = Heap;
     type Seq<T, const N: usize> = Vec<T>;
     #[cfg(not(feature = "heap-tables-refused"))]
-    type SlotColumns<T, const N: usize> =
-        crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::Chunked<Option<T>>>;
+    type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
+        crate::slot_map::OwnSlots<C, N, Heap, crate::slot_map::Chunked<C>>;
     #[cfg(not(feature = "heap-tables-refused"))]
     type Layout = crate::slot_map::Paged;
     #[cfg(feature = "heap-tables-refused")]
-    type SlotColumns<T, const N: usize> =
-        crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::HeapRowsRefused<Option<T>>>;
+    type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
+        crate::slot_map::OwnSlots<C, N, Heap, crate::slot_map::HeapRowsRefused<C>>;
     #[cfg(feature = "heap-tables-refused")]
     type Layout = crate::slot_map::Flat;
     type VecColumn<T, const N: usize> = BoundedVec<T, N, Heap>;
@@ -1153,7 +1160,8 @@ impl Storage for Static {
     const TAKEN: Taken = Taken::AtBuild;
     type Scratch = Static;
     type Seq<T, const N: usize> = heapless::Vec<T, N>;
-    type SlotColumns<T, const N: usize> = crate::slot_map::OwnSlots<T, N, Static>;
+    type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
+        crate::slot_map::OwnSlots<C, N, Static>;
     type Layout = crate::slot_map::Flat;
     type VecColumn<T, const N: usize> = BoundedVec<T, N, Static>;
     type Lend<R> = ();
@@ -1215,7 +1223,8 @@ impl Storage for Lent {
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
-    type SlotColumns<T, const N: usize> = crate::slot_map::SpanSlots<T, N>;
+    type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
+        crate::slot_map::SpanSlots<C, N>;
     type Layout = crate::slot_map::Flat;
     type VecColumn<T, const N: usize> = SpanVec<T, N>;
     type Lend<R> = SetHandle;
@@ -1288,7 +1297,8 @@ impl Storage for Region {
     const TAKEN: Taken = Taken::AtOpen;
     type Scratch = Static;
     type Seq<T, const N: usize> = NoRows<T>;
-    type SlotColumns<T, const N: usize> = crate::slot_map::SpanSlots<T, N>;
+    type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
+        crate::slot_map::SpanSlots<C, N>;
     type Layout = crate::slot_map::Flat;
     type VecColumn<T, const N: usize> = SpanVec<T, N>;
     type Lend<R> = SetHandle;
@@ -1385,8 +1395,8 @@ impl Storage for OnUse {
     const TAKEN: Taken = Taken::AtFirstUse;
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
-    type SlotColumns<T, const N: usize> =
-        crate::slot_map::OwnSlots<T, N, OnUse, crate::on_use::PagedRows<Option<T>, N>>;
+    type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
+        crate::slot_map::OwnSlots<C, N, OnUse, crate::on_use::PagedRows<C, N>>;
     type Layout = crate::slot_map::Paged;
     type VecColumn<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Lend<R> = ();

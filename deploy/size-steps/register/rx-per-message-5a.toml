@@ -1,0 +1,13 @@
+title = "a received Push in zenoh-pico's stages, step RX-5'a: a callback's thread marked only where the mark is asked"
+design = "docs/design/rx-per-message.md"
+section = "4.5'"
+status = "branch"
+branch = "rx5-1221"
+change = "I3550093800713f0331a4178c5d72b68ee227b431"
+families = ["inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl"
+# Step 3 of rx-per-message, judged on instructions per received message; the builds with
+# supervision keep the mark and are unchanged.
+deletes = ["ffi::thread_set_depth", "ffi::one_thread_depth", "InCallback::run_thin", "ffi::CallbackBody"]
+after = ["rx-per-message-4"]
