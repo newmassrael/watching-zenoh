@@ -1,0 +1,11 @@
+title = "the joined groups' ports lent beside each group's buffers, out of the links"
+design = "docs/size/steps/stack-paths.md"
+section = "4.4"
+status = "not-started"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Replacement ST, step 4 (stack-paths.md 4.4): the open's values made where the session keeps
+# them; place_session 6,624 B in the multi-threaded form, the open the session's deepest call.
+estimate = [-2200, 0]
+deletes = ["the two inline JoinedPorts tables in the links"]

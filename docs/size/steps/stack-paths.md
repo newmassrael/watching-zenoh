@@ -144,6 +144,74 @@ each deletes, is this section's reading, written with its completion table befor
 step (the owner's ruling of 2026-12-18). Target: from the door to the socket at most zenoh-pico's
 depth from `_z_write` down (1,280 **M**).
 
+### 4.4 ST-4: the open's values made where the session keeps them
+
+The deepest call of a session in the multi-threaded form is its open, not a put, a get or a read
+(the deterministic simulator's stack sites, both sessions alike): `z_open` > `open_of` >
+`place_session` 6,496 B (`Session::assemble_timed` inlined) > `Session::assemble` 2,672 B
+(`lend_session` inlined) > `OpenEndpoints::admit` 96 > `walk` 160 > the admit closure 816
+(`admit_text`, `row_text` inlined) > `locator_text::endpoint_extent` 1,056 >
+`read_link_config` 672, 11,976 B; `place_session` and `assemble` are 76% of it. The library
+compared in the cell peaks at 2,952 B and 3,720 B on its program thread, at a put and a declare.
+zenoh-pico's open is a chain of small frames that read the config where it lies and open the
+transport into the session it was handed: `z_open` 128 B, `_z_open` 208 B,
+`_z_open_locators_client` 160 B, `_z_open_connect_locator` 160 B.
+
+`place_session`'s frame, read from the disassembly of the same form's library (a build whose
+`place_session` has the measured one's code size, 0x4450 B): 0x19a8 B of locals and 56 B of
+saved registers and return address, 6,624 B. The open's reading (`read_open`) is inlined into it,
+so one slot of the frame holds the reading's values first and the links after.
+
+| offset | B | what the frame holds | source |
+|---|---:|---|---|
+| 0x0000 | 992 | spills and small locals of the reading: flags, the zid, the parts of the TLS config | `session.rs` `place_session`, `read_open` |
+| 0x03e0 | 224 | the answer of `Session::assemble` (`Result<EngineHold, OpenError>`) | `let assembled = Engine::assemble_timed(` |
+| 0x04c0 | 1,072 | the open's input (`OpenInput`, its `CoopConfig` whole), built as the argument | `wz_capi_coop::open_source::OpenInput {` |
+| 0x08f0 | 80 | the policy, by value | `policy,` |
+| 0x0940 | 256 | the dial endpoints' views the input points at | `unicast_endpoints(&dial_views, ...)` |
+| 0x0a40 | 80 | the key ids, by value | `key_ids,` |
+| 0x0a90 | 112 | the storage (`OpenStorage`), by value | `storage,` |
+| 0x0b00 | 2,808 | **the links** (`EitherLinks<IpLinks, AppLinks>`), made by `session_links` into this frame and copied whole into the engine's place (`memcpy` of 0xaf8 B in `Session::assemble`) | `M::links(parts, &clock)` |
+| 0x1600 | 632 | the reading's statements (`Stated::OPENING`), copied from a constant at entry and held to the end; its limits are handed to the input by address | `let mut stated = crate::config_limits::Stated::OPENING;` |
+| 0x1878 | 224 | the links' sources (`LinkSources`) handed to `session_links` | `links: LinkSources {` |
+| 0x1958 | 80 | the TLS of the links handed to `session_links` | `HostTls::from_session` |
+| | 56 | saved registers and return address | |
+| sum | 6,624 | | |
+
+What the frame holds by value that the session keeps: the links, 2,808 B, built on the stack and
+moved into the session's image, the pattern the open was written to avoid
+(`Session::assemble`'s doc: "what is made here is moved once, into its field at the engine's
+place"). 2,200 B of them are two tables of joined groups (`JoinedPorts`,
+`group_transport.rs`): 11 places (`MAX_TASKS`) of 100 B each (a group endpoint's text of
+`MAX_GROUP_ENDPOINT_LEN` 96 B, its length and its port), one in `HostGroups` (`ports`,
+`GROUP_FACES` places) and one in `AppLinks` (`joined`), held whole by a session that joins no
+group. The rest of the frame is the reading's: the statements (632 B) and the input (1,072 B).
+
+The links are made before the session's image is taken because the plan that sizes the image
+reads them (`link_cells`, `links_take_cells`, `link_cell_bytes`, `program_queues`, which the
+links of either stack answer at run time), and the lend that follows lends them the arena's
+buffers, cells, wake, ports and groups by `&mut`; only then are they moved into the supervisor
+(`LinkSupervisor::init_at`). So the steps first take the joined groups' tables out of the links,
+then make the links at their place once the plan no longer reads them, then read the open's
+input where it lies.
+
+The structure, each a step that lands alone:
+
+| step | change | deletes | `place_session` after |
+|---|---|---|---:|
+| ST-4a | the port each group was joined on kept in a place the arena lends beside each group's buffers (`lend_groups`), laid for the groups the session's plan counts, so a session of no group lays none | the two inline `JoinedPorts` tables (`HostGroups::ports`, `AppLinks::joined`) and their copies at each builder step | 4,424 |
+| ST-4b | the links made where the engine keeps them: the plan reads the links' shape off their parts, the image is taken, and the maker answers the links into their place in the engine (`MaybeUninit` reached by reference, so the maker's answer is written there) and the lend lends them there | the links' slot in `place_session` (608 B after ST-4a) and the copy into the engine's place (`memcpy` of 0xaf8 B, 0x260 B after ST-4a) | 3,816 |
+| ST-4c | the reading's statements read where the config holds them, not copied at entry | the 632 B copy | 3,184 |
+| ST-4d | the open's input lent to `Session::assemble` (`&mut OpenInput`), its config read in place and written once into the engine | the input handed by value, and its copy in `assemble`'s frame | 3,184 |
+
+Targets, by case: in the multi-threaded form of the cell, the open's chain from 11,976 B to at
+most 7,800 B after ST-4d (`place_session` 3,184 B, `Session::assemble` under 1,700 B), and then
+at or under the compared library's program-thread peak, 2,952 B (s1) and 3,720 B (s2), with the
+endpoint walk (`endpoint_extent` 1,056 B and `read_link_config` 672 B) read line by line and
+taken into this replacement where it too holds a value it hands on; in `pico-peer-coop` and
+`pico-api-coop-nostd`, the open's frames read at each step's build, none larger than before.
+Each step is measured by the four images of the size verdict and the open's stack peak.
+
 ## 5. Completion
 
 - every path of section 2, read the same way, at or under zenoh-pico's: put 1,416, get 1,536,
