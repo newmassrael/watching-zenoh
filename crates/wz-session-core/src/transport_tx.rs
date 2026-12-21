@@ -1074,14 +1074,20 @@ impl<R: SessionRuntime> LinkTx<R> {
         ))
     }
 
-    /// Write the link's slot, `None` for none: one store of its word. Its one reader is a link
+    /// Write the link's slot, `None` for none: one store of its word. Its readers are a link
     /// joining a session's aggregate (`SessionLinkActions::add_link`), which reopens the link in the
-    /// aggregate's partition.
+    /// aggregate's partition, and a link to a group, reopened under the group's labels
+    /// (`SessionLinkActions::count_link_as`).
     #[cfg(all(
         feature = "transport-stats",
-        feature = "transport-multilink",
-        feature = "storage-profile",
-        feature = "session-unicast"
+        any(
+            feature = "session-multicast",
+            all(
+                feature = "transport-multilink",
+                feature = "storage-profile",
+                feature = "session-unicast"
+            )
+        )
     ))]
     pub(crate) fn set_stats_slot(&self, slot: Option<crate::stats_registry::LinkSlot>) {
         crate::runtime_cell::WordCell::store(
@@ -1309,6 +1315,10 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// (`TxRoute::select_link`); empty while the session drives one link.
     #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
     pub links: &'a crate::session_actions::LinkSet<R>,
+    /// Whether the link waits for a frame's room in place whatever the runtime's links do: a
+    /// group's send, made under its own place alone (`DispatchStage::OfGroup`).
+    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+    pub waits_in_place: bool,
     /// What a link that paces its fragments is told the time by, and the state whose due its
     /// next fragment is held in: a unicast session's, whose own link is established as one that
     /// paces; `None` for every other route.
@@ -1685,6 +1695,34 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         #[cfg(feature = "fragment-pacing")]
         self.hold_own_paced_due();
         sent
+    }
+
+    /// Write into `on` the number each conduit and channel takes next in the ring of `sn_mask`:
+    /// what a JOIN sent next advertises. Each conduit is read under its lock, after the frame a
+    /// batch window holds open there is handed to the link, and the link is then told that what it
+    /// holds leaves before the Control message handed to it next, which the JOIN is. So no frame
+    /// the JOIN can pass carries a number below what it advertises.
+    pub(crate) fn advertise(
+        &self,
+        sn_mask: crate::sn::Sn,
+        on: &mut crate::sn::MulticastTxConduits,
+    ) {
+        for wire in 0..Priority::NUM {
+            let priority = Priority::from_wire(wire as u8);
+            self.tx
+                .conduits
+                .with_conduit(priority, |batch: &mut BatchTx| {
+                    #[cfg(feature = "transport-batching")]
+                    let _ = self.flush_conduit(priority, batch);
+                    for reliable in [true, false] {
+                        let next = crate::sn::from_wire(batch.numbers().count(reliable));
+                        on.set_next(priority, reliable, next & sn_mask);
+                    }
+                });
+        }
+        if let Some(driver) = self.own.hold() {
+            crate::link::BoxedLinkDriver::tx_fence(&*driver);
+        }
     }
 
     /// Send `bytes`, a transport message of this link that no frame carries, on this binding's
@@ -2115,6 +2153,18 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         self.tx.told(link, len, outcome, reliability, priority)
     }
 
+    /// Whether the link a frame of this route leaves by waits for its room in place: as the
+    /// runtime's links do, or as its one send does (`waits_in_place`).
+    #[cfg(wz_data_send)]
+    #[inline(always)]
+    pub(crate) fn links_wait(&self) -> bool {
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        if self.waits_in_place {
+            return true;
+        }
+        R::LINKS_WAIT_FOR_ROOM
+    }
+
     /// The room the link a frame of `reliability` and `priority` leaves by has within what is
     /// left of `deadline`, which the ask spends: free, full for the whole of it, or gone, the link
     /// retired under the half. A sender that holds the room (`reserved`, see
@@ -2150,7 +2200,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                     &*driver,
                     reliability,
                     priority,
-                    deadline.ask().for_links(R::LINKS_WAIT_FOR_ROOM),
+                    deadline.ask().for_links(self.links_wait()),
                 ),
                 // A retired link has no room to wait for: the send answers that its writer went.
                 None => crate::link::RoomAnswer::at_once(crate::link::LinkRoom::Gone),
@@ -2927,6 +2977,8 @@ impl<R: SessionRuntime> GroupTx<R> {
             own: &self.link,
             #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
             links: &self.no_links,
+            #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+            waits_in_place: false,
             // A group's link paces in its own stage, on the clock its engine lends it.
             #[cfg(feature = "fragment-pacing")]
             pacing: None,
@@ -3093,21 +3145,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     /// carries a number below what it advertises, and a frame numbered after the read carries that
     /// number or one past it, wherever it leaves.
     pub fn advertise(&self, on: &mut crate::sn::MulticastTxConduits) {
-        for wire in 0..Priority::NUM {
-            let priority = Priority::from_wire(wire as u8);
-            self.tx
-                .conduits
-                .with_conduit(priority, |batch: &mut BatchTx| {
-                    #[cfg(feature = "transport-batching")]
-                    let _ = self.route().flush_conduit(priority, batch);
-                    for reliable in [true, false] {
-                        on.set_next(priority, reliable, self.sn_of(batch, reliable));
-                    }
-                });
-        }
-        if let Some(driver) = self.link.hold() {
-            crate::link::BoxedLinkDriver::tx_fence(&*driver);
-        }
+        self.route().advertise(self.limits.sn_mask, on);
     }
 
     /// The conduit a message of `priority` rides in this group ([`GroupTxLimits::conduit_of`]):
@@ -3598,7 +3636,7 @@ pub(crate) const WINDOW_CALLER: u64 = 1;
     feature = "transport-batching",
     any(feature = "session-unicast", wz_data_send)
 ))]
-const WINDOW_LINK: u64 = 1 << 1;
+pub(crate) const WINDOW_LINK: u64 = 1 << 1;
 /// The face's read holds the replies it sends in their conduits' open frames
 /// (`SessionLinkActions::hold_replies`). Joined by replies alone: every other message is sent
 /// at once, after what the replies left open, so a hold opens no window for them.
@@ -3804,10 +3842,9 @@ pub struct TxConduits<R: SessionRuntime> {
     /// the next push on its conduit, which is why only the walk lowers it, before it looks.
     #[cfg(wz_link_keeps)]
     kept: R::Flag,
-    /// Each behind a lock of its own (`SessionRuntime::OwnLock`), whatever holds the rest of the
-    /// session: a send, the link's writer and the read's own sends each reach a conduit on a path
-    /// of their own, and a dropping send reads a failed try of it.
-    conduits: [R::OwnLock<BatchTx>; TX_CONDUITS],
+    /// Each held as [`HeldConduit`] says: a send, the link's writer and the read's own sends reach it,
+    /// and a dropping send reads a failed try of it.
+    conduits: [HeldConduit<R>; TX_CONDUITS],
     /// Per conduit, whether a SENDER holds it: one staging its message, writing its frame or
     /// waiting for room for it ([`SenderInside`]). A conduit is also held by what is not a
     /// sender (the writer's flush of what is staged, a drain), and that holder lets go once it
@@ -3870,6 +3907,68 @@ pub(crate) const TX_CONDUITS: usize = crate::link::SESSION_TX_CONDUITS;
 #[cfg(not(feature = "transport-qos"))]
 const _: () = assert!(TX_CONDUITS == 1);
 
+/// A transmit conduit as the session holds it. Where every send on a link, the read's own among
+/// them, is made under the session's transmit lock, as zenoh-pico makes each under `_mutex_tx`
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `z_result_t _z_transport_tx_send_t_msg(_z_transport_common_t *ztc, const _z_transport_message_t *t_msg,`),
+/// the conduit is a value that lock keeps, held as the rest of the session's.
+#[cfg(not(feature = "tx-conduit-lock"))]
+type HeldConduit<R> = <R as wz_runtime_core::Runtime>::Mutex<BatchTx>;
+
+/// A transmit conduit as the session holds it, in a build whose read waits for no send
+/// (`tx-conduit-lock`): the read writes on its link beside a send that may hold the link while it
+/// waits, so the two share no lock but one the conduit keeps of its own.
+#[cfg(feature = "tx-conduit-lock")]
+type HeldConduit<R> = <R as SessionRuntime>::OwnLock<BatchTx>;
+
+/// An empty conduit whose channels' first frames are numbered `initial_sn`.
+fn new_conduit<R: SessionRuntime>(initial_sn: u64) -> HeldConduit<R> {
+    let batch = BatchTx::numbered_from(initial_sn);
+    #[cfg(feature = "tx-conduit-lock")]
+    {
+        R::own_lock(batch)
+    }
+    #[cfg(not(feature = "tx-conduit-lock"))]
+    {
+        R::new_mutex_held_across_waits(batch)
+    }
+}
+
+/// Run `f` on the batch of `conduit`, waiting for its holder.
+#[inline(always)]
+fn hold_conduit<R: SessionRuntime, U>(
+    conduit: &HeldConduit<R>,
+    f: impl FnOnce(&mut BatchTx) -> U,
+) -> U {
+    #[cfg(feature = "tx-conduit-lock")]
+    {
+        R::with_own_lock(conduit, f)
+    }
+    #[cfg(not(feature = "tx-conduit-lock"))]
+    {
+        R::with_mutex_mut(conduit, f)
+    }
+}
+
+/// [`hold_conduit`] that waits for no holder: `None`, and `f` not run, where another has it.
+// Built where one of its takers is: `try_with_conduit` (batching or a data send),
+// `room_is_owed` (`wz_chain_to_end`), and the kept chain's two asks, which a data send gates.
+#[cfg(any(feature = "transport-batching", wz_data_send, wz_chain_to_end))]
+#[inline(always)]
+fn try_conduit<R: SessionRuntime, U>(
+    conduit: &HeldConduit<R>,
+    f: impl FnOnce(&mut BatchTx) -> U,
+) -> Option<U> {
+    #[cfg(feature = "tx-conduit-lock")]
+    {
+        R::try_with_own_lock(conduit, f)
+    }
+    #[cfg(not(feature = "tx-conduit-lock"))]
+    {
+        R::try_with_mutex_mut(conduit, f)
+    }
+}
+
 /// The entry of `rows`, one per conduit, that `priority` rides: its own under `transport-qos`,
 /// where the wire priority is the conduit, and the single one otherwise.
 fn conduit_row<T>(rows: &[T; TX_CONDUITS], priority: Priority) -> &T {
@@ -3897,9 +3996,8 @@ impl<R: SessionRuntime> TxConduits<R> {
             kept: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             // A blocking sender keeps its conduit while it waits for room (a chain's fragments
             // keep their sequence numbers), and a probe takes it without waiting
-            // (`DispatchStage::Probe`): the lock is one held across a wait for an event, which
-            // the conduit's own lock is (`SessionRuntime::OwnLock`).
-            conduits: core::array::from_fn(|_| R::own_lock(BatchTx::numbered_from(initial_sn))),
+            // (`DispatchStage::Probe`): what holds it is held across a wait for an event.
+            conduits: core::array::from_fn(|_| new_conduit::<R>(initial_sn)),
             #[cfg(wz_data_send)]
             sending: core::array::from_fn(|_| {
                 <R::Flag as crate::runtime_cell::FlagCell>::new(false)
@@ -3932,7 +4030,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
         {
             self.conduits.iter().any(|conduit| {
-                R::try_with_own_lock(conduit, |batch| batch.place.keeps_chain_for(sender))
+                try_conduit::<R, _>(conduit, |batch| batch.place.keeps_chain_for(sender))
                     .unwrap_or(false)
             })
         }
@@ -3948,7 +4046,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// [`Self::keeps_chain_for`].
     #[cfg(wz_chain_to_end)]
     pub(crate) fn room_is_owed(&self, priority: Priority) -> bool {
-        R::try_with_own_lock(conduit_row(&self.conduits, priority), |batch| {
+        try_conduit::<R, _>(conduit_row(&self.conduits, priority), |batch| {
             batch.place.room_is_owed()
         })
         .unwrap_or(false)
@@ -3968,7 +4066,7 @@ impl<R: SessionRuntime> TxConduits<R> {
             self.conduits
                 .iter()
                 .filter_map(|conduit| {
-                    R::try_with_own_lock(conduit, |batch| batch.place.kept_chain_sent(sender))
+                    try_conduit::<R, _>(conduit, |batch| batch.place.kept_chain_sent(sender))
                         .flatten()
                 })
                 .max()
@@ -3980,17 +4078,15 @@ impl<R: SessionRuntime> TxConduits<R> {
         }
     }
 
-    /// Run `f` on the conduit `priority` rides, under its lock, waiting for a holder: one of the
-    /// two takes of a conduit, so whatever a conduit's lock becomes (a lock, or the send place of
-    /// the face that holds the session, `docs/design/u1-one-session-core.md` TL4) is chosen here
-    /// alone. See [`Self::conduit_of`] for which conduit that is.
+    /// Run `f` on the conduit `priority` rides, waiting for a holder where the conduit keeps a lock
+    /// of its own ([`HeldConduit`]). See [`Self::conduit_of`] for which conduit that is.
     #[inline(always)]
     pub(crate) fn with_conduit<U>(
         &self,
         priority: Priority,
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> U {
-        R::with_own_lock(Self::conduit_of(&self.conduits, priority), f)
+        hold_conduit::<R, _>(Self::conduit_of(&self.conduits, priority), f)
     }
 
     /// [`Self::with_conduit`] that waits for no holder: `None`, and `f` not run, where another
@@ -4002,7 +4098,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         priority: Priority,
         f: impl FnOnce(&mut BatchTx) -> U,
     ) -> Option<U> {
-        R::try_with_own_lock(Self::conduit_of(&self.conduits, priority), f)
+        try_conduit::<R, _>(Self::conduit_of(&self.conduits, priority), f)
     }
 
     /// The conduit `priority` rides. With `transport-qos` this is zenoh's
@@ -4022,10 +4118,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// Read by every build: a group's JOIN reads each conduit under its lock
     /// (`GroupTx::advertise`) whether or not the build sends a network message.
     #[inline(always)]
-    fn conduit_of(
-        conduits: &[R::OwnLock<BatchTx>; TX_CONDUITS],
-        priority: Priority,
-    ) -> &R::OwnLock<BatchTx> {
+    fn conduit_of(conduits: &[HeldConduit<R>; TX_CONDUITS], priority: Priority) -> &HeldConduit<R> {
         conduit_row(conduits, priority)
     }
 
@@ -4038,11 +4131,15 @@ impl<R: SessionRuntime> TxConduits<R> {
     // Its readers are the batching paths of a build that sends network messages (the dispatch and
     // `Self::write`, under the one list of message features both read, and the express flush
     // within it), `flush_conduit`'s Control mark under `transport-qos` and its close of a lent
-    // frame under `transport-tx-lend`, and the slot record of a lent batch (`LinkLend`).
+    // frame under `transport-tx-lend`, and the slot record of a lent batch (`LinkLend`), which a
+    // build whose batch is its link's ring record keeps none of (`wz_ring_place`).
     #[cfg(any(
         all(feature = "transport-batching", feature = "transport-qos"),
         all(
-            any(feature = "transport-batching", feature = "transport-tx-lend"),
+            any(
+                feature = "transport-batching",
+                all(feature = "transport-tx-lend", not(wz_ring_place))
+            ),
             wz_data_send
         )
     ))]
@@ -4363,11 +4460,16 @@ impl<R: SessionRuntime> TxConduits<R> {
         );
     }
 
+    /// Whether a conduit's batch waits to be offered again (the `kept` mark).
+    #[cfg(wz_link_keeps)]
+    pub(crate) fn kept(&self) -> bool {
+        crate::runtime_cell::FlagCell::load(&self.kept, core::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Lower the `kept` mark: whether it was raised, so a walk of the conduits is owed.
     #[cfg(wz_link_keeps)]
     fn take_kept(&self) -> bool {
-        let kept =
-            crate::runtime_cell::FlagCell::load(&self.kept, core::sync::atomic::Ordering::SeqCst);
+        let kept = self.kept();
         if kept {
             crate::runtime_cell::FlagCell::store(
                 &self.kept,
@@ -4385,7 +4487,7 @@ impl<R: SessionRuntime> TxConduits<R> {
         #[cfg(feature = "transport-batching")]
         self.set_active(false);
         for conduit in &self.conduits {
-            R::with_own_lock(conduit, |batch| batch.reset(initial_sn));
+            hold_conduit::<R, _>(conduit, |batch| batch.reset(initial_sn));
         }
         #[cfg(all(feature = "transport-batching", feature = "transport-qos"))]
         self.control_taken();
@@ -4394,7 +4496,7 @@ impl<R: SessionRuntime> TxConduits<R> {
     /// Every conduit and channel's next frame numbered `initial_sn`, each under its lock.
     fn start_at(&self, initial_sn: u64) {
         for conduit in &self.conduits {
-            R::with_own_lock(conduit, |batch| batch.numbers_mut().reset(initial_sn));
+            hold_conduit::<R, _>(conduit, |batch| batch.numbers_mut().reset(initial_sn));
         }
     }
 
@@ -4415,7 +4517,7 @@ impl<R: SessionRuntime> TxConduits<R> {
             .conduits
             .iter()
             .fold(BatchLendCounts::default(), |mut sum, conduit| {
-                R::with_own_lock(conduit, |batch| sum.add(&batch.place.lend().batch_counts()));
+                hold_conduit::<R, _>(conduit, |batch| sum.add(&batch.place.lend().batch_counts()));
                 sum
             });
         sum
@@ -4438,7 +4540,7 @@ impl<R: SessionRuntime> TxConduits<R> {
             .conduits
             .iter()
             .fold(FragmentLendCounts::default(), |mut sum, conduit| {
-                R::with_own_lock(conduit, |batch| {
+                hold_conduit::<R, _>(conduit, |batch| {
                     sum.add(&batch.place.lend().fragment_counts())
                 });
                 sum
@@ -4459,7 +4561,7 @@ impl<R: SessionRuntime> TxConduits<R> {
             .conduits
             .iter()
             .fold(FrameLendCounts::default(), |mut sum, conduit| {
-                R::with_own_lock(conduit, |batch| sum.add(&batch.place.lend().frame_counts()));
+                hold_conduit::<R, _>(conduit, |batch| sum.add(&batch.place.lend().frame_counts()));
                 sum
             });
         sum

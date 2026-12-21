@@ -709,7 +709,11 @@ fn a_clients_link_lost_in_its_handshake_ends_the_session_quiet() {
     let (actions, mut engine) = opened();
     engine.process_event(E::OutboundStart);
     engine.process_event(E::LinkOpened);
-    wz_session_core::drive::dispatch_link_lost(&mut engine, LostCause::Timeout);
+    wz_session_core::drive::dispatch_link_lost(
+        &mut engine,
+        LostCause::Timeout,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     assert!(
         engine.is_in_final_state(),
         "a loss in the handshake ends the session"
@@ -717,7 +721,11 @@ fn a_clients_link_lost_in_its_handshake_ends_the_session_quiet() {
     assert_eq!(actions.close_reason(), None, "with no Close");
     let (actions, mut engine) = opened();
     drive_to_established(&mut engine);
-    wz_session_core::drive::dispatch_link_lost(&mut engine, LostCause::Timeout);
+    wz_session_core::drive::dispatch_link_lost(
+        &mut engine,
+        LostCause::Timeout,
+        &mut wz_session_core::driver_loop::Unread,
+    );
     if LEASE_EXPIRY_CLOSES {
         assert_eq!(
             (engine.get_current_state(), actions.close_reason()),

@@ -315,3 +315,74 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 }
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use crate::tests::redial_heap::{held_after, refusal_owed, refuse_after};
+    use core::alloc::Layout;
+    use core::num::NonZeroUsize;
+    use wz_session_core::link_settings::{LinkSettings, LinkStatements, PathTasks as Asked};
+
+    /// The bytes of the lane a path asks.
+    const LANE: usize = 4_099;
+
+    /// One path, of one endpoint, whose read is its own and whose lane holds `dispatch_bytes`.
+    fn one_path(dispatch_bytes: Option<NonZeroUsize>) -> LinkStatements {
+        let mut statements = LinkStatements::new();
+        let tasks = Asked {
+            receive: true,
+            dispatch_bytes,
+            ..Asked::NONE
+        };
+        statements
+            .state_path("p", &["tcp/127.0.0.1:7000"], LinkSettings::default(), tasks)
+            .expect("a path of one endpoint");
+        statements
+    }
+
+    fn path(statements: &LinkStatements) -> &LinkPath {
+        statements.path("p").expect("the path stated")
+    }
+
+    /// A path that asks no dispatch task has no lane, and one that asks it a lane no body takes
+    /// from yet, answering a full lane as the path states, which gives back all it took. Turned
+    /// red by a lane made for a path that dispatches nothing, or one made live.
+    #[test]
+    fn a_path_that_asks_a_dispatch_task_alone_has_a_lane_no_body_takes_from_yet() {
+        let limits = SessionLimits::defaults();
+        assert!(DispatchHeld::of(path(&one_path(None)), &limits).is_none());
+        let asked = one_path(NonZeroUsize::new(LANE));
+        let held = held_after(|| {
+            let lane = DispatchHeld::of(path(&asked), &limits).expect("room");
+            assert!(!lane.live, "no body takes from it yet");
+            assert!(!lane.lane.holds(), "nothing waits beside it");
+            #[cfg(feature = "push")]
+            assert_eq!(lane.overload, path(&asked).tasks().dispatch_overload);
+        });
+        assert_eq!(held, 0, "the lane gives back what it took");
+    }
+
+    /// The heap refusing the lane's block or its area refuses the lane with nothing left taken.
+    /// Turned red by a refusal of the area that keeps the block taken before it, or by an
+    /// allocation there the heap is not let refuse.
+    #[test]
+    fn a_refusal_of_the_lanes_block_or_area_leaves_nothing_taken() {
+        let limits = SessionLimits::defaults();
+        let asked = one_path(NonZeroUsize::new(LANE));
+        let area = Layout::array::<u8>(LANE).expect("a lane's area");
+        for (at, layout) in [Layout::new::<DispatchHeld>(), area]
+            .into_iter()
+            .enumerate()
+        {
+            let mut refused = false;
+            let held = held_after(|| {
+                refuse_after(layout, 0);
+                refused = DispatchHeld::of(path(&asked), &limits).is_none();
+            });
+            assert!(!refusal_owed(), "place {at}: the heap was never asked");
+            assert!(refused, "place {at}: the lane is refused");
+            assert_eq!(held, 0, "place {at}: something stayed taken");
+        }
+    }
+}

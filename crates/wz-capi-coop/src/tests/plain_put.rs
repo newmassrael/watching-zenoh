@@ -2209,7 +2209,7 @@ fn a_subscriber_past_the_peers_quota_opens_the_filter_rather_than_lose_the_put()
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config().with(|config| CoopConfig { limits, ..config }));
+        let engine = sim.open_ip(sim.config().under(limits));
         let held = filter_on(&engine, "demo/held");
         let past = filter_on(&engine, "demo/past");
         sim.reads_until(&engine, "the router to see both Interests", || {

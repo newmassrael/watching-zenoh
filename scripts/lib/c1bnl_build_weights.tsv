@@ -800,8 +800,8 @@ wz-rest:d3099d6a 15
 wz-router-core:*:240be29a 33 wz-router-core:c74671c8
 wz-router-core:*:b9786d2c 46 wz-router-core:40f2f4ea
 wz-router-core:*:e2156b51 34 wz-router-core:e96d5658
-wz-router-core:router_forward::routing_spans:::c5eaab5b 35 wz-router-core:495aa817
 wz-router-core:router_forward::tests::the_nodes_own_session_:2c42d97c 39 wz-router-core:418fabce
+wz-router-core:routing_spans:::c5eaab5b 35 wz-router-core:495aa817
 wz-runtime-coop:*:7b47ad05 14 wz-runtime-coop:ed8ddad6
 wz-runtime-coop:*:9cd0d689 14 wz-runtime-coop:bbbfa980
 wz-runtime-coop:*:d530eef8 30 wz-runtime-coop:1df4d82c
@@ -1007,7 +1007,6 @@ wz-session-core:f141e85b 43
 wz-session-core:f183541b 17
 wz-session-core:f1a1a15e 22
 wz-session-core:face_listener_rows::tests:::ee502be6 40 wz-session-core:dec726d6
-wz-session-core:filter_verdicts::prepared::tests::a_put_read_while_it_is_kept_again:c7b5177a 43 wz-session-core:7c02776c
 wz-session-core:group_locator:::4bf4d7a9 41 wz-session-core:49873b18
 wz-session-core:handed:::a443a241 37 wz-session-core:e898ec26
 wz-session-core:handshake_encode:::41cdb491 54 wz-session-core:91038aa9
@@ -1028,7 +1027,6 @@ wz-session-core:link_restriction:::4cdb5695 38 wz-session-core:e1353f03
 wz-session-core:link_restriction:::731e8679 45 wz-session-core:dd71c8ac
 wz-session-core:listener_set::tests:::4e02029c 38 wz-session-core:c643f3d9
 wz-session-core:multicast_member_scope:::1983b24d 48 wz-session-core:6b03bab7
-wz-session-core:network_message::record_walk_tests::a_push_is_skipped:0f5ac1de 35 wz-session-core:5cfa0b91
 wz-session-core:observer::tests::cross_talk:::31b95dd4 56 wz-session-core:fc259934
 wz-session-core:peer_target:::db463743 42 wz-session-core:c8dfd957
 wz-session-core:peer_target::tests::a_write_that_falls_back_takes_its_face_else_the_lowest_group_holding_its_node:f78f564a 45 wz-session-core:ea5104b8

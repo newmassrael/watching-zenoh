@@ -942,6 +942,15 @@ where
         self.links.open_group(endpoint, group, options)
     }
 
+    fn group_link_in(
+        &self,
+        sender: S::Group,
+        holds: bool,
+        place: &mut dyn BodyPlace<S::Body>,
+    ) -> Result<(), LinkOpenError> {
+        self.links.group_link_in(sender, holds, place)
+    }
+
     fn tells_groups_apart(&self) -> bool {
         self.links.tells_groups_apart()
     }

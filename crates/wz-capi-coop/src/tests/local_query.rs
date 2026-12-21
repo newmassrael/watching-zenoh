@@ -698,11 +698,7 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         let limits =
             super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
         let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_delivering_on(
-            super::sim::SESSION_HOST,
-            sim.config()
-                .with(|config| crate::CoopConfig { limits, ..config }),
-        );
+        let engine = sim.open_delivering_on(super::sim::SESSION_HOST, sim.config().under(limits));
         settle(&sim, &router, &engine, Command::Silence);
         let kept: Arc<Mutex<Option<QueryRow>>> = Arc::new(Mutex::new(None));
         let asked = Arc::new(AtomicUsize::new(0));

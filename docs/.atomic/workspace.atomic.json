@@ -7998,6 +7998,268 @@
       "carry_forward_bullets": [
         "A run that truly deadlocks while it holds a lock keeps holding it; try_lock waits at a lock held outside, so each run reads the same."
       ]
+    },
+    "Round 6709": {
+      "decision_summary": "A group's link sends through the one transmit body a unicast link sends through, from a ring of its own row.",
+      "changes_bullets": [
+        "GroupTxCore and its driver, GroupSide, ClockPace, GroupRow::place and the second PlacedActions type are deleted. A group rejoined takes no buffer of the heap. Each row is given a ring of its own batch, so a link of a small batch keeps its own."
+      ],
+      "verification_bullets": [
+        "Against main e91d83044e: api -1,861 and pdef -1,310 bytes, nostd +0, ship -2,488 at the earlier tip, RAM unchanged. The 30 forms of gate 1l pass. 2,196 tests and 21 schedule searches of wz-capi-coop with every feature pass with no new red. The type twins fall to 409."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The receive half is the next step; a group's reply that its link let go is answered Ok until a fix of its own."
+      ]
+    },
+    "Round 6710": {
+      "decision_summary": "Diet of the row layer: nearly every call of the program's link table starts with Walk::step, Rows::find or find_mut, which were kept out of line, so the call itself was a share of every receive, query and declaration. They are inlined; the bodies are unchanged. Measured in the release form against its merge base 1232f06ec2: every operation is lower in both forms.",
+      "changes_bullets": [
+        "rows.rs: Walk::step, Rows::find and find_mut are #[inline] instead of #[inline(never)]."
+      ],
+      "verification_bullets": [
+        "Release-form Ir per operation, 9ea5535591 against 1232f06ec2: multi-thread put -126, receive -99, query -412, declaration -490; single-thread put -53, receive -53, query -232, declaration -246.",
+        "session-core app_link_table and app_transport 115 tests pass; clippy rc 0; static gates and wz-verify four rc 0; forms --judge rc 0.",
+        "size-verdict: four images flash and RAM +0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6711": {
+      "decision_summary": "A size product keeps the image it measured beside its receipt, so a verdict can show the machine code of the functions it names.",
+      "changes_bullets": [
+        "size_image.py and ship_image.py name the measured file; build() copies it into the product. size-verdict.sh writes, where SIZE_VERDICT_ASM names functions, their objdump of base and head beside the symbol diff."
+      ],
+      "verification_bullets": [
+        "A size verdict of the SCE pin 0c863ff8cd with SIZE_VERDICT_ASM wrote 6 and 8 functions of nostd for base and head; its sizes match the run before. The selftests of size_image, ship_image and size_verdict pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The DLL of ship carries no symbol table, so its asm files may hold few named functions."
+      ]
+    },
+    "Round 6712": {
+      "decision_summary": "The conduit index is compiled only where its one reader is, so session-core builds with -D warnings in the forms that take no ring place.",
+      "changes_bullets": [
+        "TxConduits::conduit_index's tx-lend branch is narrowed to all(transport-tx-lend, not(wz_ring_place)), the cfg of link_place::conduit_of, its only reader there."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings passes for the legs 742376dd and c2f259c3 and the default build of session-core; check passes for two forms where conduit_of compiles without a ring."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "No image changes: only the cfg of code no image compiled is moved."
+      ]
+    },
+    "Round 6713": {
+      "decision_summary": "A paced link indexes its ring with one const function that wraps without a remainder, so the forms where the ring holds one record build with -D warnings.",
+      "changes_bullets": [
+        "stream_link/paced.rs: the two % PACED_FRAMES are one const fn ring_index(from, ahead), a wrapping add and a checked subtract; a test steps each record in turn and wraps at the end."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings passes for the wz-capi-pico form 80ccec16 that failed with modulo_one; the new test runs 1 ok."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Build fix: no lint is allowed away; image bytes not measured, the index is a compare instead of a remainder."
+      ]
+    },
+    "Round 6714": {
+      "decision_summary": "The default lock form runs a group's join retry tests again, so the lock-form gate names no gap for group-join-retry.",
+      "changes_bullets": [
+        "scripts/lib/nondefault_test_legs.toml: one leg runs tests::app_listen::under_way::a_group_join_ on the default features with app-transport, group, group-join-retry and listen; the leg that covered it went with JoinLife in 2fdb468dd2."
+      ],
+      "verification_bullets": [
+        "lock_form_gate.py --check rc 0; the leg's tests run 4 passed, two of them compiled only with group-join-retry."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Table row only; no image changes."
+      ]
+    },
+    "Round 6715": {
+      "decision_summary": "Frame writers name the codec's refusal by its path, so no form compiles an import it does not use.",
+      "changes_bullets": [
+        "frame_encode.rs: the cfg block that mirrored the union of the users' cfgs and its import are deleted; the 17 users write sce_forge_runtime::codec::CodecError."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings passes for the wz facade-unicast form that failed (C4b) and for wz-session-core and wz-runtime-coop --all-targets."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Build fix; no image changes expected: a path replaces an import."
+      ]
+    },
+    "Round 6716": {
+      "decision_summary": "zp_send_join asks the groups for a JOIN through the port's trait, so the single-thread package builds where session-groups is off.",
+      "changes_bullets": [
+        "crates/wz-capi-pico session.rs: zp_send_join calls wz_capi_port::SessionApi::send_join_on_groups(engine_ref(handle)) instead of a method the coop Session keeps crate-private."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings passes on linux for the host-peer-all-st pico feature set that failed with E0624 on the Windows package job."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Build fix; no image changes expected: one call path names its trait."
+      ]
+    },
+    "Round 6717": {
+      "decision_summary": "The verdict tools read a job's log with the flag a newer gh asks for, so the freshness verdict reads the logs it could not.",
+      "changes_bullets": [
+        "scripts/lib/commit_verdict.py: gh_fetch passes gh_api_flags(), probed once per process with gh api --allow-escape-sequences --help; four selftests cover both gh versions."
+      ],
+      "verification_bullets": [
+        "commit_verdict.py --selftest 49/49 passed, --check rc 0, python_floor_lint --check rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Tooling only; no image changes."
+      ]
+    },
+    "Round 6718": {
+      "decision_summary": "A get no longer waits behind a face another send holds, and a UDP port's link read hands a new source to the port without losing its wake.",
+      "changes_bullets": [
+        "capi-coop own_after_take blocks only when one held place is left, else retries every LOOK_US; runtime-coop udp_link sets waits_moved when a link's read starts waiting for a buffer; a test holds the link read's new-source step on one port."
+      ],
+      "verification_bullets": [
+        "forms 30/30 pass; cargo test -p wz-capi-coop --all-features --lib 2229 passed, 15 failed, all 15 known, 0 new; listen_host:: 10 of 10 runs 65 passed 0 failed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix judged on correctness; image bytes not measured in this round."
+      ]
+    },
+    "Round 6719": {
+      "decision_summary": "Register the two .data targets of the host image that no replacement names yet, and write the reading they rest on.\n- Read the host shared library's .data class symbol by symbol at 081f9042d0 (docs/size/steps/host-data.md); the pointer tables and the process owners table already belong to replacement RL, so no row repeats them.\n- WSI-1: the Windows port's posted::BUCKETS (posted.rs:147), 2,048 B of static RAM in the ship image; its ultimate form reaches the slot from whatever holds the socket, with no process index.\n- PS-1: the process statics RL-6 does not name (snapshot::PROCESS 88 B, the TLS arena 32 B, the two MADE lists 64 B), after RL.\n- Neither is started: the owner's instruction is structural replacement first; both rows are owner unassigned for the coordinator.",
+      "changes_bullets": [
+        "docs/size/steps/host-data.md: the .data class of the host shared library read by symbol, RL's table items with their bytes, how the upstream pico 1.10.2 does each job, bytes per pointer by image (ELF, PE, 32-bit static), and the lane each file belongs to.",
+        "deploy/size-steps/register/WSI-1.toml and PS-1.toml: two new rows, cases empty, owner unassigned.",
+        "deploy/size_register.toml: one document row for the note."
+      ],
+      "verification_bullets": [
+        "python3 scripts/lib/size_register_gate.py --check: rc 0.",
+        "nondefault_legs.py forms --judge --range origin/main..HEAD: rc 0, the change asks for no form (no Rust source).",
+        "pre-commit hooks: home-path scan, commit format, validate-workspace passed.",
+        "Documentation and register rows only; no code changed, so no image moves."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "WSI-1 and PS-1 wait for an owner; the coordinator assigns them after the receive and session-open stack replacements land."
+      ]
+    },
+    "Round 6720": {
+      "decision_summary": "A blocked send waits a bounded time and the link bundle's one-owner steps land, so a stalled link no longer holds a session's other sends.",
+      "changes_bullets": [
+        "put-one-lock b049131ccd merged with main and with queued item 34437175804f: the bounded wait, the link bundle steps, try_conduit compiled only where a taker is, the size register names put-locks.md, and the session-core feature model names tx-conduit-lock."
+      ],
+      "verification_bullets": [
+        "forms 30/30 pass on f20a1acaea; on the merge cargo check --all-features --all-targets passes and the full coop lib run is 2220 passed, 15 failed, all 15 known, 0 new."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Measured against 081f9042d0 before the merge: nostd -1,008, pdef -1,664, api -1,552, ship -1,928 bytes; RAM +0 in all four."
+      ]
+    },
+    "Round 6721": {
+      "decision_summary": "Step 3 of ONE-decl-body: an undeclaration finds its row once and its key once, and the bodies of the old undeclaration path are gone.",
+      "changes_bullets": [
+        "tell_gone, engine and tables release_keyexpr, RawSlots::remove, undo_named, wire_form, Core::pin and join_entity are deleted; slot_map Entry gains generation; the register rows and the pending step file record the step."
+      ],
+      "verification_bullets": [
+        "forms 8/8 pass on 1f7eaf125d; cargo test -p wz-capi-coop --all-features --lib 2217 passed, 15 failed, all 15 known, 0 new; the tip adds only the pending step file; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Step 3 alone against 081f9042d0: nostd -20, pdef +88, api -68, ship +80, RAM +0; an intermediate step of a structural replacement, judged when complete."
+      ]
+    },
+    "Round 6722": {
+      "decision_summary": "A link lost with a batch open counts that batch's window as lost, and the release drains without waiting on a conduit a sender holds.",
+      "changes_bullets": [
+        "release_link flushes the open batch through drain_conduits with wait false, as the close path does; a held conduit is skipped and its sender settles it; link_faults tests cover the lost window."
+      ],
+      "verification_bullets": [
+        "link_faults 7/7 under the model forms and all-features; cargo test -p wz-capi-coop --all-features --lib 2229 passed, 15 failed, all 15 known, 0 new; forms 3/3 pass; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix judged on correctness; no lock is taken on the release path that a sender can hold."
+      ]
+    },
+    "Round 6723": {
+      "decision_summary": "Hosted-red repayments: verify gates read what the code states, CI legs point at the tests that exist, and the retired script is left to its port.",
+      "changes_bullets": [
+        "Gate and leg fixes from the hosted-red lane; the retired gate_reason_claims.py is restored byte for byte to main's version."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2220 passed, 15 known, 0 new on 5320fb0b21; retired_script_gate --check rc 0 on the tip; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fixes judged on correctness; no image changes."
+      ]
+    },
+    "Round 6724": {
+      "decision_summary": "Opening a session takes its working state off the stack, so the open path's peak stack falls by about a third.",
+      "changes_bullets": [
+        "The open path's large locals move into the session's own storage; main merged in."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2220 passed, 15 known, 0 new; forms 30/30 pass; gates 0; peak open stack MT 18,024 to 11,704 B, ST 17,944 to 11,640 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Approved open-stack lane; judged on its measured stack drop."
+      ]
+    },
+    "Round 6725": {
+      "decision_summary": "Throwaway git objects are written in git's own quarantine scope, so hooks and merges leave no loose objects in the shared clone.",
+      "changes_bullets": [
+        "git_tree.py holds the scratch scope and its rule; validate_once, derived_merge and wz-verify write in a scope; land preflight checks the rule at the tip."
+      ],
+      "verification_bullets": [
+        "git_tree --selftest 62 and --check rc 0; land_preflight --selftest rc 0; tool_memory_gate PASS; one pre-commit and one derived merge leave 0 unreachable objects (1 each on main); gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix in tooling; no image changes."
+      ]
     }
   },
   "inventory_entries": {

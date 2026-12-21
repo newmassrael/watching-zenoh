@@ -149,9 +149,11 @@ impl CloseClock {
 /// by no table. Every link answers it from [`SessionDatagramLink`]; nothing implements it by hand.
 pub trait LinkReadiness {
     /// [`SessionDatagramLink::owes_write_if_free`].
+    #[cfg(wz_link_owes)]
     fn fact_owes_write_if_free(&self) -> Option<bool>;
 
     /// [`SessionDatagramLink::write_owed_now`].
+    #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause>;
 
     /// [`SessionDatagramLink::wake_on_input`]. The provided form is a link's that is told of
@@ -173,10 +175,12 @@ pub trait LinkReadiness {
 }
 
 impl<T: SessionDatagramLink> LinkReadiness for T {
+    #[cfg(wz_link_owes)]
     fn fact_owes_write_if_free(&self) -> Option<bool> {
         self.owes_write_if_free()
     }
 
+    #[cfg(wz_link_owes)]
     fn fact_write_owed_now(&self) -> Result<(), LostCause> {
         self.write_owed_now()
     }
@@ -324,6 +328,7 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// or the rest waits for the next input; while it owes nothing that wait is for input alone,
     /// so a link with room does not wake it. The provided form owes nothing: a link that writes
     /// each frame whole.
+    #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         false
     }
@@ -335,6 +340,7 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// answer as a write it left owed would count it past the mark that holder drains to, and the
     /// face would look owing after every byte left (`faces::SiteFacts::wrote`). The provided
     /// form answers [`Self::owes_write`]: a link whose answer does not hang on another holder.
+    #[cfg(wz_link_owes)]
     fn owes_write_if_free(&self) -> Option<bool> {
         Some(self.owes_write())
     }
@@ -348,6 +354,7 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// The write's answer: the cause its stack failed it with, now or at a write before, as a
     /// socket's write answers; such a link writes nothing more of what it owes, and stands until
     /// its receive ends it, so a caller that waits for what it owes waits for nothing.
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         Ok(())
     }
@@ -1033,14 +1040,17 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).waits_for_buffer()
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write_if_free(&self) -> Option<bool> {
         (**self).owes_write_if_free()
     }
 
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1144,14 +1154,17 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).waits_for_buffer()
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write_if_free(&self) -> Option<bool> {
         (**self).owes_write_if_free()
     }
 
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -1255,14 +1268,17 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).waits_for_buffer()
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         (**self).owes_write()
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write_if_free(&self) -> Option<bool> {
         (**self).owes_write_if_free()
     }
 
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         (**self).write_owed_now()
     }
@@ -3249,13 +3265,13 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Ok(())
     }
 
-    /// Where the receive buffers of the multicast groups the stack joins from now on come from,
-    /// for the session the groups serve
-    /// ([`CountKind::Groups`](crate::link_cells::CountKind::Groups)): a table the session lent, one buffer for each group it may join, which a group joined
-    /// claims and its table has again as the group's transport is dropped, a group that finds
-    /// every one held being
-    /// [`LinkOpenError::Exhausted`]; or the length of each group's buffer of its own, the
-    /// session's group batch. The default ignores it, as a stack that joins no group does; a
+    /// Where the buffers of the multicast groups the stack joins from now on come from, for the
+    /// session the groups serve
+    /// ([`CountKind::Groups`](crate::link_cells::CountKind::Groups)): tables the session lent, a
+    /// receive buffer and a link's ring for each group it may join, which a group joined claims
+    /// and their tables have again as the group's halves are dropped, a group that finds every one
+    /// held being [`LinkOpenError::Exhausted`]; or the lengths of each group's buffers of its own,
+    /// by the session's group batch. The default ignores it, as a stack that joins no group does; a
     /// stack never given one gives a joined group the transport's own buffer.
     fn lend_groups(&mut self, groups: N::Groups) {
         let _ = groups;
@@ -3354,6 +3370,23 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         options: crate::group_transport::GroupOptions,
     ) -> Result<crate::group_transport::GroupHalves<Self::Group>, LinkOpenError> {
         let _ = (endpoint, group, options);
+        Err(LinkOpenError::Unsupported)
+    }
+
+    /// Write in `place` the link a group joined over `sender` sends by: the stack's datagram link
+    /// over the group's send socket, the group its peer, which reads nothing, as the group's
+    /// receive half does, keeping a datagram that socket has no room for where `holds`
+    /// ([`GroupSocket::open_link`](crate::group_transport::GroupSocket::open_link)).
+    /// [`LinkOpenError::Unsupported`], the default, where the group's datagrams leave by no socket
+    /// the stack's links are made over.
+    #[cfg(feature = "alloc")]
+    fn group_link_in(
+        &self,
+        sender: Self::Group,
+        holds: bool,
+        place: &mut dyn BodyPlace<Self::Body>,
+    ) -> Result<(), LinkOpenError> {
+        let _ = (sender, holds, place);
         Err(LinkOpenError::Unsupported)
     }
 
@@ -3843,7 +3876,7 @@ impl SessionRole {
 /// there, which steps the link's making; the opening's own deadline
 /// (`SessionTimeouts::link_open_ms`) gives up a link that is never made.
 #[cfg(feature = "dtls")]
-fn leave_link_opening<R, T, L>(engine: &mut SessionEngine<R, T>, link: &L)
+fn leave_link_opening<R, T, L>(engine: &mut SessionEngine<R, T>, link: &L, sink: &mut dyn EventSink)
 where
     R: wz_session_core::link::SessionRuntime,
     T: TimeSource,
@@ -3857,7 +3890,7 @@ where
         Ok(true) => SessionFsmUnicastEvent::LinkOpened,
         Err(_) => SessionFsmUnicastEvent::LinkLost,
     };
-    wz_session_core::drive::step_session(engine, event);
+    wz_session_core::drive::step_session(engine, event, sink);
 }
 
 /// R311lw — the static parameterization of one `run_session` drive: the
@@ -4586,10 +4619,14 @@ impl<
             // `pending_role`); every other profile activates here, as it always did.
             #[cfg(not(feature = "session-slot"))]
             for event in role.activation() {
-                wz_session_core::drive::step_session(engine, *event);
+                wz_session_core::drive::step_session(
+                    engine,
+                    *event,
+                    &mut wz_session_core::driver_loop::Unread,
+                );
             }
             #[cfg(all(feature = "dtls", not(feature = "session-slot")))]
-            leave_link_opening(engine, &link);
+            leave_link_opening(engine, &link, &mut wz_session_core::driver_loop::Unread);
 
             // Read while the link is still here to ask: a link is made once its stream's
             // handshake is done, so one that ends at a date knows it by now.
@@ -4644,13 +4681,13 @@ impl<
         peer: &PeerCommon<K::Word>,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step(Some(cap)) {
+        match self.open_step(Some(cap), on_event) {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
         }
         self.wait_in_link(runtime, transport);
-        self.actions().offer_kept();
+        self.actions().offer_kept_under(on_event);
         // A Router lent to the receive only for its session's step (`RxReassembly::ready`): outside
         // the lend the step walks nothing, and the link keeps its input for a step that can stage
         // it.
@@ -4692,13 +4729,13 @@ impl<
         now_ms: u64,
         on_event: &mut F,
     ) -> Option<DriverOutcome> {
-        match self.open_step(cap) {
+        match self.open_step(cap, on_event) {
             Opened::Ended(outcome) => return Some(outcome),
             Opened::Raised => return None,
             Opened::Ready => {}
         }
         self.link.service_within(0);
-        self.actions().offer_kept();
+        self.actions().offer_kept_under(on_event);
         // A session told its link is lost is handed no time in the same turn: the next service
         // finds it finished.
         #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
@@ -4842,16 +4879,18 @@ impl<
     /// ([`Self::step`], [`Self::service_due`]), which knows whether the link is what waits, and so
     /// is the offer of a kept batch: the service may have written the frame that stood in front of
     /// a batch a conduit keeps for want of the link's room to begin it.
-    fn open_step(&mut self, cap: Option<&mut IterCap>) -> Opened {
+    /// Each step of the machine here may write on the link, so it is made under `on_event`'s hold of
+    /// the link's sends ([`EventSink::sends`]), taken only where there is a step to make.
+    fn open_step(&mut self, cap: Option<&mut IterCap>, on_event: &mut dyn EventSink) -> Opened {
         // The role's activation, deferred from the pump's making (`session-slot`).
         #[cfg(feature = "session-slot")]
         if let Some(role) = self.pending_role.take() {
             for event in role.activation() {
-                wz_session_core::drive::step_session(&mut self.engine, *event);
+                wz_session_core::drive::step_session(&mut self.engine, *event, on_event);
             }
         }
         #[cfg(feature = "dtls")]
-        leave_link_opening(&mut self.engine, &self.link);
+        leave_link_opening(&mut self.engine, &self.link, on_event);
         if self.engine.is_in_final_state() {
             return Opened::Ended(DriverOutcome::Terminated);
         }
@@ -4862,9 +4901,11 @@ impl<
         // R2922 — raise what the session was asked from OUTSIDE the loop (a
         // rail close) before servicing the link. This loop polls every
         // iteration, so it needs no wake of its own.
-        let actions = self.actions().clone();
-        if wz_session_core::drive::check_out_of_band(&actions, &mut self.engine) {
-            return Opened::Raised;
+        if self.owes_out_of_band() {
+            let actions = self.actions().clone();
+            if wz_session_core::drive::check_out_of_band(&actions, &mut self.engine, on_event) {
+                return Opened::Raised;
+            }
         }
         Opened::Ready
     }
@@ -5637,14 +5678,17 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.waits_for_buffer()
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write(&self) -> bool {
         self.0.owes_write()
     }
 
+    #[cfg(wz_link_owes)]
     fn owes_write_if_free(&self) -> Option<bool> {
         self.0.owes_write_if_free()
     }
 
+    #[cfg(wz_link_owes)]
     fn write_owed_now(&self) -> Result<(), LostCause> {
         self.0.write_owed_now()
     }

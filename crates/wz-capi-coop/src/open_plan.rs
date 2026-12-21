@@ -198,6 +198,8 @@ pub struct PlannedOpen {
     /// plan as it does those texts and hands the open views of
     /// ([`crate::open_source::OpenInput::joining`]).
     pub config: CoopConfig,
+    /// The snapshot of the session limits the plan resolved (`OpenPlan::session_limits`).
+    pub limits: wz_session_core::limits::SessionLimits,
     /// The snapshot of the policies the plan resolved (`OpenPlan::session_policy`).
     pub policy: SessionPolicy,
     /// What the session applies itself above its links (`OpenPlan::session`).
@@ -463,7 +465,6 @@ impl PlannedOpen {
             // A plan read for a build without it that enabled timestamping was refused by its key.
             #[cfg(not(feature = "timestamping"))]
             node_clock: None,
-            limits: plan.session_limits,
             // The open takes the process's snapshot, which the plan's statement of it was held to
             // (`OpenPlan::admit_process_limits`) before the open bound or dialled anything.
             process_rows: wz_session_core::process_limits::snapshot::take(),
@@ -561,6 +562,7 @@ impl PlannedOpen {
         };
         Ok(Self {
             config,
+            limits: plan.session_limits,
             policy: plan.session_policy,
             session: plan.session,
             admin_space: plan.admin_space,
