@@ -4701,7 +4701,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             state.keep_waits(&shape.pipeline);
         }
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-        self.tx.hold().region().shape(&shape, frame);
+        {
+            // A frame carried apart counts no length in its batch (`Self::batch_length_prefixed_for`)
+            // and is still lent behind the headroom a stream frame's length takes
+            // (`Self::room_apart`), so its block holds that headroom past the batch. Best-effort
+            // frames go apart wherever any do.
+            #[cfg(feature = "quic")]
+            let frame = if self.carries_apart(Reliability::BestEffort) {
+                frame.map(|frame| frame.saturating_add(self.framing().headroom()))
+            } else {
+                frame
+            };
+            self.tx.hold().region().shape(&shape, frame);
+        }
     }
 
     // A link whose receive buffer is its pipeline's keeps the session's pool, each buffer a frame
@@ -5390,6 +5402,10 @@ mod tests {
             not(feature = "session-slot")
         ))]
         unread: Cell<bool>,
+        /// The connection carries every frame apart, each at most this long, as a QUIC connection
+        /// of datagrams alone does; `None` carries them on the stream.
+        #[cfg(feature = "quic")]
+        apart_only: Cell<Option<usize>>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5423,6 +5439,22 @@ mod tests {
                 local,
                 peer,
             }
+        }
+
+        #[cfg(feature = "quic")]
+        fn apart_mtu(&self) -> Option<usize> {
+            self.apart_only.get()
+        }
+
+        #[cfg(feature = "quic")]
+        fn apart_only(&self) -> bool {
+            self.apart_only.get().is_some()
+        }
+
+        #[cfg(feature = "quic")]
+        fn send_apart(&self, frame: &[u8]) -> Result<bool, Broken> {
+            self.writes.borrow_mut().push(frame.to_vec());
+            Ok(true)
         }
 
         fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
@@ -6127,6 +6159,35 @@ mod tests {
             LinkSendOutcome::Sent
         );
         assert_eq!(*link.pipe().writes.borrow(), [batch(b"abc")]);
+    }
+
+    /// A link whose records are lanes, over a connection that carries every frame apart with no
+    /// length before it, lends a frame of the whole batch it was shaped to behind the headroom it
+    /// lends every frame with, as that batch counts no length for such a frame. Turned red by a
+    /// block of the batch alone (`StreamFlow::shape_tx_queue`), which lends the headroom less: a
+    /// frame of the batch then finds no slot in a build that sends only from lent slots.
+    #[cfg(all(
+        feature = "quic",
+        feature = "link-pipeline",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_piped_link_that_carries_its_frames_apart_lends_a_whole_batch_behind_its_headroom() {
+        let link = piped(256);
+        link.pipe().apart_only.set(Some(64));
+        link.shape_tx_queue(shaped_queue(false));
+        let wait = RoomWait::Drop { wait_us: 0 };
+        for class in [Reliability::Reliable, Reliability::BestEffort] {
+            let (room, lent) = link.wait_for_room_lent(class, Priority::Data, wait);
+            assert!(matches!(room.room, LinkRoom::Free), "{class:?}");
+            let lent = lent.expect("a block for the frame carried apart");
+            assert_eq!(
+                lent.len - lent.grant.headroom,
+                64,
+                "{class:?}: the whole batch behind the headroom"
+            );
+            link.tx_slot_abort(lent.grant.slot);
+        }
     }
 
     /// The Close a link writes last leaves behind a frame its session holds lent, whichever lane
