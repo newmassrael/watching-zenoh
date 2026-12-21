@@ -256,14 +256,17 @@ owner's share. zenoh-pico keeps one list, its transport's `_peers`
   of its own entry. Until then the link is held in both sets, which only the stuck owner's set, not
   waited on while it is stuck, holds in excess.
 - **Stop and reclaim.** `reclaim` releases the calling owner's marks of the run
-  (`Owners::release`) and lets go of its own entries; it waits until no row of the run is marked
-  (`release_run` and the marks read in place of `holds_of` over `Slot::faces`), every other owner
-  giving its rows back as it finds the run over (`own_pass`, `wait_ms: None`).
+  (`Owners::release`) and moves its share, so its set lets go of them at its next take-in (the
+  owner's loop is below on the same stack); it waits until no row of the run is marked (the marks
+  read in place of `holds_of` over `Slot::faces`) and none is on its way back, every other owner
+  giving its rows back as it finds the run over (`own_pass`, `wait_ms: None`). A run with no row
+  marked and none on its way back leaves the register at the next take-in or wait of a stop.
 - **Deleted.** `struct Face`, `Slot::faces` (a `Slot` keeps its thread alone), the rebuild in
   `OwnerPool::sync` from `Slot::faces`, `held` and `holds_of` over `Slot::faces`, the
   `slot.faces` moves of `take_stuck` and `reclaim`, and the hold made by the giver in `give_held`.
-  `Registered::faces`, a count of the same marks, goes as well where reading the marks answers
-  every use of it, which the step reads first.
+  `Registered::faces`, a count of the same marks, goes as well; what the marks cannot answer, a
+  give-back under way after its marks were released, is `Registered::leaving`, the rows released
+  and not yet back in the seat, which a stop waits on.
 - **Bytes.** Static: a `Vec`'s 24 B a place, 384 B at 16 places, 48 B at 2. Heap: a `Face` of
   40 B (three words and a 16 B `WaitOn`) for each owned face, in a `Vec` a place whose first
   growth reserves four. Read from the types, not measured.
