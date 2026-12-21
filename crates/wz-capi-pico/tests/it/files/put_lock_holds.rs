@@ -219,15 +219,18 @@ fn sites(holds: &[Backtrace]) -> String {
         .join("\n")
 }
 
-/// A put of the publisher's, of eight bytes.
-unsafe fn put(publisher: &z_owned_publisher_t, n: usize) {
-    let bytes = (n as u64).to_le_bytes();
-    // SAFETY: a payload of this frame, filled by the door and moved into the put; the publisher
-    // is the caller's, live.
+/// The eight bytes each put carries, described where they lie, as a program puts a buffer of its
+/// own: no copy is made of them.
+static PAYLOAD: [u8; 8] = *b"wz-holds";
+
+/// A put of the publisher's.
+unsafe fn put(publisher: &z_owned_publisher_t) {
+    // SAFETY: a payload of this frame, filled by the door and moved into the put; the bytes are
+    // static; the publisher is the caller's, live.
     unsafe {
         let mut payload: z_owned_bytes_t = std::mem::zeroed();
         assert_eq!(
-            z_bytes_copy_from_buf(&mut payload, bytes.as_ptr(), bytes.len()),
+            z_bytes_from_static_buf(&mut payload, PAYLOAD.as_ptr(), PAYLOAD.len()),
             Z_OK
         );
         assert_eq!(
