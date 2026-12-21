@@ -12264,11 +12264,13 @@ mod group_tx_tests {
     use crate::tx_deadline::PushOutcome;
 
     /// A group's send socket that keeps each datagram it is handed, or, once its writer is gone,
-    /// refuses each as a driver with no writer does, and counts the fences it is asked for.
+    /// refuses each as a driver with no writer does, or, while it is full, lets each go as a socket
+    /// with no room for it does, and counts the fences it is asked for.
     #[derive(Default)]
     struct Socket {
         sent: std::sync::Mutex<Vec<Vec<u8>>>,
         gone: AtomicBool,
+        full: AtomicBool,
         fences: AtomicUsize,
     }
 
@@ -12282,6 +12284,9 @@ mod group_tx_tests {
         fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
             if self.gone.load(Ordering::SeqCst) {
                 return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
+            }
+            if self.full.load(Ordering::SeqCst) {
+                return LinkSendOutcome::Dropped(LinkDropCause::NoRoom);
             }
             self.sent
                 .lock()
@@ -12616,6 +12621,42 @@ mod group_tx_tests {
             Err(SendWireError::TransportUnavailable)
         ));
         assert!(socket.sent().is_empty());
+    }
+
+    /// A message whose datagram the group's socket had no room for is answered congested, as
+    /// zenoh-pico's group send answers the write its socket refused
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`): its number is spent,
+    /// the gate stays open for the next message, which leaves on the number after it, and the
+    /// message is its sender's to count, not one the link lost. Turned red by a send that answers
+    /// the socket's refusal for room as pushed, or by a place that counts the answered message
+    /// lost as well.
+    #[test]
+    fn a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number() {
+        let (group, socket) = group();
+        socket.full.store(true, Ordering::SeqCst);
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Congested)));
+        #[cfg(feature = "link-loss-count")]
+        {
+            let route = group.route();
+            assert_eq!(
+                route.own.lost_frames(),
+                1,
+                "the socket did not write the frame"
+            );
+            assert_eq!(
+                route.own.messages_lost_this_life(),
+                0,
+                "the message is its sender's to count"
+            );
+        }
+        socket.full.store(false, Ordering::SeqCst);
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert_eq!(
+            socket.sent(),
+            [vec![0x25, 0x08, 0xAA, 0xBB]],
+            "a reliable Frame of the number after the refused one's"
+        );
     }
 
     /// A message its body refuses is answered refused, as the group's send place answered it:
@@ -13504,6 +13545,75 @@ mod room_ask {
         link.untaken.store(false, Ordering::SeqCst);
         assert_eq!(put(), Some(Ok(())));
         assert!(link.sent().len() > 1, "CONTROL");
+    }
+
+    /// A group's message whose frame its link let go for want of room is answered congested,
+    /// waiting or sent at once, whatever the expiry policy: the place gives the frame up as one its
+    /// link had no room for, which a group drops and never closes for, and the message is its
+    /// sender's to count, once, not one the link lost. CONTROL: the frame was handed over, and the
+    /// next message leaves on the number after it. Turned red by a group's message answered pushed,
+    /// by a close ordered for it, by the message counted lost on the link as well, or by its frame
+    /// counted dropped beside the message.
+    #[cfg(feature = "session-multicast")]
+    #[test]
+    fn a_groups_message_its_link_let_go_for_room_is_congested_and_closes_nothing() {
+        use crate::transport_tx::{Conduit, Outbound, OutboundMessage};
+        use crate::tx_deadline::PushOutcome;
+        let outbound = Outbound {
+            conduit: Conduit {
+                priority: Priority::DEFAULT,
+                reliable: true,
+                #[cfg(feature = "transport-batching")]
+                held: false,
+            },
+            qos: crate::sample::QosLevel::from_parts(
+                Priority::DEFAULT,
+                crate::qos::CongestionControl::Block,
+                false,
+            ),
+            size: 2,
+        };
+        let body = |out: &mut crate::tx_buf::Layout<'_>| {
+            out.bytes(&[0xAA, 0xBB]);
+            Ok::<(), sce_forge_runtime::codec::CodecError>(())
+        };
+        let message =
+            OutboundMessage::new(outbound, crate::stats::NetworkStatsClass::unread(), &body);
+        for keeps in [true, false] {
+            for at_once in [false, true] {
+                let (link, actions) = untaken(keeps);
+                assert_eq!(
+                    actions.send_message(&message, at_once),
+                    PushOutcome::Congested,
+                    "keeps: {keeps}, at once: {at_once}"
+                );
+                assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+                assert!(
+                    !actions.congestion_close_ordered(),
+                    "no close (keeps: {keeps}, at once: {at_once})"
+                );
+                #[cfg(feature = "link-loss-count")]
+                assert_eq!(
+                    actions.link_messages_lost_at(0),
+                    Some(0),
+                    "the message is its sender's to count (keeps: {keeps}, at once: {at_once})"
+                );
+                // Counted once, as the drop of a message that found no room; one sent at once is
+                // its sender's to count.
+                #[cfg(feature = "transport-stats")]
+                assert_eq!(
+                    actions.stats_report().tx.n_dropped,
+                    usize::from(!at_once),
+                    "keeps: {keeps}, at once: {at_once}"
+                );
+                link.untaken.store(false, Ordering::SeqCst);
+                assert_eq!(actions.send_message(&message, at_once), PushOutcome::Pushed);
+                let sent = link.sent();
+                assert_eq!(sent.len(), 1, "the message behind it left");
+                // The second byte of a frame is its SN while it is below 128.
+                assert_eq!(sent[0][1], 1, "on the number after the dropped frame's");
+            }
+        }
     }
 
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one
