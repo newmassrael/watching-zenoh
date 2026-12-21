@@ -115,8 +115,8 @@ whole: the rest is the leg's way, LC-3's.
 | step | what | deletes | estimate, Ir a put |
 |---|---|---|---:|
 | LC-1 | the link's limits written on its conduits' places when it is settled | the per-message reads of `negotiated_tx_limits_for`, `max_reassembly_bytes`, `conduit_priority`; `FrameEmit`'s `mtu`, `sn_mask`, `max_reassembly_bytes`; the calls of `frame_by` and `on_ring` in `TxRoute::write` | -40 to -60 |
-| LC-2 | the faces of a put walked by the bits of its set | the walk of every row in `walk_face_legs` and `reached_by` asked of each | -50 to -70 |
-| LC-3 | a put's first pass called by it | `SendPass` and its `call`; `until_room`'s first-pass arm (its callers hand the first pass made); the per-leg naming of the sender; the leg's way through `face_leg` | -110 to -150 |
+| LC-2 | the faces of a put walked by the bits of its set, the row the walk holds handed to the leg | the walk of every row in `walk_face_legs` and `reached_by` asked of each; the set's bit asked again of a place read off its bits; the leg's `face_owes`, which read the face's row again by its place (LC-3's hand-off) | -50 to -70 |
+| LC-3 | a put's first pass called by it | `SendPass` and its `call`; `until_room`'s first-pass arm (its callers hand the first pass made); the per-leg naming of the sender; the rest of the leg's way through `face_leg` | -110 to -150 |
 | LC-4 | a kept put's riding facts read as kept, one put body from the door to `put_by`, with `ONE-put` | `prepared_body`'s rebuild, `drops_put` on a kept put, the form and size asked in `put_by` of a kept head, `send_as`, and `ONE-put`'s deletes (section 9) | -120 to -160, and A's share of `ONE-put` |
 | LC-5 | the conduit reached by the holder of its face's place | `TxRoute::push`'s try on that way, `SenderInside` there | -30 to -45 |
 
