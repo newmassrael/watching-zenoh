@@ -5260,10 +5260,18 @@ rc=2"
     for p in "strace 1 2:" "perfstat 0 5:" "perf 1 2:is not perfstat or strace" "strace x 2:is not a whole number" \
         "strace 1 y:is not a whole number" "strace 5 5:is not above" "strace 6 5:is not above"; do
         read -r -a w <<<"${p%%:*}"
-        case "$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")" in
-            *"${p#*:}"*) [ -n "${p#*:}" ] || [ -z "$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")" ] || held="$held ${p%%:*}" ;;
-            *) held="$held ${p%%:*}" ;;
-        esac
+        # The expected sentence is taken apart first: bash 5.2 matches no word against a pattern that
+        # removes a prefix inside the case pattern itself (*"${p#*:}"* never matched the empty word).
+        want="${p#*:}"
+        said="$(tool_refusal T "${w[0]}" B "${w[1]}" C "${w[2]}")"
+        if [ -z "$want" ]; then
+            [ -z "$said" ] || held="$held ${p%%:*}"
+        else
+            case "$said" in
+                *"$want"*) ;;
+                *) held="$held ${p%%:*}" ;;
+            esac
+        fi
     done
     selftest_check "tool_refusal: a tool that is not perfstat or strace, a length that is no whole number, and a larger run that is not larger are refused" \
         "$held" ""
