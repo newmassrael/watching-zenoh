@@ -261,12 +261,10 @@ pub(super) struct Made<'a> {
     pub(super) limits: &'a wz_session_core::limits::SessionLimits,
     #[cfg(feature = "app-transport")]
     pub(super) transport: Option<&'a crate::api::program_transport::ProgramTransport>,
-    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-    pub(super) time_base: Option<&'a crate::api::time_base::TimeBase>,
 }
 
-// SAFETY: the clock goes to the host's links made here alone (`host_made`); the program's
-// transport's links count their waits on a clock of their own (`time_base::link_clock`).
+// SAFETY: the clock goes to the host's links made here alone (`host_made`), and the program's
+// transport's links count their waits on a copy of it (`TimeBaseClock::link_clock`).
 unsafe impl wz_capi_coop::session_time::MakeLinks<super::SessionClock> for Made<'_> {
     // A refusal may fall among the links, at their secure channel or the program's transport's
     // clock, so they are made whole with their parts.
@@ -294,9 +292,7 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<super::SessionClock> for Made<
             // An open over the program's transport waits on the session's clock: the program's
             // time where the configuration hands a time base, which the host's clock does not move.
             #[cfg(feature = "time-base")]
-            let app = match wz_capi_coop::time_base::link_clock(
-                self.time_base.map(crate::api::time_base::TimeBase::hold),
-            ) {
+            let app = match clock.link_clock() {
                 Some(clock) => app.counted_on(clock),
                 None => app,
             };

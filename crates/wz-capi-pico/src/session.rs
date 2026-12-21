@@ -3536,19 +3536,17 @@ const fn initial_final(policy: &SessionPolicy) -> wz_capi_coop::InitialFinal {
     }
 }
 
-/// The clock every wait of a session's links over the program's transport counts on: its time
-/// base, for a session on one (`time_base`), so an open the program has not reported up is given
-/// up when the program's time passes its bound.
+/// The clock every wait of a session's links over the program's transport counts on: the
+/// session's, its time base for a session on one (`time_base`), so an open the program has not
+/// reported up is given up when the program's time passes its bound.
 #[cfg(all(feature = "app-transport", feature = "time-base"))]
-fn app_clock(
-    time_base: Option<&wz_node_time::time_base::TimeBaseHold>,
-) -> Option<wz_capi_coop::app_link::SharedClock> {
-    crate::time_base::link_clock(time_base)
+fn app_clock(clock: &SessionClockOf) -> Option<wz_capi_coop::app_link::LinkClock> {
+    clock.link_clock()
 }
 
 /// None: a session on the host's clock waits on the wall clock.
 #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-fn app_clock<T>(_time_base: Option<&T>) -> Option<wz_capi_coop::app_link::SharedClock> {
+fn app_clock(_clock: &SessionClockOf) -> Option<wz_capi_coop::app_link::LinkClock> {
     None
 }
 
@@ -5665,14 +5663,6 @@ unsafe fn place_session(
     // material that cannot make it fails the open, as a `tls/` link's does.
     #[cfg(feature = "transport-link-quic")]
     let quic = wz_capi_coop::quic::quic_tls(&tls.session).map_err(|_| crate::result::Z_EINVAL)?;
-    // The program's transport, with the clock its links' opens wait on: the time base a session
-    // on one bounds the opens over the program's transport by.
-    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-    let program_time = cfg.time_base.as_ref();
-    #[cfg(all(feature = "app-transport", not(feature = "time-base")))]
-    let program_time = None::<&()>;
-    #[cfg(feature = "app-transport")]
-    let app_transport = app_transport.map(|transport| (transport, app_clock(program_time)));
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
@@ -6160,12 +6150,9 @@ struct LinkSources<'a> {
     policy: &'a SessionPolicy,
     #[cfg(feature = "transport-link-ws")]
     accept_pending: usize,
-    /// The program's transport, with the clock its links' opens wait on.
+    /// The program's transport, whose links' opens wait on the session's clock (`app_clock`).
     #[cfg(feature = "app-transport")]
-    app_transport: Option<(
-        wz_session_core::app_transport::TransportHold,
-        Option<wz_capi_coop::app_link::SharedClock>,
-    )>,
+    app_transport: Option<wz_session_core::app_transport::TransportHold>,
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     both_stacks: bool,
 }
@@ -6183,8 +6170,8 @@ struct LinkParts<'a> {
 }
 
 // SAFETY: the clock goes to the `tls/` links' channel and the `dtls/` links' sessions made here,
-// and with them into the links answered alone; the program's transport's links count their waits
-// on a clock of their own (`app_clock`).
+// and with them into the links answered alone, and the program's transport's links count their
+// waits on a copy of it (`app_clock`).
 unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSources<'a> {
     type Parts = LinkParts<'a>;
     type Links = PicoLinks;
@@ -6226,9 +6213,13 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
     }
 
     #[inline(always)]
-    fn links(parts: LinkParts<'a>, _clock: &SessionClockOf) -> PicoLinks {
+    fn links(parts: LinkParts<'a>, clock: &SessionClockOf) -> PicoLinks {
+        #[cfg(not(feature = "app-transport"))]
+        let _ = clock;
         session_links(
             parts.stage,
+            #[cfg(feature = "app-transport")]
+            app_clock(clock),
             #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
             parts.tls,
             #[cfg(feature = "link-dtls")]
@@ -6270,6 +6261,7 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
 )]
 fn session_links(
     stage: LinkSources<'_>,
+    #[cfg(feature = "app-transport")] clock: Option<wz_capi_coop::app_link::LinkClock>,
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     tls: wz_capi_coop::tls::HostTls<crate::coop_host::TcpDial, SessionClockOf>,
     #[cfg(feature = "link-dtls")] dtls: crate::coop_host::HostDtls<SessionClockOf>,
@@ -6338,7 +6330,7 @@ fn session_links(
     #[cfg(feature = "transport-link-quic")]
     let links = crate::coop_host::with_quic(links, quic).waited_by_owner();
     #[cfg(feature = "app-transport")]
-    let Some((transport, clock)) = app_transport
+    let Some(transport) = app_transport
     else {
         return PicoLinks::Left(links);
     };

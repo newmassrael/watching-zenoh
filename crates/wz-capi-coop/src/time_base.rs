@@ -6,13 +6,6 @@
 //! C ABI over this engine opens a session on a time base through these two, so the ABIs hold one
 //! behaviour.
 
-#[cfg(feature = "app-transport")]
-use alloc::sync::Arc;
-#[cfg(feature = "app-transport")]
-use core::pin::Pin;
-
-#[cfg(feature = "app-transport")]
-use wz_node_time::time_base::TimeBaseWatch;
 use wz_node_time::time_base::{TimeBaseHold, TimeBaseRef};
 
 use crate::{ClockMovesWord, ClockSource};
@@ -64,22 +57,6 @@ impl<H> TimeBaseClock<H> {
     }
 }
 
-/// The program's word, as the links' waits wait on it: the one watch of the session's time base
-/// that wakes the links' wake, and a hold of that time base, which their clock reads. Made only in
-/// the shared value [`link_clock`] returns, where it lies until it is dropped.
-#[cfg(feature = "app-transport")]
-struct TimeBaseMoves {
-    watch: TimeBaseWatch,
-}
-
-#[cfg(feature = "app-transport")]
-impl TimeBaseMoves {
-    fn watch(&self, waker: core::task::Waker) {
-        // SAFETY: this lies in the shared value it was made in (above), which never moves it.
-        unsafe { Pin::new_unchecked(&self.watch) }.watch(waker);
-    }
-}
-
 /// What tells a read of a session on `time_base` that its clock moved on
 /// (`CoopConfig::clock_moves`): a hold of the program's time base, for a session on one; none for
 /// one on the host's clock, which moves by itself. The open makes the session's watch of the word
@@ -88,40 +65,20 @@ pub fn clock_moves(time_base: Option<&TimeBaseHold>) -> Option<ClockMovesWord> {
     time_base.cloned()
 }
 
-/// The clock the links of a session over the program's transport count their waits on: its time
-/// base, and the one watch of it that wakes their waits at each move of the time.
 #[cfg(feature = "app-transport")]
-struct TimeBaseLinkClock {
-    moves: TimeBaseMoves,
-    time: TimeBaseRef,
-}
-
-#[cfg(feature = "app-transport")]
-impl crate::app_link::LinkClock for TimeBaseLinkClock {
-    fn now_ns(&self) -> u64 {
-        self.time.now_ns()
+impl<H> TimeBaseClock<H> {
+    /// The clock every bounded wait over the program's transport counts on, an open's among them:
+    /// the session's time base, for a session on one; none for one on the host's clock, whose
+    /// waits count on the wall clock. A copy of this clock, read under the contract it was made
+    /// under ([`Self::of`]), which holds none of the time base: each move of the time wakes the
+    /// links' waits through the session's one watch of its word ([`clock_moves`]), armed with
+    /// their wake, so the links take no memory and no watch of their own.
+    pub fn link_clock(&self) -> Option<crate::app_link::LinkClock> {
+        match self {
+            Self::Program(time_base) => Some(*time_base),
+            Self::Host(_) => None,
+        }
     }
-
-    fn watch_moves(&self, waker: core::task::Waker) {
-        self.moves.watch(waker);
-    }
-}
-
-/// The clock every bounded wait over the program's transport counts on, an open's among them,
-/// for a session on `time_base`; none for one on the host's clock, whose waits count on the wall
-/// clock.
-#[cfg(feature = "app-transport")]
-pub fn link_clock(time_base: Option<&TimeBaseHold>) -> Option<crate::app_link::SharedClock> {
-    let time_base = time_base?;
-    let clock: crate::app_link::SharedClock = Arc::new(TimeBaseLinkClock {
-        moves: TimeBaseMoves {
-            watch: TimeBaseWatch::new(time_base),
-        },
-        // SAFETY: the clock's watch is a hold of the time base for as long as the clock is, and
-        // every reading of the reference borrows the clock (`LinkClock::now_ns`).
-        time: unsafe { time_base.time() },
-    });
-    Some(clock)
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -163,7 +120,8 @@ mod tests {
 
     /// The clock reads the program's time, in microseconds, with a time base, and the host's
     /// without one; a session on a time base waits for the program's word, one on the host's clock
-    /// does not. Turned red by a clock that reads the host's time beside a time base.
+    /// does not, and so do the links over the program's transport. Turned red by a clock that reads
+    /// the host's time beside a time base.
     #[test]
     fn the_sessions_clock_is_the_programs_when_it_has_a_time_base() {
         let program = Program::default();
@@ -189,6 +147,12 @@ mod tests {
             clock_moves(Some(&time_base)).is_some(),
             "a session on a time base waits for the program's word"
         );
+        #[cfg(feature = "app-transport")]
+        assert_eq!(
+            clock.link_clock().map(|links| links.now_ns()),
+            Some(9_000_000),
+            "the links over the program's transport count on the program's time"
+        );
 
         // SAFETY: no time base.
         let host = unsafe { TimeBaseClock::of(None, Host(1)) };
@@ -200,6 +164,11 @@ mod tests {
         assert!(
             clock_moves(None).is_none(),
             "the host's clock moves by itself"
+        );
+        #[cfg(feature = "app-transport")]
+        assert!(
+            host.link_clock().is_none(),
+            "the links of a session on the host's clock count on the wall clock"
         );
     }
 
@@ -251,9 +220,10 @@ mod tests {
         );
     }
 
-    /// The session's word and the watch the open makes of it take no memory: the word is a hold of
-    /// the time base, which lies in the program's storage, and the watch lies where the session's
-    /// state holds it. Turned red by a word or a watch made in an allocation of its own.
+    /// The session's word, the watch the open makes of it and the clock of its links over the
+    /// program's transport take no memory: the word is a hold of the time base, which lies in the
+    /// program's storage, the watch lies where the session's state holds it, and the links' clock
+    /// is a copy. Turned red by a word, a watch or a links' clock made in an allocation of its own.
     #[test]
     fn the_sessions_word_and_its_watch_take_no_memory() {
         let program = Program::default();
@@ -274,6 +244,11 @@ mod tests {
             let watch = core::pin::pin!(wz_node_time::time_base::TimeBaseWatch::new(&word));
             drop(word);
             watch.as_ref().watch(core::task::Waker::noop().clone());
+            // SAFETY: read on this thread alone, while the test's hold stands.
+            #[cfg(feature = "app-transport")]
+            assert!(unsafe { TimeBaseClock::of(Some(&time_base), Host(1)) }
+                .link_clock()
+                .is_some_and(|clock| clock.now_ns() == 0));
         });
         assert_eq!(taken, 0, "the word or its watch took memory");
     }
