@@ -146,28 +146,44 @@ mod window {
         }
     }
 
-    /// See the tokio engine's twin.
-    #[cfg(feature = "time-base")]
-    pub(super) type Clock = crate::time_base::SessionClock;
-    /// See the tokio engine's twin.
-    #[cfg(not(feature = "time-base"))]
-    pub(super) type Clock = crate::coop_host::Clock;
+    /// The clock a window runs on: a session's, as the one opener makes it.
+    pub(super) type Clock = wz_capi_coop::session_time::SessionClock<crate::coop_host::Clock>;
 
-    /// See the tokio engine's twin.
-    ///
-    /// # Safety
-    ///
-    /// As `TimeBaseClock::of`, for the time base `cfg` names.
+    /// The time base `cfg` names, which it holds for the scout's call, or none for the host's
+    /// clock.
     #[cfg(feature = "time-base")]
-    pub(super) unsafe fn clock_of(cfg: Option<&ConfigState>) -> Clock {
-        // SAFETY: the caller's.
-        unsafe { crate::time_base::session_clock(cfg.and_then(|cfg| cfg.time_base.as_ref())) }
+    pub(super) fn time_base(
+        cfg: Option<&ConfigState>,
+    ) -> Option<&wz_capi_coop::session_time::TimeBaseHold> {
+        cfg.and_then(|cfg| cfg.time_base.as_ref())
     }
 
-    /// See the tokio engine's twin.
+    /// None: a build without `time-base` reads the host's clock.
     #[cfg(not(feature = "time-base"))]
-    pub(super) fn clock_of(_cfg: Option<&ConfigState>) -> Clock {
-        crate::coop_host::clock()
+    pub(super) fn time_base(
+        _cfg: Option<&ConfigState>,
+    ) -> Option<&wz_capi_coop::session_time::TimeBaseHold> {
+        None
+    }
+
+    /// A window over the clock the scout's call runs it on
+    /// (`wz_capi_coop::session_time::SessionTime::within_call`): its ask, what it leaves by, and
+    /// the table it records the peers that answered in.
+    pub(super) struct Window<'a, 't> {
+        pub(super) ask: ScoutAsk,
+        pub(super) leaving: Leaving<'a>,
+        pub(super) table: &'a mut HelloTable<'t>,
+    }
+
+    // SAFETY: the window reads the clock within `make` alone and answers nothing that holds it.
+    unsafe impl wz_capi_coop::session_time::MakeLinks<Clock> for Window<'_, '_> {
+        type Links = ();
+        type Refused = core::convert::Infallible;
+
+        fn make(self, clock: &Clock) -> Result<(), core::convert::Infallible> {
+            host_window(clock, self.ask, self.leaving, self.table);
+            Ok(())
+        }
     }
 
     /// What a window's Scout leaves by: with `scout`, the sockets of the interface the locator's
@@ -992,14 +1008,6 @@ unsafe fn scout_for(
         Err(Unfit::Misaligned) => return crate::result::Z_EINVAL,
         Err(Unfit::Short) => return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
     }
-    // The window's clock: the time base the config names, which `cfg` holds and the caller
-    // keeps for the window, or the system's.
-    // SAFETY: the window and every copy of its clock end within this call, while `cfg`, which
-    // holds the time base, is borrowed.
-    #[cfg(feature = "time-base")]
-    let clock = unsafe { window::clock_of(cfg) };
-    #[cfg(not(feature = "time-base"))]
-    let clock = window::clock_of(cfg);
     // The program's options name the roles the Scout asks for and the window's budget, over the
     // config's, as pico's `z_scout` reads them (`vendor/zenoh-pico/src/api/api.c` @
     // `what = options->what;` and `timeout = options->timeout_ms;`).
@@ -1023,7 +1031,22 @@ unsafe fn scout_for(
     let Some(mut table) = HelloTable::over(bytes) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
-    window::host_window(&clock, ask, leaving, &mut table);
+    // The window runs on the clock of the time base the config names, which `cfg` holds and the
+    // caller keeps for this call, or on the system's.
+    match (wz_capi_coop::session_time::SessionTime {
+        time_base: window::time_base(cfg),
+        host: crate::coop_host::clock(),
+        links: window::Window {
+            ask,
+            leaving,
+            table: &mut table,
+        },
+    })
+    .within_call()
+    {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
     // SAFETY: the caller's.
     unsafe { deliver(&table, closure) };
     crate::result::Z_OK

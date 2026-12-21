@@ -337,24 +337,6 @@ pub(crate) unsafe fn now_ms64_into(
     Z_OK
 }
 
-/// The clock a session of the cooperative engine runs on: the host's, or the time base the
-/// program supplies (`wz_capi_coop::time_base`, which every C ABI over the engine shares).
-pub(crate) type SessionClock = wz_capi_coop::time_base::TimeBaseClock<crate::coop_host::Clock>;
-
-/// The clock of a cooperative session the config gave `time_base`, or the host's when it gave
-/// none.
-///
-/// # Safety
-///
-/// As `TimeBaseClock::of`.
-pub(crate) unsafe fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
-    // SAFETY: the caller's.
-    unsafe { SessionClock::of(time_base, crate::coop_host::clock()) }
-}
-
-/// What tells a read of a cooperative session on a time base that its clock moved on.
-pub(crate) use wz_capi_coop::time_base::clock_moves;
-
 /// The clock the links over the program's transport of a cooperative session on a time base count
 /// their waits on: the engine's, which every C ABI over it opens such a session with.
 #[cfg(feature = "app-transport")]
