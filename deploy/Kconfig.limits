@@ -654,6 +654,17 @@ config WZ_LIMIT_MAX_TIMERS
 	  that sleeps, so its sessions reserve no entry. A sleep past them is refused an
 	  entry and counted, and ends by polling.
 
+config WZ_LIMIT_MOST_RECEIVE_OWNERS
+	int "MOST_RECEIVE_OWNERS"
+	default 16
+	help
+	  The most threads that own the faces of a process's sessions in a build
+	  whose read task is a team of owners (the C ABI's cooperative engine with
+	  `read-team`): the places of the process's owner pool, each of which the
+	  pool keeps in static memory whether a thread runs in it or not. A width
+	  the program names, or the runtime variable names, past it is held to it,
+	  and a pool an executor drives makes an owner of each face up to it.
+
 config WZ_LIMIT_MAX_TICKERS
 	int "MAX_TICKERS"
 	default 16

@@ -601,6 +601,12 @@ pub const MAX_TASKS: usize = generated::MAX_TASKS;
 /// reserve none.
 pub const MAX_TIMERS: usize = generated::MAX_TIMERS;
 
+/// The most threads that own the faces of a process's sessions where the C ABI's cooperative
+/// engine reads as a team of owners: the places of its process-wide owner pool, each held in
+/// static memory whether a thread runs in it or not, so a build states the width its program
+/// runs at. A width named past it is held to it.
+pub const MOST_RECEIVE_OWNERS: usize = generated::MOST_RECEIVE_OWNERS;
+
 /// The periodic jobs a session of the C ABI's cooperative engine runs at once (the deploy
 /// `MAX_TICKERS` limit): the rows of the table the session reserves when it opens. One more is
 /// refused.

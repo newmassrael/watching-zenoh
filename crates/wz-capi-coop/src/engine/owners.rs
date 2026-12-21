@@ -68,8 +68,12 @@ use super::runtime_variable::{self, RuntimeVariableRefused};
 use crate::arena::MAX_FACE_SETS;
 
 /// The most owners a pool has: a bound on the threads that own faces in the process, however many
-/// CPUs the host has.
-pub(crate) const MOST_OWNERS: usize = 16;
+/// CPUs the host has. The pool keeps a place of each in static memory, so the build states it
+/// (`caps::MOST_RECEIVE_OWNERS`) at the width its program runs at.
+pub(crate) const MOST_OWNERS: usize = wz_session_core::caps::MOST_RECEIVE_OWNERS;
+
+// A pool of no place could hold no face, and the width is clamped between one and this bound.
+const _: () = assert!(MOST_OWNERS >= 1, "a pool holds one owner at least");
 
 /// The most faces one wait of an owner's set answers: one that finds more answers the rest at the
 /// next, which finds them ready at once.
@@ -1887,6 +1891,26 @@ mod tests {
         let pool = OwnerPool::new();
         assert_eq!(core::mem::size_of_val(&pool.turns), 4 * MOST_OWNERS);
         assert_eq!(core::mem::size_of_val(&pool.shares), 4 * MOST_OWNERS);
+    }
+
+    /// The pool has a place for each owner the build states (`caps::MOST_RECEIVE_OWNERS`), in
+    /// each per-owner array and in its state's slots, and a width named past it is held to it.
+    /// Turned red by a place count of its own beside the build's.
+    #[test]
+    fn the_pool_has_a_place_for_each_owner_the_build_states() {
+        assert_eq!(MOST_OWNERS, wz_session_core::caps::MOST_RECEIVE_OWNERS);
+        let pool: &'static OwnerPool =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(OwnerPool::new()));
+        assert_eq!(pool.sets.len(), MOST_OWNERS);
+        assert_eq!(pool.live.len(), MOST_OWNERS);
+        assert_eq!(pool.turning.len(), MOST_OWNERS);
+        assert_eq!(pool.blocked.len(), MOST_OWNERS);
+        assert_eq!(pool.words.len(), MOST_OWNERS);
+        assert_eq!(pool.lock().slots.len(), MOST_OWNERS);
+        pool.name(NonZeroUsize::new(MOST_OWNERS + 1));
+        assert_eq!(pool.width(), MOST_OWNERS, "a width past the build's places");
+        pool.name(NonZeroUsize::new(1));
+        assert_eq!(pool.width(), 1, "CONTROL: a width under them");
     }
 
     /// A count of turns that wraps past 32 bits moved: the turn it was in (an odd count) ended,

@@ -6528,6 +6528,34 @@ zenoh = "none"
 reason = "No key of upstream's configuration states it: it is a ceiling on the timer table of a wz runtime whose tables are fixed."
 
 [[limit]]
+id = "MOST_RECEIVE_OWNERS"
+kconfig = "WZ_LIMIT_MOST_RECEIVE_OWNERS"
+kind = "bound"
+driven = "local"
+default = 16
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "build"
+wire = "none"
+help = '''
+The most threads that own the faces of a process's sessions in a build
+whose read task is a team of owners (the C ABI's cooperative engine with
+`read-team`): the places of the process's owner pool, each of which the
+pool keeps in static memory whether a thread runs in it or not. A width
+the program names, or the runtime variable names, past it is held to it,
+and a pool an executor drives makes an owner of each face up to it.
+'''
+
+[limit.pico]
+bound = "none"
+reason = "zenoh-pico keeps no pool of readers for the process: each session's transport runs its own read task (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `_z_fut_fn_result_t _zp_unicast_read_task_fn(void *ztu_arg, _z_executor_t *executor) {`), as many as the sessions a program opens."
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the workers of its receive runtime are named by the ZENOH_RUNTIME variable, two where it names none, with no bound."
+
+[[limit]]
 id = "MAX_TICKERS"
 kconfig = "WZ_LIMIT_MAX_TICKERS"
 kind = "bound"
