@@ -458,6 +458,13 @@ type FaceAnswer<'a, L, C, Abi> = FaceSink<
     &'a super::group::SlotRef<SinkOf<L>, C, GroupOf<L>, Abi>,
 >;
 
+/// A face's records as the read lends them, of its one answer type: what every walk of a record
+/// reads them as, so each walk is one body for every kind of face.
+#[cfg(not(feature = "group"))]
+pub(super) type ReadRecords<'a, L, C, Abi> = RecordsLent<'a, FaceAnswer<'a, L, C>, Abi>;
+#[cfg(feature = "group")]
+pub(super) type ReadRecords<'a, L, C, Abi> = RecordsLent<'a, FaceAnswer<'a, L, C, Abi>, Abi>;
+
 /// What the read hands each step of a face's pump with, beside the engine: the face the pump
 /// serves, what its records are read through (a link's actions, a group's row), and the
 /// session's planes the dispatch of a record writes.
@@ -694,7 +701,7 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
 }
 
 /// The walk of the query `rid` of a face of `generation` at place `at` owes its Final, of `qos`
-/// (`QueryFace::owe_query_final`): one due now is left in its row, its face told so, to be sent once
+/// (`RecordsLent::owe_query_final`): one due now is left in its row, its face told so, to be sent once
 /// the session's lock is let go of (`Session::send_answers_owed`). One its query holds no row for
 /// is left in `left`, as the Final of a Request refused for want of a row is, for the face's mark
 /// to keep once that lock is let go of (`DirectSink::keep_refused`): a send under the lock may
@@ -788,10 +795,7 @@ struct DirectSink<
     Abi: EngineCallbacks,
 > {
     engine: &'a Session<L, C, Abi>,
-    #[cfg(feature = "group")]
-    records: RecordsLent<'a, FaceAnswer<'a, L, C, Abi>, Abi>,
-    #[cfg(not(feature = "group"))]
-    records: RecordsLent<'a, FaceAnswer<'a, L, C>, Abi>,
+    records: ReadRecords<'a, L, C, Abi>,
     /// The row of the records' face, whose marks say what its link owes: the one the step turns,
     /// or, for a link that joined another row's face, that face's (`Self::row_of`).
     #[cfg(wz_owes_answers)]
@@ -1012,7 +1016,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// (`parked`). The read stops before the store has no room for the next
     /// (`Self::takes_another`); one it has no room for even so, a key longer than the store is
     /// sized for, is refused, its Final left on the reader's stack as one refused for want of a row
-    /// is (`QueryFace::leave_refused`), and the read stops until it is sent. `held` handed back for a
+    /// is (`RecordsLent::leave_refused`), and the read stops until it is sent. `held` handed back for a
     /// Request dispatched now: one the link owes nothing before, one whose key does not
     /// resolve, which its dispatch answers as it comes, and one of a session that keeps none, whose
     /// walk left it where it lay if it was to wait (`Self::leaves_request`).
@@ -1060,7 +1064,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                         at,
                         qos,
                     );
-                    super::queries::QueryFace::leave_refused(&self.records, to);
+                    self.records.leave_refused(to);
                 }
                 None
             }
@@ -1719,10 +1723,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Request => {
                 // A query by an id of the shared dictionary is kept before any queryable is handed
                 // it, so its replies mirror its key form, whether it is dispatched now or kept.
-                super::queries::QueryFace::keep_query_keys(
-                    &self.records,
-                    &IterationEvent::InPlace(*record),
-                );
+                self.records
+                    .note_requests(&IterationEvent::InPlace(*record));
                 // A publication's subscribers are handed it before its Final is owed, as
                 // zenoh-pico's receive triggers them before it answers the request id; the
                 // session is taken again for that Final.
@@ -4702,7 +4704,7 @@ pub(super) enum OwedOn<'a, L: CoopLinks + 'static, C: ClockSource + 'static> {
     Link(&'a LinkActions<C, SinkOf<L>>),
     /// The group's send part.
     #[cfg(feature = "group")]
-    Group(&'a dyn super::group::GroupPush),
+    Group(&'a super::group::GroupTx<SinkOf<L>, C>),
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowSend<L, C> {

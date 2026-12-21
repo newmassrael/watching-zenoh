@@ -231,7 +231,7 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// (`Legs::own_group`). Nothing by default: only an answer is told a group as an operation's
     /// own message.
     #[cfg(all(feature = "group", feature = "queryable"))]
-    fn answer_group(&self, _push: &dyn super::group::GroupPush) {}
+    fn answer_group(&self, _push: &super::group::GroupTx<D, C>) {}
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) -> bool> SendTo<C, D>
@@ -256,14 +256,14 @@ impl<
         C: ClockSource + 'static,
         D: ?Sized + DynSink,
         F: Fn(&LinkActions<C, D>) -> bool,
-        G: Fn(&dyn super::group::GroupPush),
+        G: Fn(&super::group::GroupTx<D, C>),
     > SendTo<C, D> for Answer<F, G>
 {
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
         (self.link)(actions)
     }
 
-    fn answer_group(&self, push: &dyn super::group::GroupPush) {
+    fn answer_group(&self, push: &super::group::GroupTx<D, C>) {
         (self.group)(push)
     }
 }

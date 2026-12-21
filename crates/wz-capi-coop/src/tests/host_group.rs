@@ -775,7 +775,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
 /// whose schema is past the protocol's `u8` length comes as the Err in its place, the Final after
 /// it. The CONTROL is the reply with a schema of that length, which comes whole. The gets' timeout
 /// is past the wait for their end, so it ends none of them. Turned red by a Final or an Err in a
-/// reply's place not sent on the group (`GroupPush::final_taken`, `GroupPush::reply`).
+/// reply's place not sent on the group (`GroupTx::final_taken`, `GroupTx::reply`).
 #[cfg(all(feature = "threads", feature = "query", feature = "queryable"))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]

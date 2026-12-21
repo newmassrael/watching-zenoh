@@ -8945,7 +8945,7 @@ type LinkTxOf<'a, C, L> = LinkTx<'a, C, SinkOf<L>>;
 fn through_group<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
     tx: LinkTxOf<'_, C, L>,
-    tell: impl FnOnce(&dyn group::GroupPush),
+    tell: impl FnOnce(&group::GroupTx<SinkOf<L>, C>),
 ) {
     if tx.tells_groups() {
         // SAFETY: a hold that tells a group now is an operation's, made under the session's lock,
@@ -11978,7 +11978,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     /// that comes up of the entities a session already holds. Asked once the join's first JOIN has
     /// left: every member drops a frame of a session whose JOIN it has not heard.
     #[cfg(feature = "group")]
-    fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush)
+    fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
     where
         C: Clone;
 
@@ -11990,7 +11990,7 @@ trait Groups<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallba
     fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &dyn group::GroupPush,
+        push: &group::GroupTx<SinkOf<L>, C>,
     ) where
         C: Clone;
 
@@ -12211,7 +12211,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     }
 
     #[cfg(feature = "group")]
-    fn ask_group(&mut self, at: usize, push: &dyn group::GroupPush)
+    fn ask_group(&mut self, at: usize, push: &group::GroupTx<SinkOf<L>, C>)
     where
         C: Clone,
     {
@@ -12231,7 +12231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
     fn ask_liveliness_of(
         &self,
         group: &GroupFace<SinkOf<L>, C, GroupOf<L>, Abi>,
-        push: &dyn group::GroupPush,
+        push: &group::GroupTx<SinkOf<L>, C>,
     ) where
         C: Clone,
     {
@@ -21051,7 +21051,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let reply = replay::Answer {
             link: reply,
-            group: |push: &dyn group::GroupPush| {
+            group: |push: &group::GroupTx<SinkOf<L>, C>| {
                 push.reply(parts);
             },
         };
@@ -21332,7 +21332,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let end = replay::Answer {
             link: end,
-            group: |push: &dyn group::GroupPush| {
+            group: |push: &group::GroupTx<SinkOf<L>, C>| {
                 final_on(
                     direct::OwedOn::Group(push),
                     wz_session_core::session_actions::RoomAsk::Tries,
@@ -21401,7 +21401,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         let end = replay::Answer {
             link: end,
-            group: |push: &dyn group::GroupPush| {
+            group: |push: &group::GroupTx<SinkOf<L>, C>| {
                 if let Some(qos) = owes.take() {
                     let _ = push.final_taken(rid, qos);
                 }

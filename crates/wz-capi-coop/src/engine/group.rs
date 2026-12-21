@@ -1982,7 +1982,7 @@ impl<
     /// Hand `tell` the group's send part by a try of its row's send place under `key`: what an
     /// operation that writes no plan tells the group through (`super::through_group`). Nothing while
     /// another holder has the place, or the place holds no group's.
-    pub(super) fn tell_now(&self, key: PlaceKey<'_>, tell: impl FnOnce(&dyn GroupPush)) {
+    pub(super) fn tell_now(&self, key: PlaceKey<'_>, tell: impl FnOnce(&GroupTx<K, C>)) {
         let Some(row) = self.slot.row_place() else {
             return;
         };
@@ -2235,9 +2235,9 @@ impl<
     /// sent, on a group of shared memory, with the buffer's descriptor for its value
     /// (`Self::ask_shm`).
     #[cfg(feature = "query")]
-    pub(super) fn ask<P: GroupPush + ?Sized>(
+    pub(super) fn ask(
         &self,
-        push: &P,
+        push: &GroupTx<K, C>,
         rid: RequestId,
         keyexpr: &str,
         wire: &WireKey,
@@ -2301,8 +2301,8 @@ impl<
     /// `GroupTx::publish_shm`). The reference the descriptor carries is the members' once the
     /// group took the request, and given back otherwise.
     #[cfg(all(feature = "query", feature = "transport-shm"))]
-    fn ask_shm<P: GroupPush + ?Sized>(
-        push: &P,
+    fn ask_shm(
+        push: &GroupTx<K, C>,
         parts: GetParts<'_>,
         form: wz_session_core::policy::QueryForm,
         buffer: &wz_session_core::extshm::ShmSendHandle,
@@ -2480,7 +2480,7 @@ impl<
 
     /// Tell the group `change` in its own words ([`tell_group`]), through `push`, as its
     /// declarations say. A group whose session ended is told nothing.
-    pub(super) fn tell(&self, push: &dyn GroupPush, change: &Delta<'_>) {
+    pub(super) fn tell(&self, push: &GroupTx<K, C>, change: &Delta<'_>) {
         if !self.has_ended() {
             tell_group(self.declarations(), push, change);
         }
@@ -2490,7 +2490,7 @@ impl<
     /// zenoh-pico asks when it opens its multicast transport
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `z_result_t _z_interest_pull_resource_from_peers(_z_session_t *zn) {`).
-    pub(super) fn ask_keyexprs<P: GroupPush + ?Sized>(&self, push: &P, interest_id: u64) {
+    pub(super) fn ask_keyexprs(&self, push: &GroupTx<K, C>, interest_id: u64) {
         if let Ok(interest) = interest_exact(
             interest_id,
             InterestKinds::KEYEXPRS,
@@ -2899,11 +2899,11 @@ fn unwritable(sent: PushOutcome) -> bool {
     )
 }
 
-/// What a send to a group writes its messages through: the group's send part (`GroupTx`), as a
-/// hold of the group's row's send place reaches it where the read steps each face itself
+/// What a send to a group writes its messages through: the group's send part, as a hold of the
+/// group's row's send place reaches it where the read steps each face itself
 /// (`direct::FaceTx::tell_group`), or as the group's join holds it where each face's session is a
 /// task, which keeps no row's place.
-pub(super) trait GroupPush {
+impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
     /// Send `message`, a message of the session written from its parts and lent for the call,
     /// through the group's stage, as zenoh-pico's put writes a multicast message on its caller's
     /// thread (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -2917,45 +2917,7 @@ pub(super) trait GroupPush {
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     /// What is sent once the group's link was let go is lost with it. A batch window that holds
     /// the message hands it over at its flush.
-    fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome;
-
-    /// The form the group's session writes its Declares in and reads an unstamped one by
-    /// (`SessionLinkActions::declare_form`).
-    fn declare_form(&self) -> DeclareQosExt;
-
-    /// What the session's egress rules answer of the message of `facts` the group is about to
-    /// send, where the session governs its groups (`govern-multicast`): admitted where it does not,
-    /// or where no rule judges what it sends (`egress::group_verdict`).
-    #[cfg(feature = "access-acl-multicast")]
-    fn egress(&self, facts: &JudgedFacts<'_>) -> EgressVerdict;
-
-    /// Whether the group is one of shared memory, which a query whose value lies in a buffer of
-    /// shared memory is sent the descriptor of (`GroupFace::ask_shm`); a put reads its group's own
-    /// mark where it is sent (`GroupTx::publish_shm`).
-    #[cfg(all(feature = "transport-shm", feature = "query"))]
-    fn is_shm(&self) -> bool;
-
-    /// Send one reply to a member's query, its `parts` lent for the call, at once: dropped and
-    /// counted where the socket has no room for it, and answered by the Err in its place where its
-    /// own bytes cannot be written (`MulticastReplySink`).
-    #[cfg(feature = "queryable")]
-    fn reply(&self, parts: &ReplyParts<'_>);
-
-    /// Offer the Final of the query `rid`, of `qos`, at once: whether it is over, taken by the
-    /// group or refused by its codec, which an offer again would refuse the same. One the socket
-    /// had no room for stays in its query's row where the build keeps it there, as a link's Final
-    /// its link had no room for does (`Session::send_answers_owed`), and is counted nowhere; in a
-    /// build that keeps none it is dropped and counted as a reply is.
-    #[cfg(feature = "queryable")]
-    fn final_taken(
-        &self,
-        rid: wz_session_core::wire_id::RequestId,
-        qos: wz_session_core::sample::QosLevel,
-    ) -> bool;
-}
-
-impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPush for GroupTx<K, C> {
-    fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
+    pub(super) fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome {
         #[cfg(wz_tx_coalesce)]
         let leaves_open = self.coalesces();
         #[cfg(wz_tx_coalesce)]
@@ -2975,13 +2937,18 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPush for GroupTx<K, C> 
         sent
     }
 
-    fn declare_form(&self) -> DeclareQosExt {
+    /// The form the group's session writes its Declares in and reads an unstamped one by
+    /// (`SessionLinkActions::declare_form`).
+    pub(super) fn declare_form(&self) -> DeclareQosExt {
         self.actions.declare_form()
     }
 
+    /// What the session's egress rules answer of the message of `facts` the group is about to
+    /// send, where the session governs its groups (`govern-multicast`): admitted where it does not,
+    /// or where no rule judges what it sends (`egress::group_verdict`).
     // Judged at the clock of the group's link, the session's.
     #[cfg(feature = "access-acl-multicast")]
-    fn egress(&self, facts: &JudgedFacts<'_>) -> EgressVerdict {
+    pub(super) fn egress(&self, facts: &JudgedFacts<'_>) -> EgressVerdict {
         let cells = self.cells();
         match cells.egress() {
             Some(chain) => super::egress::group_verdict(
@@ -2994,13 +2961,19 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPush for GroupTx<K, C> 
         }
     }
 
+    /// Whether the group is one of shared memory, which a query whose value lies in a buffer of
+    /// shared memory is sent the descriptor of (`GroupFace::ask_shm`); a put reads its group's own
+    /// mark where it is sent (`GroupTx::publish_shm`).
     #[cfg(all(feature = "transport-shm", feature = "query"))]
-    fn is_shm(&self) -> bool {
+    pub(super) fn is_shm(&self) -> bool {
         self.facts().shm
     }
 
+    /// Send one reply to a member's query, its `parts` lent for the call, at once: dropped and
+    /// counted where the socket has no room for it, and answered by the Err in its place where its
+    /// own bytes cannot be written (`MulticastReplySink`).
     #[cfg(feature = "queryable")]
-    fn reply(&self, parts: &ReplyParts<'_>) {
+    pub(super) fn reply(&self, parts: &ReplyParts<'_>) {
         MulticastReplySink::new(
             StageReplies(self),
             self.actions.declare_form(),
@@ -3009,8 +2982,13 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupPush for GroupTx<K, C> 
         .send_reply_parts(*parts);
     }
 
+    /// Offer the Final of the query `rid`, of `qos`, at once: whether it is over, taken by the
+    /// group or refused by its codec, which an offer again would refuse the same. One the socket
+    /// had no room for stays in its query's row where the build keeps it there, as a link's Final
+    /// its link had no room for does (`Session::send_answers_owed`), and is counted nowhere; in a
+    /// build that keeps none it is dropped and counted as a reply is.
     #[cfg(feature = "queryable")]
-    fn final_taken(
+    pub(super) fn final_taken(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
@@ -4565,15 +4543,19 @@ fn sent_literal(key: &str) -> JudgedKey<'_> {
 /// (`SessionLinkActions`'s `declaration_refused`, `interest_refused`): a refused one is told
 /// nowhere, as a link's is not sent.
 #[cfg(feature = "access-acl-multicast")]
-fn told_refused(push: &dyn GroupPush, kind: JudgedKind, key: Option<&str>) -> bool {
+fn told_refused<K: ?Sized + DynSink, C: ClockSource + 'static>(
+    push: &GroupTx<K, C>,
+    kind: JudgedKind,
+    key: Option<&str>,
+) -> bool {
     push.egress(&JudgedFacts::of_sent(kind, key.map(sent_literal), true)) == EgressVerdict::Refuse
 }
 
 /// Ask the group by `interest_id` for its members' declarations of `kinds` on `key`: the ones
 /// that stand now when `current`, the ones to come when `future`. Best effort: an Interest the
 /// codec cannot write is asked nowhere.
-fn ask(
-    push: &dyn GroupPush,
+fn ask<K: ?Sized + DynSink, C: ClockSource + 'static>(
+    push: &GroupTx<K, C>,
     interest_id: u64,
     kinds: InterestKinds,
     current: bool,
@@ -4614,10 +4596,13 @@ fn ask(
 /// as a put on the group is: a key past the codec's bound is told nowhere. The group keeps no list of what it was asked: a member told
 /// the end of an Interest it was not asked (one asked before this join of the group) has
 /// nothing to end.
-// Out of line and over the send part as a trait object: a change told now and one a plan's leg
-// writes run this one body.
+// Out of line: a change told now and one a plan's leg writes run this one body.
 #[inline(never)]
-fn tell_group(told: GroupDeclarations, push: &dyn GroupPush, change: &Delta<'_>) {
+fn tell_group<K: ?Sized + DynSink, C: ClockSource + 'static>(
+    told: GroupDeclarations,
+    push: &GroupTx<K, C>,
+    change: &Delta<'_>,
+) {
     // The body a retraction names its key by, lent by the declaration until it is sent.
     let mut named = NamedKeyexpr::empty();
     let declaration = match *change {
