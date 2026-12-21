@@ -50,11 +50,12 @@ fn counted(engine: &SimEngine) -> Arc<AtomicUsize> {
     received
 }
 
-/// A session with no read task declares, receives and publishes through the program's steps
-/// alone, each bounded at nothing (only what is ready is read), and none of those steps waits.
-/// The CONTROL is the push waiting at the session's end before any step: nothing is handed to the
-/// subscriber between two steps. Turned red by a read the open starts, by a delivery made outside
-/// a step, and by a step bounded at nothing that waits.
+/// A session with no read task knows its peer as the router it announced itself, by its zid, and
+/// declares, receives and publishes through the program's steps alone, each bounded at nothing
+/// (only what is ready is read), and none of those steps waits. The CONTROL is the push waiting at
+/// the session's end before any step: nothing is handed to the subscriber between two steps.
+/// Turned red by a read the open starts, by a delivery made outside a step, and by a step bounded
+/// at nothing that waits.
 #[test]
 fn a_session_without_its_read_task_round_trips_by_its_steps_alone() {
     let sim = Sim::new(SEED);
@@ -63,6 +64,15 @@ fn a_session_without_its_read_task_round_trips_by_its_steps_alone() {
     assert!(
         !SessionDrive::read_task_is_running(&*engine),
         "the open starts no read task"
+    );
+    assert!(
+        engine.has_router_peer(),
+        "the peer announced itself a router"
+    );
+    assert_eq!(
+        engine.peer_identities(),
+        vec![(vec![ROUTER_ZID; 4], 0)],
+        "and its zid"
     );
     let _open = sim.take_waits();
     let declares_before = router.seen(|s| s.declares);

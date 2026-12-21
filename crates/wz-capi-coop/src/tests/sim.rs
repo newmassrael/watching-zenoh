@@ -60,6 +60,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
+use wz_capi_port::DrivenRun;
 use wz_capi_port::SessionDrive;
 #[cfg(any(
     feature = "push",
@@ -73,7 +93,7 @@ use wz_capi_port::SubscriberSink;
 #[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
 use wz_capi_port::WireKey;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
-use wz_capi_port::{DriveHandle, DrivenOwner, DrivenRun, DrivenTurn};
+use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
@@ -647,7 +667,25 @@ impl NetState {
     /// would end now: a socket ready for what it is waited on for, a wake made, a set that would
     /// end its owner's wait. A handle the stack does not name is waited on for a millisecond at
     /// most (the host driver's `DriveHandle::Unnamed`), so it ends the wait at once here.
-    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
     fn drive_ready(&self, wait: DriveHandle) -> bool {
         match wait {
             DriveHandle::Socket { handle, room } => {
@@ -3582,7 +3620,25 @@ impl Sim {
     /// end now (a handle it waits on ready, or its bound past on the clock), as a driver that waits
     /// on the seat's handles and each owner's set turns them. The owners' turns are the test's
     /// thread's, in an order no thread changes.
-    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
     pub(super) fn hand_team(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
         let pool = self.team_pool(&engine, width);
         let run = engine
@@ -3664,7 +3720,25 @@ impl Sim {
 
     /// A pool `width` owners wide for `engine`, whose owners the world drives (`owner_made`),
     /// the world's stack making readiness sets from here on: the key its owners are made under.
-    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
     fn team_pool(&self, engine: &EngineHold<IpEngine>, width: usize) -> PoolKey {
         self.net.state().makes_sets = true;
         let pool: &'static crate::engine::owners::OwnerPool =
@@ -3798,7 +3872,8 @@ impl Sim {
         );
         // The stand-in's record outlives its session, which a close ends.
         let seen = session.seen.clone();
-        self.hold_stand_in(
+        Self::hold_stand_in(
+            &self.net,
             at,
             zid,
             StandInLink::Running(RunningStandIn::over(session, link)),
@@ -3848,7 +3923,8 @@ impl Sim {
             entropy: SeededEntropy(self.seed ^ STAND_IN_STREAM),
             clock: self.clock(),
         };
-        self.hold_stand_in(
+        Self::hold_stand_in(
+            &self.net,
             at,
             zid,
             StandInLink::Listening(listening),
@@ -3884,40 +3960,18 @@ impl Sim {
         whatami: WhatAmI,
         catch_all: CatchAll,
     ) -> StandIn {
-        let batch = usize::from(super::params(whatami, zid).batch_size);
-        let links = IpLinks::<SimUdpSocket, SimTcpDial>::new(host, SimTcpDial::on(host))
-            .with_tx_buffers(ROUTER_TX_SLOTS, batch);
-        let opened =
-            <StandInLinks as SessionLinks<OneTask>>::open_initiator(&links, Locator::tcp(to))
-                .expect("a session listens where the stand-in dials");
-        let at = self
-            .net
-            .state()
-            .dialled_from(host, to)
-            .expect("the dial made a stream");
-        // Read by the stand-in's record while the session, which owns the link, runs.
-        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
-        let link = unsafe { opened.pump().reference() };
-        let session = StandInSession::start(
-            wz_runtime_coop::ip_link::opened_behind_tables(opened),
-            StandInNode {
-                zid,
-                whatami,
-                role: SessionRole::Initiator,
-                catch_all,
-                lease_ms: ROUTER_LEASE_MS,
-            },
-            Arc::new(Mutex::new(Seen::default())),
-            SeededEntropy(self.seed ^ STAND_IN_STREAM),
-            self.clock(),
-        );
-        let seen = session.seen.clone();
-        self.hold_stand_in(
-            at,
-            zid,
-            StandInLink::Running(RunningStandIn::over(session, link)),
-            seen,
-        )
+        self.dialler().tcp(host, to, zid, whatami, catch_all)
+    }
+
+    /// The world's dialling stand-ins as a hook holds them ([`Dialler`]): what a hook running
+    /// inside a wait of a read begins a dial with.
+    #[cfg(feature = "listen")]
+    pub(super) fn dialler(&self) -> Dialler {
+        Dialler {
+            net: self.net.clone(),
+            clock: self.clock(),
+            seed: self.seed,
+        }
     }
 
     /// [`Self::tcp_stand_in_dialling`] over UDP: a stand-in that dials the session listening on a
@@ -3931,47 +3985,14 @@ impl Sim {
         zid: u8,
         whatami: WhatAmI,
     ) -> StandIn {
-        let batch = usize::from(super::params(whatami, zid).batch_size);
-        let links = IpLinks::<SimUdpSocket, SimTcpDial>::new(host, SimTcpDial::on(host))
-            .with_tx_buffers(ROUTER_TX_SLOTS, batch);
-        let opened =
-            <StandInLinks as SessionLinks<OneTask>>::open_initiator(&links, Locator::udp(to))
-                .expect("the stand-in binds a datagram address to dial from");
-        let at = self
-            .net
-            .state()
-            .bound_last_on(host)
-            .expect("the dial bound a datagram address");
-        // Read by the stand-in's record while the session, which owns the link, runs.
-        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
-        let link = unsafe { opened.pump().reference() };
-        let session = StandInSession::start(
-            wz_runtime_coop::ip_link::opened_behind_tables(opened),
-            StandInNode {
-                zid,
-                whatami,
-                role: SessionRole::Initiator,
-                catch_all: CatchAll::None,
-                lease_ms: ROUTER_LEASE_MS,
-            },
-            Arc::new(Mutex::new(Seen::default())),
-            SeededEntropy(self.seed ^ STAND_IN_STREAM),
-            self.clock(),
-        );
-        let seen = session.seen.clone();
-        self.hold_stand_in(
-            at,
-            zid,
-            StandInLink::Running(RunningStandIn::over(session, link)),
-            seen,
-        )
+        self.dialler().udp(host, to, zid, whatami)
     }
 
     /// A stand-in accepting at `at`, the node `zid` (four bytes of it), whose session is where
     /// `link` says, recording in `seen`, held by the world, which turns it until it is let go of.
-    /// None is made of a session's zid ([`zids_apart`]).
+    /// None is made of a session's zid ([`zids_apart`]). On `net`, the simulation's network.
     fn hold_stand_in(
-        &self,
+        net: &Net,
         at: SocketAddr,
         zid: u8,
         link: StandInLink,
@@ -3989,7 +4010,7 @@ impl Sim {
             frozen: Cell::new(false),
             #[cfg(feature = "link-times")]
             freezes_answered: Cell::new(false),
-            net: self.net.clone(),
+            net: net.clone(),
             at,
         });
         WORLD.with(|world| {
@@ -4415,12 +4436,7 @@ impl Sim {
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "threads",
-        any(
-            all(not(wz_one_lock), not(wz_owners)),
-            all(wz_leaders, any(wz_owners, not(feature = "read-team"))),
-            all(wz_owners, feature = "driven-reader")
-        )
+        feature = "threads"
     ))]
     pub(super) fn read_task_at_each_rest(
         &self,
@@ -4950,6 +4966,108 @@ impl Sim {
     }
 }
 
+/// The world's dialling stand-ins ([`Sim::tcp_stand_in_dialling`], [`Sim::udp_stand_in_dialling`])
+/// as a hook holds them ([`Sim::dialler`]): the simulation's network, clock and seed, and not its
+/// end. A hook a test runs inside a wait of a read begins a dial with it, which connects at once
+/// and is turned by the world's turns, so the wait finds the port it waits on ready with no open
+/// waiting on the test's thread.
+#[cfg(feature = "listen")]
+#[derive(Clone)]
+pub(super) struct Dialler {
+    net: Net,
+    clock: SetClock,
+    seed: u64,
+}
+
+#[cfg(feature = "listen")]
+impl Dialler {
+    /// [`Sim::tcp_stand_in_dialling_with`].
+    pub(super) fn tcp(
+        &self,
+        host: IpAddr,
+        to: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+        catch_all: CatchAll,
+    ) -> StandIn {
+        let batch = usize::from(super::params(whatami, zid).batch_size);
+        let links = IpLinks::<SimUdpSocket, SimTcpDial>::new(host, SimTcpDial::on(host))
+            .with_tx_buffers(ROUTER_TX_SLOTS, batch);
+        let opened =
+            <StandInLinks as SessionLinks<OneTask>>::open_initiator(&links, Locator::tcp(to))
+                .expect("a session listens where the stand-in dials");
+        let at = self
+            .net
+            .state()
+            .dialled_from(host, to)
+            .expect("the dial made a stream");
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
+        let session = StandInSession::start(
+            wz_runtime_coop::ip_link::opened_behind_tables(opened),
+            StandInNode {
+                zid,
+                whatami,
+                role: SessionRole::Initiator,
+                catch_all,
+                lease_ms: ROUTER_LEASE_MS,
+            },
+            Arc::new(Mutex::new(Seen::default())),
+            SeededEntropy(self.seed ^ STAND_IN_STREAM),
+            self.clock.clone(),
+        );
+        let seen = session.seen.clone();
+        Sim::hold_stand_in(
+            &self.net,
+            at,
+            zid,
+            StandInLink::Running(RunningStandIn::over(session, link)),
+            seen,
+        )
+    }
+
+    /// [`Sim::udp_stand_in_dialling`].
+    #[cfg(feature = "udp-listen")]
+    pub(super) fn udp(&self, host: IpAddr, to: SocketAddr, zid: u8, whatami: WhatAmI) -> StandIn {
+        let batch = usize::from(super::params(whatami, zid).batch_size);
+        let links = IpLinks::<SimUdpSocket, SimTcpDial>::new(host, SimTcpDial::on(host))
+            .with_tx_buffers(ROUTER_TX_SLOTS, batch);
+        let opened =
+            <StandInLinks as SessionLinks<OneTask>>::open_initiator(&links, Locator::udp(to))
+                .expect("the stand-in binds a datagram address to dial from");
+        let at = self
+            .net
+            .state()
+            .bound_last_on(host)
+            .expect("the dial bound a datagram address");
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
+        let session = StandInSession::start(
+            wz_runtime_coop::ip_link::opened_behind_tables(opened),
+            StandInNode {
+                zid,
+                whatami,
+                role: SessionRole::Initiator,
+                catch_all: CatchAll::None,
+                lease_ms: ROUTER_LEASE_MS,
+            },
+            Arc::new(Mutex::new(Seen::default())),
+            SeededEntropy(self.seed ^ STAND_IN_STREAM),
+            self.clock.clone(),
+        );
+        let seen = session.seen.clone();
+        Sim::hold_stand_in(
+            &self.net,
+            at,
+            zid,
+            StandInLink::Running(RunningStandIn::over(session, link)),
+            seen,
+        )
+    }
+}
+
 impl Drop for Sim {
     fn drop(&mut self) {
         // An owner let go of gives its faces back to its session, which reaches the network.
@@ -5043,7 +5161,26 @@ impl Drop for HandedSession {
 /// turns its driven read and the owners its pool made. Let go of, the world stops turning it,
 /// each owner gives its faces back to the session's seat as an owner whose executor went does, the
 /// run ends, and the session closes.
-#[cfg(all(wz_owners, feature = "driven-reader"))]
+// Built where a test hands the world a team (`Sim::hand_team`, `Sim::hand_owners`).
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
 pub(super) struct TeamSession {
     engine: EngineHold<IpEngine>,
     /// The run the team is armed in: the driven read's, or the one the test reads the seat in as
@@ -5100,7 +5237,25 @@ struct TurnedOwner {
     ended: bool,
 }
 
-#[cfg(all(wz_owners, feature = "driven-reader"))]
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
 impl TeamSession {
     /// How many owners its pool made.
     // Read by the tests of a joined link's owner alone (`tests::multilink_join`).
@@ -5136,7 +5291,25 @@ impl TeamSession {
     }
 }
 
-#[cfg(all(wz_owners, feature = "driven-reader"))]
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
 impl core::ops::Deref for TeamSession {
     type Target = IpEngine;
 
@@ -5145,7 +5318,25 @@ impl core::ops::Deref for TeamSession {
     }
 }
 
-#[cfg(all(wz_owners, feature = "driven-reader"))]
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
 impl Drop for TeamSession {
     fn drop(&mut self) {
         drop(self.turned.take());
