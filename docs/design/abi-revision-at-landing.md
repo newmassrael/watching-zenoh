@@ -1,7 +1,6 @@
 # ABI numbers assigned at landing
 
-Status: approved 2026-12-05, with the decisions of section 10. Acceptance criteria are fixed in
-section 8 before any code.
+Status: built; the decisions are section 10, the acceptance criteria section 8.
 
 ## 1. The problem
 
@@ -61,7 +60,7 @@ approved_by = "..."             # required for "meaning" and "break", refused fo
 adds    = ["reassembly-router"] # optional: capabilities to number, catalog ids
 retires = ["tx-probe"]          # optional: capabilities to retire, catalog ids
 turns_on = ["peer-slots"]       # optional: numbered capabilities an arm's profile turns on
-release = false                 # optional: the current major has shipped (section 4.4)
+release = false                 # optional: mark the current major released (section 4.2)
 ```
 
 - `summary` becomes the revision's line of history (what `revision.rs` prose says today).
@@ -83,13 +82,12 @@ release = false                 # optional: the current major has shipped (secti
   so its `ZEXT_FEATURE_*` macro, or the zenoh-pico switch its `maps` rows give it, moves from 0
   to 1 in that arm's `config.h`: the arm gains the doors under that guard, which is an addition
   to that arm's ABI and a revision of its own, said to a reader by the record's summary.
-- A translation of what a revision says is no part of a record: a manual of the library is its
-  package maker's, made from the reference facts `capi_manual.py --export` writes, where each
-  revision's words carry the hash a translation of them is keyed by.
+- A translation of what a revision says is no part of a record: it is keyed by the hash each
+  revision's words carry in the reference facts `capi_manual.py --export` writes.
 - A header comment that says when a door arrived names the record that brought it where the
   number goes ("Since revision @abi-revision(<record>)."), and keeps it: the register's row that
-  lists the record is the revision, and the copy a package ships has the number written in
-  (`scripts/lib/capi_headers.py`; docs/design/derived-values-in-derived-files.md). Code never
+  lists the record is the revision, and the header copy `scripts/lib/capi_headers.py` writes has
+  the number written in ( docs/design/derived-values-in-derived-files.md). Code never
   names a revision or an id as a literal; it names the constant.
 
 ## 4. Who assigns, and when
@@ -122,7 +120,7 @@ All the pending records of one candidate are one landing and make one revision:
 
 - **revision**: the register's last revision + 1.
 - **major**: the register's current major, + 1 when a record is a `"break"` and the current
-  major is a released one. A break of a major no release has shipped moves the revision alone
+  major is marked released. A break of a major not marked released moves the revision alone
   (as `capi_abi_baseline_gate.py` section "The ABI major" rules today), so two lanes that each
   break the same unreleased major do not move it twice.
 - **capability ids**: for each id of `adds`, records in name order and ids in the order the record
@@ -144,7 +142,7 @@ All the pending records of one candidate are one landing and make one revision:
 5. deletes the pending records.
 
 A candidate with no pending record is not filed, so nothing above reads its headers. What such a
-candidate can still move is a capability macro, by a profile of the release library that turns the
+candidate can still move is a capability macro, by a profile that turns the
 capability on: `capi_abi_baseline_gate.py --macros <base>..<commit>` reads each arm's macros from
 its profile and refuses one the baselines record otherwise and no record names, with no compiler.
 The preflight of `scripts/land.sh` asks it of the item and gate 1j of the pre-push hook of the filed
@@ -236,25 +234,25 @@ verification to minutes):
 6. **public words**: what each revision says to a reader (its last correction's words, else its
    own), the reasons the baselines record and what each pending record says hold public names alone:
    no path of the repository, no file, module or type of a source tree, no option of a program, no
-   commit, round or debt item, and no name of wz's that the family's shipped headers do not hold.
+   commit, round or debt item, and no name of wz's that the family's public headers do not hold.
    What is public is read from those headers, so no list is kept. A filed revision that says one is
    corrected by a correction record; the row itself never changes. The name of each role of the
    library's threads is read where the sources declare it (`ThreadRole::new("<role>")`) and held to
-   the rules a package holds the library's bytes to (`shipped_names.py`), since a debugger and the
-   host's process tools show it and the library that ships holds it: a role named by the core is
+   the rules the library's bytes are held to (`shipped_names.py`), since a debugger and the
+   host's process tools show it and the built library holds it: a role named by the core is
    refused, and one in the extension's namespace (`zext-<what it does>`) is public. A role is the
    one way a thread of a library is named, whichever engine starts it: a source of any crate that
    builds a thread of std's itself, names a runtime's workers or hands the system a name is refused,
    unless it is listed with why no library holds it (`NAMED_PAST_A_ROLE`). The comments of
-   the headers a family ships are held to public names too, where the headers of a library shipped
-   beside them and the package's examples are public as well; a header no package ships
-   (`zext_testing.h`) is not read. The headers of the libraries a release ships beside them that no
+   a family's public headers are held to public names too, where the public headers of a library
+   built beside them and the examples are public as well; a header that is not public
+   (`zext_testing.h`) is not read. The public headers of the libraries built beside them that no
    register numbers (the dissection's and the replay's) name no path, file, module, round, commit or
-   debt item of this repository and no name of wz's that no shipped header holds; they describe
+   debt item of this repository and no name of wz's that no public header holds; they describe
    zenoh's messages, so a type, a citation of a file of zenoh's public repository, a value of
    hexadecimal digits in quotes or cut short and an address are public there. And a name of an API
    (`zext_*`, `z_*`, `zp_*`, `ze_*`, `zc_*`) that a comment of any of those headers says is one a
-   program can use: a header shipped with it declares it, a header of the pico ABI does, or it is
+   program can use: a public header beside it declares it, a header of the pico ABI does, or it is
    zenoh-pico's or zenoh-c's own, which is read from the baselines and the sources of the library that
    exports it, since their headers are not in this repository. A name with a part left open
    (`zext_X_options_default`, `z_ring_channel_*_new`) is held to be the shape of one that is there;
@@ -262,7 +260,7 @@ verification to minutes):
    refuses a push to `main` whose commit holds a file under `docs/abi/pending/`.
 
 `capi_abi_baseline_gate.py` keeps every rule it has; it reads the revision, major and released
-majors from the generated file through the package script's readers, as today from `revision.rs`.
+majors from the generated file through `pico_windows_package.py`'s readers, as today from `revision.rs`.
 It also holds the declared kind to the headers (its section "Declared changes"), over every arm
 and target and the records of one landing together: a break the probe finds needs a
 `"break"` record, an addition needs an `"addition"` or a `"break"`, an `"addition"` needs a new
@@ -337,25 +335,6 @@ directory) or a named test, which the step that implements it adds:
   landing's numbers alone. `abi_register.py --selftest` holds that a meaning keeps a released
   major and that the revision's line carries the approval.
 
-## 9. Steps, each landing alone
-
-None of them needs a lane to run `generate`: the first writes the generated files once, with the
-numbers main holds today, and from the second on only the filer writes them.
-
-1. The register, backfilled from `revision.rs` prose (revisions 2 to 19; revision 1 is the
-   first), `zext/version.h` (ids 1 to 109, retired 79 and 83 at 18) and `capability.rs`, with
-   `since` where the prose names the revision that gave an id (104 to 109);
-   `abi_register.py` with `assign`, `generate`, `--check` and `--selftest`; the three
-   generated files, `zext/version.h`, `revision.rs` and `capability.rs` including them; the
-   readers moved (`pico_windows_package.REVISION_RS`, `wz-cdylib-build`'s
-   `PICO_REVISION_SOURCE`). No number and no baseline byte changes (AC6). AC1, AC2, AC3, AC4,
-   AC7 (gates 1 to 5) and AC8, and the numbering half of AC5, held by the selftest.
-2. `file`, the `abi-file` action with the pinned zig as its declared need and its derive, the
-   pre-commit and pre-push hooks (AC5 on a temporary git repository, AC7 gate 6, AC9).
-3. The prose: rule V1 and D1 of `zext-conventions.md`, `capi-abi-baseline.md`, the docstring of
-   `capi_abi_baseline_gate.py` and the table of `abi_stamp_gate.py` say where the numbers come
-   from.
-
 ## 10. Decisions (2026-12-05)
 
 - **The baselines are written at landing**, by the probe. The pinned zig is a declared need of
@@ -364,10 +343,6 @@ numbers main holds today, and from the second on only the filer writes them.
   baseline JSON with the numbers rewritten without the probe, was rejected: the baseline that
   lands would then be judged against the lane's base and not against the tip it lands on, and a
   merge of facts no compiler read is the hand edit this design removes.
-- **One landing is one revision**, whatever the number of records it carries.
-- **A lane never runs `generate`.** It writes its pending record and its `@abi-revision(<record>)`
-  tokens only; the generated files and baselines are written at landing. The verification of a
-  lane runs `generate` and `--check` (section 6.1).
 
 ## 11. Not in scope
 
