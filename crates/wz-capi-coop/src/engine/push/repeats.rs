@@ -335,8 +335,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the Pushes at the front of `rest`, the records of a frame not read yet, for as long as
-    /// each repeats one `repeats` keeps, to their subscribers through `run`, until `stops` answers
-    /// that none is handed so from the next on: how many bytes those handed lie in.
+    /// each repeats one `repeats` keeps, to their subscribers through `run`, until the frame's
+    /// records end or `stops` answers that none is handed so from the next on: how many bytes those
+    /// handed lie in.
     pub(in crate::engine) fn hand_repeats(
         &self,
         repeats: &mut PushRepeats<Abi>,
@@ -346,9 +347,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         stops: impl Fn() -> bool,
     ) -> usize {
         let mut left = rest;
-        while self
-            .hand_stretch(repeats, run, &mut left, (reliable, priority), &stops)
-            .is_some()
+        // A stretch that ends at the frame's end leaves nothing to ask another of.
+        while !left.is_empty()
+            && self
+                .hand_stretch(repeats, run, &mut left, (reliable, priority), &stops)
+                .is_some()
         {}
         rest.len().saturating_sub(left.len())
     }
@@ -369,6 +372,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (reliable, priority): (bool, Priority),
         stops: &impl Fn() -> bool,
     ) -> Option<()> {
+        #[cfg(test)]
+        self.takes.stretches.fetch_add(1, Ordering::Relaxed);
         // Read before what it stands on: an event told after this is read between two Pushes, and
         // one told before it wrote what is asked below before it was told.
         let cut_at = self.runs_cut();

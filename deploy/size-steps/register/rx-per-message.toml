@@ -8,7 +8,8 @@ families = ["inbound"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl"
 # Judged on instructions per received message (pico-opcount), its bytes recorded per step.
-# Steps: RX-1 (the face read once per Push) is step 1; RX-3 to RX-6 follow; RX-2 is withdrawn,
-# the actions handle of this form counting nothing (note 4.2). RX-3 lands with PC-3.
+# Steps: RX-1 (the face read once per Push) is step 1; RX-4 (no stretch of a run asked past its
+# frame's end, row rx-per-message-4) is step 2; RX-3, RX-5 and RX-6 follow; RX-2 is withdrawn, the actions handle of this
+# form counting nothing (note 4.2). RX-3 lands with PC-3.
 estimate = [-1500, 200]
 deletes = ["peer_class", "peer_link", "run_rx's clock per unit", "SessionTables::pin's second plan read"]

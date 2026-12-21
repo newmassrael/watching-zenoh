@@ -11,6 +11,8 @@
 use crate::bounded::{BoundedString, Static};
 use crate::driver_loop::InPlaceRecord;
 use crate::qos::Priority;
+use crate::reliability::Reliability;
+use crate::sample::QosLevel;
 use crate::sample_kind::SampleKind;
 use crate::sink::SampleRef;
 use crate::wireexpr_resolve::ViewedParts;
@@ -20,7 +22,7 @@ use crate::wireexpr_resolve::ViewedParts;
 const KEPT_BYTES: usize = 80;
 
 /// A plain Put one link's frame carried, kept to be known again by its bytes: the bytes before its
-/// payload's length, and the sample it was handed as, its payload apart. Kept in two steps, as its
+/// payload's length, and what the sample it was handed as said beside its key and its payload. Kept in two steps, as its
 /// sample is made before its reader knows where its bytes end: [`Self::note`], then [`Self::keep`].
 pub struct RepeatedPush {
     /// The bytes before the payload's length, `0` of them where nothing is kept.
@@ -32,8 +34,16 @@ pub struct RepeatedPush {
     reliable: bool,
     priority: Priority,
     key: BoundedString<KEPT_BYTES, Static>,
-    /// The sample, its key and payload empty.
-    sample: SampleRef<'static>,
+    /// What the Push noted said beside its key and its payload, which every Push that begins with
+    /// its bytes says the same ([`says_no_more`]): the rest of its sample is empty.
+    reliability: Reliability,
+    qos: Option<QosLevel>,
+    #[cfg(feature = "pubsub-ts-stack")]
+    routed: bool,
+    #[cfg(feature = "link-peer")]
+    link_peer: Option<crate::session_zid::SessionZid>,
+    #[cfg(feature = "alloc")]
+    plain: bool,
 }
 
 impl Default for RepeatedPush {
@@ -52,12 +62,14 @@ impl RepeatedPush {
             reliable: false,
             priority: Priority::DEFAULT,
             key: BoundedString::new_static(),
-            sample: SampleRef::new(
-                "",
-                &[],
-                SampleKind::Put,
-                crate::reliability::Reliability::BestEffort,
-            ),
+            reliability: Reliability::BestEffort,
+            qos: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            routed: false,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
+            #[cfg(feature = "alloc")]
+            plain: false,
         }
     }
 
@@ -83,15 +95,28 @@ impl RepeatedPush {
         if !peers || sample.payload.is_empty() || sample.keyexpr.len() > KEPT_BYTES {
             return false;
         }
-        let Some(standing) = standing(sample) else {
+        if !says_no_more(sample) {
             return false;
-        };
+        }
         self.forget();
         self.key.clear();
         if self.key.push_str(sample.keyexpr).is_err() {
             return false;
         }
-        self.sample = standing;
+        self.reliability = sample.reliability;
+        self.qos = sample.qos;
+        #[cfg(feature = "pubsub-ts-stack")]
+        {
+            self.routed = sample.routed;
+        }
+        #[cfg(feature = "link-peer")]
+        {
+            self.link_peer = sample.link_peer;
+        }
+        #[cfg(feature = "alloc")]
+        {
+            self.plain = sample.plain;
+        }
         self.reliable = record.reliable();
         self.priority = record.priority();
         self.noted = Some(sample.payload.len());
@@ -131,11 +156,26 @@ impl RepeatedPush {
     /// The sample of the Push kept, its payload `payload`.
     #[inline]
     pub fn sample<'r>(&'r self, payload: &'r [u8]) -> SampleRef<'r> {
-        SampleRef {
-            keyexpr: self.key.as_str(),
+        let mut sample = SampleRef::new(
+            self.key.as_str(),
             payload,
-            ..self.sample
+            SampleKind::Put,
+            self.reliability,
+        );
+        sample.qos = self.qos;
+        #[cfg(feature = "pubsub-ts-stack")]
+        {
+            sample.routed = self.routed;
         }
+        #[cfg(feature = "link-peer")]
+        {
+            sample.link_peer = self.link_peer;
+        }
+        #[cfg(feature = "alloc")]
+        {
+            sample.plain = self.plain;
+        }
+        sample
     }
 }
 
@@ -176,9 +216,10 @@ fn front_of(wire: &[u8], payload: usize) -> Option<&[u8]> {
     })
 }
 
-/// What `sample` says beside its key and its payload, where every Push that begins with its bytes
-/// says the same: `None` for one that says more than a plain Put does.
-fn standing(sample: &SampleRef<'_>) -> Option<SampleRef<'static>> {
+/// Whether `sample` says nothing beside its key, its payload and what [`RepeatedPush`] keeps of it,
+/// where every Push that begins with its bytes says the same: `false` for one that says more than
+/// a plain Put does.
+fn says_no_more(sample: &SampleRef<'_>) -> bool {
     let plain = sample.kind == SampleKind::Put
         && sample.encoding.is_none()
         && sample.timestamp.is_none()
@@ -190,24 +231,7 @@ fn standing(sample: &SampleRef<'_>) -> Option<SampleRef<'static>> {
     let plain = plain && sample.payload_shared.is_none() && sample.frame.is_none();
     #[cfg(feature = "sample-verdict")]
     let plain = plain && sample.verdict.is_none();
-    if !plain {
-        return None;
-    }
-    let mut standing = SampleRef::new("", &[], SampleKind::Put, sample.reliability);
-    standing.qos = sample.qos;
-    #[cfg(feature = "pubsub-ts-stack")]
-    {
-        standing.routed = sample.routed;
-    }
-    #[cfg(feature = "link-peer")]
-    {
-        standing.link_peer = sample.link_peer;
-    }
-    #[cfg(feature = "alloc")]
-    {
-        standing.plain = sample.plain;
-    }
-    Some(standing)
+    plain
 }
 
 // A Push is read back as a record only where a build reads Pushes (`RecordView::Push`).
@@ -370,6 +394,30 @@ mod tests {
         }
         assert!(rest.is_empty(), "each record's bytes are left behind");
         assert!(frame.read(rest).is_none());
+    }
+
+    /// A repeat is handed with what the Push kept said beside its key and its payload, its
+    /// reliability and its QoS, and nothing else of a sample. Red on a repeat that loses either, or
+    /// that carries a part of a sample the kept Push did not say.
+    #[test]
+    fn a_repeat_says_what_its_kept_push_said_beside_its_key() {
+        let first = put(b"one");
+        let mut kept = RepeatedPush::new();
+        let said = SampleRef {
+            qos: Some(crate::sample::QosLevel { raw: 0x15 }),
+            ..SampleRef::new("demo/q", b"one", SampleKind::Put, Reliability::BestEffort)
+        };
+        assert!(note(&mut kept, &first, &said));
+        assert!(kept.keep(&first));
+        let sample = kept.sample(b"two");
+        assert_eq!(sample.keyexpr, "demo/q");
+        assert_eq!(sample.payload, b"two");
+        assert!(sample.kind == SampleKind::Put);
+        assert_eq!(sample.reliability, Reliability::BestEffort);
+        assert_eq!(sample.qos.map(|qos| qos.raw), Some(0x15));
+        assert!(sample.held.is_none() && sample.payload_cell.is_none());
+        assert!(sample.encoding.is_none() && sample.timestamp.is_none());
+        assert!(sample.attachment.is_none() && sample.source_info.is_none());
     }
 
     /// A Put that says more than its key, its QoS and its payload is not kept, nor one whose key
