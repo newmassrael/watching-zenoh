@@ -8215,6 +8215,21 @@
       "carry_forward_bullets": [
         "Defect fix judged on correctness; no lock is taken on the release path that a sender can hold."
       ]
+    },
+    "Round 6723": {
+      "decision_summary": "Hosted-red repayments: verify gates read what the code states, CI legs point at the tests that exist, and the retired script is left to its port.",
+      "changes_bullets": [
+        "Gate and leg fixes from the hosted-red lane; the retired gate_reason_claims.py is restored byte for byte to main's version."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2220 passed, 15 known, 0 new on 5320fb0b21; retired_script_gate --check rc 0 on the tip; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fixes judged on correctness; no image changes."
+      ]
     }
   },
   "inventory_entries": {
