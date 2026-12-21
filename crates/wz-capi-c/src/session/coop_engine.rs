@@ -1227,11 +1227,6 @@ fn open_planned(
         #[cfg(feature = "config-drive")]
             drive: _,
     } = keeps;
-    // The limits the links over the program's transport hold their queues to.
-    #[cfg(feature = "app-transport")]
-    let app_limits = plan.session_limits;
-    #[cfg(feature = "rx-callback-offload")]
-    let limits = plan.session_limits;
     // The program's word that its time moved on, which ends a read's wait beside the session's
     // links; none for a session on the host's clock, which moves by itself.
     #[cfg(feature = "time-base")]
@@ -1317,6 +1312,7 @@ fn open_planned(
     let groups = plan.groups.clone();
     let PlannedOpen {
         config,
+        limits,
         policy,
         session: defaults,
         admin_space,
@@ -1448,7 +1444,7 @@ fn open_planned(
     let links: Links = match transport {
         Some(transport) => {
             let app = wz_capi_coop::app_link::AppLinks::new(
-                wz_session_core::app_transport::SessionTransport::new(transport, &app_limits),
+                wz_session_core::app_transport::SessionTransport::new(transport, &limits),
             )
             .counted_by::<wz_capi_coop::LinkCount>()
             .placed_in::<Place>()
@@ -1487,7 +1483,7 @@ fn open_planned(
         links,
         clock,
         host::entropy(),
-        wz_capi_coop::open_source::OpenInput::of(config, &dial_views, &listen_views)
+        wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
             .joining(&group_views),
         policy,
         key_ids,

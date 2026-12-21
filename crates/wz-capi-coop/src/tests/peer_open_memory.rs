@@ -188,13 +188,18 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
     ];
     for (name, memory) in memories {
         let listen = ["tcp/127.0.0.1:0"];
-        let PlannedOpen { config, policy, .. } = planned(&[], &listen);
+        let PlannedOpen {
+            config,
+            limits,
+            policy,
+            ..
+        } = planned(&[], &listen);
         let before = resident_kib();
         let engine = Engine::assemble(
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            OpenInput::of(config, &[], &listen),
+            OpenInput::of(config, &limits, &[], &listen),
             policy,
             OpenKeyIds::none(),
             OpenStorage {

@@ -871,7 +871,11 @@ fn read_event<Router: RxReassembly, H: EventSink>(
             hand.event(IterationEvent::Poll(&outcome));
         }
         LinkEvent::Lost { cause } => {
-            let outcome = wz_session_core::drive::dispatch_link_lost(engine, cause);
+            let outcome = wz_session_core::drive::dispatch_link_lost(
+                engine,
+                cause,
+                &mut wz_session_core::driver_loop::Unread,
+            );
             hand.event(IterationEvent::Poll(&outcome));
         }
     }
@@ -1872,7 +1876,11 @@ impl SessionDrive {
         // R2922 — raise what the session was asked from OUTSIDE this loop (a
         // rail close) before anything else this iteration; the selects of the
         // wait wake on the same slot, so a request reaches a parked loop at once.
-        if wz_session_core::drive::check_out_of_band(actions, engine) {
+        if wz_session_core::drive::check_out_of_band(
+            actions,
+            engine,
+            &mut wz_session_core::driver_loop::Unread,
+        ) {
             return Head::Again;
         }
         // R311im — abort + reclaim any reassembly chain past its deadline.
@@ -2011,7 +2019,11 @@ impl SessionDrive {
         self.armed_ms = None;
         match kind {
             Some(event) => {
-                wz_session_core::drive::step_session(engine, event);
+                wz_session_core::drive::step_session(
+                    engine,
+                    event,
+                    &mut wz_session_core::driver_loop::Unread,
+                );
                 false
             }
             None => ![liveness_deadline(actions), (hooks.next_extra_deadline)()]
@@ -6934,7 +6946,7 @@ mod link_priority_tests {
     fn a_keepalive_goes_at_control_and_a_close_at_background() {
         use wz_session_core::close_reason::CloseReason;
         let (actions, driver) = crate::test_fixtures::recording_actions();
-        let _ = actions.send_keep_alive();
+        let _ = actions.send_keep_alive(&mut wz_session_core::driver_loop::Unread);
         actions.send_close_with_reason(CloseReason::Generic);
         assert_eq!(driver.frame_count(), 2);
         assert_eq!(driver.frame_priority(0), Priority::Control);

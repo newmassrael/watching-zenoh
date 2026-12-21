@@ -5552,7 +5552,7 @@ unsafe fn place_session(
     let joins_a_group = group.is_some();
     #[cfg(not(feature = "multicast-transport"))]
     debug_assert!(!joins_a_group);
-    // The limits are read where the snapshots hold them, and copied once, into the engine's config.
+    // The limits are read where the snapshots hold them, and written once, into the session.
     let limits = snapshots.limits();
     let (tx_queue, sn_resolution) = pico_link_policy(&policy, limits);
     let link_rx = pico_link_rx(&policy, limits);
@@ -5699,30 +5699,14 @@ unsafe fn place_session(
     let program_time = None::<&()>;
     #[cfg(feature = "app-transport")]
     let app_transport = app_transport.map(|transport| (transport, app_clock(program_time)));
-    let links = session_links(LinkSources {
-        limits,
-        #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        tls: host_tls,
-        #[cfg(feature = "link-dtls")]
-        dtls,
-        #[cfg(feature = "transport-link-quic")]
-        quic,
-        policy: &policy,
-        #[cfg(feature = "transport-link-ws")]
-        accept_pending,
-        #[cfg(feature = "app-transport")]
-        app_transport,
-        #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-        both_stacks: stacks == crate::link_settings::SessionStacks::Both,
-    });
     // Where the arena and its rows come from is the build's (`PRESET_OPEN`), over the stack of
     // links the config chose, or over both, whose cells hold a link of either.
     #[cfg(feature = "app-transport")]
-    let storage = match &links {
-        PicoLinks::Left(_) => PRESET_OPEN.over_host(),
-        PicoLinks::Right(_) => PRESET_OPEN.over_app(),
+    let storage = match &app_transport {
+        None => PRESET_OPEN.over_host(),
         #[cfg(feature = "link-settings")]
-        PicoLinks::Both(_) => PRESET_OPEN.over_both(),
+        Some(_) if stacks == crate::link_settings::SessionStacks::Both => PRESET_OPEN.over_both(),
+        Some(_) => PRESET_OPEN.over_app(),
     };
     #[cfg(not(feature = "app-transport"))]
     let storage = PRESET_OPEN.over_host();
@@ -5789,7 +5773,24 @@ unsafe fn place_session(
     let entropy = crate::coop_host::entropy();
     let reconnect = pico_reconnect(&policy, limits, dial_whatami);
     let assembled = Engine::assemble(
-        links,
+        // Made as the argument itself, never a value of this frame that is read and then handed
+        // on: a value read once is copied where it is handed on by value.
+        session_links(LinkSources {
+            limits,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            tls: host_tls,
+            #[cfg(feature = "link-dtls")]
+            dtls,
+            #[cfg(feature = "transport-link-quic")]
+            quic,
+            policy: &policy,
+            #[cfg(feature = "transport-link-ws")]
+            accept_pending,
+            #[cfg(feature = "app-transport")]
+            app_transport,
+            #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+            both_stacks: stacks == crate::link_settings::SessionStacks::Both,
+        }),
         clock,
         entropy,
         wz_capi_coop::open_source::OpenInput {
@@ -5902,11 +5903,10 @@ unsafe fn place_session(
                 sample_judge: None,
                 // zenoh-pico keeps no transport counters.
                 stats: None,
-                // The session limits the config states, which the engine's tables are held to.
-                // Last, so they are copied once, from where the reading stated them into the
-                // config: a field read before a call that follows it is first copied aside.
-                limits: *limits,
             },
+            // The session limits the config states, which the engine's tables are held to, where
+            // the reading stated them: the open writes them once, into the session.
+            limits,
             endpoints: unicast_endpoints(&dial_views, &listen_text, groups),
             // What each link states apart from the session's, which the session holds and reads
             // where it makes each link and joins each group.
@@ -7434,11 +7434,10 @@ pub unsafe extern "C" fn zp_send_join(
             return Z_ERR_SESSION_CLOSED;
         };
         driven(handle, || {
-            // Either engine's groups, through the port; a session closed meanwhile is refused
-            // there.
+            // Either engine's groups, through the port's trait, named: the cooperative engine's own
+            // method of that name is its crate's alone. A session closed meanwhile is refused there.
             #[cfg(feature = "multicast-transport")]
-            if engine_ref(handle)
-                .send_join_on_groups()
+            if wz_capi_port::SessionApi::send_join_on_groups(engine_ref(handle))
                 .is_ok_and(|asked| asked != 0)
             {
                 return Z_OK;

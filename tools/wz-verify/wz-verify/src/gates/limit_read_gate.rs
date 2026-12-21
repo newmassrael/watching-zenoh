@@ -156,11 +156,6 @@ pub const ALLOWED: &[Site] = &[
         "the import of the bound a judged endpoint's text is refused past: the engine writes the text into a row of the build's MAX_LOCATOR_LEN, which no session's limits raise",
     ),
     Site::new(
-        "crates/wz-capi-pico/src/keyexpr.rs",
-        "form_within_bound",
-        "the refusal of a key whose canon form is longer than the row the build gives a key (MAX_KEYEXPR_BYTES), which no session's limits raise; a key is judged before it reaches a session",
-    ),
-    Site::new(
         "crates/wz-session-core/src/face_listener_rows.rs",
         "<module>",
         "the import of the constants that size the rows of the transport and link events listeners (ROWS), storage laid out once for the build",

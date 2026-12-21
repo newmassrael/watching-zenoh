@@ -29,7 +29,7 @@ use wz_session_core::sink::SampleRef;
 use super::get::{ask, ask_told, remote_get, settle};
 use super::sim::{each_seed, IpEngine, Sim};
 use super::{CatchAll, Command};
-use crate::{CoopConfig, EngineHold};
+use crate::EngineHold;
 
 /// The second router is another node: a session holds one face for each zid, and two routers of
 /// one zid would be the one node dialled twice (`tests::one_face`).
@@ -191,7 +191,7 @@ fn a_get_refused_for_want_of_a_row_asks_no_face_and_ends_once() {
         let second = sim.stand_in_as(SECOND_AT, SECOND_ROUTER_ZID, CatchAll::None);
         let limits =
             super::entity_tables::lowered(|l| l.select_max_pending_queries(Quota::at_most(1)));
-        let engine = sim.open(sim.config().with(|config| CoopConfig { limits, ..config }));
+        let engine = sim.open(sim.config().under(limits));
         engine
             .attach_face(&format!("udp/{SECOND_AT}"))
             .expect("the second stand-in is dialled");

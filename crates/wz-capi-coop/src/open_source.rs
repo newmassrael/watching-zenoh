@@ -17,6 +17,7 @@ use wz_capi_port::group::GroupJoin;
 use wz_runtime_coop::faces::EndpointTextRefused;
 use wz_runtime_coop::faces::EndpointTexts;
 use wz_session_core::limit_binding::UnlentRows;
+use wz_session_core::limits::SessionLimits;
 use wz_session_core::locator_directory::LocatorText;
 
 use crate::arena::{ArenaLimit, ArenaRefused};
@@ -332,6 +333,10 @@ fn refused(role: EndpointRole, row: usize, why: Refusal) -> OpenError {
 pub struct OpenInput<'a> {
     /// The session's config.
     pub config: CoopConfig,
+    /// The session limits the ABI resolved for the session, which its tables are held to, where
+    /// the ABI holds them: the open writes them once, into the session.
+    /// `SessionLimits::defaults()` for an ABI that states none.
+    pub limits: &'a SessionLimits,
     /// Its endpoints' texts, which the open reads and writes into its rows.
     pub endpoints: OpenEndpoints<'a>,
     /// What a link states apart from the session's, by its endpoint (`link-settings`): moved into
@@ -341,11 +346,16 @@ pub struct OpenInput<'a> {
 }
 
 impl<'a> OpenInput<'a> {
-    /// The input of `config` whose endpoints' texts are `dial` and `listen`, held as views by
-    /// the ABI, in the order the session dials and listens on them, and which joins no group and
+    /// The input of `config` under `limits` whose endpoints' texts are `dial` and `listen`, held as
+    /// views by the ABI, in the order the session dials and listens on them, and which joins no group and
     /// states no link apart from the session's. The config counts the lists as they are, so its
     /// count is never another list's.
-    pub fn of(config: CoopConfig, dial: &'a [&'a str], listen: &'a [&'a str]) -> Self {
+    pub fn of(
+        config: CoopConfig,
+        limits: &'a SessionLimits,
+        dial: &'a [&'a str],
+        listen: &'a [&'a str],
+    ) -> Self {
         Self {
             config: CoopConfig {
                 endpoints: Counted::of(dial.iter().copied()),
@@ -353,6 +363,7 @@ impl<'a> OpenInput<'a> {
                 groups: 0,
                 ..config
             },
+            limits,
             endpoints: OpenEndpoints {
                 dial,
                 listen,

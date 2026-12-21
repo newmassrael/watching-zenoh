@@ -274,10 +274,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
     let network = Arc::new(Network::default());
-    let config = member_config(1, GROUP).with(|config| CoopConfig {
-        limits: crate::tests::rejoined_after(60_000),
-        ..config
-    });
+    let config = member_config(1, GROUP).under(crate::tests::rejoined_after(60_000));
     let member = open_member(&network, 1, config).expect("the member joins");
     SessionDrive::start_read_task(&*member).expect("the read task starts");
     eventually("the beacon of the open", || network.beacons_of(1) >= 1);
@@ -777,12 +774,8 @@ fn what_a_member_sends_on_the_group_is_counted_in_its_transport_stats() {
 #[test]
 fn a_member_whose_group_link_is_lost_joins_the_group_again() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..config
-        })
-    };
+    let redialling =
+        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -821,10 +814,7 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
 fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
     let network = Arc::new(Network::default());
     let config = |member: u8, rejoin_ms: usize| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(rejoin_ms),
-            ..config
-        })
+        member_config(member, GROUP).under(crate::tests::rejoined_after(rejoin_ms))
     };
     let waiting = open_member(&network, 1, config(1, 60_000)).expect("the first joins");
     let passing = open_member(&network, 2, config(2, u32::MAX as usize)).expect("the second joins");
@@ -868,12 +858,8 @@ fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
 #[test]
 fn a_group_is_joined_again_from_the_plan_its_open_read() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..config
-        })
-    };
+    let redialling =
+        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
     assert_eq!(
@@ -2309,12 +2295,8 @@ fn a_group_is_not_counted_among_max_faces() {
 #[test]
 fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..config
-        })
-    };
+    let redialling =
+        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
     let first = open_member(&network, 1, redialling(1)).expect("the first joins");
     let second = open_member(&network, 2, redialling(2)).expect("the second joins");
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -2362,12 +2344,8 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
 #[test]
 fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
     let network = Arc::new(Network::default());
-    let redialling = |member: u8| {
-        member_config(member, GROUP).with(|config| CoopConfig {
-            limits: crate::tests::rejoined_after(100),
-            ..config
-        })
-    };
+    let redialling =
+        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
     let counts = |member: &Session<AppLinks, host::Clock>| {
         wz_capi_port::SessionApi::session_counts(member).expect("an open member reads its counts")
     };
@@ -3860,7 +3838,6 @@ mod watched {
         eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
         GROUP,
     };
-    use crate::CoopConfig;
 
     /// Each member's row is labelled by the group it came on, read off the config's group by the
     /// group's row: the endpoint that group was joined by, the kind of link its members are reached
@@ -4152,12 +4129,8 @@ mod watched {
     #[test]
     fn each_members_departure_is_told_once() {
         let network = Arc::new(Network::default());
-        let redialling = |member: u8| {
-            member_config(member, GROUP).with(|config| CoopConfig {
-                limits: crate::tests::rejoined_after(100),
-                ..config
-            })
-        };
+        let redialling =
+            |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
         let first = open_member(&network, 1, redialling(1)).expect("the first joins");
         let told = watch(&first);
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
@@ -4646,7 +4619,7 @@ mod mapped {
     /// Final by the id the row held, with no list of what asked the group kept beside the session's
     /// tables. No read task runs, so each datagram is written on this thread before the call
     /// returns. The CONTROL is the Interest's datagram. Turned red by an undeclaration that ends
-    /// nothing on the groups (the filter's spent id left out of `Declarations::tell_gone`'s change, or
+    /// nothing on the groups (the filter's spent id left out of `Declarations::undo`'s change, or
     /// the `InterestEnds` arm of `GroupFace::tell`).
     #[test]
     fn a_filters_interest_ends_on_the_group_from_its_row_as_it_goes() {

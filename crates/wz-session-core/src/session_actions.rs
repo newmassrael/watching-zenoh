@@ -5930,10 +5930,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Answer the peer's Close with a Close of this end's carrying EXPIRED, as a session whose
-    /// `loss-close` owes a Close on a link it lets go of does (`drive::decide_admitted`): written
+    /// `loss-close` owes a Close on a link it lets go of does (`drive::control_unit`): written
     /// on this link as the machine's own Close is, while the session ends as its peer's Close.
-    // Under the condition of its one caller, the admission of a unit that is not a Frame.
-    #[cfg(all(feature = "codec-close", wz_frame_admission))]
+    // Under the condition of its one caller, the read of a unit that is not a Frame.
+    #[cfg(all(feature = "codec-close", feature = "codec-frame"))]
     pub(crate) fn answer_peer_close(&self) {
         self.write_close_on_this_link(CloseReason::Expired as u8);
     }
@@ -12324,6 +12324,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         crate::link::IdleFlush::Drained
     }
 
+    /// [`Self::offer_kept`] by the read of the link, under `sink`'s hold of its sends
+    /// ([`crate::driver_loop::EventSink::sends`]), taken only where there is something to offer.
+    pub fn offer_kept_under(&self, sink: &mut dyn crate::driver_loop::EventSink) {
+        #[cfg(feature = "fragment-pacing")]
+        let owed = self.link.tx.is_paced();
+        #[cfg(not(feature = "fragment-pacing"))]
+        let owed = false;
+        #[cfg(wz_link_keeps)]
+        let owed = owed || self.tx.conduits.kept();
+        if owed {
+            sink.sends(true, &mut || self.offer_kept());
+        }
+    }
+
     /// Offer each batch a conduit keeps because its link had no room to begin it, under that
     /// conduit's lock taken only if free: what the drive does once its link may have written
     /// the frame that stood in the way (`TxRoute::offer_kept`). Nothing where no link answered
@@ -18261,20 +18275,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// each send through it, and a copy of the flush and the write inlined into each cost more
     /// than the call.
     #[inline(never)]
-    pub fn send_keep_alive(&self) -> Result<(), SendWireError> {
+    pub fn send_keep_alive(
+        &self,
+        sink: &mut dyn crate::driver_loop::EventSink,
+    ) -> Result<(), SendWireError> {
         #[cfg(feature = "transport-keepalive")]
         {
-            #[cfg(feature = "transport-batching")]
-            self.flush_open_batch();
-            self.send_keep_alive_apart(crate::reliability::Reliability::Reliable)
+            // Not waited for to the end: the send that holds the link may wait for a peer whose own
+            // read waits likewise.
+            let mut sent = Err(SendWireError::HeldConduit);
+            sink.sends(false, &mut || {
+                #[cfg(feature = "transport-batching")]
+                self.flush_open_batch();
+                sent = self.send_keep_alive_apart(crate::reliability::Reliability::Reliable);
+            });
+            sent
         }
         #[cfg(not(feature = "transport-keepalive"))]
         {
+            let _ = sink;
             Ok(())
         }
     }
 
-    /// Whether a KeepAlive whose tick ended while the link had no room for it is still owed
+    /// Whether a KeepAlive whose tick ended while the link had no room for it, or was held, is owed
     /// ([`Self::send_owed_keep_alive`]).
     #[cfg(feature = "transport-keepalive")]
     pub fn owes_keep_alive(&self) -> bool {
@@ -18287,27 +18311,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `keep_alive_tracker.reset();`),
     /// and sent otherwise, upstream's KeepAlive being awaited on its link until it is written,
     /// never dropped (same file, @ `let n = link.send(&message, Some(Priority::Control)).await?;`).
-    /// Whether it was sent now; one the link has still no room for stays owed.
+    /// What became of it: `None` where none was owed or the line spoke since; one the link has
+    /// still no room for, or that another send's hold kept out, stays owed.
     #[cfg(feature = "transport-keepalive")]
-    pub fn send_owed_keep_alive(&self) -> bool {
+    pub fn send_owed_keep_alive(
+        &self,
+        sink: &mut dyn crate::driver_loop::EventSink,
+    ) -> Option<Result<(), SendWireError>> {
         if !self.owes_keep_alive() {
-            return false;
+            return None;
         }
         let line = &self.link.tx.transmitted;
         let sent = if line.spoke() {
             None
         } else {
-            let sent = self.send_keep_alive();
+            let sent = self.send_keep_alive(sink);
             // The KeepAlive's own hand-over is no speech in the tick, as where a tick ends.
             line.clear();
             Some(sent)
         };
         crate::runtime_cell::FlagCell::store(
             &self.link.tx.keep_alive_owed,
-            sent == Some(Err(SendWireError::NoRoom)),
+            matches!(
+                sent,
+                Some(Err(SendWireError::NoRoom | SendWireError::HeldConduit))
+            ),
             Ordering::Relaxed,
         );
-        sent == Some(Ok(()))
+        sent
     }
 
     /// [`Self::send_keep_alive`] for the carriage that frames of `class` leave by, on a link
@@ -20340,7 +20371,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         // Under `session-slot` the bundle holds its own link and there is no
         // aggregation set to leave (a slot holds exactly one link).
         #[cfg(all(feature = "transport-multilink", not(feature = "session-slot")))]
-        a.del_link(&a.link);
+        let alone = a.del_link(&a.link) == 0;
+        #[cfg(not(all(feature = "transport-multilink", not(feature = "session-slot"))))]
+        let alone = true;
+        // What a batch window holds when the session's last link goes leaves with that link, as
+        // the Close a failing link owes drains it (`Self::write_close_on_this_link`): a frame the
+        // link no longer writes is counted lost in its life (`SendPlace::settle`), not forgotten
+        // uncounted with the session, nor carried to the next life's peer. Only conduits no
+        // sender holds: one may be waiting for room under its lock, and its own push settles
+        // what it holds. A link that leaves an aggregate leaves the window to the links that stay.
+        #[cfg(feature = "transport-batching")]
+        if alone {
+            let _ = a.route().drain_conduits(&|_| true, false);
+        }
+        #[cfg(not(feature = "transport-batching"))]
+        let _ = alone;
         // An intent of the step: the holder closes the link after it (`carry_link_intents`).
         self.link()
             .intents

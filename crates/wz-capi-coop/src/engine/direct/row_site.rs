@@ -84,7 +84,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Row
 
     /// [`FaceSite::read_wrote`], which takes no key: in this form the place is a flag no holder
     /// waits for, so the read tells the link's facts alone and never takes the place.
-    #[cfg(wz_one_lock)]
+    #[cfg(all(wz_one_lock, wz_runtime_link_owes))]
     #[inline(always)]
     pub(super) fn read_wrote<K>(&self, mark: WriteMark, link: &K, told: &mut ReadFacts)
     where

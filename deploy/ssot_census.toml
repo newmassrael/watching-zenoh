@@ -6121,24 +6121,20 @@ why = "6 members, the same set, in 2 crates"
 #   of the alloc-gated publish_options: the pico ABI's options struct, laid out and valued as
 #   zenoh-pico's header writes it, read into the core's levels by declared_by. Neither side can
 #   go: the struct is the ABI, the levels are the core's.
-# - FilterInterest~HeldInterest, made by f0e8d61c09 (asked_by): a filter row keeps its Interest
-#   compact (HeldInterest, the rest of the key as offsets into the row's key) and lends
-#   FilterInterest, which borrows the key's text. It goes when the lent form carries the held
-#   one instead of its fields.
 
 [totals.second_form]
-items = 251
-bytes = 348112
+items = 243
+bytes = 341629
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
 count = 2
-bytes = 1249
+bytes = 1242
 linked = { api = 2491, client = 0, peer = 0 }
 images = ["api"]
 sites = [
-  "crates/wz-ext-pubsub/src/advanced_subscriber/state.rs:1017",
-  "crates/wz-ext-pubsub/src/advanced_subscriber/state.rs:1462",
+  "crates/wz-ext-pubsub/src/advanced_subscriber/state.rs:1016",
+  "crates/wz-ext-pubsub/src/advanced_subscriber/state.rs:1451",
 ]
 source = "crates/wz-ext-pubsub/src/advanced_subscriber/state.rs"
 register = ["ADV-2"]
@@ -6151,8 +6147,8 @@ bytes = 777
 linked = { api = 595, client = 612, peer = 603 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-runtime-coop/src/link_cells.rs:1328",
-  "crates/wz-runtime-coop/src/link_cells.rs:1338",
+  "crates/wz-runtime-coop/src/link_cells.rs:1359",
+  "crates/wz-runtime-coop/src/link_cells.rs:1369",
 ]
 source = "crates/wz-runtime-coop/src/link_cells.rs"
 register = []
@@ -6165,8 +6161,8 @@ bytes = 1157
 linked = { api = 559, client = 470, peer = 470 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-capi-coop/src/arena.rs:1685",
-  "crates/wz-session-core/src/link/records.rs:1037",
+  "crates/wz-capi-coop/src/arena.rs:1448",
+  "crates/wz-session-core/src/link/records.rs:1046",
 ]
 source = "crates/wz-capi-coop/src/arena.rs"
 register = ["OI-Z"]
@@ -6193,8 +6189,8 @@ bytes = 548
 linked = { api = 411, client = 356, peer = 356 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-session-core/src/slot_map.rs:1160",
-  "crates/wz-session-core/src/slot_map.rs:2963",
+  "crates/wz-session-core/src/slot_map.rs:1156",
+  "crates/wz-session-core/src/slot_map.rs:2833",
 ]
 source = "crates/wz-session-core/src/slot_map.rs"
 register = []
@@ -6207,27 +6203,12 @@ bytes = 307
 linked = { api = 284, client = 284, peer = 284 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-session-core/src/slot_map.rs:1612",
-  "crates/wz-session-core/src/slot_map.rs:1837",
+  "crates/wz-session-core/src/slot_map.rs:1582",
+  "crates/wz-session-core/src/slot_map.rs:1809",
 ]
 source = "crates/wz-session-core/src/slot_map.rs"
 register = []
 why = "3 field(s) copied by place"
-
-[[second_form]]
-key = "form:wz-capi-pico::query::QueryMarshal~wz-capi-pico::query::QueryShown"
-count = 2
-bytes = 5671
-linked = { api = 669, client = 0, peer = 0 }
-images = ["api"]
-folds = ["query", "value"]
-sites = [
-  "crates/wz-capi-pico/src/query.rs:241",
-  "crates/wz-capi-pico/src/query.rs:345",
-]
-source = "crates/wz-capi-pico/src/query.rs"
-register = ["QP-3"]
-why = "9 field(s) copied by showing"
 
 [[second_form]]
 key = "form:wz-runtime-coop::once_rows::BlockRows~wz-runtime-coop::once_rows::UnmadeBlockRows"
@@ -6252,8 +6233,8 @@ linked = { api = 160, client = 182, peer = 182 }
 images = ["api", "client", "peer"]
 folds = ["decl", "interest"]
 sites = [
-  "crates/wz-session-core/src/pubsub.rs:2872",
-  "crates/wz-session-core/src/session_tables.rs:2261",
+  "crates/wz-session-core/src/pubsub.rs:2866",
+  "crates/wz-session-core/src/session_tables.rs:2233",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
@@ -6268,7 +6249,7 @@ images = ["api", "client", "peer"]
 folds = ["decl", "interest"]
 sites = [
   "crates/wz-session-core/src/query.rs:603",
-  "crates/wz-session-core/src/session_tables.rs:2261",
+  "crates/wz-session-core/src/session_tables.rs:2233",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
@@ -6282,27 +6263,12 @@ linked = { api = 160, client = 182, peer = 182 }
 images = ["api", "client", "peer"]
 folds = ["decl", "interest"]
 sites = [
-  "crates/wz-session-core/src/session_tables.rs:2261",
-  "crates/wz-session-core/src/session_tables.rs:2347",
+  "crates/wz-session-core/src/session_tables.rs:2233",
+  "crates/wz-session-core/src/session_tables.rs:2319",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
 why = "5 field(s) copied by liveliness"
-
-[[second_form]]
-key = "form:wz-ext-pubsub::advanced_cache::SampleBody~wz-session-core::publish_options::PublishOptions"
-count = 2
-bytes = 1092
-linked = { api = 180, client = 122, peer = 122 }
-images = ["api", "client", "peer"]
-folds = ["publisher", "value"]
-sites = [
-  "crates/wz-ext-pubsub/src/advanced_cache.rs:178",
-  "crates/wz-session-core/src/publish_options.rs:64",
-]
-source = "crates/wz-session-core/src/publish_options.rs"
-register = []
-why = "3 field(s) copied by publish_sample"
 
 [[second_form]]
 key = "form:wz-session-core::metadata::PushMetadata~wz-session-core::publish_options::PublishOptions"
@@ -6352,13 +6318,13 @@ why = "9 field(s) copied by publish_options"
 [[second_form]]
 key = "form:wz-capi-coop::engine::push::put::PutKey~wz-session-core::session_tables::WriteFilterRow"
 count = 2
-bytes = 1562
+bytes = 1503
 linked = { api = 99, client = 99, peer = 99 }
 images = ["api", "client", "peer"]
 folds = ["codec", "decl", "interest", "publisher"]
 sites = [
-  "crates/wz-capi-coop/src/engine/push/put.rs:122",
-  "crates/wz-session-core/src/session_tables.rs:2605",
+  "crates/wz-capi-coop/src/engine/push/put.rs:137",
+  "crates/wz-session-core/src/session_tables.rs:2498",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = ["LG-2"]
@@ -6372,7 +6338,7 @@ linked = { api = 214, client = 0, peer = 0 }
 images = ["api"]
 folds = ["group"]
 sites = [
-  "crates/wz-capi-pico/src/connectivity.rs:129",
+  "crates/wz-capi-pico/src/connectivity.rs:130",
   "crates/wz-session-core/src/face.rs:871",
 ]
 source = "crates/wz-session-core/src/face.rs"
@@ -6401,8 +6367,8 @@ bytes = 470
 linked = { api = 186, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-session-core/src/slot_map.rs:2963",
-  "crates/wz-session-core/src/slot_map.rs:3320",
+  "crates/wz-session-core/src/slot_map.rs:2833",
+  "crates/wz-session-core/src/slot_map.rs:3176",
 ]
 source = "crates/wz-session-core/src/slot_map.rs"
 register = []
@@ -6430,27 +6396,12 @@ linked = { api = 125, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec", "publisher"]
 sites = [
-  "crates/wz-capi-coop/src/engine/filter_scope.rs:105",
-  "crates/wz-capi-coop/src/engine/push/put.rs:122",
+  "crates/wz-capi-coop/src/engine/filter_scope.rs:112",
+  "crates/wz-capi-coop/src/engine/push/put.rs:137",
 ]
 source = "crates/wz-capi-coop/src/engine/push/put.rs"
 register = []
 why = "4 field(s) copied by reach_of"
-
-[[second_form]]
-key = "form:wz-capi-pico::query::QueryShown~wz-session-core::query_sink::QueryRef"
-count = 2
-bytes = 962
-linked = { api = 105, client = 0, peer = 0 }
-images = ["api"]
-folds = ["query", "value"]
-sites = [
-  "crates/wz-capi-pico/src/query.rs:241",
-  "crates/wz-session-core/src/query_sink.rs:70",
-]
-source = "crates/wz-session-core/src/query_sink.rs"
-register = ["F5-5"]
-why = "8 field(s) copied by of"
 
 [[second_form]]
 key = "form:wz-router-core::local_face::RoutedQuery~wz-session-core::query_sink::QueryRef"
@@ -6490,7 +6441,7 @@ linked = { api = 105, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["query"]
 sites = [
-  "crates/wz-session-core/src/query/pinned.rs:51",
+  "crates/wz-session-core/src/query/pinned.rs:54",
   "crates/wz-session-core/src/query_sink.rs:70",
 ]
 source = "crates/wz-session-core/src/query/pinned.rs"
@@ -6511,21 +6462,6 @@ sites = [
 source = "crates/wz-session-core/src/query_sink.rs"
 register = ["F5-5"]
 why = "3 field(s) copied by query_of"
-
-[[second_form]]
-key = "form:wz-session-core::reply_hold::HeldReply~wz-session-core::reply_sink::ReplyRef"
-count = 2
-bytes = 3898
-linked = { api = 47, client = 1, peer = 1 }
-images = ["api", "client", "peer"]
-folds = ["query"]
-sites = [
-  "crates/wz-session-core/src/reply_hold.rs:233",
-  "crates/wz-session-core/src/reply_sink.rs:65",
-]
-source = "crates/wz-session-core/src/reply_hold.rs"
-register = ["QP-2"]
-why = "8 field(s) copied by record"
 
 [[second_form]]
 key = "form:wz-admin::adminspace::AdminAnswerCtx~wz-admin::adminspace::AdminNodeFacts"
@@ -6570,6 +6506,18 @@ register = ["G0-o2"]
 why = "3 field(s) copied by plan"
 
 [[second_form]]
+key = "form:wz-ap-demo::args::TransportTuning~wz-runtime-tokio::session_open::DialConfig"
+count = 2
+bytes = 4593
+sites = [
+  "crates/wz-ap-demo/src/args.rs:11254",
+  "crates/wz-runtime-tokio/src/session_open.rs:308",
+]
+source = "crates/wz-ap-demo/src/args.rs"
+register = ["owner: ap-demo lane, to delete"]
+why = "3 field(s) copied by build, build_dial_config"
+
+[[second_form]]
 key = "form:wz-ap-demo::sessions_driver::survey::Heard~wz-session-core::scouting_host::ScoutedHello"
 count = 2
 bytes = 369
@@ -6578,7 +6526,7 @@ images = ["api", "peer"]
 folds = ["group"]
 sites = [
   "crates/wz-ap-demo/src/sessions_driver/survey.rs:33",
-  "crates/wz-session-core/src/scouting_host.rs:232",
+  "crates/wz-session-core/src/scouting_host.rs:236",
 ]
 source = "crates/wz-session-core/src/scouting_host.rs"
 register = ["ONE-scout", "ONE-scout-1"]
@@ -6789,7 +6737,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capi-c/src/config.rs:104",
-  "crates/wz-capi-c/src/session/coop_engine.rs:1099",
+  "crates/wz-capi-c/src/session/coop_engine.rs:1101",
 ]
 source = "crates/wz-capi-c/src/config.rs"
 register = []
@@ -6901,8 +6849,8 @@ bytes = 981
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-c/src/publisher.rs:329",
-  "crates/wz-capi-c/src/publisher.rs:646",
+  "crates/wz-capi-c/src/publisher.rs:330",
+  "crates/wz-capi-c/src/publisher.rs:647",
 ]
 source = "crates/wz-capi-c/src/publisher.rs"
 register = []
@@ -6988,7 +6936,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-capi-coop/src/engine/decl_watch.rs:603",
-  "crates/wz-session-core/src/round.rs:34",
+  "crates/wz-session-core/src/round.rs:32",
 ]
 source = "crates/wz-capi-coop/src/engine/decl_watch.rs"
 register = ["rem-P6"]
@@ -6997,12 +6945,12 @@ why = "3 field(s) copied by event"
 [[second_form]]
 key = "form:wz-capi-coop::engine::direct::PassReading~wz-capi-coop::engine::direct::QuietPass"
 count = 2
-bytes = 1088
+bytes = 1009
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-capi-coop/src/engine/direct.rs:3788",
-  "crates/wz-capi-coop/src/engine/direct.rs:3814",
+  "crates/wz-capi-coop/src/engine/direct.rs:3812",
+  "crates/wz-capi-coop/src/engine/direct.rs:3838",
 ]
 source = "crates/wz-capi-coop/src/engine/direct.rs"
 register = []
@@ -7030,8 +6978,8 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["group", "interest"]
 sites = [
-  "crates/wz-capi-coop/src/engine/replay.rs:1823",
-  "crates/wz-capi-coop/src/engine/replay.rs:2311",
+  "crates/wz-capi-coop/src/engine/replay.rs:1758",
+  "crates/wz-capi-coop/src/engine/replay.rs:2253",
 ]
 source = "crates/wz-capi-coop/src/engine/replay.rs"
 register = ["GK4"]
@@ -7040,12 +6988,12 @@ why = "6 field(s) copied by keep_member, member_answer"
 [[second_form]]
 key = "form:wz-capi-coop::engine::replay::OwedAnswer~wz-session-core::pubsub::LinkInterest"
 count = 2
-bytes = 1196
+bytes = 1201
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["group", "interest"]
 sites = [
-  "crates/wz-capi-coop/src/engine/replay.rs:2311",
+  "crates/wz-capi-coop/src/engine/replay.rs:2253",
   "crates/wz-session-core/src/pubsub.rs:745",
 ]
 source = "crates/wz-session-core/src/pubsub.rs"
@@ -7055,11 +7003,11 @@ why = "7 field(s) copied by answer_link_from, asked, of"
 [[second_form]]
 key = "form:wz-capi-coop::open_plan::PlannedOpen~wz-open-plan::open_plan::OpenPlan"
 count = 2
-bytes = 939
+bytes = 1115
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-coop/src/open_plan.rs:194",
+  "crates/wz-capi-coop/src/open_plan.rs:195",
   "crates/wz-open-plan/src/open_plan.rs:1718",
 ]
 source = "crates/wz-open-plan/src/open_plan.rs"
@@ -7074,7 +7022,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-capi-coop/src/program_port.rs:53",
-  "crates/wz-capi-pico/src/app_transport.rs:129",
+  "crates/wz-capi-pico/src/app_transport.rs:128",
 ]
 source = "crates/wz-capi-pico/src/app_transport.rs"
 register = ["OP-8"]
@@ -7089,25 +7037,11 @@ images = ["api", "peer"]
 folds = ["group"]
 sites = [
   "crates/wz-capi-coop/src/scout/autoconnect.rs:42",
-  "crates/wz-capi-coop/src/scout_port.rs:38",
+  "crates/wz-capi-coop/src/scout_port.rs:40",
 ]
 source = "crates/wz-capi-coop/src/scout/autoconnect.rs"
 register = []
 why = "3 field(s) copied by start"
-
-[[second_form]]
-key = "form:wz-capi-core::drive::LinkConf~wz-capi-core::drive::OpenStance"
-count = 2
-bytes = 1550
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-core/src/drive.rs:1427",
-  "crates/wz-capi-core/src/drive.rs:4605",
-]
-source = "crates/wz-capi-core/src/drive.rs"
-register = []
-why = "3 field(s) copied by open_blocking, open_router_blocking"
 
 [[second_form]]
 key = "form:wz-capi-core::drive::LinkTx~wz-capi-core::drive::OpenStance"
@@ -7116,8 +7050,8 @@ bytes = 1365
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-core/src/drive.rs:1403",
-  "crates/wz-capi-core/src/drive.rs:4605",
+  "crates/wz-capi-core/src/drive.rs:1392",
+  "crates/wz-capi-core/src/drive.rs:4517",
 ]
 source = "crates/wz-capi-core/src/drive.rs"
 register = []
@@ -7126,12 +7060,12 @@ why = "4 field(s) copied by open_blocking, open_router_blocking"
 [[second_form]]
 key = "form:wz-capi-core::drive::OpenStance~wz-capi-core::faces::SessionResources"
 count = 2
-bytes = 6709
+bytes = 6901
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-core/src/drive.rs:4605",
-  "crates/wz-capi-core/src/faces.rs:3311",
+  "crates/wz-capi-core/src/drive.rs:4517",
+  "crates/wz-capi-core/src/faces.rs:3285",
 ]
 source = "crates/wz-capi-core/src/drive.rs"
 register = []
@@ -7140,11 +7074,11 @@ why = "13 field(s) copied by open_blocking"
 [[second_form]]
 key = "form:wz-capi-core::drive::OpenStance~wz-open-plan::open_plan::OpenPlan"
 count = 2
-bytes = 14544
+bytes = 13639
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-core/src/drive.rs:4605",
+  "crates/wz-capi-core/src/drive.rs:4517",
   "crates/wz-open-plan/src/open_plan.rs:1718",
 ]
 source = "crates/wz-open-plan/src/open_plan.rs"
@@ -7159,11 +7093,11 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 folds = ["group"]
 sites = [
-  "crates/wz-capi-core/src/drive.rs:4172",
-  "crates/wz-capi-port/src/group.rs:27",
+  "crates/wz-capi-core/src/drive.rs:4135",
+  "crates/wz-capi-port/src/group.rs:28",
 ]
 source = "crates/wz-capi-port/src/group.rs"
-register = ["NH-coop"]
+register = ["NH-coop", "ONE-session-7"]
 why = "4 field(s) copied by resolve"
 
 [[second_form]]
@@ -7173,8 +7107,8 @@ bytes = 403
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-core/src/faces.rs:2007",
-  "crates/wz-capi-core/src/faces.rs:2747",
+  "crates/wz-capi-core/src/faces.rs:1991",
+  "crates/wz-capi-core/src/faces.rs:2717",
 ]
 source = "crates/wz-capi-core/src/faces.rs"
 register = []
@@ -7197,12 +7131,12 @@ why = "3 field(s) copied by fan_out"
 [[second_form]]
 key = "form:wz-capi-core::faces::multicast::McastFaceEntry~wz-capi-core::faces::multicast::McastFaceParts"
 count = 2
-bytes = 2526
+bytes = 2520
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-core/src/faces/multicast.rs:106",
-  "crates/wz-capi-core/src/faces/multicast.rs:147",
+  "crates/wz-capi-core/src/faces/multicast.rs:104",
+  "crates/wz-capi-core/src/faces/multicast.rs:145",
 ]
 source = "crates/wz-capi-core/src/faces/multicast.rs"
 register = []
@@ -7215,7 +7149,7 @@ bytes = 653
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-core/src/open_plan.rs:190",
+  "crates/wz-capi-core/src/open_plan.rs:185",
   "crates/wz-open-plan/src/open_plan.rs:1718",
 ]
 source = "crates/wz-open-plan/src/open_plan.rs"
@@ -7314,8 +7248,8 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 folds = ["query"]
 sites = [
-  "crates/wz-capi-pico/src/get.rs:864",
-  "crates/wz-capi-pico/src/get.rs:1138",
+  "crates/wz-capi-pico/src/get.rs:811",
+  "crates/wz-capi-pico/src/get.rs:1085",
 ]
 source = "crates/wz-capi-pico/src/get.rs"
 register = []
@@ -7329,8 +7263,8 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 folds = ["query"]
 sites = [
-  "crates/wz-capi-pico/src/get.rs:1138",
-  "crates/wz-capi-pico/src/querier.rs:110",
+  "crates/wz-capi-pico/src/get.rs:1085",
+  "crates/wz-capi-pico/src/querier.rs:109",
 ]
 source = "crates/wz-capi-pico/src/querier.rs"
 register = []
@@ -7418,22 +7352,22 @@ sites = [
   "crates/wz-capi-pico/src/log_sink.rs:130",
 ]
 source = "crates/wz-capi-pico/src/log_sink.rs"
-register = ["ADV-1", "ADV-2", "PR-1"]
+register = ["ADV-1", "ADV-2", "ADV-K1", "PC-4", "PC-5", "PR-1"]
 why = "3 field(s) copied by sink_of"
 
 [[second_form]]
 key = "form:wz-capi-pico::object_pool::zext_object_pool_counts_t~wz-capi-pico::process_pool::Counts"
 count = 2
-bytes = 1589
+bytes = 1538
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-capi-pico/src/object_pool.rs:132",
-  "crates/wz-capi-pico/src/process_pool.rs:188",
+  "crates/wz-capi-pico/src/object_pool.rs:123",
+  "crates/wz-capi-pico/src/process_pool.rs:177",
 ]
 source = "crates/wz-capi-pico/src/object_pool.rs"
 register = []
-why = "10 field(s) copied by counts"
+why = "11 field(s) copied by counts"
 
 [[second_form]]
 key = "form:wz-capi-pico::placed_channel::Shape~wz-capi-pico::placed_channel::zext_channel_options_t"
@@ -7442,8 +7376,8 @@ bytes = 254
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-pico/src/placed_channel.rs:84",
-  "crates/wz-capi-pico/src/placed_channel.rs:487",
+  "crates/wz-capi-pico/src/placed_channel.rs:82",
+  "crates/wz-capi-pico/src/placed_channel.rs:485",
 ]
 source = "crates/wz-capi-pico/src/placed_channel.rs"
 register = []
@@ -7456,8 +7390,8 @@ bytes = 410
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-pico/src/publication.rs:515",
-  "crates/wz-capi-pico/src/publication.rs:526",
+  "crates/wz-capi-pico/src/publication.rs:513",
+  "crates/wz-capi-pico/src/publication.rs:524",
 ]
 source = "crates/wz-capi-pico/src/publication.rs"
 register = []
@@ -7470,7 +7404,7 @@ bytes = 492
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-pico/src/publication.rs:526",
+  "crates/wz-capi-pico/src/publication.rs:524",
   "crates/wz-capi-pico/src/publisher_settings.rs:61",
 ]
 source = "crates/wz-capi-pico/src/publisher_settings.rs"
@@ -7482,7 +7416,7 @@ key = "form:wz-capi-pico::publication::StatedQos~wz-session-core::qos::QosLevels
 count = 2
 bytes = 1121
 sites = [
-  "crates/wz-capi-pico/src/publication.rs:515",
+  "crates/wz-capi-pico/src/publication.rs:513",
   "crates/wz-session-core/src/qos.rs:265",
 ]
 source = "crates/wz-capi-pico/src/publication.rs"
@@ -7496,8 +7430,8 @@ bytes = 518
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-pico/src/publication.rs:623",
-  "crates/wz-capi-pico/src/publication.rs:831",
+  "crates/wz-capi-pico/src/publication.rs:621",
+  "crates/wz-capi-pico/src/publication.rs:829",
 ]
 source = "crates/wz-capi-pico/src/publication.rs"
 register = []
@@ -7510,8 +7444,8 @@ bytes = 881
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-pico/src/publication.rs:365",
-  "crates/wz-capi-pico/src/publication.rs:831",
+  "crates/wz-capi-pico/src/publication.rs:363",
+  "crates/wz-capi-pico/src/publication.rs:829",
 ]
 source = "crates/wz-capi-pico/src/publication.rs"
 register = []
@@ -7524,8 +7458,8 @@ bytes = 881
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-pico/src/publication.rs:308",
-  "crates/wz-capi-pico/src/publication.rs:831",
+  "crates/wz-capi-pico/src/publication.rs:306",
+  "crates/wz-capi-pico/src/publication.rs:829",
 ]
 source = "crates/wz-capi-pico/src/publication.rs"
 register = []
@@ -7538,7 +7472,7 @@ bytes = 1199
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-pico/src/publisher_metadata.rs:40",
+  "crates/wz-capi-pico/src/publisher_metadata.rs:42",
   "crates/wz-capi-pico/src/publisher_record.rs:229",
 ]
 source = "crates/wz-capi-pico/src/publisher_record.rs"
@@ -7552,7 +7486,7 @@ bytes = 380
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-capi-pico/src/publisher_metadata.rs:40",
+  "crates/wz-capi-pico/src/publisher_metadata.rs:42",
   "crates/wz-capi-pico/src/publisher_record.rs:193",
 ]
 source = "crates/wz-capi-pico/src/publisher_metadata.rs"
@@ -7578,12 +7512,24 @@ key = "form:wz-capi-pico::pubsub::z_publisher_options_t~wz-session-core::qos::Qo
 count = 2
 bytes = 1121
 sites = [
-  "crates/wz-capi-pico/src/pubsub.rs:5732",
+  "crates/wz-capi-pico/src/pubsub.rs:5251",
   "crates/wz-session-core/src/qos.rs:265",
 ]
 source = "crates/wz-capi-pico/src/pubsub.rs"
 register = []
 why = "4 field(s) copied by declared_by"
+
+[[second_form]]
+key = "form:wz-capi-pico::query::QueryMarshal~wz-session-core::query_sink::QueryRef"
+count = 2
+bytes = 5191
+sites = [
+  "crates/wz-capi-pico/src/query.rs:293",
+  "crates/wz-session-core/src/query_sink.rs:70",
+]
+source = "crates/wz-session-core/src/query_sink.rs"
+register = ["F5-5", "QP-3"]
+why = "8 field(s) copied by showing"
 
 [[second_form]]
 key = "form:wz-capi-pico::sample_miss::ze_loaned_closure_miss_t~wz-capi-pico::sample_miss::ze_owned_closure_miss_t"
@@ -7671,21 +7617,6 @@ register = []
 why = "4 field(s) copied by attributes_of"
 
 [[second_form]]
-key = "form:wz-capi-port::declare_request::FilterOrder~wz-capi-port::declare_request::FilteredRequest"
-count = 2
-bytes = 940
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-folds = ["publisher"]
-sites = [
-  "crates/wz-capi-port/src/declare_request.rs:358",
-  "crates/wz-capi-port/src/declare_request.rs:377",
-]
-source = "crates/wz-capi-port/src/declare_request.rs"
-register = []
-why = "4 field(s) copied by declare_filtered"
-
-[[second_form]]
 key = "form:wz-capi-port::group::GroupProfile~wz-open-plan::zenoh_config::ZenohNodeConfig"
 count = 2
 bytes = 1436
@@ -7693,7 +7624,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 folds = ["group"]
 sites = [
-  "crates/wz-capi-port/src/group.rs:189",
+  "crates/wz-capi-port/src/group.rs:222",
   "crates/wz-open-plan/src/zenoh_config.rs:997",
 ]
 source = "crates/wz-open-plan/src/zenoh_config.rs"
@@ -7708,7 +7639,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 folds = ["group"]
 sites = [
-  "crates/wz-capi-port/src/group.rs:189",
+  "crates/wz-capi-port/src/group.rs:222",
   "crates/wz-session-core/src/multicast_params.rs:68",
 ]
 source = "crates/wz-capi-port/src/group.rs"
@@ -7998,20 +7929,6 @@ register = []
 why = "3 field(s) copied by host_config"
 
 [[second_form]]
-key = "form:wz-ext-pubsub::advanced_cache::SampleBody~wz-ext-pubsub::advanced_publisher::OnePut"
-count = 2
-bytes = 1092
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api"]
-sites = [
-  "crates/wz-ext-pubsub/src/advanced_cache.rs:178",
-  "crates/wz-ext-pubsub/src/advanced_publisher.rs:661",
-]
-source = "crates/wz-ext-pubsub/src/advanced_publisher.rs"
-register = []
-why = "3 field(s) copied by publish_sample"
-
-[[second_form]]
 key = "form:wz-ext-pubsub::advanced_publisher::AdvancedPublisherOptions~wz-ext-pubsub::advanced_publisher::WireQos"
 count = 2
 bytes = 1072
@@ -8019,7 +7936,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 sites = [
   "crates/wz-ext-pubsub/src/advanced_publisher.rs:182",
-  "crates/wz-ext-pubsub/src/advanced_publisher.rs:257",
+  "crates/wz-ext-pubsub/src/advanced_publisher.rs:255",
 ]
 source = "crates/wz-ext-pubsub/src/advanced_publisher.rs"
 register = []
@@ -8047,7 +7964,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-host-net/src/multicast.rs:47",
-  "crates/wz-runtime-tokio/src/lib.rs:4835",
+  "crates/wz-runtime-tokio/src/lib.rs:4815",
 ]
 source = "crates/wz-runtime-tokio/src/lib.rs"
 register = []
@@ -8257,8 +8174,8 @@ bytes = 843
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-runtime-coop/src/app_link.rs:1614",
-  "crates/wz-runtime-coop/src/app_link.rs:2012",
+  "crates/wz-runtime-coop/src/app_link.rs:2155",
+  "crates/wz-runtime-coop/src/app_link.rs:2620",
 ]
 source = "crates/wz-runtime-coop/src/app_link.rs"
 register = []
@@ -8271,8 +8188,8 @@ bytes = 1562
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-runtime-coop/src/link_cells.rs:685",
-  "crates/wz-runtime-coop/src/link_cells.rs:1328",
+  "crates/wz-runtime-coop/src/link_cells.rs:688",
+  "crates/wz-runtime-coop/src/link_cells.rs:1359",
 ]
 source = "crates/wz-runtime-coop/src/link_cells.rs"
 register = []
@@ -8285,22 +8202,22 @@ bytes = 1309
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-runtime-coop/src/tls_stream.rs:672",
-  "crates/wz-runtime-coop/src/tls_stream.rs:948",
+  "crates/wz-runtime-coop/src/tls_stream.rs:676",
+  "crates/wz-runtime-coop/src/tls_stream.rs:913",
 ]
 source = "crates/wz-runtime-coop/src/tls_stream.rs"
-register = []
+register = ["drv-dial"]
 why = "4 field(s) copied by listener"
 
 [[second_form]]
 key = "form:wz-runtime-coop::transport::state::PumpPlace~wz-runtime-coop::transport::state::RowLend"
 count = 2
-bytes = 535
+bytes = 677
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-runtime-coop/src/transport/state.rs:440",
-  "crates/wz-runtime-coop/src/transport/state.rs:470",
+  "crates/wz-runtime-coop/src/transport/state.rs:463",
+  "crates/wz-runtime-coop/src/transport/state.rs:493",
 ]
 source = "crates/wz-runtime-coop/src/transport/state.rs"
 register = []
@@ -8328,26 +8245,12 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "peer"]
 folds = ["group"]
 sites = [
-  "crates/wz-runtime-posix/src/multicast.rs:1138",
+  "crates/wz-runtime-posix/src/multicast.rs:1117",
   "crates/wz-runtime-posix/src/scouting.rs:43",
 ]
 source = "crates/wz-runtime-posix/src/multicast.rs"
 register = []
 why = "3 field(s) copied by listening_on_group"
-
-[[second_form]]
-key = "form:wz-runtime-posix::windows::stream::WindowsTcpListener~wz-runtime-posix::windows::stream::WindowsTcpSocket"
-count = 2
-bytes = 296
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-posix/src/windows/stream.rs:85",
-  "crates/wz-runtime-posix/src/windows/stream.rs:426",
-]
-source = "crates/wz-runtime-posix/src/windows/stream.rs"
-register = []
-why = "3 field(s) copied by taken"
 
 [[second_form]]
 key = "form:wz-runtime-tokio::link_socket::LinkSocket~wz-session-core::locator::LinkSocketOptions"
@@ -8371,7 +8274,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 folds = ["group"]
 sites = [
-  "crates/wz-runtime-tokio/src/multicast_glue.rs:1861",
+  "crates/wz-runtime-tokio/src/multicast_glue.rs:1858",
   "crates/wz-session-core/src/multicast_params.rs:68",
 ]
 source = "crates/wz-runtime-tokio/src/multicast_glue.rs"
@@ -8413,7 +8316,7 @@ bytes = 4282
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 sites = [
-  "crates/wz-runtime-tokio/src/session/liveliness.rs:1094",
+  "crates/wz-runtime-tokio/src/session/liveliness.rs:1087",
   "crates/wz-session-core/src/declare/liveliness_sample.rs:35",
 ]
 source = "crates/wz-session-core/src/declare/liveliness_sample.rs"
@@ -8441,8 +8344,8 @@ bytes = 728
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-runtime-tokio/src/session_open.rs:4666",
-  "crates/wz-runtime-tokio/src/session_open.rs:4740",
+  "crates/wz-runtime-tokio/src/session_open.rs:4439",
+  "crates/wz-runtime-tokio/src/session_open.rs:4513",
 ]
 source = "crates/wz-runtime-tokio/src/session_open.rs"
 register = []
@@ -8470,7 +8373,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-session-control/src/change.rs:47",
-  "crates/wz-session-core/src/session_tables.rs:2425",
+  "crates/wz-session-core/src/session_tables.rs:2385",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = ["D4-left", "G0-L2", "G0-b", "codec-tx-S6", "img-S4"]
@@ -8484,7 +8387,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-session-core/src/accept_cookie.rs:113",
-  "crates/wz-session-core/src/accept_cookie.rs:312",
+  "crates/wz-session-core/src/accept_cookie.rs:311",
 ]
 source = "crates/wz-session-core/src/accept_cookie.rs"
 register = []
@@ -8498,8 +8401,8 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
 sites = [
-  "crates/wz-session-core/src/declare_form.rs:183",
-  "crates/wz-session-core/src/declare_form.rs:198",
+  "crates/wz-session-core/src/declare_form.rs:181",
+  "crates/wz-session-core/src/declare_form.rs:196",
 ]
 source = "crates/wz-session-core/src/declare_form.rs"
 register = []
@@ -8513,8 +8416,8 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
 sites = [
-  "crates/wz-session-core/src/declare_form.rs:198",
-  "crates/wz-session-core/src/session_tables.rs:2425",
+  "crates/wz-session-core/src/declare_form.rs:196",
+  "crates/wz-session-core/src/session_tables.rs:2385",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
@@ -8541,11 +8444,11 @@ bytes = 639
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-session-core/src/delivery_lane/copied.rs:149",
-  "crates/wz-session-core/src/delivery_lane/copied.rs:164",
+  "crates/wz-session-core/src/delivery_lane/copied.rs:151",
+  "crates/wz-session-core/src/delivery_lane/copied.rs:166",
 ]
 source = "crates/wz-session-core/src/delivery_lane/copied.rs"
-register = []
+register = ["OP-S2"]
 why = "4 field(s) copied by stats"
 
 [[second_form]]
@@ -8556,7 +8459,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 folds = ["value"]
 sites = [
-  "crates/wz-session-core/src/delivery_lane/copied.rs:48",
+  "crates/wz-session-core/src/delivery_lane/copied.rs:50",
   "crates/wz-session-core/src/sink.rs:55",
 ]
 source = "crates/wz-session-core/src/sink.rs"
@@ -8571,7 +8474,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
 sites = [
-  "crates/wz-session-core/src/drive.rs:2454",
+  "crates/wz-session-core/src/drive.rs:2467",
   "crates/wz-session-core/src/inbound.rs:1545",
 ]
 source = "crates/wz-session-core/src/inbound.rs"
@@ -8586,7 +8489,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
 sites = [
-  "crates/wz-session-core/src/driver_loop.rs:587",
+  "crates/wz-session-core/src/driver_loop.rs:589",
   "crates/wz-session-core/src/inbound.rs:1697",
 ]
 source = "crates/wz-session-core/src/inbound.rs"
@@ -8610,12 +8513,12 @@ why = "3 field(s) copied by encode"
 [[second_form]]
 key = "form:wz-session-core::entity_global_id::EntityGlobalId~wz-session-core::sample::SourceInfo"
 count = 2
-bytes = 1285
+bytes = 1432
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["value"]
 sites = [
-  "crates/wz-session-core/src/entity_global_id.rs:27",
+  "crates/wz-session-core/src/entity_global_id.rs:31",
   "crates/wz-session-core/src/sample.rs:814",
 ]
 source = "crates/wz-session-core/src/sample.rs"
@@ -8702,8 +8605,8 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
 sites = [
-  "crates/wz-session-core/src/handshake_encode.rs:144",
-  "crates/wz-session-core/src/session_init_params.rs:183",
+  "crates/wz-session-core/src/handshake_encode.rs:132",
+  "crates/wz-session-core/src/session_init_params.rs:182",
 ]
 source = "crates/wz-session-core/src/session_init_params.rs"
 register = []
@@ -8731,7 +8634,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec"]
 sites = [
-  "crates/wz-session-core/src/lent_push.rs:364",
+  "crates/wz-session-core/src/lent_push.rs:361",
   "crates/wz-session-core/src/metadata.rs:31",
 ]
 source = "crates/wz-session-core/src/metadata.rs"
@@ -8831,8 +8734,8 @@ bytes = 973
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 sites = [
-  "crates/wz-session-core/src/multicast_dispatch.rs:3072",
-  "crates/wz-session-core/src/multicast_dispatch.rs:3323",
+  "crates/wz-session-core/src/multicast_dispatch.rs:3032",
+  "crates/wz-session-core/src/multicast_dispatch.rs:3280",
 ]
 source = "crates/wz-session-core/src/multicast_dispatch.rs"
 register = []
@@ -8845,7 +8748,7 @@ bytes = 2773
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api"]
 sites = [
-  "crates/wz-session-core/src/multicast_dispatch.rs:3323",
+  "crates/wz-session-core/src/multicast_dispatch.rs:3280",
   "crates/wz-session-core/src/reassembly_dispatch.rs:672",
 ]
 source = "crates/wz-session-core/src/multicast_dispatch.rs"
@@ -8902,7 +8805,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-session-core/src/owned_send.rs:45",
-  "crates/wz-session-core/src/transport_tx.rs:2626",
+  "crates/wz-session-core/src/transport_tx.rs:2685",
 ]
 source = ""
 register = ["OI-1", "OI-1c", "QP-4"]
@@ -8915,7 +8818,7 @@ bytes = 2773
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-session-core/src/passive.rs:4244",
+  "crates/wz-session-core/src/passive.rs:4239",
   "crates/wz-session-core/src/reassembly_dispatch.rs:672",
 ]
 source = "crates/wz-session-core/src/passive.rs"
@@ -8944,7 +8847,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-session-core/src/passive.rs:1406",
-  "crates/wz-session-core/src/passive.rs:4934",
+  "crates/wz-session-core/src/passive.rs:4929",
 ]
 source = "crates/wz-session-core/src/passive.rs"
 register = []
@@ -9013,8 +8916,8 @@ bytes = 832
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-session-core/src/pubsub.rs:2734",
-  "crates/wz-session-core/src/pubsub.rs:3075",
+  "crates/wz-session-core/src/pubsub.rs:2728",
+  "crates/wz-session-core/src/pubsub.rs:3069",
 ]
 source = "crates/wz-session-core/src/pubsub.rs"
 register = []
@@ -9023,16 +8926,16 @@ why = "3 field(s) copied by run"
 [[second_form]]
 key = "form:wz-session-core::query::AnswerOf~wz-session-core::query::QueryResponder"
 count = 2
-bytes = 1289
+bytes = 1158
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-session-core/src/query.rs:1496",
-  "crates/wz-session-core/src/query.rs:1601",
+  "crates/wz-session-core/src/query.rs:1504",
+  "crates/wz-session-core/src/query.rs:1594",
 ]
 source = "crates/wz-session-core/src/query.rs"
-register = []
-why = "7 field(s) copied by stage"
+register = ["QS-2"]
+why = "6 field(s) copied by stage"
 
 [[second_form]]
 key = "form:wz-session-core::query::AnswerOf~wz-session-core::reply_stage::ReplyParts"
@@ -9042,7 +8945,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec", "value"]
 sites = [
-  "crates/wz-session-core/src/query.rs:1601",
+  "crates/wz-session-core/src/query.rs:1594",
   "crates/wz-session-core/src/reply_stage.rs:180",
 ]
 source = "crates/wz-session-core/src/query.rs"
@@ -9209,57 +9112,16 @@ register = ["LO-2", "WW-E"]
 why = "3 field(s) copied by row"
 
 [[second_form]]
-key = "form:wz-session-core::session_tables::Declared~wz-session-core::session_tables::DeclaredEntity"
-count = 2
-bytes = 633
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-folds = ["decl"]
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:3888",
-  "crates/wz-session-core/src/session_tables.rs:3928",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "3 field(s) copied by entity"
-
-[[second_form]]
-key = "form:wz-session-core::session_tables::FilterInterest~wz-session-core::session_tables::HeldInterest"
-count = 2
-bytes = 737
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:2386",
-  "crates/wz-session-core/src/session_tables.rs:2425",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "4 field(s) copied by asked_by"
-
-[[second_form]]
 key = "form:wz-session-core::session_tables::GetSlot~wz-session-core::session_tables::get_row::GetRow"
 count = 2
 bytes = 2149
 sites = [
-  "crates/wz-session-core/src/session_tables.rs:4611",
+  "crates/wz-session-core/src/session_tables.rs:4389",
   "crates/wz-session-core/src/session_tables/get_row.rs:145",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
-register = []
+register = ["ONE-query-end-1"]
 why = "7 field(s) copied by fill"
-
-[[second_form]]
-key = "form:wz-session-core::session_tables::InterestName~wz-session-core::session_tables::KeptName"
-count = 2
-bytes = 262
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:2444",
-  "crates/wz-session-core/src/session_tables.rs:2500",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "3 field(s) copied by kept_name"
 
 [[second_form]]
 key = "form:wz-session-core::session_tables::KeyexprFacts~wz-session-core::session_tables::KeyexprHead"
@@ -9269,12 +9131,24 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 folds = ["codec", "decl"]
 sites = [
-  "crates/wz-session-core/src/session_tables.rs:1291",
-  "crates/wz-session-core/src/session_tables.rs:1314",
+  "crates/wz-session-core/src/session_tables.rs:1301",
+  "crates/wz-session-core/src/session_tables.rs:1324",
 ]
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
 why = "3 field(s) copied by facts"
+
+[[second_form]]
+key = "form:wz-session-core::session_tables::RowFacts~wz-session-core::session_tables::SubscriberRow"
+count = 2
+bytes = 1442
+sites = [
+  "crates/wz-session-core/src/session_tables.rs:2233",
+  "crates/wz-session-core/src/session_tables.rs:4861",
+]
+source = "crates/wz-session-core/src/session_tables.rs"
+register = ["ONE-decl-body"]
+why = "5 field(s) copied by write_listener"
 
 [[second_form]]
 key = "form:wz-session-core::sink::FrameRange~wz-session-core::sink::PlainSample"
@@ -9327,8 +9201,8 @@ bytes = 415
 linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
-  "crates/wz-session-core/src/slot_map.rs:2779",
-  "crates/wz-session-core/src/slot_map.rs:2963",
+  "crates/wz-session-core/src/slot_map.rs:2663",
+  "crates/wz-session-core/src/slot_map.rs:2833",
 ]
 source = "crates/wz-session-core/src/slot_map.rs"
 register = []
@@ -9495,8 +9369,8 @@ bytes = 395
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-session-mcu/src/slot_node.rs:811",
-  "crates/wz-session-mcu/src/slot_node.rs:1457",
+  "crates/wz-session-mcu/src/slot_node.rs:810",
+  "crates/wz-session-mcu/src/slot_node.rs:1456",
 ]
 source = "crates/wz-session-mcu/src/slot_node.rs"
 register = []
@@ -9509,8 +9383,8 @@ bytes = 453
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-session-mcu/src/slot_node.rs:1035",
-  "crates/wz-session-mcu/src/slot_node.rs:1457",
+  "crates/wz-session-mcu/src/slot_node.rs:1034",
+  "crates/wz-session-mcu/src/slot_node.rs:1456",
 ]
 source = "crates/wz-session-mcu/src/slot_node.rs"
 register = ["ZEPHYR-coop"]
@@ -9796,14 +9670,14 @@ sites = [
   "crates/wz-zenoh/src/api/session/query_glue.rs:565",
 ]
 source = "crates/wz-zenoh/src/api/session.rs"
-register = ["GO-1", "OL-3a"]
+register = ["GO-1", "OL-3a", "ONE-query-answer-1", "ONE-query-own-1", "one-read"]
 why = "4 field(s) copied by asked_of"
 
 # ---- value_table ----
 
 [totals.value_table]
 items = 121
-bytes = 16039
+bytes = 16105
 
 [[value_table]]
 key = "table:wz-session-core::ext_chain_role::ExtChainRole"
@@ -9894,7 +9768,7 @@ why = "one list of codes, 3 or more of one name and value, in 2 places"
 [[value_table]]
 key = "table:wz-admin::adminspace::AdminTablePlane"
 count = 10
-bytes = 1105
+bytes = 1171
 linked = { api = 71, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [

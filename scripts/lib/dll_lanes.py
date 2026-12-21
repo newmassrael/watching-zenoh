@@ -377,12 +377,6 @@ def _projector():
     return derive_inputs, git_tree
 
 
-def _objects_env(root: Path, objects: Path) -> dict[str, str]:
-    """`_git_env` reading the objects in `objects` before the clone's own."""
-    own = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-    return {**_git_env(), "GIT_OBJECT_DIRECTORY": str(objects), "GIT_ALTERNATE_OBJECT_DIRECTORIES": own}
-
-
 def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path | None = None,
               named: str | None = None) -> dict:
     """The derivation of `commit`'s definition, made by the running reader in `commit`'s unpacked
@@ -395,7 +389,12 @@ def derive_at(root: Path, commit: str, record: Path | None = None, objects: Path
     named = named or commit
     with tempfile.TemporaryDirectory(prefix="wz-dll-lanes-") as tmp:
         tree = Path(tmp)
-        unpack(root, commit, tree, _objects_env(root, objects) if objects is not None else None)
+        if objects is None:
+            unpack(root, commit, tree)
+        else:
+            _, git_tree = _projector()
+            with git_tree.objects_beside(root, objects):
+                unpack(root, commit, tree, git_tree.repo_env(root))
         overlay(running_lib(), tree)
         unpacked = time.monotonic()
         script = tree / SELF
@@ -555,7 +554,9 @@ def own_verdict(root: Path, commit: str, projection, directory: Path | None = No
         with contextlib.ExitStack() as scope:
             made, objects = written(root, commit, projection, scope)
             tree = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="wz-dll-lanes-own-")))
-            unpack(root, made, tree, _objects_env(root, objects))
+            _, git_tree = _projector()
+            with git_tree.objects_beside(root, objects):
+                unpack(root, made, tree, git_tree.repo_env(root))
             unpack(root, commit, tree, paths=(lib,))
             judging = {k: v for k, v in apart(os.environ).items() if k != DECL_UNJUDGED_ENV}
             status, stdout, stderr = run_whole([sys.executable, "-I", "-c", OWN_CHECK], tree, judging)

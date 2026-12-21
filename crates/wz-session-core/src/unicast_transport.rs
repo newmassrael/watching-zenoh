@@ -229,7 +229,11 @@ impl<Router: RxReassembly> InputTurn<'_, Router> {
         cause: LostCause,
         on_event: &mut F,
     ) {
-        let outcome = crate::drive::dispatch_link_lost(engine, cause);
+        let outcome = crate::drive::dispatch_link_lost(
+            engine,
+            cause,
+            &mut crate::face_read::walk::Around(&mut *on_event),
+        );
         on_event.event(IterationEvent::Poll(&outcome));
     }
 

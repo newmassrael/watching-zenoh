@@ -67,14 +67,10 @@ impl<Abi: EngineCallbacks> AppHold<Abi> {
 
 impl super::Sets {
     /// What builds each face's set of `peers`' rows of its peer's tables as the face is made, made
-    /// by value: every table holding no row until its first and held to `limits`, every key
-    /// counted against `keys`, the session's key budget.
-    pub(in crate::engine) fn counted(
-        keys: BudgetKeys,
-        peers: &FacePeers,
-        limits: &SessionLimits,
-    ) -> Self {
-        Self::of(super::sets::SetSource::counted(keys, peers, *limits))
+    /// by value: every table holding no row until its first, every key counted against
+    /// `keys`, the session's key budget.
+    pub(in crate::engine) fn counted(keys: BudgetKeys, peers: &FacePeers) -> Self {
+        Self::of(super::sets::SetSource::counted(keys, peers))
     }
 }
 
@@ -112,7 +108,7 @@ mod tests {
         let rows = crate::arena::table_rows(&limits).expect("the build's own");
         let app = AppHold::<wz_capi_port::PortCallbacks>::counted(keys, rows, &limits)
             .expect("the build's limits admit its own");
-        let mut sets = super::super::Sets::counted(keys, plan.peers(), &limits);
+        let mut sets = super::super::Sets::counted(keys, plan.peers());
         let tables = &app.tables;
         assert_eq!(tables.keyexprs_table().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens', the
@@ -136,7 +132,7 @@ mod tests {
             "no table of the application's took a row"
         );
         assert_eq!(sets.face_places(), 1, "the dial face's place alone");
-        let mut faces = TestFaces::with_dial(&mut sets);
+        let mut faces = TestFaces::with_dial(&mut sets, &limits);
         let set = faces.of(DIAL_FACE);
         assert_eq!(set.peer.finals.len(), 0);
         assert!(
@@ -161,7 +157,7 @@ mod tests {
         let budget = KeyBudget::new(limits.key_arena_bytes(), limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the table, which is dropped first, and every key of it.
         let keys = unsafe { budget.keys() };
-        let sets = super::super::Sets::counted(keys, plan.peers(), &limits);
+        let sets = super::super::Sets::counted(keys, plan.peers());
         let mut table = MaybeUninit::<FaceTable<super::super::LinklessParts>>::uninit();
         // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
         // whole, it is read out once.
@@ -208,7 +204,7 @@ mod tests {
         )
         .expect("the limits admit the build's watchers");
         let departed = super::super::Departed::default();
-        let sets = super::super::Sets::counted(keys, &peers, limits);
+        let sets = super::super::Sets::counted(keys, &peers);
         (app, departed, sets)
     }
 
@@ -250,7 +246,7 @@ mod tests {
         let keys = unsafe { budget.keys() };
         let (mut app, mut departed, mut sets) = many(&limits, keys, 3, true);
         assert_eq!(sets.face_places(), 3);
-        let mut faces = TestFaces::with_dial(&mut sets);
+        let mut faces = TestFaces::with_dial(&mut sets, &limits);
         let face = faces.add(&mut sets, 5).expect("a place is free");
         assert_eq!(face.at(), 1);
         let key = "demo/declared/k";
@@ -296,7 +292,7 @@ mod tests {
         // key of them.
         let keys = unsafe { budget.keys() };
         let (app, mut departed, mut sets) = many(&limits, keys, 2, true);
-        let mut faces = TestFaces::with_dial(&mut sets);
+        let mut faces = TestFaces::with_dial(&mut sets, &limits);
         let face = faces.add(&mut sets, 5).expect("a place is free");
         let peer_rows = faces.of(5).peer.subscribers().alias_rows();
         faces.of(5).hold_aliases_for(GROUP_FACE_ALIASES);
@@ -339,7 +335,7 @@ mod tests {
             2,
             "the dial face's place and the face to come"
         );
-        let mut faces = TestFaces::with_dial(&mut sets);
+        let mut faces = TestFaces::with_dial(&mut sets, &limits);
         assert!(
             !faces.of(DIAL_FACE).peer.finals.has_room(),
             "the dial face's set has no rows"
@@ -394,7 +390,7 @@ mod tests {
             keys,
             gets,
         );
-        super::super::test_faces::put_in(&mut state, 0, DIAL_FACE);
+        super::super::test_faces::put_in(&mut state, 0, DIAL_FACE, &limits);
         let heard: Arc<Mutex<Vec<(String, u64)>>> = Arc::default();
         let into = Arc::clone(&heard);
         state
@@ -419,7 +415,7 @@ mod tests {
         let subscribed = budget.counts().used;
         for id in [5, 6] {
             assert!(
-                add_in(&mut state, id).is_some(),
+                add_in(&mut state, id, &limits).is_some(),
                 "CONTROL: nothing is owed, so face {id} is admitted"
             );
         }
@@ -463,7 +459,7 @@ mod tests {
             "the keys of the tokens owed stay counted, with the faces' sets"
         );
         assert!(
-            add_in(&mut state, 7).is_none(),
+            add_in(&mut state, 7, &limits).is_none(),
             "the places kept for the tokens owed are taken by no face"
         );
         assert!(
@@ -513,7 +509,7 @@ mod tests {
             );
         }
         assert!(
-            add_in(&mut state, 7).is_some(),
+            add_in(&mut state, 7, &limits).is_some(),
             "with nothing owed, a face is admitted again"
         );
         drop(state);

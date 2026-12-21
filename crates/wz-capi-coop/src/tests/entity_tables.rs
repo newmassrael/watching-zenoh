@@ -45,7 +45,7 @@ pub(super) fn lowered(
 
 /// A session of `sim` open to its stand-in under `limits`.
 pub(super) fn open_under(sim: &Sim, limits: SessionLimits) -> EngineHold<SimEngine> {
-    sim.open(sim.config().with(|config| CoopConfig { limits, ..config }))
+    sim.open(sim.config().under(limits))
 }
 
 /// Counts its own drop.
@@ -440,6 +440,34 @@ fn a_key_expression_past_its_table_is_refused_and_sends_nothing() {
         assert!(
             engine.acquire_keyexpr("demo/k/b").is_ok(),
             "the last hold gone, its row takes the next key"
+        );
+    });
+}
+
+/// A key held with its id is named by the id its hold reads at its row, the one the declarations
+/// list, and held again by its text under the same id; a closed session refuses it as closed.
+/// Turned red by an id read of another row than the hold's, or by a refusal answered with an id.
+#[test]
+fn a_key_held_with_its_id_is_named_by_the_id_its_hold_reads() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let (hold, id) = engine
+            .acquire_keyexpr_id("demo/k/id")
+            .expect("a row is free");
+        assert_eq!(id, crate::tests::held_mapping(&hold));
+        assert_eq!(
+            engine.keyexpr_declarations(),
+            vec![(id, "demo/k/id".to_owned())]
+        );
+        let (again, same) = engine.acquire_keyexpr_id("demo/k/id").expect("held again");
+        assert_eq!(same, id, "the held key is held again under its id");
+        drop((hold, again));
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            engine.acquire_keyexpr_id("demo/k/id2"),
+            Err(Refusal::Closed)
         );
     });
 }
@@ -1397,11 +1425,11 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
     let sim = Sim::new(seed);
     let _router = sim.stand_in(CatchAll::None);
     let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
-    let engine = sim.open(sim.config().with(|config| CoopConfig {
-        whatami,
-        limits,
-        ..config
-    }));
+    let engine = sim.open(
+        sim.config()
+            .with(|config| CoopConfig { whatami, ..config })
+            .under(limits),
+    );
     sim.lose_writes_to(STAND_IN_AT);
     let dropped = Arc::new(AtomicUsize::new(0));
     assert!(
