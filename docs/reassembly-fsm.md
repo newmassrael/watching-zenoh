@@ -6,9 +6,8 @@ The design the reassembly statechart was authored from, derived from RFC §5.M
 (Fragment / reassembly kinds), §5.E (buffer-pool lifecycle FSM),
 `docs/wire-spec-subset.md` §4.2 (Fragment row), and `docs/session-
 fsm.md` §2.3 (RxDispatch Fragment branch). Mirrors the structure
-of `docs/session-fsm.md`. This document is the canonical example
-that stress-tests RFC §5.M's design before SCE Phase A landing —
-discovered gaps feed back as RFC patches under §8.
+of `docs/session-fsm.md`. The gaps it found fed back as RFC patches
+(§8, §9).
 
 **Scope.** This FSM owns the RX side of fragmented messages on
 `trust_class: established_session` links: classify incoming
