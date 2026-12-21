@@ -46,7 +46,7 @@ named in section 1; every number marked "est." is an estimate with its basis bes
 | main's totals on main `93f372edb8` | the client 182,670 against 170,500, the twin 658,075 against 280,287, by area (section 2) |
 | main's `pico-compare.sh opprofile` and `subprofile` readings (callgrind Ir, W/P) | open 1.04 to 1.06, get 0.94, put 0.79 to 0.83, declare 0.59 to 0.72, receive tcp 0.79, the zenoh-c family's receive 1.36 to 1.45 (section 5) |
 | the measure branch `sce-0159-1128` (SCE ADR 0159's prototype) as main read it | client -4,693 B, transport -4,860 B, open 46,083 Ir against P 50,684 (section 6) |
-| Layer Q's `qemu-demo` on thumbv7m at `cd4e64b41a` | 26,520 B against the 11-23 row's 24,876 (`mcu-executor-diet.md` section 2) |
+| Layer Q's `qemu-demo` on thumbv7m at `cd4e64b41a` | 26,520 B against the 11-23 row's 24,876 (`scripts/check-footprint.sh`, the `qemu-demo` rows) |
 | the lane designs: `twin-sessions.md`, `twin-doors.md`, `twin-driver.md`, `twin-query.md`, `twin-edge.md`, `client-transport.md`, `open-next.md`, `capi-c-engine.md` (each on its lane branch), `docs/c-abi-architecture.md`, `docs/c-abi-l3-tables.md` | the causes and the priced steps cited below |
 
 The explain run reads the client's transport 27,063 and codec 30,114 where main's totals read
