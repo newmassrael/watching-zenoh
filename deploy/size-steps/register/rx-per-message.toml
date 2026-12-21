@@ -1,0 +1,14 @@
+title = "a received Push in zenoh-pico's stages: its face read once, its units walked in one body, its pin over the rows its plan names"
+design = "docs/design/rx-per-message.md"
+section = "4"
+status = "branch"
+branch = "rx-steps-1221"
+change = "Iff7fb5e4c39b27d4f4f5473352773616fa9fd5e1"
+families = ["inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl"
+# Judged on instructions per received message (pico-opcount), its bytes recorded per step.
+# Steps: RX-1 (the face read once per Push) is step 1; RX-3 to RX-6 follow; RX-2 is withdrawn,
+# the actions handle of this form counting nothing (note 4.2). RX-3 lands with PC-3.
+estimate = [-1500, 200]
+deletes = ["peer_class", "peer_link", "run_rx's clock per unit", "SessionTables::pin's second plan read"]

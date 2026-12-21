@@ -1,8 +1,8 @@
 # rx-per-message: one received Push, from the socket to the callback, against zenoh-pico
 
-Kind: structural replacement `rx-per-message`, step 0 of 6 (this note; no code).
-Lane: `decl` (worktree `decl-lost-w`). Register rows: `RX-1` to `RX-6`, written with the
-first measurement; none is written yet.
+Kind: structural replacement `rx-per-message`, step 0 (this note; no code); its steps are RX-1 and
+RX-3 to RX-6, RX-2 withdrawn (section 4.2). Lane: `decl` (worktree `decl-lost-w`). Register row:
+`deploy/size-steps/register/rx-per-message.toml`.
 
 The multi-threaded pico C library loses most of its CPU per message on the receive side. This note
 reads one received Push line by line in zenoh-pico and in wz, in the form the library ships, marks
@@ -89,7 +89,7 @@ of a table, [H] a hop (a layer that hands the call on), [K] a clock reading, [A]
 | # | stage | wz bodies | wz-only work | pico |
 |---:|---|---|---|---|
 | W1 | the face's walk | `FaceRead::walk_beside` `crates/wz-session-core/src/face_read/walk.rs:219`, `through_rx` :385, `walk_rx` :414, `run_rx` :428 | [H] x3 | P1 |
-| W2 | the record's take | `RowRx::take_held` dir:3708, `LinkRx::stepped` dir:3594, `take_input_now` sd:4754, `take_or_lose` sd:4940, `take_input` sd:4962 | [H] x4; [A] `self.actions().clone()` sd:4974: a counted handle raised and dropped at each lend, made only so the borrow of `actions` does not overlap `&mut self.engine`; again in `due_ms` sd:4780, which a look asks before and after the walk and at each unit (sd:4773) | P1 |
+| W2 | the record's take | `RowRx::take_held` dir:3708, `LinkRx::stepped` dir:3594, `take_input_now` sd:4754, `take_or_lose` sd:4940, `take_input` sd:4962 | [H] x4; the actions handle copied at each lend (`self.actions().clone()` sd:4974) and in `due_ms` (sd:4780): in this form a reference that counts nothing (`CoopActions`, `crates/wz-runtime-coop/src/session_runtime.rs:372`), one pointer copied | P1 |
 | W3 | the socket's read and the frame's length | `StreamLink::lend` `crates/wz-runtime-coop/src/stream_link.rs:5125`, `receive` :3487: `try_borrow_mut` :3498, the asked state, the length, `f.call` :3544 | [A]-like: a `RefCell` borrow flag | P1 |
 
 ### 3.3 Per transport unit (one batch's frame)
@@ -124,8 +124,8 @@ of a table, [H] a hop (a layer that hands the call on), [K] a clock reading, [A]
 - wz pays per Push two second lookups of the face it found (W11), a walk of every entity row of
   the table with the plan read again (W12), the delivery's entry (W14) and a marshal of the sample
   into the C form (W14), which zenoh-pico does not: its callback reads the sample it built.
-- Per lend and per unit, wz raises and drops a counted handle (W2), borrows the link's buffer
-  through a flag (W3), reads the link's state (W5) and the clock (W7).
+- Per lend and per unit, wz borrows the link's buffer through a flag (W3), reads the link's state
+  (W5) and the clock (W7).
 
 ## 4. The steps
 
@@ -148,15 +148,14 @@ both paths.
 
 Case target: W11 gone (0 lookups beside `lend_push`'s).
 
-### 4.2 RX-2: no counted handle raised at a lend
+### 4.2 RX-2: withdrawn
 
-`take_input` clones the session's actions handle (sd:4974) only to hold `actions` beside
-`&mut self.engine`; `due_ms` makes the same clone (sd:4780) each time a look asks it, before and
-after the walk and at each unit, and the service makes it at sd:4745 and sd:4905. The fields are
-borrowed apart (the handle and the engine are fields of the drive), so no count moves.
-
-Deletes: the four `self.actions().clone()` of `session_drive.rs` (sd:4745, :4780, :4905,
-:4974), and the increment and decrement each made.
+The four `self.actions().clone()` of `session_drive.rs` (sd:4745, :4780, :4905, :4974) were read
+as a counted handle raised and dropped at each lend. In this form the handle is `CoopActions`
+(`crates/wz-runtime-coop/src/session_runtime.rs:372`), a reference that counts nothing, whose
+clone copies one pointer (:405); only the `session-slot` form's handle counts. The actions lie in
+the engine the call borrows mutably beside them, so the copy is what lets both be passed; there is
+nothing to delete.
 
 ### 4.3 RX-3: the clock once per lend, not per unit
 
@@ -210,7 +209,7 @@ is after RX-1 to RX-6. Ir per case is the measurement's, not this note's.
 | one Push, a key declared by its id, one subscriber, one Push a batch | 8 stages, 2 locks, 3 allocations | 15 stages (W1 to W15), 1 lock, 0 allocations, 2 extra face lookups, a walk of every row | 13 stages: W1 to W6 as two bodies (lend, unit), W8 to W10 as one, no W11, W12 over the named rows |
 | a literal key (id 0 and a suffix) | P6 concatenates and allocates | no copy: the key is the frame's (`KeyAt::Frame`, wireexpr_resolve.rs:1606); no plan, every row matched | as now; RX-1, RX-4, RX-5 apply |
 | three subscribers of the key | two `_z_sample_copy` | no copy: the one lent sample is handed to each; one call's begin and end each | as now; RX-6 visits three rows |
-| a batch of N Pushes | P2 to P3 once, P4 to P9 N times | W1 to W7 once a lend (W7 once per unit), W8 to W15 N times | the clock once a lend (RX-3), no handle raised (RX-2) |
+| a batch of N Pushes | P2 to P3 once, P4 to P9 N times | W1 to W7 once a lend (W7 once per unit), W8 to W15 N times | the clock once a lend (RX-3) |
 
 The goal is a Push in as many stages as zenoh-pico's P2 to P9, each one body: the lend and the unit
 (P1 to P3), the decode (P4), the session's take and the key (P5, P6), the pin (P7), the call (P8)
@@ -232,8 +231,8 @@ and its end (P9).
 ## 7. Order and the other lanes
 
 - pass-cost (PC-1 to PC-5) and one-drive own section 3.1; RX-3 is PC-3's rule and lands with it.
-- RX-1 and RX-2 are local (receive.rs, session_drive.rs) and land first; RX-6 next (session_tables.rs,
-  the pin); RX-4 and RX-5 after the measurement names their out-of-line frames.
+- RX-1 is local (receive.rs, registry.rs) and lands first; RX-6 next (session_tables.rs, the pin);
+  RX-4 and RX-5 after the measurement names their out-of-line frames.
 - Every step is measured on the multi-threaded library's receive and its bytes recorded; a step that
   moves no image's bytes up is judged on the measurement alone.
 
@@ -243,5 +242,6 @@ and its end (P9).
   each fold keeps one body for every form, or it is not made.
 - RX-6 changes the order the pin visits rows only where the plan names them: the table's order is
   kept, as the bits are read in place order.
-- RX-2: a borrow apart of the drive's fields may not be possible where `actions()` reaches through
-  the runtime's handle; then the step reads the handle once per pass instead.
+- RX-6 walks the rows the plan names in place of the walk of every row, and keeps no second path
+  beside it: a route kept beside the walk grew every image and was withdrawn
+  (`deploy/size-steps/register/rx-route.toml`).
