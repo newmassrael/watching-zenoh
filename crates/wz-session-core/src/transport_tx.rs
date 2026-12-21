@@ -4430,8 +4430,9 @@ impl<R: SessionRuntime> TxConduits<R> {
         crate::runtime_cell::FlagCell::load(&self.paced.owed, core::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Whether the face's read holds its replies ([`WINDOW_REPLIES`]). Gated as the conduit of a
-    /// reply that reads it (`SessionLinkActions::dispatch_answer`).
+    /// Whether the face's read holds its replies ([`WINDOW_REPLIES`]). Gated as its readers: the
+    /// conduit of a reply (`SessionLinkActions::dispatch_answer`), and the settle of a frame lost
+    /// for room while the replies are held (`SessionLinkActions::settle_lost`).
     #[cfg(all(
         feature = "transport-batching",
         feature = "session-unicast",
@@ -4440,7 +4441,8 @@ impl<R: SessionRuntime> TxConduits<R> {
             all(
                 feature = "codec-response",
                 any(feature = "storage-profile", feature = "alloc")
-            )
+            ),
+            all(feature = "query-replies-with-final", wz_data_send)
         )
     ))]
     pub(crate) fn replies_held(&self) -> bool {
