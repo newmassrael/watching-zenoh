@@ -2134,7 +2134,8 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
         }
     };
     let facts = message.facts();
-    #[cfg(feature = "codec-close")]
+    // Compiled only where the line is written: a build without `log` keeps no look at the facts.
+    #[cfg(all(feature = "codec-close", feature = "log"))]
     if let crate::inbound::ControlFacts::Close { reason, session } = facts {
         crate::diag_debug!(
             target: crate::diag::LINK_TARGET,
