@@ -1,11 +1,13 @@
-# Layer S: the pico C ABI under load, faults, close and reopen
+# The zenoh-pico C ABI under load, faults, close and reopen
+
+Status: reference, 2026-12-22.
 
 Layer S asks whether the pico C ABI (`crates/wz-capi-pico`) holds under load and faults: no
 thread stops, no lock is taken in two orders, no closure or allocation is left behind, and the
 sessions carry traffic again once the faults stop. It is a stress run, bounded in time and driven
 by a seed. It is opt-in: a full sweep of `scripts/run-ci.sh` skips it unless it is asked for.
 
-## Running it
+## 1. Running it
 
 ```
 WZ_RUN_LAYER_S=1 bash scripts/run-ci.sh --layer S
@@ -28,7 +30,7 @@ The hosted run (job `pico-client-only`) is the short bound: ten seconds a storm,
 build host runs it as long as the question asks, for example
 `WZ_STABILITY_SECONDS=600 WZ_STABILITY_WORKERS=16`.
 
-## What it runs
+## 2. What it runs
 
 The suite is `crates/wz-capi-pico/tests/stability.rs`, an executable of its own because it counts
 the process's allocations with a global allocator. Its three tests are `#[ignore]`d, and the lane
@@ -57,7 +59,7 @@ left listening and a fresh dialling one. Each storm asserts that every kind of c
 sessions were reopened, and that each fault of its shape was injected, so a run that exercised
 nothing fails.
 
-## The link legs, against the real zenoh-pico
+## 3. The link legs, against the real zenoh-pico
 
 The second leg (`crates/wz-integration-tests/tests/it/files/pico_link_qos_on_wz_capi.rs`) asks
 what a pico program's QoS settings do on a link that is full, lossy or cut. One C program is
@@ -100,13 +102,12 @@ neither received nor reported missed, the loss went unreported; a sample out of 
 the receiver took a stale frame; the fence or the samples after the re-dial missing, delivery did
 not resume; "measured nothing", the relay found no frame of the publisher's to impair.
 
-## The memory legs
+## 4. The memory legs
 
 The third suite (`crates/wz-capi-pico/tests/allocation_faults.rs`) asks what the library does when
 memory runs out, and how much memory its traffic takes. It is an executable of its own, because its
-global allocator counts every allocation and fails one on request, and it runs on each engine: the
-tokio engine (the default build with `app-transport`) and the cooperative one
-(`--no-default-features --features os-host,app-transport,peer,query,queryable,multi-thread`).
+global allocator counts every allocation and fails one on request, and it runs on the engine the
+build has.
 The two sessions are joined by an in-memory pipe as in the storm, one stream pair, without faults;
 nothing the pipe or the test's closures do on a message's path allocates, so every allocation a
 window counts is the library's.
@@ -131,25 +132,19 @@ handed was dropped, both transports were let go and how many of the blocks made 
 are still live (the allocator follows each by its address until it is let go of);
 the process ended in Rust's allocation-failure handler (its abort is caught in the run and ends the
 process at once, so thousands of runs leave no core dump); or anything else, a signal, a failed
-assertion, no verdict or no end within a minute. A run is started with the tokio runtime's
-lock-order checker off (`WZ_LOCK_ORDER=off`) and no backtrace: the checker captures a stack for
-each lock order new to the process, under std's backtrace lock and on the global allocator, so a
-failure injected there would send the allocation-failure handler after the lock its own thread
-holds and leave the run waiting for itself; and what it allocates is not the library's. The
-traffic counts are runs of their own for the same reason.
+assertion, no verdict or no end within a minute. A run is started with no backtrace
+(`RUST_BACKTRACE=0`). The traffic counts are runs of their own.
 
 | Build | The sweep is held to | The traffic is held to |
 |---|---|---|
 | any | no run ends in any third way; no panic; the run with no failure leaves no block made in the call live once closed, and a call that returned after its failure answered `Z_OK` or a named allocation error (`Z_ERR_SYSTEM_OUT_OF_MEMORY`), and left every closure dropped, both transports let go and no block made in the call live; a run that never reached its point returned `Z_OK`; `z_put` on a session already open allocates nothing, and opening its sessions allocates, so the counter is known to see the heap | no panic; every closure dropped and both transports let go |
-| a heap build (both engines today) | the run with no failure of `z_open` and of every other call that allocates counts at least one allocation, so the counter is known to see them; a run that ends in the handler is counted and printed | at least one allocation is counted; the count is printed |
+| a heap build (every build today) | the run with no failure of `z_open` and of every other call that allocates counts at least one allocation, so the counter is known to see them; a run that ends in the handler is counted and printed | at least one allocation is counted; the count is printed |
 | a build that takes a session's memory at `z_open` | no run ends in the handler | no allocation at all |
 
 Which row a build is held to is the constant `MEMORY_TAKEN_AT_OPEN` at the top of the file, which a
-fixed-memory build sets from its feature; which calls allocate after the open is
-`Call::allocates_after_open`, the tokio engine's declarations and gets alone. A heap build's answer
+fixed-memory build sets from its feature. A heap build's answer
 to every point it reaches is the handler, since Rust's allocator API aborts on a failure the caller
-does not take as a result; the sweep shows where those points are and how many, call by call and
-engine by engine.
+does not take as a result; the sweep shows where those points are and how many, call by call.
 
 What a call left behind is read by address, not as the count of every block the process holds:
 that count also takes in what the process makes once for its life outside the call (the runtime's
@@ -160,12 +155,10 @@ be let go of. One that still leaves some is run twice more and held to the fewes
 failure leaves is left at every run of its point, while a runtime worker's buffer grown to a new
 high (its list of deferred wakes, kept for the thread's life) is grown in one run and not the next.
 The run of `z_open` opens and closes a whole pair first, so what the process makes at its first dial
-is made before the window. Two tests narrow the reading: one holds the allocator to it (a block
-made in a window and kept is counted, one let go of or made before is not, and one moved by a
-reallocation is counted where it moved), and one runs the tokio engine's declarations at three
-points inside their own tables four times each beside the runs with no failure.
+is made before the window. A test holds the allocator to that reading (a block made in a window and kept is counted, one let
+go of or made before is not, and one moved by a reallocation is counted where it moved).
 
-## What it detects
+## 5. What it detects
 
 | Defect | How |
 |---|---|
@@ -176,7 +169,7 @@ points inside their own tables four times each beside the runs with no failure.
 | memory that grows | the process counts the allocations it holds; a storm may leave fewer than 4,096 behind (a leak per call or per reopened session is many times that), and the sequence may grow by less than one allocation for every two pairs over its second half |
 | a definitely lost block, an invalid read or write | the sequence again under valgrind's memcheck (`--leak-check=full --errors-for-leak-kinds=definite`) |
 
-## Reading a red
+## 6. Reading a red
 
 - The seed is the first line of each test's output; set `WZ_STABILITY_SEED` to it to run the same
   mix again. The seed fixes the calls and the faults, not how the threads interleave, so a red that
@@ -187,15 +180,12 @@ points inside their own tables four times each beside the runs with no failure.
 - A count that does not meet names the kind (sample, query or reply closures) and the three
   counts, made, called and dropped.
 
-## What it does not cover
+## 7. What it does not cover
 
 - **Allocation failure outside the six calls.** The memory legs fail an allocation inside one call
   at a time. A failure on a session's own threads between calls (a sample received, a timer) is
   reached only when it falls inside a call's window. `z_malloc` is the host's `malloc`, which the
   suite does not fail.
-- **The cooperative engine, in the storm.** The storm runs the tokio engine, the default build's;
-  the memory legs run both.
 - **Real sockets, in the storm.** The storm's faults are the program transport's. The link legs
-  put a stall, a loss and a cut on the system's sockets, between two processes, but for the
-  default build's tokio engine only, and with no fault on the program's own transport there, which
-  zenoh-pico has no counterpart of to control it with.
+  put a stall, a loss and a cut on the system's sockets, between two processes, with no fault on
+  the program's own transport there, which zenoh-pico has no counterpart of to control it with.
