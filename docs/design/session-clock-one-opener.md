@@ -41,7 +41,7 @@ hands `None` in either build and feature unification cannot split the signature.
 |------|-----|-----------------|
 | ONE-clock-1 | zenoh (`crates/wz-zenoh/src/api/session/coop_engine.rs`) | `session_clock` (both forms), the open's own `unsafe` clock and `clock_moves`, the ABI's `SessionClock` form; `links::made` becomes `links::Made`'s `make`. The zenoh-c ABI's scouting start moves to `start_on_session_clock` here too, so `scouted::start` has no caller outside the opener. |
 | ONE-clock-2 | zenoh-c (`crates/wz-capi-c/src/session/coop_engine.rs`) | its `SessionClock` form, the open's `clock_moves` and `unsafe` clock; its links' body becomes `HostMade`'s `make`. `z_scout`'s window runs through the opener too (`Survey` by `within_call`, whose answer holds no clock), so it runs on the config's time base again. `StartWindow::hold` (every ABI's) counts its window on the session's clock instead of the wall clock, so a router on a time base is held `scouting/delay` of the program's time; the refusal of a router on a time base, whose reason was the tokio node's wall-clock timers, is not brought back. |
-| ONE-clock-3 | pico (`crates/wz-capi-pico/src/session.rs`, `time_base.rs`) | `time_base::session_clock`, its `SessionClock`, the open's `clock_moves` and clock; the links' body becomes a `MakeLinks` impl. The scout call's own `unsafe` clock (`scout.rs` `window::clock_of`) goes: its window runs by `within_call`. |
+| ONE-clock-3 | pico (`crates/wz-capi-pico/src/session.rs`, `time_base.rs`, `scout.rs`) | `time_base::session_clock`, its `SessionClock` form and `clock_moves` re-export, the open's own word and `unsafe` clock; `LinkSources` becomes the `MakeLinks` impl, which makes the TLS and DTLS halves over the clock it is handed, so `session_links` takes them from its `make`. The scout call's own `unsafe` clock (`scout.rs` `window::clock_of`, both forms) goes: its window (`window::Window`) runs by `within_call`. Every ABI names its clock `SessionClock<host clock>`, so the type does not move with `time-base`'s unification. |
 
 ### Wall-clock reads left on the cooperative path
 
@@ -52,6 +52,21 @@ router's hold) and `wz-capi-c`'s scout survey. Left on the wall clock, as wall t
 timer: `wz-capi-c/src/fetching.rs` `ntp64_now` (a timestamp) and `wz-capi-c/src/zenoh_ext.rs`
 (the now of a time range's parameters). `wz-runtime-posix/src/scouting.rs` `group_socket_reads`
 reads the wall clock for a datagram window; only its tests call it.
+
+After step 3, with `wz-capi-pico` added to the grep. Moved: pico's open and its scout window. Left,
+each a pause or a clock of another owner, not a session's timer:
+
+- `wz-capi-coop/src/start_window.rs` sleeps `WINDOW_LOOK` (10 ms) between looks; the window is
+  counted on the session's clock.
+- `wz-capi-coop/src/scout.rs` `SurveyIo::rest` and `scout/autoconnect.rs` `rest` sleep the host
+  thread between two windows of a survey; the windows count on the session's clock, the rest does
+  not, so on a time base that stands still a survey still moves on to its next window.
+- `wz-router-core/src/router_forward/tables_cell.rs` `synchronize` backs off while a reader holds
+  a replaced table: a grace period, not a time.
+- `wz-capi-pico/src/door_reads.rs` `Clock::of` reads the host's clock for a door handed a null
+  time base, which is that door's contract; `config_e2e.rs` counts its judges' silences from the
+  catalog's open on the host's clock, which is made with the config, before any session.
+- `wz-runtime-coop/src/udp_link.rs` sleeps a pause a test asks for (`model` only).
 
 ## 3. The verdict
 
