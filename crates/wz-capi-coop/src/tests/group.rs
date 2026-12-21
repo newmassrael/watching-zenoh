@@ -2709,7 +2709,7 @@ mod asked {
     use super::super::sim::{SetClock, Sim};
     use super::{
         each_seed, eventually, member_config, members_know_each_other, open_member,
-        two_world_members, until_members_know_each_other, Engine, Network, Turns, GROUP,
+        two_world_members, until_members_know_each_other, Network, Turns, GROUP,
     };
     use crate::tests::AppLinks;
     use crate::{EngineHold, Session};
@@ -2820,6 +2820,7 @@ mod asked {
         keyexpr: &str,
         payload: &'static [u8],
     ) where
+        Session<AppLinks<E>, C>: wz_capi_port::SessionApi<Callbacks = wz_capi_port::PortCallbacks>,
         EngineHold<Session<AppLinks<E>, C>>: wz_capi_port::EngineHolder,
         <EngineHold<Session<AppLinks<E>, C>> as wz_capi_port::EngineHolder>::Handle: 'static,
     {
