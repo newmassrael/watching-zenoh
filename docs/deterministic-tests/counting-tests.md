@@ -154,7 +154,9 @@ move lowers its row, and the table ends empty.
 3. `listen_host`'s three counting tests moved into the world, beside the world tests of
    `tests::listen`, and deleted from the host module: the owned round trip (`:3986`), the round
    trip of one reader (`:1581`, each side read in a world of its own), and the one reader's
-   lock takes over its messages (`:2082`). Built.
+   lock takes over its messages (`:2082`). Built. The world's own look at whether a session
+   rests (`Session::holds_input`) is left out of the session's counts: a build with groups reads
+   a group's input under the session's lock, a take each rest that no host's session makes.
 4. `two_faces_are_processed_in_parallel` and `a_read_teams_threads_run_two_peers_callbacks_at_once`
    to the barrier form (4.2). Built: neither counts the reads' work or reads a clock; the second no
    longer lets its first callback go at a bound of 10 s, which a loaded run reached. The barrier
