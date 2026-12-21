@@ -6288,9 +6288,13 @@ impl SharedSession {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_on(&keyexpr, RowLinks::of(links), false, |id| {
-                self.mapping_id_free(id)
-            })
+            .declare_keyexpr_on(
+                &keyexpr,
+                RowLinks::of(links),
+                false,
+                |id| self.mapping_id_free(id),
+                None,
+            )
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows

@@ -5493,7 +5493,7 @@ fn an_entitys_loan_names_the_declaration_its_row_lends_its_key_with() {
 fn a_key_named_by_a_declaration_on_a_set_is_lent_as_its_text_alone() {
     let mut tables = of_build::<Calls>();
     let on_set = tables
-        .declare_keyexpr_on("demo/", only(2), false, |_| true)
+        .declare_keyexpr_on("demo/", only(2), false, |_| true, None)
         .unwrap();
     let anywhere = tables.declare_keyexpr("demo/").unwrap();
     let form = |handle| KeyForm {
@@ -13303,19 +13303,19 @@ fn a_key_declared_on_a_set_is_apart_from_the_same_key_on_another_set_or_on_none(
     let mut tables = of_build::<Calls>();
     let anywhere = tables.declare_keyexpr("demo/").unwrap();
     let on_two = tables
-        .declare_keyexpr_on("demo/", only(2), false, |_| true)
+        .declare_keyexpr_on("demo/", only(2), false, |_| true, None)
         .unwrap();
     assert!(on_two.new, "a set takes no declaration made on every link");
     assert_ne!(on_two.id, anywhere.id);
     let on_three = tables
-        .declare_keyexpr_on("demo/", only(3), false, |_| true)
+        .declare_keyexpr_on("demo/", only(3), false, |_| true, None)
         .unwrap();
     assert!(
         on_three.new,
         "a set takes no declaration made on another set"
     );
     let two_again = tables
-        .declare_keyexpr_on("demo/", only(2), false, |_| true)
+        .declare_keyexpr_on("demo/", only(2), false, |_| true, None)
         .unwrap();
     assert!(!two_again.new, "the same set holds its declaration again");
     assert_eq!(two_again.handle, on_two.handle);
@@ -14332,6 +14332,7 @@ fn a_declarations_facts_are_read_at_its_counts_address() {
             crate::link_restriction::RowLinks::ANY,
             true,
             |_| true,
+            None,
         )
         .unwrap();
     assert_ne!(first.id, second.id);
@@ -14977,8 +14978,9 @@ fn a_full_table_makes_room_of_a_retired_declaration() {
 
 /// The key step's own declaration makes room of a retired one only on a full table, and answers
 /// the one it evicted for its retraction to be told; with none retired the table refuses it at the
-/// key, nothing evicted. Turned red by an eviction on a table with room, or one that answers no
-/// evicted row (`SessionTables::declare_own`).
+/// key, nothing evicted, and so does a declaration whose caller takes no eviction. Turned red by an
+/// eviction on a table with room, one that answers no evicted row, or one made for a caller that
+/// tells none (`SessionTables::declare_keyexpr_on`).
 #[test]
 fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
@@ -15007,6 +15009,18 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
         tables.let_go_of_keyexpr(first.handle, KeyGoes::AsRuled),
         None
     );
+    assert_eq!(
+        tables
+            .declare_keyexpr_on("other", RowLinks::ANY, false, any, None)
+            .map(|declared| declared.id),
+        Err(RegisterError::TableFull),
+        "a caller that tells no eviction is refused"
+    );
+    assert_eq!(
+        tables.keyexpr_by_id(first.id),
+        Some(first.handle),
+        "CONTROL: the retired row stays"
+    );
     let (made, evicted) = own_declared(&mut tables, "other", any);
     made.expect("the retired row's room");
     let evicted = evicted.expect("the retired row");
@@ -15022,7 +15036,7 @@ fn a_key_step_evicts_a_retired_declaration_only_on_a_full_table() {
 /// A key an entity's declaration holds once more is told once, and a declaration's id skips each
 /// one the shared ids hold. Under `redeclared-key-announce` `again` a told key held once more is
 /// answered to be told again, one made now is not. Turned red by an id the usable ids refuse, or a
-/// held key told as a new one (`SessionTables::declare_own`, `SessionTables::declare`).
+/// held key told as a new one (`SessionTables::declare_keyexpr_on`, `SessionTables::declare`).
 #[test]
 fn a_key_step_skips_the_shared_ids_and_tells_a_held_key_once() {
     use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire, RedeclaredKeyAnnounce};
@@ -15068,7 +15082,7 @@ fn own_declared<F: RowCallbacks, P: Storage>(
     usable: impl Fn(ExprId) -> bool,
 ) -> (Result<KeyexprDeclared, RegisterError>, Option<KeyexprGone>) {
     let mut evicted = None;
-    let made = tables.declare_own(prefix, RowLinks::ANY, usable, &mut evicted);
+    let made = tables.declare_keyexpr_on(prefix, RowLinks::ANY, false, usable, Some(&mut evicted));
     (made, evicted)
 }
 
