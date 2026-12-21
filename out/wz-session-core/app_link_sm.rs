@@ -1284,7 +1284,7 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
 
     // exits [], runs [], enters [Open (enter true, initial false, invokes false)], is in Open
     fn sce_effect_21045ddad82cf691(&mut self) {
-        self.sce_entries_80c737c01c5e149d();
+        self.policy.sce_enter_1();
         self.run.enter(AppLinkState::Open);
     }
 
@@ -1295,51 +1295,31 @@ impl<A: AppLinkActions + 'static> AppLinkCompiled<A> {
 
     // exits [], runs [], enters [Refused (enter true, initial false, invokes false)], is in Refused
     fn sce_effect_4a38e547b197ebaa(&mut self) {
-        self.sce_entries_a994380f336210ea();
+        self.policy.sce_enter_6();
         self.run.enter(AppLinkState::Refused);
     }
 
     // exits [], runs [], enters [Withdrawing (enter true, initial false, invokes false)], is in Withdrawing
     fn sce_effect_5c86e26d737b5281(&mut self) {
-        self.sce_entries_49ce0b18c0d1abdf();
+        self.policy.sce_enter_5();
         self.run.enter(AppLinkState::Withdrawing);
     }
 
     // exits [], runs [], enters [Closed (enter true, initial false, invokes false)], is in Closed
     fn sce_effect_607f9210604312f1(&mut self) {
-        self.sce_entries_b920caa8047f72fb();
+        self.policy.sce_enter_4();
         self.run.enter(AppLinkState::Closed);
     }
 
     // exits [], runs [], enters [Closing (enter true, initial false, invokes false)], is in Closing
     fn sce_effect_6b5a5d45a666ccf1(&mut self) {
-        self.sce_entries_2c2684a6b77c06aa();
+        self.policy.sce_enter_3();
         self.run.enter(AppLinkState::Closing);
     }
 
     // exits [], runs [], enters [], is in Opening
     fn sce_effect_e7f6b18a054bb1d8(&mut self) {
         self.run.enter(AppLinkState::Opening);
-    }
-
-    fn sce_entries_2c2684a6b77c06aa(&mut self) {
-        self.policy.sce_enter_3();
-    }
-
-    fn sce_entries_49ce0b18c0d1abdf(&mut self) {
-        self.policy.sce_enter_5();
-    }
-
-    fn sce_entries_80c737c01c5e149d(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_a994380f336210ea(&mut self) {
-        self.policy.sce_enter_6();
-    }
-
-    fn sce_entries_b920caa8047f72fb(&mut self) {
-        self.policy.sce_enter_4();
     }
 }
 

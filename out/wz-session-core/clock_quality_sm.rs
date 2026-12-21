@@ -132,10 +132,10 @@ impl ClockQualityState {
 #[repr(u8)]
 pub enum ClockQualityEvent {
     #[cfg(feature = "clock-source")] HoldoverExpired = 0,
-    SyncAcquired = if cfg!(feature = "clock-source") { 1 } else { 0 },
-    SyncLost = 1 + if cfg!(feature = "clock-source") { 1 } else { 0 },
+    SyncAcquired = const { if cfg!(feature = "clock-source") { 1 } else { 0 } },
+    SyncLost = const { 1 + if cfg!(feature = "clock-source") { 1 } else { 0 } },
     /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 2 + if cfg!(feature = "clock-source") { 1 } else { 0 },
+    Null = const { 2 + if cfg!(feature = "clock-source") { 1 } else { 0 } },
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -250,20 +250,20 @@ pub const CLOCK_QUALITY_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(2 + if cfg!(feature = "clock-source") { 4 } else { 0 }),
+        initial: TransitionId(const { 2 + if cfg!(feature = "clock-source") { 4 } else { 0 } }),
         default_state: ::sce_rust_runtime::StateId(ClockQualityState::Unsynchronized as u16),
-        null_event: ::sce_rust_runtime::EventId(2 + if cfg!(feature = "clock-source") { 1 } else { 0 }),
+        null_event: ::sce_rust_runtime::EventId(const { 2 + if cfg!(feature = "clock-source") { 1 } else { 0 } }),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[/* Unsynchronized, transition at 66:5 */ EntryRow::at(0), /* Synchronized, transition at 74:5 */ #[cfg(feature = "clock-source")] EntryRow::at(2), /* Synchronized, transition at 75:5 */ EntryRow::at(2 + if cfg!(feature = "clock-source") { 2 } else { 0 }), /* Holdover, transition at 82:5 */ #[cfg(feature = "clock-source")] EntryRow::at(0), /* Holdover, transition at 83:5 */ #[cfg(feature = "clock-source")] EntryRow::at(6), /* FreeRunning, transition at 90:5 */ #[cfg(feature = "clock-source")] EntryRow::at(0), /* the document's initial transition */ EntryRow::at(2 + if cfg!(feature = "clock-source") { 2 } else { 0 }),],
+        entry_rows: &[/* Unsynchronized, transition at 66:5 */ EntryRow::at(0), /* Synchronized, transition at 74:5 */ #[cfg(feature = "clock-source")] EntryRow::at(2), /* Synchronized, transition at 75:5 */ EntryRow::at(const { 2 + if cfg!(feature = "clock-source") { 2 } else { 0 } }), /* Holdover, transition at 82:5 */ #[cfg(feature = "clock-source")] EntryRow::at(0), /* Holdover, transition at 83:5 */ #[cfg(feature = "clock-source")] EntryRow::at(6), /* FreeRunning, transition at 90:5 */ #[cfg(feature = "clock-source")] EntryRow::at(0), /* the document's initial transition */ EntryRow::at(const { 2 + if cfg!(feature = "clock-source") { 2 } else { 0 } }),],
         entry_paths: &[/* entering Synchronized */ EntryStep::count(1), /* Synchronized */ EntryStep::new(StateId(1), false), /* entering Holdover */ #[cfg(feature = "clock-source")] EntryStep::count(1), /* Holdover */ #[cfg(feature = "clock-source")] EntryStep::new(StateId(2), false), /* entering Unsynchronized */ EntryStep::count(1), /* Unsynchronized */ EntryStep::new(StateId(0), false), /* entering FreeRunning */ #[cfg(feature = "clock-source")] EntryStep::count(1), /* FreeRunning */ #[cfg(feature = "clock-source")] EntryStep::new(StateId(3), false),],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[/* Unsynchronized */ 0, /* Synchronized */ 1, /* Holdover */ #[cfg(feature = "clock-source")] 2, /* FreeRunning */ #[cfg(feature = "clock-source")] 4, /* end */ (2 + if cfg!(feature = "clock-source") { 3 } else { 0 }),],
-            cells: &[/* Unsynchronized on sync.acquired */ CandidateCell::new(EventId(if cfg!(feature = "clock-source") { 1 } else { 0 }), 0), /* Synchronized on sync.lost */ CandidateCell::new(EventId(1 + if cfg!(feature = "clock-source") { 1 } else { 0 }), 2), /* Holdover on holdover.expired */ #[cfg(feature = "clock-source")] CandidateCell::new(EventId(0), 5), /* Holdover on sync.acquired */ #[cfg(feature = "clock-source")] CandidateCell::new(EventId(1), 7), /* FreeRunning on sync.acquired */ #[cfg(feature = "clock-source")] CandidateCell::new(EventId(1), 9),],
-            candidates: &[/* Unsynchronized, transition at 66:5 */ Candidate::count(1), /* Unsynchronized, transition at 66:5 */ Candidate::new(TransitionId(0)), /* Synchronized, transition at 75:5 */ #[cfg(not(feature = "clock-source"))] Candidate::count(1), /* Synchronized, transition at 74:5; Synchronized, transition at 75:5 */ #[cfg(feature = "clock-source")] Candidate::count(2), /* Synchronized, transition at 74:5 */ #[cfg(feature = "clock-source")] Candidate::new(TransitionId(1)), /* Synchronized, transition at 75:5 */ Candidate::new(TransitionId(1 + if cfg!(feature = "clock-source") { 1 } else { 0 })), /* Holdover, transition at 83:5 */ #[cfg(feature = "clock-source")] Candidate::count(1), /* Holdover, transition at 83:5 */ #[cfg(feature = "clock-source")] Candidate::new(TransitionId(4)), /* Holdover, transition at 82:5 */ #[cfg(feature = "clock-source")] Candidate::count(1), /* Holdover, transition at 82:5 */ #[cfg(feature = "clock-source")] Candidate::new(TransitionId(3)), /* FreeRunning, transition at 90:5 */ #[cfg(feature = "clock-source")] Candidate::count(1), /* FreeRunning, transition at 90:5 */ #[cfg(feature = "clock-source")] Candidate::new(TransitionId(5)),],
+            first_cell: &[/* Unsynchronized */ 0, /* Synchronized */ 1, /* Holdover */ #[cfg(feature = "clock-source")] 2, /* FreeRunning */ #[cfg(feature = "clock-source")] 4, /* end */ const { 2 + if cfg!(feature = "clock-source") { 3 } else { 0 } },],
+            cells: &[/* Unsynchronized on sync.acquired */ CandidateCell::new(EventId(const { if cfg!(feature = "clock-source") { 1 } else { 0 } }), 0), /* Synchronized on sync.lost */ CandidateCell::new(EventId(const { 1 + if cfg!(feature = "clock-source") { 1 } else { 0 } }), 2), /* Holdover on holdover.expired */ #[cfg(feature = "clock-source")] CandidateCell::new(EventId(0), 5), /* Holdover on sync.acquired */ #[cfg(feature = "clock-source")] CandidateCell::new(EventId(1), 7), /* FreeRunning on sync.acquired */ #[cfg(feature = "clock-source")] CandidateCell::new(EventId(1), 9),],
+            candidates: &[/* Unsynchronized, transition at 66:5 */ Candidate::count(1), /* Unsynchronized, transition at 66:5 */ Candidate::new(TransitionId(0)), /* Synchronized, transition at 75:5 */ #[cfg(not(feature = "clock-source"))] Candidate::count(1), /* Synchronized, transition at 74:5; Synchronized, transition at 75:5 */ #[cfg(feature = "clock-source")] Candidate::count(2), /* Synchronized, transition at 74:5 */ #[cfg(feature = "clock-source")] Candidate::new(TransitionId(1)), /* Synchronized, transition at 75:5 */ Candidate::new(TransitionId(const { 1 + if cfg!(feature = "clock-source") { 1 } else { 0 } })), /* Holdover, transition at 83:5 */ #[cfg(feature = "clock-source")] Candidate::count(1), /* Holdover, transition at 83:5 */ #[cfg(feature = "clock-source")] Candidate::new(TransitionId(4)), /* Holdover, transition at 82:5 */ #[cfg(feature = "clock-source")] Candidate::count(1), /* Holdover, transition at 82:5 */ #[cfg(feature = "clock-source")] Candidate::new(TransitionId(3)), /* FreeRunning, transition at 90:5 */ #[cfg(feature = "clock-source")] Candidate::count(1), /* FreeRunning, transition at 90:5 */ #[cfg(feature = "clock-source")] Candidate::new(TransitionId(5)),],
         }),
     }
 };
@@ -665,7 +665,7 @@ impl<A: ClockQualityActions + 'static> StatePolicy for ClockQualityPolicy<A> {
     // of its tables, which builds no set of states and walks no stack, so the
     // workspace holds the enabled set alone.
     type Workspace = ::sce_rust_runtime::Workspace<0, 1, 0, 0>;
-    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(2 + if cfg!(feature = "clock-source") { 2 } else { 0 }) }, { ::sce_rust_runtime::record_words(2 + if cfg!(feature = "clock-source") { 2 } else { 0 }, 0) }, 0>;
+    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(const { 2 + if cfg!(feature = "clock-source") { 2 } else { 0 } }) }, { ::sce_rust_runtime::record_words(const { 2 + if cfg!(feature = "clock-source") { 2 } else { 0 } }, 0) }, 0>;
     type Configuration = ClockQualityConfiguration;
     // docs/adr/0096: what refuses this machine's start. One with a script
     // engine is refused when its script session cannot be established; one
@@ -1116,42 +1116,26 @@ impl<A: ClockQualityActions + 'static> ClockQualityCompiled<A> {
 
     // exits [], runs [], enters [Unsynchronized (enter true, initial false, invokes false)], is in Unsynchronized
     fn sce_effect_5b95a92dea43fe5a(&mut self) {
-        self.sce_entries_7c4f7d674b243f6f();
+        self.policy.sce_enter_0();
         self.run.enter(ClockQualityState::Unsynchronized);
     }
 
     // exits [], runs [], enters [Synchronized (enter true, initial false, invokes false)], is in Synchronized
     fn sce_effect_659ec8b031e0499f(&mut self) {
-        self.sce_entries_9edea1065940a20f();
+        self.policy.sce_enter_1();
         self.run.enter(ClockQualityState::Synchronized);
     }
 
     // exits [], runs [], enters [FreeRunning (enter true, initial false, invokes false)], is in FreeRunning
     #[cfg(feature = "clock-source")] fn sce_effect_8a02586101966488(&mut self) {
-        self.sce_entries_e906d7b83bcbc86d();
+        self.policy.sce_enter_3();
         self.run.enter(ClockQualityState::FreeRunning);
     }
 
     // exits [], runs [], enters [Holdover (enter true, initial false, invokes false)], is in Holdover
     #[cfg(feature = "clock-source")] fn sce_effect_e2336aee852df930(&mut self) {
-        self.sce_entries_ced61afffd57f3b1();
-        self.run.enter(ClockQualityState::Holdover);
-    }
-
-    fn sce_entries_7c4f7d674b243f6f(&mut self) {
-        self.policy.sce_enter_0();
-    }
-
-    fn sce_entries_9edea1065940a20f(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    #[cfg(feature = "clock-source")] fn sce_entries_ced61afffd57f3b1(&mut self) {
         self.policy.sce_enter_2();
-    }
-
-    #[cfg(feature = "clock-source")] fn sce_entries_e906d7b83bcbc86d(&mut self) {
-        self.policy.sce_enter_3();
+        self.run.enter(ClockQualityState::Holdover);
     }
 }
 

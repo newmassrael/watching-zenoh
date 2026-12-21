@@ -1053,22 +1053,14 @@ impl<A: ReplayServingActions + 'static> ReplayServingCompiled<A> {
 
     // exits [], runs [], enters [Serving (enter true, initial false, invokes false)], is in Serving
     fn sce_effect_c3f61e5885442836(&mut self) {
-        self.sce_entries_13818d4c65fab6ad();
+        self.policy.sce_enter_1();
         self.run.enter(ReplayServingState::Serving);
     }
 
     // exits [], runs [], enters [Releasing (enter true, initial false, invokes false)], is in Releasing
     fn sce_effect_e3a29a1a45f46ae9(&mut self) {
-        self.sce_entries_4d88bdadab551c44();
-        self.run.enter(ReplayServingState::Releasing);
-    }
-
-    fn sce_entries_13818d4c65fab6ad(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_4d88bdadab551c44(&mut self) {
         self.policy.sce_enter_2();
+        self.run.enter(ReplayServingState::Releasing);
     }
 }
 
