@@ -124,9 +124,10 @@ schedule of the threads a test starts, up to its bound. What the counting tests 
    takes) runs in the world. Same seed, same counts.
 2. A test whose subject is the host's threads running at once (`two_faces_are_processed_in_parallel`,
    `a_read_teams_threads_run_two_peers_callbacks_at_once`) asserts no count and no time: it
-   asserts a happens-before by a barrier (both callbacks entered before either returns, a
-   `std::sync::Barrier` of two, the `STALL` guard only naming a hang). The orders the threads may
-   take are the model checker's (`every_schedule`), not the load of the run.
+   asserts a happens-before by a barrier (both callbacks entered before either returns: a meeting
+   of two, `Meet` in `tests/listen_host.rs`, a `std::sync::Barrier` of two with a way out for the
+   test that failed; the `STALL` guard only naming a hang). The orders the threads may take are the
+   model checker's (`every_schedule`), not the load of the run.
 3. The wall clock and `thread::sleep` appear in one host guard module of the crate's tests (the
    `until` and `STALL` that every host module copies today), and in no other lib test module.
 
@@ -152,6 +153,11 @@ the first table holds them, each move lowers its row, and the table ends empty.
    trip of one reader (`:1581`, each side read in a world of its own), and the one reader's
    lock takes over its messages (`:2082`). Built.
 4. `two_faces_are_processed_in_parallel` and `a_read_teams_threads_run_two_peers_callbacks_at_once`
-   to the barrier form (4.2).
+   to the barrier form (4.2). Built: neither counts the reads' work or reads a clock; the second no
+   longer lets its first callback go at a bound of 10 s, which a loaded run reached. The barrier
+   changes how the order is read, not what the reads do: the stall of section 1 (the second callback
+   never began in 20 s) is not explained by it, and the orders of two reads of one session are not
+   searched yet, since the world is one thread's and the checker runs no session read on two
+   (a harness gap, the next one of section 3).
 5. The host guard module and the ratchet table (section 5).
 6. The other modules of section 2, the ones with the most counting tests first.
