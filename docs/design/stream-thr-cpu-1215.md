@@ -1,13 +1,14 @@
-# A message's fixed cost on a stream: the put and the receive by stage against zenoh-pico
+# A message's fixed cost on a stream
 
-Status: reading and design, 2026-12-15, on `ab4326af10`. Nothing here was built, run or
-measured by this lane. Every attribution is marked: **R** read from the code, **E** an estimate counted from
+Status: design, 2026-12-15.
+
+The put and the receive by stage against zenoh-pico. Every attribution is marked: **R** read from the code, **E** an estimate counted from
 the code (not a measurement), **L** a figure an earlier run read (the note it is in). The measurements that
 decide each design are section 5's; the main session runs them.
 
 The question: what a put of 8 bytes costs from the program's call to the socket's write, and what a received
-one costs from the socket's read to the program's callback, on the build the release ships for a host (the
-pico C ABI on the cooperative engine, `os-host`, the multi-threaded arm, the capabilities of
+one costs from the socket's read to the program's callback, on the host build of the pico C ABI (the
+cooperative engine, `os-host`, the multi-threaded arm, the capabilities of
 `configs/profiles/host-peer-ext-admin.conf`: `face-send-places`, `rest-puts`, `window-joins`,
 `push-runs`, `rx-key-plans`, `concurrent-reads`, `reader-never-waits`), against zenoh-pico 1.10.2
 (`vendor/zenoh-pico`) built at its CMake defaults; and which structure takes the fixed part a message
@@ -37,7 +38,7 @@ a batch of 2,048 bytes (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BA
 wz's transmit ring holds one batch a link (`LINK_TX_SLOTS`, `crates/wz-capi-coop/src/arena.rs`), as
 zenoh-pico keeps one write buffer a transport.
 
-Instructions a put (**L**, `docs/design/one-message-paths.md`, P6, the release library's profile, both sides
+Instructions a put (**L**, `docs/design/one-message-paths.md`, P6, the profile `host-peer-ext-admin`, both sides
 built by the pinned compiler, main `b7a12b4b06`, 2026-12-18): an unbatched put 1,987 against zenoh-pico's
 2,227, a put of a window of 16 1,655 against 1,640 (`docs/size/steps/s3-6-put-lane.md` 8.1). The user part
 of a put is no longer where wz loses to zenoh-pico.
@@ -147,8 +148,8 @@ next message does not fit, at a flush or a window's stop, for an express message
 and when the session's timer for it comes, a bound the policy states (at most a millisecond), whichever is
 first. The timer is a row of the session's timers (`TransportTimers`), read by the read task as the lease
 is. zenoh-pico sends each put outside a window at once, so the policy's default is off by the rule that a
-session behaves as zenoh-pico's until the program states otherwise; whether a profile the release ships
-states it is the owner's.
+session behaves as zenoh-pico's until the program states otherwise; whether a host profile states it
+is the owner's.
 
 **Cells.** `tcp/off/thr/{8,64}`: one `send` a put to one a frame (about 140 eight-byte puts at 2,048 bytes),
 and with T1 one a ring's span; the subscriber's wakes with them. **Estimate (E).** the publisher's 2.6 us of
