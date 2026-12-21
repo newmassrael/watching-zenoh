@@ -128,19 +128,31 @@ host's lock is. The sleepers' lock stays: its lists are what it guards.
 
 Deletes: `Waking`'s mutex. Target: the time told 3 to 1; a put 14 to 12, a get 61 to 57.
 
-### 4.3 ML-3: a send of the session takes the table once
+### 4.3 ML-3: a send of the session takes the table once (withdrawn)
 
 A send takes the table twice (the gate: may it call, is the link open and idle, mark it sending;
-the answer: what the program took, the wakes it leaves) and the program's hand-in and a read once
-each. zenoh-pico's link is the socket, read and written with no lock of its own. With ML-1 the gate
-asks the table only whether the link is open and idle, which is the link's row: the row keeps its
-send state in a word of its own beside its ready mark (`ReadyWord`), the gate an exchange on it
-and the answer a store, and the table is held by the answer only where it left a wake or a close
-due (`Effects`), as `settle` already reads `calls_owed` with no hold.
+the answer: what the program took, the wakes it leaves). zenoh-pico's link is the socket, written
+under `_mutex_tx` alone. Read against the code, the one shape that takes neither hold keeps each
+row's send in a word the sender reaches with no lock: OPEN (the link open, no call of the program's
+out, nothing due) and OUT (a send let through by the word), the gate an exchange OPEN to OUT, a
+whole `Wrote` an exchange back, and every hold of the table that moves the row's state, its dues or
+its calls out (`Link::drive`, `Link::note_read`, `AppLinkTable::event`, `begin_send`,
+`send_answered`, `release`) taking the bits back first, an OUT read as a call out.
 
-Deletes: the gate's hold and the answer's where nothing is due. Target: a send 2 to 0 where nothing
-is due; a put 12 to 10, a get 57 to 51. The hand-in and the read keep theirs: they move bytes the
-table owns (rest-3 reads the marks with no lock; the bytes stay under it).
+It is not taken, for what it costs against the finished replacement's terms:
+
+- The table's gate and answer stay beside it: a link's first send, a link that was blocked, a row
+  of the heap and a run with no room in its word go the table's way. Two paths for one send.
+- The word has no room in the run's head: `ReadyWord` holds a bit for each of 32 rows, and the
+  head is 40 bytes on a 64-bit target (`the_ready_word_takes_no_memory_of_its_own`). A word of its
+  own adds 8 bytes to each session's lent storage; folding the send bits into the ready word gives
+  3 bits a row to a run of 10 rows or fewer, and none to a longer run.
+- The sender has no way to its run: the link's holder (`Held`, `wz-runtime-coop` app_link.rs)
+  keeps the transport, the handle and the wake, and the run's word is the session's
+  (`AppWaits::ready`). Reaching it adds a pointer, 8 bytes, to every link's holder.
+
+The put reaches 8 or fewer without it: ML-1, ML-2 and ML-4 here, the lease read that takes the link
+settings' lock five times a put turned into a word (the drive lane), and rest-1 to rest-3.
 
 ### 4.4 ML-4: a query's Final, one hold of the plane for each change of its row
 
@@ -153,15 +165,17 @@ hold of its own: `arrive` and `answering` at the arrival, `reply_query` and `rep
   with nothing between them another thread is waited for. `FinalHolds::owed_at_short` reads both in
   one, and the hold that lets a Final go reads the next one so. The write takes 2 holds, not 3.
 - **ML-4b**, the arrival: `answering` writes the query's QoS and the replies it accepts into the row
-  `arrive` took, after the walk and before the calls. Both are known as the Request is read, so
-  the arrival can write them in its own hold; the arrival is a trait of the session core's
-  (`RequestFinals::arrive`), which then carries them. 2 holds to 1.
+  `arrive` took, after the walk and before the calls. Both are known as the Request is read (the
+  face's reading of reply keys and the selector's parameters), so the session core takes a query
+  with them (`Arrival::asked`, `RequestFinals::arrive_asked`, provided as `arrive`), and the
+  engine's keeper writes them in the hold that takes the row. 2 holds to 1. The session's own get
+  keeps its `answering`: it has no arrival.
 - The reply's two stay. `reply_behind_owed` reads the shortness again as it writes the reply: read
   with `answer_of` instead, a loss marked between the two would let a reply past it, which
   `4978fcca67` closed.
 
 Deletes: `write_owed`'s read of `is_short` in a hold of its own (4a), `answering`'s hold (4b).
-Target: the plane 8 to 6; a get 51 to 49.
+Target: the plane 8 to 6; a get 57 to 55.
 
 ## 5. Where the count goes
 
@@ -170,21 +184,22 @@ Target: the plane 8 to 6; a get 51 to 49.
 | now | 16 | 67 |
 | ML-1 | 14 | 61 |
 | ML-2 | 12 | 57 |
-| ML-3 | 10 | 51 |
-| ML-4 | 10 | 49 |
-| with the drive lane's rest-1 to rest-3 (P8 to P12; a get's looks and step holds, 14 at most) | **5** | 35 or more |
-| with PL-4 | 4 | not read |
+| ML-4a (measured) | 12 | 56 |
+| ML-4b | 12 | 55 |
+| with the drive lane's rest-1 to rest-3 (P8 to P12; a get's looks and step holds, 14 at most) | **7** | 41 or more |
+| with PL-4 | 6 | not read |
 
-A put reaches the target of 8 once the drive lane's steps and these three are in, whichever order:
+A put reaches the target of 8 once the drive lane's steps and ML-1, ML-2 and ML-4 are in, whichever order:
 each step deletes its own holds. Each step lowers `MOST_PER_PUT` and `MOST_PER_GET` to what it
 measures, in its own commit. What stays of a put is its send (the send lock, the place, the
-conduit), the row's slot and the time told: 5, against zenoh-pico's 2 and its socket.
+conduit), the program's table at the send (ML-3, withdrawn), the row's slot and the time told: 7,
+against zenoh-pico's 2 and its socket.
 
 ## 6. Bytes and RAM
 
 ML-1 moves one word from the table to the transport and deletes three bodies' holds. ML-2 replaces
-a mutex with a word. ML-3 adds a word to a row of the program's queues, of which a session lays out
-one a link. ML-4 deletes holds and one body. Each step's bytes are measured with it and written in
+a mutex with a word. ML-3 is withdrawn for its bytes and its second path (section 4.3). ML-4
+deletes holds and one body. Each step's bytes are measured with it and written in
 its row.
 
 ## 7. The other lanes
@@ -192,6 +207,148 @@ its row.
 - The drive lane (`one-drive-1220`, `docs/design/step-at-rest.md`) owns P7 to P12 and the lease
   reads of the link settings; this note counts them and builds none.
 - `heap-e234-1221` lays the transport and the time base in the program's storage, in the files ML-1
-  to ML-3 change: whichever lands second merges the other.
+  and ML-2 change: whichever lands second merges the other.
 - `session-holds.md` owns the session's holds of a get, `put-locks.md` the place (PL-4) and the
   conduit in `reader-never-waits`.
+
+## 8. A get against zenoh-pico's, phase by phase (at ML-4b)
+
+Counted at `fd37f8d942` in form D: 55 holds a get, both sessions (form A 54: the query's path alone,
+section 3). Every site is the release the count names; a group's sites are listed with their counts.
+zenoh-pico's are its get round trip in peer mode (section 3), 11.
+
+| phase | zenoh-pico, its locks | n | wz, its holds | m | the wz bodies that hold more, and whose |
+|---|---|---:|---|---:|---|
+| the get issued | the peers counted (`_mutex_peer`), the pending query registered (`_mutex_inner`) | 2 | `decided` 1, `has_transport` 1, `live_on_link` 2 (the session's lock and the link's send under it, `planned_told`), `ReachEngine::reach` 1 (the door's reach of its engine) | 5 | `has_transport` is a read of whether a transport stands; `live_on_link`'s second hold and `reach` are holds zenoh-pico's issue has none of: `session-holds.md` (lane `one-owner`) |
+| three sends: the Request, the reply, the Final | each its peer and its transmit lock (`_mutex_peer`, `_mutex_tx`) | 6 | the send lock 2 (`send_by_passes`, `send_owed_at`), the place 3, the conduit 3 (`try_with_own`), the program's table 6 (`send_once`'s gate 3 and its answer 3) | 14 | the conduit's 3: `put-locks.md` (`reader-never-waits`); the table's 6 are the program's transport's, which zenoh-pico's socket link has no counterpart of, and stay (ML-3 withdrawn, section 4.3) |
+| three arrivals handed in by the program | none: its read task reads the socket | 0 | `AppTransport::received` 3 (`held_then_performed`) | 3 | the program's transport's: the bytes are queued in the table for the session's read, and stay |
+| the answerer: the query handed and answered | the queryables found (`_mutex_inner`); the reply and the Final take only their sends | 1 | `hand_query` 1, `PlaceSession::read` 1; the query plane 6: `arrive_asked` 1, `reply_query` 1, `reply_behind_owed` 1, `keep_final` 1, `write_owed` 2 | 8 | `hand_query` is zenoh-pico's 1. The plane's 6: **ML-5** below. `PlaceSession::read`: `session-holds.md` |
+| the querier: the reply and the Final handed | the reply handed, the Final handed (`_mutex_inner`) | 2 | `hand_reply` 1, `retire_gets_by` 2 | 3 | `retire_gets_by`'s second hold: `session-holds.md` |
+| the steps around them | none: a read task blocked on its socket, the time read with no lock | 0 | the session's step: `seat_wait` 4, `session_turn` 2, `accept_links` 2; the table's looks: `Found::pending` 4, `Port::accept` 2; the sessions' reads of the table, `try_read` 2; the rows' slots, `walk_rows` 4; the time told, `TimeBase::wake` 2 | 22 | rest-1 to rest-3 of the drive lane (14); `walk_rows` (R1, the drive lane); `try_read` the program's transport's; the time's: ML-6 below |
+| all | | **11** | | **55** | |
+
+What a get keeps once every row above lands: zenoh-pico's 11, the program's transport's 11 (sends 6,
+arrivals 3, reads 2), the conduit's 3 until `reader-never-waits` and the rows' slots 4: 29 of the
+55, and 18 or fewer where the session's links are sockets, which keep no table.
+
+### 8.1 ML-5: the query's row reached by its handle, its holds and marks a word
+
+zenoh-pico keeps no table of the queries a session answers: a query is a counted object
+(`vendor/zenoh-pico/include/zenoh-pico/session/session.h` @ `typedef struct _z_query_rc_t _z_query_rc_t;`),
+its replies written through it with no lock of the session, and its Final sent once the query is
+let go of (`vendor/zenoh-pico/src/net/query.c` @ `z_result_t _z_query_send_reply_final(_z_query_t *q) {`). wz keeps each in a row of `FinalHolds`, in a table whose rows move
+as one is taken out (`BoundedVec`), so every reach of a row is a look-up by link generation and
+request id under the plane's lock: the reply's read of what it is built from (`answer_of`), its read
+of a loss (`is_short`), a keep (`keep_final`), and the Final's write.
+
+The structure: a row stays where it was taken until its Final left (a free list over the table's
+storage, as the program's transport keeps its rows, section 4.3's `Rows`); the handle a reply and a
+keep are made by (`QueryRow`) names its slot and the row's generation; the row's holds, keeps and
+marks are one atomic word, and what a reply is built from (accept, QoS, place) is written once at
+the arrival and read with no lock after the word's generation is checked. The plane's lock stays
+for what changes the table: a row taken (`arrive_asked`) and a Final's row let go of
+(`write_owed`).
+
+Deletes: the look-ups by generation and request id (`FinalHolds::at`, `row`, `answer_of`'s), the
+holds of `reply_query`, `reply_behind_owed` and `keep_final`, and `write_owed`'s read of the
+next Final (the word says which rows owe one). Target: the plane 6 to 2; a get 55 to 51. The
+cost to be read before it is built: the word takes the 4 bytes of `holds`, `keeps` and `marks`,
+so no row grows by it; the free list's index is 2 bytes a row, which the row's padding takes or the
+row grows by.
+
+ML-5a, the first step: a reply reads whether its query fell short in the hold that reads what it is
+built from (`answer_of`, whose `RowAnswer::short` every form now has), and a write of it on a later
+pass reads it again; `reply_behind_owed`'s own hold goes. A loss between the two reads of one
+reply is another thread's, which no order puts before the reply. Measured: a get 53 to 52 (51 in
+A).
+
+The rest of ML-5 is not taken now. A reply's read of its row with no lock needs the row to stay
+where it was taken, and the table is a `BoundedVec` whose storage grows on use where the session
+takes its memory on use (`wz_on_use`): there the rows move as it grows, so that form would keep
+its hold beside the lock-free read of the forms whose rows are fixed, two bodies of one read. The
+first read of `write_owed` cannot be handed in from `keep_final` either: `write_owed` is the one
+writer of its place under the place's send place, and a Final read outside it may have left by
+the time it is sent.
+
+### 8.2 ML-6: the watches walked in the section a word wakes in
+
+`zext_time_base_advanced` took the lock of the time base's waits and watches (`TimeBase::wake`,
+`take_due`) at every advance, once a pass of the program: 2 holds a get, 1 a put, in this count; 6
+a get in the comparison harness's (section 8.3), where a pump thread of the harness's tells the time
+as well. zenoh-pico reads the time with no lock. Every session on a time base links a watch for as
+long as it stands (`TimeBaseLinkClock::watch_moves`, `crates/wz-capi-coop/src/time_base.rs`), so
+a word that skips the lock only where no watch is linked saves nothing in the form; and every word
+already enters the time base's section (`WakeSection`, a word since ML-2), one thread at a time,
+which a watch's drop passes through so no thread wakes a clone of its waker after the drop.
+
+The structure: the list of watches is read and written inside that section, and no longer under
+the lock, which keeps the waits alone; the count of the waits linked and the count of the words
+begun are one atomic word, raised by a word and by a wait's link in one modification order, so a
+wait linked after a word began reads the time that word tells, and a word begun after a wait was
+linked counts it and takes the lock to wake it. A word on a time base with no wait linked, as the
+cooperative engine's is (its waits are watches), takes no lock. Deletes: `TimeBase::wake`'s hold
+where no wait is linked, `Sleepers::link_watch` under the lock and `WakeSection::pass`. Measured
+(`lock_holds`, forms D, A and B): a put 12 to 11, a get 55 to 53 (52 in A). Cost: the time base
+moves its list of watches and its words out of the lock's value; no field is added.
+
+### 8.3 The comparison harness's count
+
+The package's comparison harness (`d9`'s) runs both sessions in one process of its deterministic
+simulator, in the multi-threaded form on x64 under callgrind, and counts the executions of
+`RawLock::unlock` inside the measured span (a take and an inlined `try_lock` that succeeds; a
+read of a reader-writer lock and an atomic are not counted), over every thread of the process,
+per operation: a put the first session's share, a get both sessions'. A get read 78 at `38a6` and
+84 at `c961f33eae`; zenoh-pico's reference reads 52, its executor's runs and task calls included.
+The sites it names with the largest shares: the first session's `CoreGuard::drop` 15,
+`TimeBase::wake` 6, `pump`, `Port::accept`, `Found::pending` and `Port::asked_when_ready` 3 each;
+the second's `CoreGuard::drop` 6, `AppTransport::send_once` 4, `wait_rows` 3.
+
+Against this count's 55: the harness's pump and executor threads drive the sessions inside its span
+(its `TimeBase::wake`, `pump`, `Port::accept`), and the multi-threaded form takes the session's
+lock again at each crossing of a thread (`CoreGuard`), where this count's one thread takes it once a
+site. `Port::asked_when_ready` is gone with rest-1. The largest of its cells, the session's lock
+(21) and the time told (6), are rows of section 8: the session's lock is held by the step
+(`seat_wait` 4, `session_turn` 2, `accept_links` 2: rest-1 and rest-2) and by the get
+(`decided`, `has_transport`, `live_on_link` 2, `PlaceSession::read`, `hand_query`,
+`hand_reply`, `retire_gets_by` 2: `session-holds.md`); a hold taken again at each crossing of a
+thread is the multi-threaded form's, which this count does not see and the harness's does: a row
+for whichever lane takes the session's crossings (`session-holds.md`), read on the harness.
+
+## 9. The session's lock in a get against zenoh-pico's session mutex
+
+The session's lock (`CoreGuard`, its release at `engine.rs`'s `LiveCore` drop) is taken 16 times a
+get of the two sessions in each form of `lock_holds`, the multi-threaded one (B) as the others:
+the engine takes it again at no crossing of a thread of its own. The comparison harness reads 21
+(section 8.3); its 5 more are the drive of its pump and executor threads, rows of the steps below.
+zenoh-pico takes its session mutex 4 times a get, each once, and never for a read or a send, which
+take the transport's own mutexes:
+
+- the get's pending query, registered (`vendor/zenoh-pico/src/net/primitives.c` @
+  `_z_pending_query_t *pq = _z_unsafe_register_pending_query(zn);`);
+- the queryables a query reaches, read (`vendor/zenoh-pico/src/session/queryable.c` @
+  `cache_entry = _z_queryable_lru_cache_get(&zn->_queryable_cache, out);`);
+- a reply, matched to its pending query (`vendor/zenoh-pico/src/session/query.c` @
+  `static z_result_t _z_trigger_query_reply_partial_inner(`);
+- the Final, which drops it (`vendor/zenoh-pico/src/session/query.c` @
+  `z_result_t _z_trigger_query_reply_final(_z_session_t *zn, _z_zint_t id) {`).
+
+| site | wz | pico | structure |
+|---|---:|---:|---|
+| `decided` (the get's take) | 1 | 1 | kept: the pending query's registration |
+| `has_transport` | 1 | 0 | none to take: whether a transport is held, a word written where the core sets or clears it, as `groups_joined` is read for a group |
+| `live_on_link` (the request's send) | 1 | 0 | none to take: the send under its face's send place alone, as zenoh-pico's `_z_send_n_msg` takes the transport's |
+| `PlaceSession::read` (`answers_unsent` of the owed write) | 1 | 0 | none to take: the place's session generation a word, read under the face's send place the write holds |
+| `hand_query` | 1 | 1 | kept: the queryables a query reaches |
+| `hand_reply` | 1 | 1 | kept: the reply matched to its get |
+| `retire_gets_by` | 2 | 1 | taken once: the rows the ended walk held given back in the next hold of the session rather than one of their own |
+| steps (`seat_wait` 4, `session_turn` 2, `accept_links` 2) | 8 | 0 | the drive's rows (rest-1, rest-2) |
+
+Target: 16 to 4 with the drive's rows, 12 to 4 without them; what each row deletes is the hold it
+names.
+
+SL-1, the first row taken: a get reads whether a driven session holds a transport in the hold
+that takes it (`Session::unlinked_under`, the one body `write_unlinked` reads too), and the
+hold of its own ahead of the walk goes. A query no link is up for now meets the refusals of its
+statement (a set of links the session honours none of) before the count, as they need no hold.
+Measured: a get 52 to 51 (A 51 to 50).
+

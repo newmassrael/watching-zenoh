@@ -1,7 +1,9 @@
 title = "program step locks 4b: a query's QoS and accepted replies written at its arrival"
 design = "docs/design/program-step-locks.md"
 section = "4.4"
-status = "not-started"
+status = "branch"
+branch = "mt-put-locks-1221"
+change = "I5d9aa8ef330c9626c32e807031d20495fcb33b8b"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "mt-put-locks-1221"
