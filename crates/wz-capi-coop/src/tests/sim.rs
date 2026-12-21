@@ -60,6 +60,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Wake, Waker};
 
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
+use wz_capi_port::DrivenRun;
 use wz_capi_port::SessionDrive;
 #[cfg(any(
     feature = "push",
@@ -73,7 +93,7 @@ use wz_capi_port::SubscriberSink;
 #[cfg(any(feature = "push", feature = "dial-in-flight", feature = "queryable"))]
 use wz_capi_port::WireKey;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
-use wz_capi_port::{DriveHandle, DrivenOwner, DrivenRun, DrivenTurn};
+use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::link_cells::{CellRc, CountKind, OneTask};
@@ -647,7 +667,25 @@ impl NetState {
     /// would end now: a socket ready for what it is waited on for, a wake made, a set that would
     /// end its owner's wait. A handle the stack does not name is waited on for a millisecond at
     /// most (the host driver's `DriveHandle::Unnamed`), so it ends the wait at once here.
-    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
     fn drive_ready(&self, wait: DriveHandle) -> bool {
         match wait {
             DriveHandle::Socket { handle, room } => {
@@ -3582,7 +3620,25 @@ impl Sim {
     /// end now (a handle it waits on ready, or its bound past on the clock), as a driver that waits
     /// on the seat's handles and each owner's set turns them. The owners' turns are the test's
     /// thread's, in an order no thread changes.
-    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
     pub(super) fn hand_team(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
         let pool = self.team_pool(&engine, width);
         let run = engine
@@ -3664,7 +3720,25 @@ impl Sim {
 
     /// A pool `width` owners wide for `engine`, whose owners the world drives (`owner_made`),
     /// the world's stack making readiness sets from here on: the key its owners are made under.
-    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
     fn team_pool(&self, engine: &EngineHold<IpEngine>, width: usize) -> PoolKey {
         self.net.state().makes_sets = true;
         let pool: &'static crate::engine::owners::OwnerPool =
@@ -5034,7 +5108,26 @@ impl Drop for HandedSession {
 /// turns its driven read and the owners its pool made. Let go of, the world stops turning it,
 /// each owner gives its faces back to the session's seat as an owner whose executor went does, the
 /// run ends, and the session closes.
-#[cfg(all(wz_owners, feature = "driven-reader"))]
+// Built where a test hands the world a team (`Sim::hand_team`, `Sim::hand_owners`).
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
 pub(super) struct TeamSession {
     engine: EngineHold<IpEngine>,
     /// The run the team is armed in: the driven read's, or the one the test reads the seat in as
@@ -5091,7 +5184,25 @@ struct TurnedOwner {
     ended: bool,
 }
 
-#[cfg(all(wz_owners, feature = "driven-reader"))]
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
 impl TeamSession {
     /// How many owners its pool made.
     // Read by the tests of a joined link's owner alone (`tests::multilink_join`).
@@ -5127,7 +5238,25 @@ impl TeamSession {
     }
 }
 
-#[cfg(all(wz_owners, feature = "driven-reader"))]
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
 impl core::ops::Deref for TeamSession {
     type Target = IpEngine;
 
@@ -5136,7 +5265,25 @@ impl core::ops::Deref for TeamSession {
     }
 }
 
-#[cfg(all(wz_owners, feature = "driven-reader"))]
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link"),
+            any(all(feature = "query", feature = "queryable"), feature = "push")
+        ),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "push",
+            feature = "std"
+        )
+    )
+))]
 impl Drop for TeamSession {
     fn drop(&mut self) {
         drop(self.turned.take());

@@ -8,6 +8,7 @@
 use std::net::UdpSocket;
 #[cfg(any(feature = "push", feature = "listen"))]
 use std::sync::atomic::AtomicUsize;
+#[cfg(any(feature = "push", feature = "listen"))]
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};

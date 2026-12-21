@@ -204,6 +204,7 @@ fn known_kept_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
 /// Wait for `listener`'s reads to have taken `takes` units off their links
 /// (`Takes::pump_reads`): the control of a run of puts, one take a put at least. A step counts
 /// what it took once the callbacks of what it read returned, so a put heard may not be counted yet.
+#[cfg(feature = "reassembly-router")]
 fn until_taken(listener: &Engine, takes: usize) {
     until("one take a put at least", || {
         listener.takes.pump_reads.load(Ordering::SeqCst) >= takes
@@ -239,6 +240,7 @@ fn in_quiet_wait(session: &Engine) -> bool {
 /// that pass counted is read whole: a sample is handed inside its face's step, before the step
 /// counts what it took (`Takes::pump_reads`), so a count read at the sample alone may miss it.
 /// The pass under way when this is called ends it, or, ended already, the next one does.
+#[cfg(feature = "reassembly-router")]
 fn until_pass_ended(session: &Engine) {
     let ended = session.takes.passes_ended.load(Ordering::Acquire);
     until("the pass that handed the last sample to end", || {

@@ -2719,6 +2719,7 @@ mod under_way {
 
         use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
+        use wz_session_core::program_storage::Loose;
         use wz_session_core::publish_options::PublishOptions;
         use wz_session_core::sink::SampleRef;
         use wz_session_core::WhatAmI;
