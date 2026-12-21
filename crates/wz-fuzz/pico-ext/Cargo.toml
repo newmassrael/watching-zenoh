@@ -180,6 +180,8 @@ default = [
     "publication-targets",
     "entropy-source",
     "peer-slots",
+    "publication-fallback",
+    "publication-reached-targets",
 ]
 os-host = ["wz-capi-pico/os-host"]
 peer = ["wz-capi-pico/peer"]
@@ -332,6 +334,8 @@ link-report = ["wz-capi-pico/link-report"]
 publication-targets = ["wz-capi-pico/publication-targets"]
 entropy-source = ["wz-capi-pico/entropy-source"]
 peer-slots = ["wz-capi-pico/peer-slots"]
+publication-fallback = ["wz-capi-pico/publication-fallback"]
+publication-reached-targets = ["wz-capi-pico/publication-reached-targets"]
 
 [dependencies]
 libfuzzer-sys = "0.4.10"
