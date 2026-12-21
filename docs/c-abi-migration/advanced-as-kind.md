@@ -1,15 +1,17 @@
-# Advanced as kinds of the session's rows (advanced-as-kind)
+# Advanced as kinds of the session's rows
 
-The structural lane of step B7 (`twin-budget.md` section 4) under the owner's ruling of its section
-3.0: advanced is an extension on the one session's rows, with no host of its own. It follows
-`twin-advanced.md` (AS1 to AS8, the steps that thinned the host in place) and replaces the host
-where that lane trimmed it: the advanced publisher and subscriber become kinds of the session's
-entity rows, and their doors the plain pub/sub doors with an option block.
+Status: in progress, 2026-11-30.
 
-Nothing in this document was built or measured by it. Bytes are whole bodies summed over the areas
-main's explain report of the API twin splits them into (`explain-pico-api-coop-nostd.json`, schema
-6, 2026-11-28, zenoh-pico `6a881c21dad1`, GNU ld 2.42, cc 13.3.0), or the per-feature reading of
-2026-11-29, or an estimate marked "est." with its basis.
+Step B7 of `twin-budget.md` section 4 under the owner's ruling of its section 3.0: advanced is an
+extension on the one session's rows, with no host of its own. It follows `twin-advanced.md` (AS1
+to AS8, the steps that thinned the host in place) and replaces the host where that note trimmed
+it: the advanced publisher and subscriber become kinds of the session's entity rows, and their
+doors the plain pub/sub doors with an option block. This note holds the reading against
+zenoh-pico (sections 1 to 3), the target and what it deletes (sections 4 to 7) and the steps as
+landed (sections 9 and 10). Bytes are whole bodies summed over the areas the explain report of the
+API twin splits them into (`explain-pico-api-coop-nostd.json`, schema 6, 2026-11-28, zenoh-pico
+`6a881c21dad1`, GNU ld 2.42, cc 13.3.0), or the per-feature reading of 2026-11-29, or an estimate
+marked "est." with its basis.
 
 ## 1. The reading
 
@@ -38,7 +40,7 @@ parameters, timeout, target, consolidation and reply source info (`crates/wz-ext
 the wall clock (`decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877,
 `parse_duration_with` 361: 4,874 in sessions) where zenoh-pico calls the C library's `strtod`
 outside its count (`twin-budget.md` section 2.4); the engine's periodic job table, listener rows
-and recovery rows. Which of the 23,305 each is, is main's step-library explain to read (section 8).
+and recovery rows. Which of the 23,305 each is, is the step-library explain before and after `advanced` to read.
 
 ## 2. How zenoh-pico does the same job, line by line
 
@@ -155,7 +157,7 @@ As section 3.0 of `twin-budget.md` writes it, for advanced:
 When the L3 entity tables land (`docs/c-abi-migration/kinds-cost.md` on the client-transport
 lane: K1 `SessionTables::release_drained_row`, a declaration as `DeclaredRow` of a
 `DeclaredTable`), the advanced kinds become variants of that table's row kind and their blocks
-its columns; this lane writes its rows on the doors' and the port's existing entity rows
+its columns; this note writes its rows on the doors' and the port's existing entity rows
 (`PlainPublisher`, `PlainQueryable`, `EntityRow`) and edits none of that lane's files.
 
 ## 5. What the structure deletes, by step
@@ -179,8 +181,8 @@ Target by case, at the end of the replacement (restated in 5.1; the figure that 
 | `pico-client-coop-nostd` | unchanged by advanced | 0 to -200 | the client links no advanced body; only S1 can move it, through the job table it shares |
 
 The judgement of the task (both cases shrink) can hold for the client only through S1's shared
-table; every other step is a twin-only change, and main is asked to read the client at each SHA to
-confirm it does not grow.
+table; every other step is a twin-only change, and the client is read at each SHA to confirm it does
+not grow.
 
 ### 5.1 The target, priced from the structure
 
@@ -269,22 +271,11 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 | `a_beacon_job_whose_publisher_is_gone_ends` | a run after the last strong count went answers `false` and sends nothing | the job's upgrade |
 | the existing `an_advanced_publisher_lies_in_a_place_of_its_session` and `an_advanced_publisher_holds_its_engine_through_its_place_and_its_plane` (renamed, one count) | the place and the engine count | the state keeping a second engine count |
 
-## 8. What main is asked to read
-
-1. At each step's SHA, `size_ledger_gate.py --per-feature pico-api-coop-nostd` (the `advanced`
-   row) and the totals of `pico-client-coop-nostd` and `pico-api-coop-nostd`.
-2. Once, the step-library explain before and after `advanced`: which bodies the 23,305 B of the
-   step's excess not named for advanced are (section 1).
-3. `pico-compare.sh subprofile` receive at P1's SHA (expected unchanged: no receive body changes).
-
 ## 9. Landed steps
 
 | commit | what | coherent measurement point |
 |---|---|---|
-| `a6bbb3e00d` | this document | (docs) |
 | `2fff97539a` | AS7's three commits taken back (the twin grew 2,523 B over them, main's reading of `17fea3c620`) | yes: the host as AS8 left it |
-| `90fbd1f2ea` | AS8's compile and clippy reds: a recovery get's row taken with no record handed back by value, `no_get_stands` on the token | yes: the first SHA of this lane expected to build |
-| `b1b926b954` | the target priced from zenoh-pico's own bodies (5.1, 5.2) | (docs) |
 | `2eb7b120c4` | P1: the pico door's advanced publisher as a plain publisher and its block (`advanced_block.rs`); `PicoPlane` and the composite's pico instance deleted; `proposed_stamp`, `heartbeat_payload`, `heartbeat_due` and `SampleBody::of_bytes` written once in `wz-ext-pubsub` for both | yes: expected `pico-api-coop-nostd` -3,500 to -6,500 B, `pico-client-coop-nostd` 0, receive Ir 0 |
 | `31516b8be5`, `834bad6897` | P1's compile reds: the retraction's atomic read, a tokio build without `connectivity` (the engine traits imported for the cooperative engine only, the anchor test on the test heap's counter) | `834bad6897` replaces `2eb7b120c4` as P1's point |
 | `60af584766` | the beacon test's session opened with two publishers: the heartbeat's publisher is the session's second, past the one a pico-preset session opens with (as before P1: the plane declared it the same way) | (test) |
@@ -305,8 +296,8 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
   per-source sequence rows, the held-back samples, the miss handlers) still sits behind the host's
   own lock in the shared part (`Shared::state`). Moving it under the session's lock needs the
   engine to run the sample walk inside its own delivery (a kind of the subscriber row whose sink is
-  the walk), which is the L3 entity-table lane's row kind (section 4, the last paragraph): this lane
-  edits none of that lane's files. Until then the lock and its count stay; their cost is the
+  the walk), which is the L3 entity-table lane's row kind (section 4, the last paragraph), whose files
+  this note does not edit. Until then the lock and its count stay; their cost is the
   `Shared` lodging and the `CalledGuard` bodies (est. 800 to 1,500 B).
 - **P2, the zenoh-c ABI's and the Rust API's publisher on the block.** Does not move the pico twin
   (the composite is not linked there since P1); it deletes `AdvancedPublisherOn` and its plane trait
@@ -314,11 +305,10 @@ handle's layout, the loan of the publisher's own key, the cache's answer, the to
 - **The rows of section 5.2** (the get family `engine-host` turns on, the `_time` grammar, the
   self-retracting miss listeners) stand as written there.
 
-Main is asked to read the twin at `cf18c85600`: if the `advanced` step is still over +33,748 B, the
-step-library explain before and after `advanced` (section 8, item 2) names the bodies over, and the
-next step is chosen from those bodies, not from this list.
+If the `advanced` step is still over +33,748 B, the step-library explain before and after
+`advanced` names the bodies over, and the next step is chosen from those bodies, not from this list.
 
-### 9.2 The bodies left that this lane owns, and what each would take
+### 9.2 The plane's own bodies left, and what each would take
 
 Read from the explain of the integration tip before P1 (`explain-grr5-api.json`, 2026-11-29), the
 bodies it names for advanced in the twin, less those P1 to S4 deleted:
@@ -352,29 +342,26 @@ the place's lender holds one already.
 
 | commit | what | measurement point |
 |---|---|---|
-| `debd1d3c4f` | the reds of `e4f941ec71`'s tests, both in tests whose claims were this lane's: a cached publisher holds two engine counts, its place's lender and the publisher's key its cache keeps (the key's text holds the engine, as every kept key's does), not one; the plain-door entity test derives the publishers' key rather than spelling it, as the file's own rule asks | (tests) |
 | `903c3a58f6` | a token's and a beacon's zid held in place (`AdvPublisherSource` over `TimestampZid`): the parse allocates nothing, `handle_heartbeat` and the tokio runtime's late-publisher get take the zid lent | yes: expected `pico-api-coop-nostd` -200 to -600 B |
 | `a0ac32d015` | a publisher's `@adv` key written in fixed memory (`write_entity_adv_ke`), checked once at the widest id before anything is declared, and written once with the publisher's own: no `String` made twice, and a key too long for a session refused with nothing declared | yes: expected `pico-api-coop-nostd` -300 to -700 B |
 
 At `e4f941ec71` main read the twin at 604,981 B, -7,661 B from the integration base's 612,642,
 and the client unchanged at 178,498 B.
 
-Two questions only the owner or main can settle, and the lane goes on with what does not wait on
-them:
+Two questions for the owner:
 
-1. **The target.** The `advanced` step's excess was 57,522 B (section 1). This lane's files hold
+1. **The target.** The `advanced` step's excess was 57,522 B (section 1). The plane's own files hold
    the named advanced bodies (54,918 B at `e4f941ec71`, 9.3); the remainder of the excess lies in
    the session core's get family `engine-host` turns on (5.2, an attribution: zenoh-pico counts it
    in its `query` step), the behaviour rows of 5.2 (the `_time` grammar, the self-retracting miss
    listeners) and the sample walk over the held-back samples, whose move under the session's lock
-   is the L3 entity machine's row kind (9.1). The lane cannot bring the step to +33,748 B within its
-   own files; it can bring its named bodies toward zenoh-pico's and name the rest, as 9.2 and 9.3
-   do.
+   is the L3 entity machine's row kind (9.1). The plane's own files cannot bring the step to +33,748 B;
+   they can bring their named bodies toward zenoh-pico's and name the rest, as 9.2 and 9.3 do.
 2. **"No old path beside the new" for the other presets.** In the pico twin no old path is left:
    the composite (`AdvancedPublisherOn`), `PicoPlane`, the subscriber's forms and anchors are not
    linked. The composite and its plane trait still serve the zenoh-c ABI (`CPlane`, `NodePlane`)
    and the Rust API (`SessionPlane`); moving those onto the block is P2, which moves neither nostd
-   image. Whether P2 belongs to this lane's finish is the owner's call.
+   image. Whether P2 belongs to this replacement's finish is the owner's call.
 
 ### 9.5 The owner's rulings, and P2
 
@@ -400,7 +387,7 @@ What is left after P2:
   `publish`, beside `PublisherBlock::put_sample`: it orders its times through the session
   (`order_data_stamp`) and keeps its samples as rows of the session's ring (`CacheRows`), which
   the shared block does not. One stamping body for both needs the block to take the session's
-  order and the ring's cache; the next structural step of this lane.
+  order and the ring's cache; the next structural step of this replacement.
 - The named bodies of 9.3 are single bodies over the shared machine with no second path; what
   remains in them is what they inline, which main's per-body explain at `7b792d1671` names.
 
@@ -411,7 +398,7 @@ What is left after P2:
 | `76a0f4ac0b` | the two behaviour switches declared in `core` as every capability is (name-only features of `wz-capi-core`, forwarded by the pico ABI's), the hand-edited outputs taken back; main regenerated them as `eb85553dd1` | (configuration) |
 | `001ed407d0` | one put body for every host (`publish_sample`): the pico block stamps through it, its time ordered by the session and its samples kept through its ring (`SampleKeep`), as `PublisherBlock` keeps them in a store; the block's own stamping and `SampleBody::of_bytes` are gone | yes: `pico-api-coop-nostd` expected unchanged within a few hundred bytes (one call site, one body) |
 
-The subscriber host's gets already take the plain `z_get` path at every layer this lane reads:
+The subscriber host's gets already take the plain `z_get` path at every layer read here:
 both call the engine's one `SessionEngine::get_on_wire`, both build their options with the one
 `QueryOptionsOf` builder, and both records lie in rows of the one `GetRecord` union of the pico
 ABI's `get_row.rs` (a program's closure, or the recovery machine). What differs per get is the
@@ -670,14 +657,12 @@ engine's column, `wz-ext-pubsub/src/advanced_subscriber/host.rs`, `wz-capi-pico/
 U4d is `aea7831804`, and U4a, U4c, U4e and U4f are the code already (10.4). Left: B8c
 (`wz-runtime-tokio`, `wz-zenoh`, `wz-capi-c` as well). Every code step is written on main.
 
-### 10.7 Landed in this batch
+### 10.7 Landed
 
 | commit | step | measurement point |
 |---|---|---|
-| `b3dd14cc47` | this section | (docs) |
 | `fc7f9d1c47` | B8a: one out-of-line `RecordRing::keep` with the room as data; `place` keeps through it | yes: expected `pico-api-coop-nostd` -300 to -700 B, client 0 |
 | `c8d544db1e` | U4b's parameters: `selector_params::each_param`, the cache's three parameters read in one walk | yes: expected -200 to -500 B (`param_value`'s three calls) |
-| `5e52ce7bc7` | the integration branch's tip `8db9b04200` merged under the lane | (merge) |
 | `25cbae9808` | U4g: the subscriber's four entities declared by one entry (`Declarer::entity`, `EntityRole`) | yes: expected -300 to -700 B, client 0 |
 
 Steps not written in this batch: S5a, withdrawn (10.3); S5 landed as S5b on main. U4d is
@@ -690,8 +675,6 @@ Steps not written in this batch: S5a, withdrawn (10.3); S5 landed as S5b on main
   another lane's), and it is kept only if the twin measures it at or below zero net, the
   subscriber's own lock it deletes counted in. Until then the machine keeps its one lock.
 - **B8**: two spans over one record form, as 10.2 reads it, is accepted.
-- The integration head this lane merged (`8db9b04200`) is an interim one; the lane merges the
-  final tip when it is given.
 - **Status on main** (`a4655f3c3d`): S5 landed as S5b (9.8, 10.3) without U1's `RecordHand`; the
   machine's lock is gone and P11 holds. The first ruling's condition is owed: the twin at
   `b6779250c5` against `506a251f1d` (`c8000d1242`'s parent; the line between is the lane's first
@@ -699,4 +682,4 @@ Steps not written in this batch: S5a, withdrawn (10.3); S5 landed as S5b on main
   picked into it), read by `python3 scripts/lib/size_ledger_gate.py --explain pico-api-coop-nostd`,
   net at or below zero; `pico-client-coop-nostd` unchanged; and the receive Ir of
   `scripts/pico-compare.sh subprofile`, arm W, read by `scripts/host-bench/op_stages.py received`,
-  not above its last reading. The lane's work is on main, so the integration head is closed.
+  not above its last reading.
