@@ -1,9 +1,10 @@
-# The pico C ABI held to zenoh-pico cell by cell: a differential with a completeness gate
+# A cell-by-cell differential of the zenoh-pico C ABI, with a completeness gate
 
-Status: design note, 2026-12-18, on origin/main `cc769bff7e`. Sections 2 and 5 describe the first
-step as built (`scripts/lib/capi_pico_differential.py`); the rest is the plan, and nothing of it is
-built or measured. The owner decided the points of section 11 on 2026-12-18. Every figure is read from the tree at that commit and named as
-such. Line numbers of `vendor/zenoh-pico` are of the submodule at its pin (`6a881c21dad1`,
+Status: in progress, 2026-12-19.
+
+Sections 2 and 5 describe the first step as built (`scripts/lib/capi_pico_differential.py`) and
+9.4 the cell runner; the rest is the plan. The owner decided the points of section 11 on
+2026-12-18. Every figure is read from the tree at origin/main `cc769bff7e` and named as such. Line numbers of `vendor/zenoh-pico` are of the submodule at its pin (`6a881c21dad1`,
 zenoh-pico 1.10.2).
 
 ## 0. The problem, and why the gates did not see it
@@ -40,13 +41,13 @@ What exists, and why each missed them:
 | Device | What it holds | Why it did not see these |
 |---|---|---|
 | `pico_abi_symbol_census.rs` (`crates/wz-integration-tests/tests/it/files/pico_abi_symbol_census.rs:186-235`) | every public symbol the oracle `libzenohpico.so` defines is defined by wz | the surface, by its own words (`:7-21`): no behaviour |
-| `capi_abi_baseline_gate.py` (`docs/design/capi-abi-baseline.md:22`) | prototypes, layouts, values of the shipped headers | "the library's behaviour is not part of it" |
+| `capi_abi_baseline_gate.py` (`docs/design/capi-abi-baseline.md:22`) | prototypes, layouts, values of the public headers | "the library's behaviour is not part of it" |
 | twice-and-diff legs (`pico_return_codes_twice_and_diff.rs:4-41`, `pico_bytes_alias_twice_and_diff.rs:4-45`, about twenty more) | one C driver compiled once, linked to both libraries, stdouts compared | each is hand-chosen; nothing lists the cells no leg asks |
 | `pico_owned_gravestone_twice_and_diff.rs:4-18` over `crates/wz-integration-tests/src/owned_probe.rs:1-19` | every owned type the header declares: null, check, move, drop | generated from the header, the right shape, but it never loans, clones or reads a value: the error reply and the payload view are exactly that |
 | `crates/wz-capi-pico/src/owned_rows.rs:1-17` (crate test) | the same rule, stated from `olv_macros.h`, on wz alone | no oracle runs |
 | `crates/wz-integration-tests/tests/it_wz_capi_pico/files/pico_pure_function_oracle.rs:1-50` | pure functions of both libraries, `dlopen`ed side by side | a handful of functions, at chosen inputs |
 | `scripts/lib/pico_upstream_programs.py` (control, `:163-191`) and Layer Z | zenoh-pico's own tests and examples on wz | upstream's example inputs only |
-| `scripts/lib/pico_windows_fuzz.py:4-35` | a peer's bytes fuzzed into the release DLL | crash only, no oracle, the wire and not the API |
+| `scripts/lib/pico_windows_fuzz.py:4-35` | a peer's bytes fuzzed into wz's Windows DLL | crash only, no oracle, the wire and not the API |
 | `conformance/differential` (`Cargo.toml:4-12`) | the Rust family crates against upstream's | Rust, not the C ABI |
 | Layer Cmut (`.github/workflows/mutation.yml:4-14`) | kill rate of a crate's own suite (`docs/mutation-testing.md:111-114`) | measures the crate's tests, not a differential; the pico scope is three files (`deploy/mutation_ratchet.json:72`) |
 
@@ -71,16 +72,16 @@ is the board this lane adds a figure to (section 5), and `docs/upstream-parity.m
 
 ### 2.1 Drawn from the reference itself (owner 2026-12-18)
 
-The inventory is drawn from zenoh-pico itself, built as the release is, and from nothing wz writes:
+The inventory is drawn from zenoh-pico itself, built as the `host-peer-ext-admin` profile builds wz's library, and from nothing wz writes:
 `deploy/capi-pico-differential/reference.json`, which `capi_pico_differential.py --draw TREE`
 writes from a tree `pico_upstream_programs.py --host-library host-peer-ext-admin --build-into
 TREE` built (the `build` leg of Layer Zpu). In that tree zenoh-pico is built at the pin with every
-switch the release profile's features answer for the host (`reference_library`,
-`wz_config.pico_reference`) and its values (`library_values`), as a shared library, beside the
-release library of the same profile. A switch a session's policy holds is off in that control, as
-a size reading needs it; the drawing refuses the tree where such a switch's capability is in the
-release, so the reference never leaves out a function the release carries (`held_refusals`).
-Today the one held switch, `Z_FEATURE_MULTICAST_DECLARATIONS`, has a capability the release
+switch that profile's features answer for the host (`reference_library`,
+`wz_config.pico_reference`) and its values (`library_values`), as a shared library, beside wz's
+library of the same profile. A switch a session's policy holds is off in that control, as
+a size reading needs it; the drawing refuses the tree where such a switch's capability is in wz's
+library, so the reference never leaves out a function that library carries (`held_refusals`).
+Today the one held switch, `Z_FEATURE_MULTICAST_DECLARATIONS`, has a capability the profile
 leaves off, and the two readings agree.
 
 The two candidate readings answer different questions. The library's exported symbols (`nm`,
@@ -109,22 +110,22 @@ names each inventory function wz's library of the same profile does not export: 
 `missing` (5.1).
 
 Measured on the oracle build of the `zenoh-pico` fixture (`target/zenoh-pico-build`, the unstable,
-connectivity and advanced planes on), not the release reference: 792 functions (649 `z_`, 107
+connectivity and advanced planes on), not the profile's reference: 792 functions (649 `z_`, 107
 `ze_`, 17 `zp_`, and 19 of the internal plane that bodies of the headers call:
 `_z_fifo_mt_*`, `_z_ring_mt_*`, `_z_rc_*`, `_z_cancellation_token_*`,
-`_z_sync_group_notifier_drop`), 91 header bodies, 4 unlinkable, 2,406 unreached. The release
+`_z_sync_group_notifier_drop`), 91 header bodies, 4 unlinkable, 2,406 unreached. The profile's
 reference, drawn at pin `6a881c21dad1` on Layer Zpu's tree: 794 functions (649 `z_`, 107 `ze_`,
 19 `zp_`, the same 19 of the internal plane), none wz does not export, 91 header bodies, 4
 unlinkable (`z_cancellation_token_take_from_loaned`, `z_liveliness_token_clone`,
 `z_liveliness_token_take_from_loaned`, `z_scout_options_default`: declared by zenoh-pico's headers
 and defined by no build of it there), 2,391 unreached. Its control states `Z_FRAG_MAX_SIZE` 300000,
-the release profile's `CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES`; a value switch gates no declaration
+the profile's `CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES`; a value switch gates no declaration
 or definition of zenoh-pico (no `#if` reads it), so it moves no function of the drawing.
 
 ### 2.2 What it does not hold
 
 Data objects the library exports (`ZP_ENCODING_*`, `ENCODING_VALUES_ID_TO_STR`) are linked as
-functions are and are no function: a cell needs a call. The single-threaded release
+functions are and are no function: a cell needs a call. The single-threaded profile
 (`host-peer-ext-admin-st`) is not drawn: a function only its build exports is outside the
 inventory until it is. A macro of the headers that expands to a call is not a root of the probe;
 the functions it calls are, where the headers declare them under a name a program may write.
@@ -452,7 +453,7 @@ of the real `not-compared.toml` and adds one export to the real inventory, and e
 | sequences (7) for a budget of sequences | the same lane | the world on both arms | nightly; findings minimised into the corpus |
 | sanitizer arm: wz under AddressSanitizer and UndefinedBehaviorSanitizer, zenoh-pico under AddressSanitizer (4.3) | the same lane | sanitizer builds | nightly |
 | mutation scope (8) | `mutation.yml`, cadence change | hours | the change run mutates what a commit moved |
-| Windows: the cells against the release DLL and a zenoh-pico built on Windows by the control route of `pico_upstream_programs.py` | Windows host | MSVC builds | nightly, last step |
+| Windows: the cells against wz's Windows DLL and a zenoh-pico built on Windows by the control route of `pico_upstream_programs.py` | Windows host | MSVC builds | nightly, last step |
 
 The lane is not a leg of Layer Epico (`scripts/lib/lanes.toml:1302-1311`), which is nightly for 114
 to 193 minutes; its landing half must be able to earn presubmit on its own measurement.
@@ -570,7 +571,7 @@ What it still would not catch:
   cannot align on it; only the property (a clean error, no leak) is compared, in the sanitizer arm.
 - **The `zext_*` doors**: no zenoh-pico counterpart, no oracle; their own suites and Layer Cmut hold
   them.
-- **Functions of other builds**: the inventory is the release's build of zenoh-pico (2.1); a
+- **Functions of other builds**: the inventory is zenoh-pico built as the profile (2.1); a
   function only another arm's build exports is outside it (2.2).
 - **Which side is right**: the differential says two answers differ; a `pico-defect` row or a
   policy is a person's judgement, held afterwards in both directions but not made by the gate.
@@ -599,6 +600,6 @@ What it still would not catch:
    (5.1, 5.2, step 2 of 9.3).
 8. The cell lane starts postsubmit and earns presubmit by a measurement within 300 s (9.1).
 9. The inventory is drawn from the reference itself: every function zenoh-pico built with the
-   release configuration lets a program bind, read from the built library and its headers, never
+   profile's configuration lets a program bind, read from the built library and its headers, never
    by a prefix of names (2.1). A function zenoh-pico exports there and wz does not is a red
    `missing` cell until wz exports it or a reason exempts it (5.1).
