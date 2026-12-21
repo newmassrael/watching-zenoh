@@ -4999,7 +4999,9 @@ impl Laid {
 
     /// The record of a table of `count` cells of `size` bytes at `at`, its shape and its cells'
     /// place written over the arena's zeros in the head, its cells untouched in the body; the
-    /// record of no cell for none. Untyped, so every form of hold lays its tables by one body.
+    /// record of no cell for none. Untyped, so every form of hold lays its tables by one body, and
+    /// out of line, so a caller that makes several tables carries a call for each and not the body.
+    #[inline(never)]
     fn cells_record(&self, at: CellsAt, size: usize, count: usize) -> NonNull<u8> {
         if count == 0 {
             return byte_cells::no_cells();
