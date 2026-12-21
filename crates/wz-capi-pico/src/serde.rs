@@ -1467,8 +1467,10 @@ mod tests {
         use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
         unsafe {
             let mut serializer = serializer_under(6);
-            let as_writer = &mut serializer as *mut _ as *mut z_loaned_bytes_writer_t;
-            let loaned = &mut serializer as *mut _ as *mut ze_loaned_serializer_t;
+            // One pointer for both loans: a second borrow of the serializer would end the first.
+            let at = core::ptr::from_mut(&mut serializer);
+            let as_writer = at.cast::<z_loaned_bytes_writer_t>();
+            let loaned = at.cast::<ze_loaned_serializer_t>();
             assert_eq!(
                 z_bytes_writer_write_all(as_writer, [1u8, 2].as_ptr(), 2),
                 Z_OK
@@ -1576,8 +1578,10 @@ mod tests {
         unsafe {
             let mut serializer = ze_owned_serializer_t::null_value();
             assert_eq!(ze_serializer_empty(&mut serializer), Z_OK);
-            let as_writer = &mut serializer as *mut _ as *mut z_loaned_bytes_writer_t;
-            let loaned = &mut serializer as *mut _ as *mut ze_loaned_serializer_t;
+            // One pointer for both loans: a second borrow of the serializer would end the first.
+            let at = core::ptr::from_mut(&mut serializer);
+            let as_writer = at.cast::<z_loaned_bytes_writer_t>();
+            let loaned = at.cast::<ze_loaned_serializer_t>();
             assert_eq!(
                 z_bytes_writer_write_all(as_writer, core::ptr::null(), 0),
                 Z_OK

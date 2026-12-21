@@ -770,6 +770,11 @@ mod tests {
     // The test opens a peer that listens, which a build does with `peer`.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_undeclared_subscriber_has_let_its_closure_go_through_the_engine() {
         use std::ffi::CString;
 
@@ -831,6 +836,11 @@ mod tests {
     /// or an undeclaration that leaves the kept record.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_subscribers_key_is_lent_from_the_engines_record() {
         use std::ffi::CString;
 
@@ -912,6 +922,11 @@ mod tests {
     /// names any zid but the engine's, or none once the session is closed or its handle let go.
     #[cfg(all(feature = "peer", not(feature = "zenoh-c-no-unstable-api")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_subscribers_id_names_its_engines_zid_past_close_and_drop() {
         use std::ffi::CString;
 

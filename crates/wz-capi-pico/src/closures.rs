@@ -122,7 +122,7 @@ macro_rules! zext_closure_family {
                 let tally = Tally::default();
                 let context = &tally as *const Tally as *mut c_void;
                 let mut closure = blank();
-                let event = 0x40usize as *const $Event;
+                let event = core::ptr::without_provenance::<$Event>(0x40);
                 unsafe {
                     assert_eq!(
                         $new(&mut closure, Some(on_event), Some(on_drop), context),

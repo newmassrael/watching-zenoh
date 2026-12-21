@@ -688,15 +688,38 @@ mod tests {
     /// before the transport does.
     struct Joined<D> {
         core: GroupTxCore<Rt, D>,
-        cell: alloc::boxed::Box<GroupLinkCell<Socket>>,
+        cell: Placed,
     }
 
     impl<D> Joined<D> {
         /// The handle on the transport the face and the session hold.
         fn link(&self) -> GroupLink<Socket> {
-            // SAFETY: the cell is boxed, so it does not move, and the transmit state that holds its
-            // sender is let go of first (the fields' order).
-            unsafe { GroupLink::at(core::ptr::NonNull::from(&*self.cell)) }
+            // SAFETY: the cell does not move, and the transmit state that holds its sender is let
+            // go of first (the fields' order).
+            unsafe { GroupLink::at(self.cell.at()) }
+        }
+    }
+
+    /// A transport's cell on the heap, held by the pointer its handles are made from: a box would
+    /// claim the cell whole each time it moved, and the handles reach it all the while.
+    struct Placed(core::ptr::NonNull<GroupLinkCell<Socket>>);
+
+    impl Placed {
+        fn new(socket: Socket) -> Self {
+            Self(core::ptr::NonNull::from(alloc::boxed::Box::leak(
+                alloc::boxed::Box::new(GroupLinkCell::new(socket)),
+            )))
+        }
+
+        fn at(&self) -> core::ptr::NonNull<GroupLinkCell<Socket>> {
+            self.0
+        }
+    }
+
+    impl Drop for Placed {
+        fn drop(&mut self) {
+            // SAFETY: the cell was boxed by `Placed::new` and is let go of once, here.
+            drop(unsafe { alloc::boxed::Box::from_raw(self.0.as_ptr()) });
         }
     }
 
@@ -708,9 +731,9 @@ mod tests {
         limits: &SessionLimits,
     ) -> Joined<GroupDriver<Socket, Host>> {
         let socket = Socket::join(wire).expect("the stack's table is free");
-        let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
-        // SAFETY: as for `Joined::link`: the box does not move and outlives the transmit state.
-        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        let cell = Placed::new(socket);
+        // SAFETY: as for `Joined::link`: the cell does not move and outlives the transmit state.
+        let mut link = unsafe { GroupLink::at(cell.at()) };
         let core = ReadyDriver::over(link, &params(), true, |link| Host {
             wire: Rc::clone(wire),
             link,
@@ -725,9 +748,9 @@ mod tests {
     #[cfg(feature = "fragment-pacing")]
     fn joined_paced(wire: &Rc<RefCell<Wire>>) -> Joined<GroupDriver<Socket, Host>> {
         let socket = Socket::join(wire).expect("the stack's table is free");
-        let cell = alloc::boxed::Box::new(GroupLinkCell::new(socket));
-        // SAFETY: as for `Joined::link`: the box does not move and outlives the transmit state.
-        let mut link = unsafe { GroupLink::at(core::ptr::NonNull::from(&*cell)) };
+        let cell = Placed::new(socket);
+        // SAFETY: as for `Joined::link`: the cell does not move and outlives the transmit state.
+        let mut link = unsafe { GroupLink::at(cell.at()) };
         let core = ReadyDriver::over(link, &params(), true, |link| Host {
             wire: Rc::clone(wire),
             link,

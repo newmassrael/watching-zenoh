@@ -1052,13 +1052,16 @@ mod tests {
     /// links name. Turned red by a link that loses the high bits of a place.
     #[test]
     fn a_class_of_each_width_of_link_takes_and_gives_every_chunk() {
+        // The interpreter reads the places a link reaches, which are the same code at a few
+        // hundred chunks as at the most a width names; the bounds are the native run's.
+        let most = |count: usize| if cfg!(miri) { count.min(300) } else { count };
         every_chunk_of_a_wide_class::<Cell<u32>, u8>(255);
         every_chunk_of_a_wide_class::<Cell<u32>, u16>(300);
-        every_chunk_of_a_wide_class::<Cell<u32>, u16>(65_535);
-        every_chunk_of_a_wide_class::<Cell<u32>, u32>(65_536);
+        every_chunk_of_a_wide_class::<Cell<u32>, u16>(most(65_535));
+        every_chunk_of_a_wide_class::<Cell<u32>, u32>(most(65_536));
         every_chunk_of_a_wide_class::<NativeHead, u8>(255);
-        every_chunk_of_a_wide_class::<NativeHead, u16>(65_535);
-        every_chunk_of_a_wide_class::<AtomicU32, u16>(65_535);
+        every_chunk_of_a_wide_class::<NativeHead, u16>(most(65_535));
+        every_chunk_of_a_wide_class::<AtomicU32, u16>(most(65_535));
     }
 
     /// A class of no chunk over zero bytes takes and gives nothing and writes nothing. Turned red
@@ -1147,7 +1150,10 @@ mod tests {
     #[test]
     fn a_narrow_heads_tag_goes_round_its_half_alone() {
         let (_span, class) = class_of::<AtomicU32>(8, 2);
-        for _ in 0..70_000 {
+        // The interpreter reads the take and the give, which are the same at every turn; the tag's
+        // way round its half is the native run's.
+        let turns = if cfg!(miri) { 1_000 } else { 70_000 };
+        for _ in 0..turns {
             let id = class.take().expect("two chunks");
             assert_eq!(id, ChunkId::FIRST);
             assert!(class.give(id));

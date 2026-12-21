@@ -185,7 +185,9 @@ struct Answering {
     dialler: Node,
     queryable: z_owned_queryable_t,
     key: z_view_keyexpr_t,
-    state: Box<State>,
+    /// Shared, not boxed: moving a box into `Self` would end the pointer the queryable's
+    /// closure was handed of it.
+    state: std::rc::Rc<State>,
     /// Whether the listener and its queryable stand ([`Self::close_listener`]).
     listening: bool,
 }
@@ -193,8 +195,8 @@ struct Answering {
 impl Answering {
     /// The two sessions, the listener's queryable of `key` declared and known to the dialler.
     fn open(key: &'static CStr) -> Self {
-        let state = Box::<State>::default();
-        let context = core::ptr::from_ref(&*state).cast_mut().cast::<c_void>();
+        let state = std::rc::Rc::<State>::default();
+        let context = std::rc::Rc::as_ptr(&state).cast_mut().cast::<c_void>();
         let world = World::new();
         let listener = world.listening();
         // SAFETY: every pointer is to a live owned value of this frame, and the state outlives the
@@ -248,9 +250,7 @@ impl Answering {
         self.state.heard.borrow_mut().clear();
         self.state.ended.set(false);
         self.state.asked.set(0);
-        let context = core::ptr::from_ref(&*self.state)
-            .cast_mut()
-            .cast::<c_void>();
+        let context = std::rc::Rc::as_ptr(&self.state).cast_mut().cast::<c_void>();
         // SAFETY: the closure's context is the state, which outlives the dialler's gets.
         unsafe {
             let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
@@ -364,6 +364,10 @@ fn pico_has_anyke(parameters: &[u8]) -> bool {
 /// asking session hears what was sent. Turned red by the engine reading zenoh's dialect
 /// (`\xff;_anyke`, `_anyke=true`), or by `reply_code` answering `Z_OK` for a refusal.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the test asks 2,222 gets through two sessions, which the interpreter has not ended in 35 minutes"
+)]
 fn the_door_answers_the_responders_verdict_as_pico_does() {
     use crate::reply_keyexpr::{Z_REPLY_KEYEXPR_ANY, Z_REPLY_KEYEXPR_MATCHING_QUERY};
     let segments: [&[u8]; 10] = [

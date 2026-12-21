@@ -892,9 +892,11 @@ unsafe fn keep_sample(dst: *mut u8, src: *const c_void, into: crate::bytes::LayI
 /// # Safety
 /// `dst` is a nulled owned sample; `handle` a live kept sample's.
 pub(crate) unsafe fn lay_kept_sample(dst: *mut u8, handle: *mut c_void) {
-    (*handle.cast::<KeptSample>())
-        .marshal
-        .write_cell(dst.cast::<SampleCell>());
+    let cell = dst.cast::<SampleCell>();
+    (*handle.cast::<KeptSample>()).marshal.write_cell(cell);
+    // The handle as the owner holds it, not one made of the marshal's borrow: the owner's drop
+    // gives the kept sample's place back through it, which a shared borrow may not do.
+    core::ptr::addr_of_mut!((*cell).handle).write(handle);
 }
 
 /// How the sample cell `cell` holds the marshal it names: an owned sample's owns its kept sample,
@@ -908,9 +910,14 @@ unsafe fn sample_holding(cell: *const c_void) -> crate::abi::Holding {
     };
     match marshal.held {
         Held::Kept => crate::abi::Holding::Owns,
-        // A reply's sample marshal is the reply's first field (`crate::get::ReplyMarshal`).
+        // A reply's sample marshal is the reply's first field (`crate::get::ReplyMarshal`). The
+        // reply is read through the cell's handle, not a pointer made of the sample's borrow,
+        // which reaches the sample alone and not the reply's fields past it.
         #[cfg(feature = "query")]
-        Held::OfReply => crate::get::reply_part_holding(core::ptr::from_ref(marshal).cast()),
+        Held::OfReply => match crate::abi::handle_at::<c_void, c_void>(cell) {
+            Some(reply) => crate::get::reply_part_holding(reply),
+            None => crate::abi::Holding::Lends,
+        },
         Held::Lent => crate::abi::Holding::Lends,
     }
 }
@@ -3678,6 +3685,11 @@ mod put_options_tests {
     /// read no row) or hands over another door's row or kind.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn each_write_door_reads_its_options_through_its_row() {
         use super::send_rows::last;
@@ -4255,10 +4267,12 @@ mod put_options_tests {
                 "let go once, when dropped"
             );
 
+            // One pointer for the bytes and their release: a second borrow would end the first.
+            let at = bytes.as_mut_ptr();
             let held = ByteBuf::aliased(
-                bytes.as_ptr(),
+                at.cast_const(),
                 bytes.len(),
-                Release::new(Some(count), bytes.as_mut_ptr().cast(), context),
+                Release::new(Some(count), at.cast(), context),
             )
             .expect("room for the record of the bytes");
             let mut lent = z_moved_bytes_t {
@@ -6246,7 +6260,7 @@ mod tests {
     #[test]
     fn a_subscriber_rows_callback_calls_the_c_closure_it_holds_and_drops_it_once() {
         use core::sync::atomic::Ordering;
-        let context = 0x5b_usize as *mut c_void;
+        let context = core::ptr::without_provenance_mut::<c_void>(0x5b);
         let closure = CClosure::uncounted(context, Some(row_call), Some(row_drop));
         let sink = subscriber_sink(closure, None);
         let view = HeldView {
@@ -6262,11 +6276,13 @@ mod tests {
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 1, "the C drop ran once");
     }
 
-    /// What a C callback read of each sample of a stretch: its payload, and the sample it was lent.
+    /// What a C callback read of each sample of a stretch: its payload, and the marshal the cell
+    /// it was lent names. Each sample has a cell of its own, so the cell's own place says nothing.
     unsafe extern "C" fn read_stretch(sample: *const z_loaned_sample_t, context: *mut c_void) {
         let read = &mut *context.cast::<Vec<(Vec<u8>, usize)>>();
         let payload = crate::bytes::bytes_ref(z_sample_payload(sample)).expect("a payload");
-        read.push((payload.as_slice().to_vec(), sample as usize));
+        let marshal = (*sample.cast::<SampleCell>()).handle.addr();
+        read.push((payload.as_slice().to_vec(), marshal));
     }
 
     /// A subscriber's row hands a stretch of samples that differ in their payload to its C
@@ -6308,7 +6324,9 @@ mod tests {
             read.iter().all(|&(_, lent)| lent == read[0].1),
             "one marshal lent for the stretch"
         );
-        read.clear();
+        // SAFETY: the vector the sink's context points at, emptied through that pointer: a borrow
+        // of it by name would end the pointer the sink calls with.
+        unsafe { (*context.cast::<Vec<(Vec<u8>, usize)>>()).clear() };
         let mut alone =
             SampleRef::new("demo/run", b"alone", SampleKind::Put, Reliability::Reliable);
         sink.hand_each(&mut alone, true, |_| false);
@@ -6445,6 +6463,11 @@ mod tests {
         feature = "liveliness"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn no_entity_counts_its_engine() {
         use crate::liveliness::{
@@ -6578,6 +6601,11 @@ mod tests {
     /// the session's drop.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publisher_kept_past_its_session_keeps_none_of_its_engine() {
         use crate::matching::{
@@ -6666,6 +6694,11 @@ mod tests {
     /// answered `Z_OK` (`return vacant;` in `crate::abi::retire_with`).
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn an_undeclaration_after_its_sessions_close_answers_what_pico_does() {
         use crate::liveliness::{
@@ -6736,6 +6769,11 @@ mod tests {
     /// the retraction.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_subscribers_lent_key_is_the_sessions_record_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -6885,6 +6923,11 @@ mod tests {
     /// back.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publishers_lent_key_is_the_records_and_a_copy_holds_its_declaration() {
         use crate::abi::z_owned_keyexpr_t;
@@ -7137,6 +7180,11 @@ mod tests {
     /// reads the schema from the row alone. Turned red by a put that reads its facts from the row.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publishers_put_reads_no_row_beside_its_send() {
         use crate::encoding::{
@@ -7257,6 +7305,11 @@ mod tests {
     /// outlives its filter.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_publisher_is_its_engine_and_filter_and_its_row_keeps_its_encoding() {
         use crate::encoding::{
@@ -7363,6 +7416,11 @@ mod tests {
     /// publishers that share one, or a publisher past its session that still reports its id.
     #[cfg(all(feature = "peer", feature = "link-tcp", feature = "unstable-api"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_id_is_its_rows_and_null_once_its_session_is_gone() {
         use crate::session::{
             listening_on_loopback, z_publisher_id, z_session_drop, z_session_loan, z_session_move,
@@ -7544,7 +7602,9 @@ mod tests {
         );
         // SAFETY: the marshal is let go before `sample`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
-        let kept = SampleParts::kept(&marshal).expect("a share and room for the key");
+        let mut kept = core::mem::ManuallyDrop::new(
+            SampleParts::kept(&marshal).expect("a share and room for the key"),
+        );
         assert_eq!(
             kept.sample.payload.as_ptr(),
             at,
@@ -7564,7 +7624,9 @@ mod tests {
             "the kept sample keeps the buffer its link let go"
         );
         assert_eq!(kept.sample.payload, b"payload", "as it lies");
-        drop(kept);
+        // SAFETY: dropped once, where it lies, and not read after. Dropped by value, the parts
+        // would hold their sample's borrows of the block across the block's release.
+        unsafe { core::mem::ManuallyDrop::drop(&mut kept) };
         assert_eq!(
             pool.in_use(),
             0,
@@ -7596,12 +7658,15 @@ mod tests {
             SampleParts::kept(&marshal)
         };
 
-        let kept = kept_whole(&payload).expect("the largest sample is kept");
+        let mut kept =
+            core::mem::ManuallyDrop::new(kept_whole(&payload).expect("the largest sample is kept"));
         assert_eq!(kept.sample.payload, &payload[..]);
         assert_eq!(kept.sample.keyexpr, key);
         assert_eq!(kept.sample.attachment, Some(&attachment[..]));
         assert_eq!(kept.sample.encoding, Some((7, Some(&schema[..]))));
-        drop(kept);
+        // SAFETY: dropped once, where it lies, and not read after. Dropped by value, the parts
+        // would hold their sample's borrows of the block across the block's release.
+        unsafe { core::mem::ManuallyDrop::drop(&mut kept) };
 
         {
             let room = crate::process_pool::payload_room();

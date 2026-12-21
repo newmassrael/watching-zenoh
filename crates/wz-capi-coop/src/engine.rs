@@ -26583,6 +26583,10 @@ mod clock_moves_tests {
     /// before its bound. Turned red by a sleep the word cannot end, or a wake the word does not
     /// wake.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the host's wait is poll(2), which the interpreter does not make"
+    )]
     fn a_wait_for_the_next_dial_ends_at_the_word_that_the_clock_moved() {
         // Made before the word, so the word's clone of its waker goes first.
         let wake = host::Waits.wake().expect("the host makes a wake");
@@ -26614,6 +26618,10 @@ mod clock_moves_tests {
     /// a clock that moves by itself and no wake leave the wait as it was. Turned red by a wake
     /// left out of the wait, or a moved clock with no wake that waits on.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the host's wait is poll(2), which the interpreter does not make"
+    )]
     fn the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look() {
         let wake = host::Waits.wake().expect("the host makes a wake");
         assert_eq!(

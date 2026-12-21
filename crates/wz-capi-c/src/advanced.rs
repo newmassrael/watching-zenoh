@@ -2300,6 +2300,11 @@ mod tests {
         /// (`Z_EGENERIC` or a declaration).
         #[cfg(feature = "peer")]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it() {
             use std::ffi::CString;
 
@@ -2387,6 +2392,11 @@ mod tests {
     // The test opens a peer that listens, which a build does with `peer`.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn miss_listeners_join_the_set_and_leave_it_one_at_a_time() {
         // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
         let session = unsafe { crate::session::quiet_peer::open() };
@@ -2498,6 +2508,11 @@ mod tests {
     // a session opened by the doors tells its own subscribers of its own tokens.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_detection_of_publishers_subscribes_through_the_port() {
         use std::sync::atomic::Ordering;
         // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
@@ -2656,6 +2671,11 @@ mod tests {
     /// defaults, so a mapping that dropped any one field, or that filled the
     /// config from `RepliesConfig::default()`, fails on that field.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_cache_reply_qos_options_reach_the_cache_config() {
         // Start from upstream's own default fill, then set the four cache
         // fields this test is about — the shape a C program uses.

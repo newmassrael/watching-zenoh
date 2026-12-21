@@ -20,13 +20,15 @@ pub(crate) use platform::cleanup_orphaned_segments;
 // One module, whose items exist on the platform that has them: the original declares two modules
 // of one name, each behind its own `cfg`, which no build rejects and a lint of this tree does.
 mod platform {
-    #[cfg(not(target_os = "linux"))]
+    // A run under the interpreter keeps its segments in the process (`shm::interpreted`), which
+    // leaves none behind, and has no directory of the host's to read.
+    #[cfg(any(not(target_os = "linux"), miri))]
     pub(crate) fn cleanup_orphaned_segments() {}
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(miri)))]
     pub(crate) use linux::cleanup_orphaned_segments;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(miri)))]
     mod linux {
         use std::fs;
 

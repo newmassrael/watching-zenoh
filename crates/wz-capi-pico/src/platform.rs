@@ -520,6 +520,10 @@ mod tests {
     /// `z_time_now_as_str` writes an ISO-8601-shaped, NUL-terminated string and
     /// hands back the caller's own buffer.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's wall clock, which isolation keeps from the interpreter"
+    )]
     fn time_now_as_str_fills_the_callers_buffer() {
         let mut buf = [0i8; 64];
         // SAFETY: a live, adequately sized local.

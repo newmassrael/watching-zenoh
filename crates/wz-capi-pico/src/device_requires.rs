@@ -904,6 +904,11 @@ mod against_the_open {
     /// A listener the open opens is answered, and one it refuses is refused with its code.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_listener_is_answered_as_the_open_takes_it() {
         use crate::config::Z_CONFIG_LISTEN_KEY;
         assert_eq!(
@@ -949,6 +954,10 @@ mod against_the_open {
     ))]
     #[test]
     #[cfg(feature = "link-tcp")]
+    #[cfg_attr(
+        miri,
+        ignore = "the control opens a root certificate file of the host's, which the interpreter keeps from its run"
+    )]
     fn a_config_refused_for_its_transport_is_refused_before_its_tls_material_is_read() {
         use crate::config::Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY;
         use crate::config_policy::zext_config_apply_document;

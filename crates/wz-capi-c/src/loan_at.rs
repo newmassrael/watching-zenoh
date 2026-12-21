@@ -23,27 +23,33 @@
 
 use std::ffi::c_void;
 
-/// The address of the state a loaned pointer names, or zero for an empty owned slot or a null
-/// pointer.
+/// The state a loaned pointer names, or null for an empty owned slot or a null pointer.
 ///
 /// # Safety
 /// `p` must be null or point at a readable word: a live state whose first field is its own
 /// address, or an owned value whose first field is its handle.
-pub(crate) unsafe fn state_addr(p: *const c_void) -> usize {
+pub(crate) unsafe fn state_at(p: *const c_void) -> *const c_void {
     if p.is_null() {
-        return 0;
+        return core::ptr::null();
     }
     // SAFETY: the caller's contract.
-    unsafe { *(p as *const usize) }
+    let word = unsafe { *p.cast::<*const c_void>() };
+    // A state's own address is a number in its first field, which reaches nothing: the state is
+    // reached by `p`, and an owned slot's handle by the pointer the slot holds.
+    if word.addr() == p.addr() {
+        p
+    } else {
+        word
+    }
 }
 
 /// Whether `p` names a state itself (a callback's borrowed argument) and not an owned slot.
 ///
 /// # Safety
-/// As [`state_addr`].
+/// As [`state_at`].
 pub(crate) unsafe fn is_state_itself(p: *const c_void) -> bool {
     // SAFETY: the caller's contract.
-    !p.is_null() && unsafe { state_addr(p) } == p as usize
+    !p.is_null() && unsafe { *p.cast::<*const c_void>() }.addr() == p.addr()
 }
 
 /// Move the handle out of the owned slot `p` names and leave `empty` in its place, or `None` when
@@ -54,14 +60,14 @@ pub(crate) unsafe fn is_state_itself(p: *const c_void) -> bool {
 ///
 /// # Safety
 /// `p` must point at a readable, writable owned value of type `O` whose first field is its
-/// handle, or at a state as [`state_addr`] describes.
-pub(crate) unsafe fn take_slot<O>(p: *mut c_void, empty: O) -> Option<usize> {
+/// handle, or at a state as [`state_at`] describes.
+pub(crate) unsafe fn take_slot<O>(p: *mut c_void, empty: O) -> Option<*mut c_void> {
     // SAFETY: the caller's contract.
     if p.is_null() || unsafe { is_state_itself(p) } {
         return None;
     }
     // SAFETY: as above — an owned slot, read and then overwritten whole.
-    let handle = unsafe { *(p as *const usize) };
+    let handle = unsafe { *p.cast::<*mut c_void>() };
     unsafe { *(p as *mut O) = empty };
     Some(handle)
 }

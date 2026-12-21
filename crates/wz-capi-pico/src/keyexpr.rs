@@ -1195,6 +1195,11 @@ pub const Z_KEYEXPR_INTERSECTION_LEVEL_INCLUDES: z_keyexpr_intersection_level_t 
 /// They are equal.
 pub const Z_KEYEXPR_INTERSECTION_LEVEL_EQUALS: z_keyexpr_intersection_level_t = 3;
 
+/// The bytes of a key past its row: padding, which a typed write of the key leaves uninitialized.
+const PAST_ROW: core::ops::Range<usize> = core::mem::offset_of!(DeclaredKeyexpr, row)
+    + core::mem::size_of::<Option<wz_session_core::session_tables::KeyexprHandle>>()
+    ..core::mem::size_of::<DeclaredKeyexpr>();
+
 /// Write `key` where the program holds it, `dst`, replacing whatever `dst` held: its first five
 /// words are the key ([`DeclaredKeyexpr`]), which the program owns from here on, and its sixth is
 /// written zero, so a program that copies or compares the struct whole reads no word left
@@ -1210,6 +1215,11 @@ unsafe fn owned_keyexpr_at(dst: *mut z_owned_keyexpr_t, key: DeclaredKeyexpr) {
     // assertions beside `DeclaredKeyexpr`), and holds nothing to let go of.
     unsafe {
         at.write(key);
+        // The key's bytes past its row lie in the first word of `_pad`, which the program copies
+        // and reads as the word it declares, so they are written zero as the word past the key is.
+        dst.cast::<u8>()
+            .add(PAST_ROW.start)
+            .write_bytes(0, PAST_ROW.len());
         core::ptr::addr_of_mut!((*dst)._pad[1]).write(0);
     }
 }
@@ -3082,6 +3092,11 @@ mod arena_key_tests {
     /// session. Turned red by an undeclare that resolves the session first (`Z_ERR_NULL` for
     /// both).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn an_undeclare_reads_the_key_before_the_session() {
         // SAFETY: every pointer is to a live value of this frame; each owned key starts zeroed
         // and is moved into one call that consumes it.
@@ -3132,6 +3147,11 @@ mod arena_key_tests {
     /// compares the struct whole reads no word left unwritten. Turned red by the writer putting the
     /// key alone (no write of `_pad[1]`), which leaves the word the struct held.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn every_owned_key_writes_the_word_past_the_key() {
         const SPARE: usize = 5;
         const HELD: usize = 0xA5A5;
@@ -3335,6 +3355,11 @@ mod arena_key_tests {
     /// on-use form's objects' copies used as its places), or by a place not given back with its
     /// holder.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn the_key_store_refuses_one_past_its_bound_and_takes_a_freed_place_again() {
         let (session, engine) = listening();
         let mut held = fill_with(&engine, 10);
@@ -3361,6 +3386,11 @@ mod arena_key_tests {
     /// after it. Its share reads
     /// it after the first holder is gone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_whole_declaration_and_its_key_take_one_block() {
         let (session, engine) = listening();
         let held = fill_leaving(&engine, 10, 2);
@@ -3385,6 +3415,11 @@ mod arena_key_tests {
     /// which lets the declaration go with the first holder, or by a wire key that takes one (the
     /// block still taken once the last key is dropped).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_declaration_lasts_as_long_as_its_last_holder() {
         let (session, engine) = listening();
         // The arena keeps room for one key of the declared one's length, which the declaration
@@ -3420,6 +3455,11 @@ mod arena_key_tests {
     /// slot 2 is not the row, by a copy that takes no hold (the declaration's block back after the
     /// first drop), or by a wire key that does not read the row's id.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_keys_loan_names_its_row_and_a_copy_holds_it_past_the_original() {
         let (session, engine) = listening();
         let text = "demo/row/a";
@@ -3476,6 +3516,11 @@ mod arena_key_tests {
     /// (another row), by a view's copy that holds a declaration, or by a kept key's copy whose text
     /// is a copy of its own.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn every_kind_of_loan_is_copied_through_one_body() {
         let (session, engine) = listening();
         let text = "demo/lent/kinds";
@@ -3546,6 +3591,11 @@ mod arena_key_tests {
     /// a loan whose slots are not where the key keeps them (the copy takes no hold, or the wire
     /// names no id), or by an owner not written in slot 3 (read as a view, a copy of its own).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_rows_loan_is_read_as_a_key_and_copied_through_the_same_body() {
         use wz_session_core::session_tables::KeyLoan;
 
@@ -3636,6 +3686,11 @@ mod arena_key_tests {
     /// only in a build with a reader of it (`wz_engine_rows`, stated by `build.rs`): a build
     /// without it reads the holds alone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_declared_key_names_its_session_until_the_close_and_lets_its_engine_go() {
         use crate::session::EngineHold;
         let (session, engine) = listening();
@@ -3680,6 +3735,11 @@ mod arena_key_tests {
     /// held), by a copy past the close that names the row's text, or by a drop that keeps the
     /// engine.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_declaration_counts_in_its_texts_engine_and_a_copy_after_the_close_holds_no_count() {
         use crate::session::EngineHold;
         let (session, engine) = listening();
@@ -3725,6 +3785,11 @@ mod arena_key_tests {
     /// that holds it while the named one still stands, and is dropped giving nothing back. Turned
     /// red by a named key that takes a hold, which keeps the declaration past its last holder.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_wire_key_holds_no_declaration() {
         let (session, engine) = listening();
         let text = "demo/hold/named";
@@ -3748,6 +3813,11 @@ mod arena_key_tests {
     /// Keys declared and let go of, many times past the room the arena has left, each take the
     /// block the one before gave back.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn declarations_past_the_arena_take_the_blocks_given_back() {
         let (session, engine) = listening();
         let held = fill_leaving(&engine, 10, 1);
@@ -3768,6 +3838,11 @@ mod arena_key_tests {
     /// where the declaration's row keeps it. Turned red by a share that drops the declaration (the
     /// count, the row) or keeps a text of its own.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_share_of_a_key_holds_its_block_and_its_declaration() {
         let (session, engine) = listening();
         let key = DeclaredKeyexpr::declare(&engine, "demo/ext/own", None).expect("room");
@@ -3802,6 +3877,11 @@ mod arena_key_tests {
     /// text is the row's, which the copy's hold keeps. Turned red by a copy that keeps a text of
     /// its own (on use an allocation, refused here as a full heap refuses it).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_copy_of_a_whole_key_takes_nothing_of_the_heap() {
         let (session, engine) = listening();
         let key = DeclaredKeyexpr::declare(&engine, "demo/whole/copy", None).expect("declared");
@@ -3820,6 +3900,11 @@ mod arena_key_tests {
     /// a text of its own, and its copy holds the declaration and reads the whole key. The control
     /// of the text a key covered whole does not keep.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_key_covered_in_part_keeps_its_text_and_its_copy_holds_the_row() {
         let (session, engine) = listening();
         let start = DeclaredKeyexpr::declare(&engine, "demo/part", None).expect("declared");
@@ -3851,6 +3936,11 @@ mod arena_key_tests {
     /// engine.
     #[cfg(feature = "advanced")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_placed_key_keeps_its_text_and_a_placed_hold_its_declaration() {
         use crate::session::EngineHold;
         let (session, engine) = listening();
@@ -3895,6 +3985,11 @@ mod arena_key_tests {
     /// one that does not take it over (the declaration left after the filter), or a caller's
     /// declaration declared again (another id).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_publishers_request_leaves_its_filter_the_one_hold_of_its_whole_key() {
         use wz_capi_port::SessionApi as _;
         use wz_session_core::session_tables::own_key::{KeyStated, OwnPrefix};
@@ -3975,6 +4070,11 @@ mod arena_key_tests {
     /// Turned red by a `held_on` that names another declaration than the key's, or the wrong
     /// length, which would have a request take a declaration that does not cover its prefix.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_declared_key_names_its_declaration_and_its_cover_to_a_request() {
         let (session, engine) = listening();
         let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("room");
@@ -4002,6 +4102,11 @@ mod arena_key_tests {
     /// declaration left after the undeclaration), or by one that gives it back while the
     /// subscriber stands (the declaration gone at once).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_subscribers_request_leaves_its_record_the_one_hold_of_its_own_key() {
         use wz_capi_port::SessionApi as _;
         let (session, engine) = listening();
@@ -4054,6 +4159,11 @@ mod arena_key_tests {
     /// A key past the session's `MAX_KEYEXPR_BYTES` is one it has no room for; after the close a
     /// key is a copy of its own, and one held from before still reads.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_key_too_long_has_no_room_and_a_closed_sessions_key_is_a_copy() {
         let (mut session, engine) = listening();
         let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES;
@@ -4090,6 +4200,11 @@ mod arena_key_thread_tests {
     /// row's count is the copy's alone after. Turned red by a row removed while a copy's hold
     /// counts it: another key's bytes read through the copy, or a declaration taking the place.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_copys_text_stands_while_another_thread_lets_its_original_go() {
         /// What the other thread is handed: the key it lets go of and the engine it declares on.
         struct Handed(DeclaredKeyexpr, crate::session::EngineHold);

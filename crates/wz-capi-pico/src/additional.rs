@@ -79,6 +79,11 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the core's interface version is a C import of the core library here, \
+                  which the interpreter does not call"
+    )]
     fn the_doors_run_over_the_core_they_were_built_with() {
         let mut needed = zext_interface_version_t {
             struct_size: size_of::<zext_interface_version_t>(),
@@ -132,6 +137,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the core's interface version is a C import of the core library here, \
+                  which the interpreter does not call"
+    )]
     fn a_later_caller_s_larger_struct_is_told_how_much_was_written() {
         #[repr(C)]
         struct Later {

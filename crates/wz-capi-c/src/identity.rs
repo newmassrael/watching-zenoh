@@ -326,6 +326,11 @@ mod tests {
     /// (`wz_node.py --zid-of`, a reader of the DER written apart from the Rust one), so the text a
     /// lab writes into a node's commander list is the text this door gave.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which the \
+                  interpreter keeps from its run"
+    )]
     fn the_door_makes_once_and_its_zid_is_the_one_wz_node_computes() {
         let dir = Dir::new("make");
         let (cert, key) = (dir.c_path("cert.pem"), dir.c_path("key.pem"));
@@ -360,6 +365,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn half_an_identity_is_refused_in_the_contracts_words_and_nothing_is_made() {
         let dir = Dir::new("half");
         let (cert, key) = (dir.c_path("cert.pem"), dir.c_path("key.pem"));
@@ -378,7 +388,12 @@ mod tests {
     }
 
     #[test]
-    fn a_place_no_file_can_be_made_is_z_eio_and_a_null_argument_is_z_enull() {
+    #[cfg_attr(
+        miri,
+        ignore = "the test asks the host to make files under a directory that is not there, a \
+                  host file system the interpreter keeps from its run"
+    )]
+    fn a_place_no_file_can_be_made_is_z_eio() {
         let path = CString::new("/nonexistent/wz/me.crt").unwrap();
         let (rc, out) = make(&path, &CString::new("/nonexistent/wz/me.key").unwrap());
         assert_eq!(
@@ -386,6 +401,13 @@ mod tests {
             "a directory that is not there: the key cannot be made"
         );
         assert_eq!(text(out.file), "the private key");
+    }
+
+    /// A null path or a null answer is refused before anything is read or made. Turned red by a
+    /// door that reads a path or writes an answer it was handed as null.
+    #[test]
+    fn a_null_argument_is_z_enull() {
+        let path = CString::new("/nonexistent/wz/me.crt").unwrap();
         let mut out = core::mem::MaybeUninit::<wz_capi_c_identity_t>::uninit();
         // SAFETY: NULL paths are what is tested; `out` is writable.
         let rc =
@@ -428,6 +450,11 @@ mod tests {
     /// The certificate goes to every peer, so its subject is the extension's name and none of the
     /// library's own sources'. Turned red by a common name of this crate's.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn the_certificate_made_is_named_by_the_extension() {
         let dir = Dir::new("subject");
         let (cert, key) = (dir.c_path("cert.pem"), dir.c_path("key.pem"));
@@ -443,6 +470,11 @@ mod tests {
     /// hash of the key the files hold, read here by another reader than the maker's. Turned red by
     /// a key written readable by others, or a zid of another key or another hash.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn neither_file_there_makes_both_and_the_zid_is_the_one_the_key_names() {
         let dir = Dir::new("maker-make");
         let (cert, key) = files_of(&dir);
@@ -461,6 +493,11 @@ mod tests {
     /// Both files there: nothing is made or replaced, and the same zid is answered. Turned red by
     /// a maker that makes a second identity over the first.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn both_files_there_make_nothing_and_answer_the_same_zid() {
         let dir = Dir::new("maker-keep");
         let (cert, key) = files_of(&dir);
@@ -486,6 +523,11 @@ mod tests {
     /// One file there: nothing is made, and the missing one is named, whichever it is. Turned red
     /// by a maker that completes half an identity.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn one_file_there_makes_nothing_and_names_the_missing_one() {
         let dir = Dir::new("maker-half-cert");
         let (cert, key) = files_of(&dir);
@@ -504,6 +546,11 @@ mod tests {
     /// refused after it is read. Turned red by a maker that reads a key without its mode, or
     /// answers a zid for a pair whose halves are two identities'.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn a_key_others_may_read_or_a_key_that_is_not_the_certificates_is_refused() {
         let dir = Dir::new("maker-exposed");
         let (cert, key) = files_of(&dir);
@@ -531,6 +578,11 @@ mod tests {
     /// A dangling link at the key's place is a file that is there: half an identity, and the link
     /// is not followed. Turned red by a maker that writes through the link.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which the \
+                  interpreter keeps from its run"
+    )]
     fn a_dangling_link_is_a_file_that_is_there_and_is_not_followed() {
         let dir = Dir::new("maker-link");
         let (cert, key) = files_of(&dir);

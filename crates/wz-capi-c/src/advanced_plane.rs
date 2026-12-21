@@ -352,6 +352,11 @@ mod tests {
     /// sequences by timestamp, as upstream's does, and leaves nothing declared; a session that
     /// holds one accepts it, and the plane holds the publisher so a put has somewhere to go.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_cache_without_miss_detection_is_refused_on_a_node_with_no_clock_and_accepted_on_one_with()
     {
         // SAFETY: two sessions this test opens and closes, each publisher dropped first.
@@ -460,6 +465,11 @@ mod tests {
         /// THE SUBSCRIBER'S OPTIONS DO NOT DECIDE WHETHER A SAME-SESSION PUBLISHER IS HEARD. MEASURED
         /// against the real library, all of these hear all three puts.
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_history_subscriber_of_the_publishers_own_session_hears_it() {
             let history = AdvancedSubscriberOptions::default().with_history(HistoryConfig::new());
             assert_eq!(same_session_received(history), 3);
@@ -468,6 +478,11 @@ mod tests {
         /// A subscriber with PERIODIC recovery: the job is the engine's, and not a task of a runtime the
         /// calling thread would have to be inside.
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_periodic_recovery_subscriber_of_the_publishers_own_session_hears_it() {
             let periodic = AdvancedSubscriberOptions::default().with_recovery(
                 RecoveryConfig::new().with_periodic_queries(Duration::from_millis(500)),
@@ -477,6 +492,11 @@ mod tests {
 
         /// Recovery driven by the publisher's HEARTBEAT, and recovery with history together.
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn heartbeat_recovery_and_recovery_with_history_hear_the_publishers_own_session() {
             let heartbeat = AdvancedSubscriberOptions::default()
                 .with_recovery(RecoveryConfig::new().with_heartbeat());
@@ -495,6 +515,11 @@ mod tests {
     /// thread for none. The count is what separates a plane that holds the publisher from one that
     /// does not.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_heartbeat_declares_on_the_plane_from_a_thread_that_is_inside_no_runtime() {
         // SAFETY: a session this test opens and closes, the publisher dropped first.
         unsafe {

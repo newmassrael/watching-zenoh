@@ -282,6 +282,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
+                  keeps from its run"
+    )]
     fn the_arrival_clock_is_a_plausible_ntp64_word() {
         let word = ntp64_now();
         let secs = word >> 32;

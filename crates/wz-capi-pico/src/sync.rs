@@ -536,7 +536,7 @@ mod tests {
                     &mut task,
                     std::ptr::null_mut(),
                     Some(body),
-                    0x5eed as *mut c_void
+                    core::ptr::without_provenance_mut::<c_void>(0x5eed)
                 ),
                 Z_OK
             );
@@ -584,6 +584,10 @@ mod tests {
     /// pointer is refused. Turned red by a take that leaves its source as it was (the copy alone),
     /// or a drop that destroys what its block does not hold.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the take moves the host's mutex by its bytes, as zenoh-pico's does (`include/zenoh-pico/api/olv_macros.h` @ `*obj = src->_this;`), which POSIX leaves undefined and the interpreter refuses"
+    )]
     fn a_moved_mutex_is_destroyed_once() {
         // SAFETY: live locals of the type, each handed to the exports once per step.
         unsafe {
@@ -683,7 +687,8 @@ mod tests {
 
         struct Pair(z_owned_mutex_t, z_owned_condvar_t);
         // SAFETY: pthread objects are explicitly shareable across threads; the
-        // pointer wrapper exists only because raw pointers are not `Send`.
+        // pointer wrapper exists only because raw pointers are not `Send`. Both threads reach
+        // the pair by its places alone: a `&mut` of it on each would race.
         struct Ptr(*mut Pair);
         unsafe impl Send for Ptr {}
 
@@ -692,8 +697,8 @@ mod tests {
         }));
         let raw = &mut *pair as *mut Pair;
         unsafe {
-            assert_eq!(z_mutex_init(&mut (*raw).0), Z_OK);
-            assert_eq!(z_condvar_init(&mut (*raw).1), Z_OK);
+            assert_eq!(z_mutex_init(core::ptr::addr_of_mut!((*raw).0)), Z_OK);
+            assert_eq!(z_condvar_init(core::ptr::addr_of_mut!((*raw).1)), Z_OK);
         }
 
         let ready = Arc::new(AtomicBool::new(false));
@@ -706,33 +711,54 @@ mod tests {
                 std::thread::yield_now();
             }
             unsafe {
-                assert_eq!(z_mutex_lock(z_mutex_loan_mut(&mut (*p.0).0)), Z_OK);
+                assert_eq!(
+                    z_mutex_lock(z_mutex_loan_mut(core::ptr::addr_of_mut!((*p.0).0))),
+                    Z_OK
+                );
                 s2.store(true, Ordering::SeqCst);
-                assert_eq!(z_condvar_signal(z_condvar_loan_mut(&mut (*p.0).1)), Z_OK);
-                assert_eq!(z_mutex_unlock(z_mutex_loan_mut(&mut (*p.0).0)), Z_OK);
+                assert_eq!(
+                    z_condvar_signal(z_condvar_loan_mut(core::ptr::addr_of_mut!((*p.0).1))),
+                    Z_OK
+                );
+                assert_eq!(
+                    z_mutex_unlock(z_mutex_loan_mut(core::ptr::addr_of_mut!((*p.0).0))),
+                    Z_OK
+                );
             }
         });
 
         unsafe {
-            assert_eq!(z_mutex_lock(z_mutex_loan_mut(&mut (*raw).0)), Z_OK);
+            assert_eq!(
+                z_mutex_lock(z_mutex_loan_mut(core::ptr::addr_of_mut!((*raw).0))),
+                Z_OK
+            );
             ready.store(true, Ordering::SeqCst);
             while !signalled.load(Ordering::SeqCst) {
                 assert_eq!(
                     z_condvar_wait(
-                        z_condvar_loan_mut(&mut (*raw).1),
-                        z_mutex_loan_mut(&mut (*raw).0)
+                        z_condvar_loan_mut(core::ptr::addr_of_mut!((*raw).1)),
+                        z_mutex_loan_mut(core::ptr::addr_of_mut!((*raw).0))
                     ),
                     Z_OK
                 );
             }
-            assert_eq!(z_mutex_unlock(z_mutex_loan_mut(&mut (*raw).0)), Z_OK);
+            assert_eq!(
+                z_mutex_unlock(z_mutex_loan_mut(core::ptr::addr_of_mut!((*raw).0))),
+                Z_OK
+            );
         }
         signaller.join().expect("signalling thread");
         assert!(signalled.load(Ordering::SeqCst));
 
         unsafe {
-            assert_eq!(z_condvar_drop(z_condvar_move(&mut (*raw).1)), Z_OK);
-            assert_eq!(z_mutex_drop(z_mutex_move(&mut (*raw).0)), Z_OK);
+            assert_eq!(
+                z_condvar_drop(z_condvar_move(core::ptr::addr_of_mut!((*raw).1))),
+                Z_OK
+            );
+            assert_eq!(
+                z_mutex_drop(z_mutex_move(core::ptr::addr_of_mut!((*raw).0))),
+                Z_OK
+            );
         }
     }
 
@@ -816,6 +842,10 @@ mod tests {
     /// copies nothing and leaves the source live. Turned red by a take that leaves its source as it
     /// was, pico's own copy.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the take moves the host's mutex and condvar by their bytes, as zenoh-pico's does (`include/zenoh-pico/api/olv_macros.h` @ `*obj = src->_this;`), which POSIX leaves undefined and the interpreter refuses"
+    )]
     fn take_moves_the_host_object_and_a_null_copies_nothing() {
         unsafe {
             let mut src: z_owned_mutex_t = std::mem::zeroed();

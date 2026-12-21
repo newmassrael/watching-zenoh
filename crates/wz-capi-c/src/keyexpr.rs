@@ -1458,6 +1458,11 @@ mod tests {
     /// (`KeyexprState::text`, `KeyexprState::mapping`), or one that keeps a copy of its own.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_declared_key_reads_its_text_and_id_at_its_row_and_an_own_key_its_own() {
         use crate::session::quiet_peer::{close, engine_of, open};
         use crate::session::{z_close, z_session_loan, z_session_loan_mut};

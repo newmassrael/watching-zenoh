@@ -118,6 +118,11 @@ mod tests {
     /// red by a door that takes a hold, or answers another code, where the engine keeps none.
     #[cfg(all(not(feature = "transmit-hold"), feature = "peer"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn without_the_engines_hold_the_door_answers_unsupported() {
         on_a_listening_session(|loaned| {
@@ -143,6 +148,11 @@ mod tests {
     /// would then be given.
     #[cfg(all(feature = "transmit-hold", feature = "peer"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn with_the_engines_hold_a_take_and_a_let_go_are_each_done_once() {
         on_a_listening_session(|loaned| {

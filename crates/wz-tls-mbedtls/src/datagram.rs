@@ -1363,6 +1363,10 @@ mod tests {
     /// The CONTROL is the session the port holds before. Turned red by a dial that goes without a
     /// word (`Drop for DtlsSocket`), or a port that keeps a peer that closed (`DtlsPort::take`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_dial_whose_link_closes_frees_its_place_at_the_port() {
         let _library = library();
         let (sealed, port, _to_client, to_server) = meet();
@@ -1397,6 +1401,10 @@ mod tests {
     /// free. The CONTROL is the session the port holds before. Turned red by a port that keeps
     /// the place, or frees it without a word (`DtlsPort::forget_peer`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_port_told_a_peers_link_closed_tells_the_peer_and_frees_its_place() {
         let _library = library();
         let (sealed, port, to_client, _to_server) = meet();
@@ -1420,6 +1428,10 @@ mod tests {
     /// that carries the cookie alone. Turned red by a turn that stops at the step that sent the
     /// flight again (`DtlsSocket::turn`), which leaves the answer for a wait that may not wake.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_dial_reads_the_answer_waiting_when_its_timer_falls_due() {
         let _library = library();
         for (waited_ms, sent) in [(0u64, 1), (2_000, 2)] {
@@ -1447,6 +1459,10 @@ mod tests {
     /// the session (the CONTROL). Turned red by cookies whose life is counted in cookies made
     /// rather than time, or never ends (`cookie_check` in `csrc/wz_tls.c`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_cookie_older_than_its_life_on_the_ports_clock_begins_no_session() {
         let _library = library();
         // The life is the library's default, 60 s (`COOKIE_LIFE_S`).
@@ -1470,6 +1486,10 @@ mod tests {
     /// longer than the MTU. Turned red by a socket that hands the link a record's bytes still
     /// sealed (`DtlsSocket::open`), or a session opened without its MTU.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_dial_and_a_port_carry_one_datagram_for_each_the_link_sends() {
         let _library = library();
         let (client, server, to_client, to_server) = meet();
@@ -1502,6 +1522,10 @@ mod tests {
     /// another address reaches no link. Turned red by a refusal read as the socket's end
     /// (`DtlsSocket::lost_datagram`), or a socket that hands on another source's datagram.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_datagram_past_the_mtu_is_lost_alone_and_another_source_never_reaches_the_link() {
         let _library = library();
         let (client, server, _to_client, to_server) = meet();
@@ -1532,6 +1556,10 @@ mod tests {
     /// nothing once its handshake is done. Turned red by a dial that names no time
     /// (`DtlsSocket::step_due_ms`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_dial_names_its_timer_until_its_handshake_is_done() {
         let _library = library();
         let (client, _server, _to_client, _to_server) = pair();
@@ -1555,6 +1583,10 @@ mod tests {
     /// on its link's opening gives it up, not the socket. Turned red by a dial that waits, sends on
     /// every look, or refuses at a time of its own (`DatagramSocket::sealed`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_dial_no_peer_answers_sends_again_at_its_timer_and_gives_up_on_no_time_of_its_own() {
         let _library = library();
         let (client, _server, _to_client, to_server) = pair();
@@ -1577,6 +1609,10 @@ mod tests {
     /// Turned red by `sealed` left as provided, or sealed from the start
     /// (`DatagramSocket::sealed`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_dial_is_sealed_once_its_handshake_is_done() {
         let _library = library();
         let (client, server, _to_client, _to_server) = pair();
@@ -1631,6 +1667,10 @@ mod tests {
     /// link gives one. Turned red by a waiting read that waits by another bound than the one it
     /// was given (`DtlsSocket::recv_waiting`, `wait_ms`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_dials_waiting_read_waits_the_bound_it_was_given() {
         let _library = library();
         let (sealed, port, _to_client, _to_server) = meet();
@@ -1674,6 +1714,10 @@ mod tests {
     /// hold, which holds nobody (`DatagramSocket::hold_for`).
     #[cfg(feature = "fragment-pacing")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_sealed_socket_and_a_port_hold_a_sender_as_the_socket_below_does() {
         let _library = library();
         assert_eq!(
@@ -1697,6 +1741,10 @@ mod tests {
     /// that stays. Turned red by a port that keeps the session that asked for the cookie
     /// (`DtlsPort::take`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_hello_without_its_cookie_leaves_the_port_holding_nothing() {
         let _library = library();
         let (client, server, to_client, _to_server) = pair();
@@ -1726,6 +1774,10 @@ mod tests {
     /// session, and refuses a datagram to a peer it holds no session with. Turned red by a port that hands up a record's
     /// bytes still sealed, or one that seals a reply with no peer's session.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_port_opens_each_peers_records_and_seals_its_replies() {
         let _library = library();
         let (client, server, _to_client, _to_server) = pair();
@@ -1758,6 +1810,10 @@ mod tests {
     /// next dial, and the node listens on no port. Turned red by a dial that proves another key
     /// or binds outside its network (`PskDial::dial`), or one whose refused bind is not refused.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_one_key_dial_binds_its_own_socket_and_is_sealed_by_a_port_of_its_key() {
         let _library = library();
         let (client, server, _to_client, _to_server) = pair();
@@ -1794,6 +1850,10 @@ mod tests {
     /// that lends a handshake's record, or one that holds the sessions' turn while its reader reads,
     /// which the answer would wait on for ever with `host-lock`.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_port_lends_each_opened_record_until_its_reader_takes_it() {
         let _library = library();
         let (client, port, _to_client, _to_server) = meet();
@@ -1871,6 +1931,10 @@ mod tests {
     /// only on its peer's datagrams (`DtlsPort::step_due`), or one that names no time
     /// (`DtlsPort::step_due_ms`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_port_sends_a_lost_flight_again_once_its_timer_falls_due() {
         let _library = library();
         let (client, server, to_client, _to_server) = pair();
@@ -1901,6 +1965,10 @@ mod tests {
     /// library's delays, then gives the handshake up: the peer's place is freed and no time is
     /// named after. Turned red by a port that keeps a silent peer's place (`DtlsPort::step_due`).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs the vendored C TLS library, which the interpreter cannot call"
+    )]
     fn a_port_frees_the_place_of_a_handshake_its_peer_left() {
         let _library = library();
         let (client, server, to_client, _to_server) = pair();
