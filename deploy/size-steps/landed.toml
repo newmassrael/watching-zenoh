@@ -1657,3 +1657,11 @@ change = "I1669326cb2f55391654ade9e6bd7ccb7a215e32a"
 [[landed]]
 step = "WSI-1"
 change = "I8be09e12cb1654685debdf2c0a5b786ff4de8d1f"
+
+[[landed]]
+step = "SL-2"
+change = "Ifbe99ff6e7588b5fec0b82813ac7ea37b3bb89a4"
+
+[[landed]]
+step = "receive-step-1"
+change = "If7f39a0a33735e0857534136db383d4c820568f6"

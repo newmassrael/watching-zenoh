@@ -1,0 +1,105 @@
+# receive-step: the seat's wait in a step that reads a message
+
+Kind: a reading of the receive cell's drive, with its steps. Lane: `decl`. Register row:
+`deploy/size-steps/register/receive-step-1.toml`.
+
+The receive cell is lost outside the hand-out of a Push (`rx-per-message.md`, RX-5'c). This note
+reads what a step of the receiving session does from its entry to the turn of its row, and from
+the end of that turn to its report: the pump (`Session::pump`, `Session::pump_wait`), the seat's
+wait (`Session::seat_wait`), the pass's end (`Session::end_pass`) and the report
+(`Session::report_read`). The turn of a row, with the receive and the frame, is
+`pass-cost.md`'s (PC-4); a step that finds nothing is `step-at-rest.md`'s. The unit is the
+instruction count of the comparison harness; the figures of each row are filled in from its
+reading, and a step is judged on them.
+
+## 1. zenoh-pico's read, line by line
+
+A program that steps its session calls `zp_read`, whose options read the whole buffer
+(`vendor/zenoh-pico/src/api/api.c` @ `void zp_read_options_default(zp_read_options_t *options) { options->single_read = false; }`);
+the read task reads the same way. The single read, `_z_unicast_recv_t_msg`, is a read of one
+transport message the program asks for by name.
+
+| where | what |
+|---|---|
+| `vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(_z_transport_unicast_t *ztu, bool single_read) {` | the first peer, the buffer reset |
+| `vendor/zenoh-pico/src/transport/unicast/read.c` @ `if (_z_unicast_client_read(ztu, curr_peer, &to_read)) {` | one receive from the socket; nothing read returns `_Z_NO_DATA_PROCESSED` |
+| `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static bool _z_unicast_client_read(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer, size_t *to_read) {` | a stream's length read, then its bytes, each by one receive where the buffer holds too few |
+| `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,` | a view of the batch, then a loop of decode and handle |
+| `vendor/zenoh-pico/src/transport/unicast/read.c` @ `ret = _z_unicast_handle_transport_message(ztu, &t_msg, peer);` | a transport message handled where it lies |
+| `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `static z_result_t _z_unicast_handle_frame(_z_transport_unicast_t *ztu, uint8_t header, _z_t_msg_frame_t *msg,` | the SN, then each network message |
+| `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_Z_RETURN_IF_ERR(_z_handle_network_message(&ztu->_common, &curr_nmsg, &peer->common));` | the dispatch, whose Push arm is the hand-out |
+| `vendor/zenoh-pico/src/transport/unicast/read.c` @ `if (_z_unicast_update_rx_buffer(ztu) != _Z_RES_OK) {` | the buffer kept or made anew |
+| `vendor/zenoh-pico/src/transport/unicast/read.c` @ `_Z_RETURN_IF_ERR(_z_unicast_recv_t_msg(ztu, &t_msg));` | the single read: one message read through `vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_z_zbuf_t zbuf = _z_zbuf_view(&ztu->_common._zbuf, to_read);` |
+
+Nothing in it reads a clock, a due or a lock of the session. The lease and the keep-alive are a
+task of their own (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_zp_unicast_lease_task_fn(`).
+A peer's read waits on its peers' sockets first and marks each it found
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_wait_peer_event(_z_transport_unicast_t *ztu) {`,
+`vendor/zenoh-pico/src/transport/unicast/read.c` @ `peer->_pending = ready;`), then reads those
+(`vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _zp_unicast_process_peer_event(_z_transport_unicast_t *ztu) {`).
+
+## 2. wz's step that reads a message, body by body
+
+The session listens, its step has no bound of its own, and its link is on the program's
+transport. Bodies in the order the step runs them, each with what it does there:
+
+| body | what it does in the step | zenoh-pico's pair | verdict |
+|---|---|---|---|
+| `Session::step_reported`, `step_at`, `read_within`, `read_direct`, `read_seated` | a step inside a callback refused, the seat taken | `zp_read`, `_zp_read` | stays: the refusal by name (`one-read.md` 3.10) |
+| `Session::pump` (rows form) | the loop of a wait and a turn, the seat let go | `_zp_unicast_read` | stays |
+| `Session::seat_wait`: the clock | one reading of the clock for the pass | none in the read; the lease task reads it | stays: one reading a step |
+| `Session::seat_wait`: `face_entries` | each face's due word read anew where stale, its due, its entry, whether it owes a turn | the peer read's wait iterator | stays (section 3.3) |
+| `Session::seat_wait`: the session's entries | where none were kept: the session's lock, the ports held, `Timing::own_waits` with `put_session_waits`, the ports asked, the lock let go | the accept task's own wait | goes where kept (RS-1) |
+| `Session::seat_wait`: `due_left_us` | the session's due read, its first reading | none | RS-2, read before code |
+| `wait_rows`, `AppWaits::wait_ready` | a look of no time: one load of each entry's mark | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `peer->_pending = ready;` | stays |
+| `Session::pump_wait`: `mark_found`, `pass_reading` | the found faces in the pass's set, the ports in the reader's; the closed word read again | the peer read's walk of `_pending` | stays |
+| `Session::turn_rows`, `walk_rows`, `row_turn` | the turn of the row | `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_process_messages(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,` | PC-4's |
+| `Session::end_pass` | the session's due read, its second reading; its turn where it came or a port was found | none | RS-2 |
+| `Session::report_read` | the closed word, the links up, the rows' dues walked again, the session's due, its third reading | none | RS-2 |
+
+## 3. What the reading finds
+
+### 3.1 RS-1: entries kept under a bound of no time
+
+The session's entries of a wait (its ports, a dial's answer, its wake) are kept in the reader's
+rows from one wait to the next where nothing they name moved, so a quiet wait takes nothing of the
+session. Whether they are kept is the bound they were put under, with 0 for none kept
+(`crates/wz-capi-coop/src/engine/direct.rs` @ `own.kept_ms = if keeps {`, `crates/wz-capi-coop/src/engine/direct.rs` @ `let (session_us, ports_stack_us, session_look) = if kept_ms == 0 {`).
+A session the application drives opens with a bound of 0, as its step waits for nothing
+(`crates/wz-capi-pico/src/session.rs` @ `let idle_wait_ms = if app_driven {`): its entries are
+kept under 0 and read as none kept, so every step of it takes the session's lock to put the same
+entries again (`crates/wz-capi-coop/src/engine/direct.rs` @ `let held = holds.insert(self.live()?);`).
+
+The mark of none kept becomes `u32::MAX` (`NOT_KEPT`), and a bound of `u32::MAX` ms is kept as
+one less, past every due a session keeps; the reads of the mark keep their one comparison, and a
+form with a tag beside the bound (`Option<u32>`) cost the api 96 bytes more. Deletes, at each
+step of a session the application drives: the session's hold in `seat_wait` (`Session::live` and
+its `CoreGuard` drop), the writer's mark (`SendingOn::enter`), `hold_ports_while_handshaking`,
+`Timing::own_waits` with `LinkSupervisor::put_session_waits` and its edit of the ports, and
+`ports_to_ask`. No body is added. Kind: a defect fix, since the keeping the field promises is lost
+to one value of the bound. Made on branch `rs1-1221`; its test is
+`tests::listen::a_read_bounded_at_nothing_keeps_the_sessions_entries`, red before it at its CONTROL,
+a read that takes nothing.
+
+### 3.2 RS-2: the session's due read three times a step
+
+A step reads the session's due (`Session::session_came`) in `due_left_us`, in `end_pass` and in
+`report_read`, and walks the rows' dues twice (`face_entries`, `Session::rows_due_us`); zenoh-pico
+reads none in its read. Whether one reading can serve the step turns on what the row's turn moves
+between them: a row's due word and the session's due are written by the turn, and the report has
+to read what the turn left. Not a step until that is read: which writes of the turn move a due,
+and whether each is told where the walk could read it.
+
+### 3.3 Not a step: the relay of what the wait found
+
+The faces' entries are put in the reader's rows, the wait marks the ones it found, and the pass
+reads its set of found faces. zenoh-pico's peer read has the same three parts: its wait walks its
+peers through an iterator, marks each it found ready on the peer, and its read walks the peers for
+the mark. Its client read has one socket and no wait, which is wz's read of one face
+(`wz_one_face_read`, `Session::one_face_wait`). Nothing here is done twice.
+
+## 4. Order and the other lanes
+
+RS-1 changes `seat_wait` and the reader's `ReaderOwn` alone. The empty step (`step-at-rest.md`)
+gains by it too, where its session is driven by the application. PC-4 takes the turn and
+`one-read.md` the walks beside it; neither moves the kept entries.

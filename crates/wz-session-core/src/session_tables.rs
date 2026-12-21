@@ -8072,14 +8072,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         any
     }
 
-    /// Give back the replies a get taken out of the table held, lent to its caller whole
-    /// ([`TakenGet::held`]), once it hands them no more: their rows are freed where they lie.
-    #[cfg(feature = "storage-profile")]
-    pub fn give_held_back(&mut self, lent: crate::reply_hold::HeldLentChain<P>) {
-        let held = self.held_lend();
-        self.held.lend(held).give_chain_back(lent);
-    }
-
     /// How many replies the consolidating gets could not hold back, for want of room.
     #[cfg(feature = "storage-profile")]
     pub fn held_refused(&self) -> u32 {

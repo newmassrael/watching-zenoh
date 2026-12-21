@@ -19106,14 +19106,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             joined: None,
         };
         let mut cursor = 0;
-        // What the last get handed held, given back under the next hold the walk takes.
-        let mut lent = None;
         loop {
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut core.0.app);
-            if let Some(held) = lent.take() {
-                tables.give_held_back(held);
-            }
             let Some(mut taken) = tables.take_get(picked, &mut cursor, at_deadline, &mut ending)
             else {
                 break;
@@ -19146,14 +19141,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // What it held, then its timeout, by the end's walk of the one hand-out, from its row
             // in hand or through the call begun where one of it ran.
             self.call_pinned(None, true, pinned::Walk::Ended(&mut taken), false);
+            // What it held is given back where it lies, with no lock taken for it: the next hold
+            // that holds a reply fills its rows.
+            // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
+            // the session does, and the hand-out read them for the last time.
+            unsafe { taken.held.give_back() };
             // Unjoined, the call that ends last lets the row go.
             if after_calls {
                 self.let_go_when_joined(joined, |tables| {
                     tables.release_get(taken.handle).map(get_callback::<Abi>)
                 });
-            }
-            if !taken.held.is_empty() {
-                lent = Some(taken.held);
             }
             if !taken.more {
                 break;
@@ -19171,15 +19168,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ended_walk {
                 self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             }
-        }
-        // What the last get handed held goes back under a hold of its own; a session closed
-        // meanwhile keeps its tables standing still, and takes the rows back.
-        if let Some(held) = lent {
-            #[cfg(test)]
-            if ended_walk {
-                self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
-            }
-            tables_mut(&mut self.lock().0.app).give_held_back(held);
         }
     }
 
