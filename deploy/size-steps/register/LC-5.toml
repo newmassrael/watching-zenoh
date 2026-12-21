@@ -1,0 +1,12 @@
+title = "the conduit reached by the holder of its face's place with no try of its own"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated: -30 to -45 Ir a put (note 7); the conduit try send-pico.md named for SND-3.
+# The bytes are a guess until the completion table of note 8.
+estimate = [100, 400]
+deletes = ["TxRoute::push's try for a sender that holds its face's place", "SenderInside on that way"]
+after = ["LC-4"]

@@ -3104,7 +3104,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         return Ok(0);
                     };
                     let at = tx.leg_place().unwrap_or(0);
-                    if self.passes_over(at, again, || alone.actions.keeps_chain_for(sender)) {
+                    if self.passes_over_owing(
+                        at,
+                        again,
+                        || tx.owes_first(),
+                        || alone.actions.keeps_chain_for(sender),
+                    ) {
                         no_room.insert(at);
                         return Ok(0);
                     }
