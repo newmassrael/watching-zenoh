@@ -5395,7 +5395,9 @@ mod tests {
     /// ([`StreamSocket::CLOSE_WITH_UNREAD_RESETS`]). The state lies apart, so the link holds a
     /// socket of a few words.
     #[derive(Default)]
-    struct Pipe<const TRIES: bool = false, const RESETS: bool = true>(std::boxed::Box<PipeState>);
+    pub(super) struct Pipe<const TRIES: bool = false, const RESETS: bool = true>(
+        std::boxed::Box<PipeState>,
+    );
 
     impl<const TRIES: bool, const RESETS: bool> core::ops::Deref for Pipe<TRIES, RESETS> {
         type Target = PipeState;
@@ -5407,7 +5409,7 @@ mod tests {
 
     /// What a [`Pipe`] hands the driver and what the driver did with it.
     #[derive(Default)]
-    struct PipeState {
+    pub(super) struct PipeState {
         pieces: RefCell<VecDeque<Vec<u8>>>,
         /// After the pieces: the peer closed the stream.
         ends: Cell<bool>,
@@ -5459,7 +5461,7 @@ mod tests {
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct Broken;
+    pub(super) struct Broken;
 
     /// The host's number a failure of the test's stream carries.
     const BROKEN_NUMBER: i32 = 104;
@@ -6357,7 +6359,7 @@ mod tests {
         StreamFlow::over(Pipe::<true>::default(), buffer(), slots())
     }
 
-    fn batch(bytes: &[u8]) -> Vec<u8> {
+    pub(super) fn batch(bytes: &[u8]) -> Vec<u8> {
         let mut out = (bytes.len() as u16).to_le_bytes().to_vec();
         out.extend_from_slice(bytes);
         out
@@ -7429,7 +7431,7 @@ mod tests {
     /// is queued, and is counted.
     #[cfg(feature = "posted-reads")]
     #[derive(Default)]
-    struct Posting {
+    pub(super) struct Posting {
         arriving: RefCell<VecDeque<u8>>,
         /// The read posted: where its room lies, its length, and what it completed with.
         posted: Cell<Option<(*mut u8, usize, Option<usize>)>>,
@@ -7630,7 +7632,7 @@ mod tests {
     /// state lies apart, as a [`Pipe`]'s does, so the socket fits the test's place.
     #[cfg(feature = "posted-writes")]
     #[derive(Default)]
-    struct Sending(std::boxed::Box<SendingState>);
+    pub(super) struct Sending(std::boxed::Box<SendingState>);
 
     #[cfg(feature = "posted-writes")]
     impl core::ops::Deref for Sending {
@@ -7644,17 +7646,17 @@ mod tests {
     /// What a [`Sending`] took and what stands on it.
     #[cfg(feature = "posted-writes")]
     #[derive(Default)]
-    struct SendingState {
-        takes: Cell<Option<usize>>,
+    pub(super) struct SendingState {
+        pub(super) takes: Cell<Option<usize>>,
         /// The write standing: where its bytes lie, their length, and whether it completed.
         standing: Cell<Option<(*const u8, usize, bool)>>,
-        sent: RefCell<Vec<u8>>,
+        pub(super) sent: RefCell<Vec<u8>>,
         /// The writes left standing.
-        posts: Cell<u32>,
+        pub(super) posts: Cell<u32>,
         /// The calls handed bytes other than those the write standing stands for.
-        moved_under: Cell<u32>,
+        pub(super) moved_under: Cell<u32>,
         /// What the bytes of a write ended while it stood held as it was ended.
-        ended_with: RefCell<Option<Vec<u8>>>,
+        pub(super) ended_with: RefCell<Option<Vec<u8>>>,
         /// The table the link's ring was lent from, where the test says so.
         ring_table: Cell<Option<&'static wz_session_core::byte_cells::LentByteCells>>,
         /// What that table had lent as the stream went with a write standing.
@@ -7677,7 +7679,7 @@ mod tests {
         }
 
         /// Complete the write standing, as the stack does once its peer has read.
-        fn complete(&self) {
+        pub(super) fn complete(&self) {
             let Some((at, len, false)) = self.standing.get() else {
                 panic!("no write stands");
             };
@@ -7685,7 +7687,7 @@ mod tests {
         }
 
         /// The bytes the write standing stands for, as they lie now.
-        fn stood_for(&self) -> Option<Vec<u8>> {
+        pub(super) fn stood_for(&self) -> Option<Vec<u8>> {
             self.standing.get().map(|(at, len, _)| {
                 // SAFETY: the link keeps the bytes a write stands for where they lie, untouched,
                 // until the write is taken or ended (`StreamSocket::write_posted`).
@@ -7775,13 +7777,13 @@ mod tests {
 
     /// A link over [`Sending`] with a test's buffers.
     #[cfg(feature = "posted-writes")]
-    fn sending() -> StreamFlow {
+    pub(super) fn sending() -> StreamFlow {
         StreamFlow::over(Sending::default(), buffer(), slots())
     }
 
     /// Hand `link` a frame of `bytes` it lends ([`lend`]).
     #[cfg(feature = "posted-writes")]
-    fn send_frame(link: &StreamFlow, bytes: &[u8]) -> LinkSendOutcome {
+    pub(super) fn send_frame(link: &StreamFlow, bytes: &[u8]) -> LinkSendOutcome {
         let grant = lend(link, bytes);
         link.tx_slot_send(
             grant.slot,
@@ -7790,78 +7792,6 @@ mod tests {
             Reliability::Reliable,
             Priority::DEFAULT,
         )
-    }
-
-    /// A frame the stream has no room for is left standing on its stack from where it lies in the
-    /// ring, once, as the send finds no room: a frame sent behind it waits, the stream is handed the
-    /// same bytes again and nothing else is written meanwhile, and once the write completes the walk
-    /// takes it and writes the next. Turned red by a walk that writes a stream whose writes may
-    /// stand in the call (`write_owed` handing the record to `ErasedSocket::write`), which leaves
-    /// none standing, or by a send whose short write leaves its rest for a later step
-    /// (`hand_over`).
-    #[cfg(feature = "posted-writes")]
-    #[cfg(feature = "keeps-rest")]
-    #[test]
-    fn a_frame_the_stream_has_no_room_for_stands_where_it_lies_until_it_completes() {
-        let link = sending();
-        let stream = link.held::<Sending>();
-        stream.takes.set(Some(3));
-        assert_eq!(send_frame(&link, b"first"), LinkSendOutcome::Sent);
-        assert_eq!(stream.posts.get(), 1, "the rest left standing by the send");
-        assert_eq!(*stream.sent.borrow(), batch(b"first")[..3].to_vec());
-        assert_eq!(stream.stood_for(), Some(batch(b"first")[3..].to_vec()));
-        assert!(link.owes());
-
-        assert_eq!(send_frame(&link, b"next"), LinkSendOutcome::Sent);
-        link.service();
-        assert_eq!(
-            stream.posts.get(),
-            1,
-            "a write stands: none is posted again"
-        );
-        assert_eq!(
-            *stream.sent.borrow(),
-            batch(b"first")[..3].to_vec(),
-            "nothing written meanwhile"
-        );
-
-        stream.takes.set(None);
-        stream.complete();
-        link.service();
-        let mut whole = batch(b"first");
-        whole.extend(batch(b"next"));
-        assert_eq!(*stream.sent.borrow(), whole);
-        assert_eq!(
-            stream.moved_under.get(),
-            0,
-            "every call was handed the bytes the write stood for"
-        );
-        assert!(!link.owes());
-    }
-
-    /// A link that ends while a write of a record stands ends that write before it drops what was
-    /// published: the bytes the write stood for are as they were when it is ended, and the ring
-    /// lends its whole room after. Turned red by a link that drops what was published with the write
-    /// still standing (`StreamFlow::discard` not asking `end_posted_write`), whose ring lends the
-    /// record's bytes again while the stack may still read them.
-    #[cfg(feature = "posted-writes")]
-    #[cfg(feature = "keeps-rest")]
-    #[test]
-    fn a_link_that_ends_while_a_write_stands_ends_it_before_it_drops_the_ring() {
-        let link = sending();
-        let stream = link.held::<Sending>();
-        stream.takes.set(Some(0));
-        assert_eq!(send_frame(&link, b"stand"), LinkSendOutcome::Sent);
-        assert_eq!(stream.posts.get(), 1, "the frame stands whole");
-        link.close(wz_session_core::link::CloseWait::Room);
-        assert_eq!(
-            stream.ended_with.borrow().as_deref(),
-            Some(&batch(b"stand")[..]),
-            "ended with its bytes where they lay"
-        );
-        assert_eq!(stream.stood_for(), None);
-        assert!(!link.owes());
-        assert!(ring_is_free(&link));
     }
 
     /// A link dropped while a write of a record stands drops its stream first, which ends the write
@@ -8816,7 +8746,7 @@ mod tests {
 
     /// The ring of a test's link is free: it lends two frames of the longest, the whole of its 64
     /// bytes, which are let go.
-    fn ring_is_free(link: &StreamFlow) -> bool {
+    pub(super) fn ring_is_free(link: &StreamFlow) -> bool {
         let lent: Vec<_> = core::iter::from_fn(|| link.tx_lend(30, Priority::DEFAULT))
             .take(3)
             .collect();
