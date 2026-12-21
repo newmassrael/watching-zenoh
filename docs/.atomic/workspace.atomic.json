@@ -8305,6 +8305,21 @@
       "carry_forward_bullets": [
         "Observation only; the deterministic test and the fix in pico's form follow on the red lane."
       ]
+    },
+    "Round 6729": {
+      "decision_summary": "A face given back to its owner that waits for a buffer is pumped again at once, so an owned round trip no longer waits a whole turn.",
+      "changes_bullets": [
+        "The pump due of a given-back face that waits_for_buffer is lowered; a test holds it; main merged in."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2223 passed, 15 known, 0 new, at c3429e4ddd; forms 30/30 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix on the one-read path; step 2b-2 follows on its own item."
+      ]
     }
   },
   "inventory_entries": {
