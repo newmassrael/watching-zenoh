@@ -1,7 +1,9 @@
 title = "the writer a send hands over called by its code address, with no table"
 design = "docs/size/steps/reloc-free.md"
 section = "3.2.1"
-status = "not-started"
+status = "branch"
+branch = "rl2-1222"
+change = "I756b43be3ec69a7969694c806233ac24fd7d6966"
 families = ["payload", "rest"]
 cases = ["*"]
 owner = "one-owner"
@@ -9,5 +11,16 @@ owner = "one-owner"
 # pico-api-coop-nostd (d9c30d7c65 and the step before it): 7 tables of WireWrite, 224 B of
 # .data.rel.ro and 7 relocations, one per writer type; 49 places take a `&dyn WireWrite`.
 estimate = [224, 448]
-deletes = ["WireWrite", "dyn WireWrite::write_body"]
+deletes = [
+    "WireWrite",
+    "the blanket WireWrite implementation over closures",
+    "dyn WireWrite::write_body",
+    "impl WireWrite for RequestWriter",
+    "impl WireWrite for ResponseWriter",
+    "impl WireWrite for InterestOf",
+    "impl WireWrite for ResponseFinalOf",
+    "impl WireWrite for WrittenDeclaration",
+    "impl WireWrite for PushWire",
+    "every &dyn WireWrite parameter",
+]
 after = ["RL-1"]
