@@ -1,5 +1,7 @@
 # Tool memory budgets
 
+Status: reference, 2026-12-22.
+
 Every python tool of `scripts/lib` has a memory budget, written once in
 `scripts/lib/tool_budgets.toml`, held by the tool itself while it runs, and measured
 on the tool's representative input by a gate. A tool that starts to grow with its input

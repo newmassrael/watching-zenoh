@@ -1,4 +1,6 @@
-# Request to bx: readable estimates, timings with an outcome
+# Request to bx for readable estimates and timings with an outcome
+
+Status: design, 2026-12-22.
 
 Design: `two-tier-verification.md` (this directory). Nothing in this repository changes bx; each
 item below is a request, and bx decides whether and how. Item 3 is superseded by

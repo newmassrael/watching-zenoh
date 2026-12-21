@@ -447,7 +447,7 @@ of the real `not-compared.toml` and adds one export to the real inventory, and e
 | What | Where | Cost class | When |
 |---|---|---|---|
 | completeness check (5) | Layer C0 and the static gates a lane runs before it reports | seconds, no build | every landing |
-| cells: one class at a time, every cell; the corpus | new lane, class E (it reads the `zenoh-pico` fixture; `docs/design/two-tier-verification.md:83-118`), its id given where step 4 declares it in `scripts/lib/lanes.toml` | two links and a fork per cell | postsubmit from its first day (owner 2026-12-18); presubmit once a measurement shows it within 300 s |
+| cells: one class at a time, every cell; the corpus | new lane, class E (it reads the `zenoh-pico` fixture; `docs/design/two-tier-verification.md:85-120`), its id given where step 4 declares it in `scripts/lib/lanes.toml` | two links and a fork per cell | postsubmit from its first day (owner 2026-12-18); presubmit once a measurement shows it within 300 s |
 | cells: all pairs of classes (a covering array), full product for three parameters or fewer | the same lane | larger | nightly |
 | sequences (7) for a budget of sequences | the same lane | the world on both arms | nightly; findings minimised into the corpus |
 | sanitizer arm: wz under AddressSanitizer and UndefinedBehaviorSanitizer, zenoh-pico under AddressSanitizer (4.3) | the same lane | sanitizer builds | nightly |

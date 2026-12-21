@@ -1,6 +1,9 @@
-# Verdicts are content-addressed actions: bx keys, keeps and reuses them; wz says what a pass means
+# Verdicts as content-addressed actions
 
-Status: stage 0 (0.1 to 0.4) is built; stages 1 to 6, H and O are open (section 7). The inventory of
+Status: in progress, 2026-12-22.
+
+bx keys, keeps and reuses verdicts; wz says what a pass means. Stage 0 (0.1 to 0.4) is built;
+stages 1 to 6, H and O are open (section 7). The inventory of
 section 4 and its line citations are at `d30dee948b` unless a commit is named; the bx documents
 cited are the bx repository's `docs/rfc/` at `2c19b69b`.
 

@@ -1,4 +1,6 @@
-# The twin read at every landed prefix
+# The API twin read at every landed prefix
+
+Status: reference, 2026-12-22.
 
 Why the API twin (`pico-api-coop-nostd`) is read by job after each landing, by a lane of its own,
 against ceilings that are the last landed reading. It implements `api-one-body-per-job.md`
@@ -33,7 +35,9 @@ The lane is postsubmit and nightly on hosted (a step of ci.yml's `capability-cos
 lane is a hosted step, `unwired_lane_lint.py`); the tier rule of `two-tier-verification.md`
 section 4 moves it to presubmit once its measured median is at most 300 s.
 
-## 3.2 The ratchet is the tree's: the ceilings are the last landed reading
+## 3. The ratchet
+
+### 3.2 The ratchet is the tree's: the ceilings are the last landed reading
 
 The lane's verdict is a function of the tree it reads, the ceilings included, so it stays class D:
 its pass at a digest may be inherited by any tip of that digest, its failure is confirmed and
@@ -50,7 +54,7 @@ last landed prefix. A landing that grows a job fails at its own tip; a landing t
 passes, and its reading is committed as the new ceilings (3.3) before the slack it opened can be
 spent.
 
-## 3.3 The sheriff lowers the ceilings
+### 3.3 The sheriff lowers the ceilings
 
 The sheriff's clone commits the lowered ceilings with the red rows of the same tip, in one landing
 (`scripts/lib/postsubmit.py`, `ceilings`). The cost, stated: each landing that lowers a job brings
@@ -70,7 +74,7 @@ Each job has two numbers: the target, zenoh-pico's bytes for the job (`api-one-b
 section 1), which does not move with wz's readings and is never graded; and the ratchet, which
 moves down to each reading and up only by a trailer.
 
-## What this note does not claim
+## 4. What this note does not claim
 
 - That reading every landed prefix keeps the twin from growing: it names the landing that grew it,
   and gate 0t holds the landings that reach the twin until the growth is repaid.

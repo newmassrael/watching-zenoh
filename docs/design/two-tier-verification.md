@@ -1,6 +1,8 @@
-# Two-tier verification: presubmit gates a landing, postsubmit judges main
+# Two-tier verification
 
-Section 3 fixes the postsubmit tier's interface and section 10 says how `scripts/postsubmit.sh` is
+Status: reference, 2026-12-22.
+
+Presubmit gates a landing, postsubmit judges main. Section 3 fixes the postsubmit tier's interface and section 10 says how `scripts/postsubmit.sh` is
 built against it; the bx changes it needs are asked in `two-tier-verification.bx-request.md`.
 Section 11 withdraws the presubmit tier as a landing step: no lane runs before `scripts/land.sh`,
 hosted CI judges the lanes on every push to main, and `verify-once.sh` runs again only a red lane
