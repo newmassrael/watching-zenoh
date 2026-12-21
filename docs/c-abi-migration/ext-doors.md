@@ -29,7 +29,7 @@ bodies of the doors area are the host and machine (`advanced_subscriber::host` 8
 `advanced_cache::ring` 7,970, `advanced_subscriber::state` 5,598, `advanced_publisher`
 3,689, `advanced_cache` 3,008, `state::sources` 2,762, `plans` 2,694, `advanced_ke`
 1,227) and the C doors (`wz_capi_pico::advanced` 7,248, `advanced_forms` 1,956,
-`advanced_plane` 1,857). The first group is the twin-advanced lane's (`twin-advanced.md`); this
+`advanced_plane` 1,857). The first group is the twin-advanced lane's; this
 lane takes the second.
 
 ## 2. The doors, body by body

@@ -5,7 +5,7 @@ Status: a reading and the steps it gives, 2026-12-09. Two runs of
 `pico-api-coop-nostd`, zenoh-pico `6a881c21dad1` as the same build: at `656ffb75fd` (main's
 plane, `f5d1102e86`) and at `533721acc5` (branch `m2b-1209`, the subscriber's hold-back and
 the cache in chunk chains of the session's table, on the same base). Nothing here was built or
-measured beyond those runs. It follows `feat-adv.md`, `twin-advanced.md` and
+measured beyond those runs. It follows `feat-adv.md` and
 `advanced-as-kind.md` and reads what is left of their parts today.
 
 ## 1. The reading
