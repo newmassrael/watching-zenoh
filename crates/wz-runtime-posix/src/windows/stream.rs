@@ -722,13 +722,13 @@ impl StreamSocket for WindowsTcpSocket {
     const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
 
     unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
-        let asked = !buf.is_empty();
+        let room = buf.len();
         // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
         // posted into it needs.
         match unsafe { self.posted.read(buf) } {
             Some(Ok(got)) => {
-                if asked && got == Some(0) {
-                    self.read_end("posted receive");
+                if got == Some(0) {
+                    self.read_end("posted receive (op READ)", room);
                 }
                 Ok(got)
             }
@@ -819,19 +819,20 @@ impl WindowsTcpSocket {
                 other => Err(WindowsNetError::Recv(self.failed("receive", other))),
             };
         }
-        if got == 0 && !buf.is_empty() {
-            self.read_end("receive");
+        if got == 0 {
+            self.read_end("receive in the call", buf.len());
         }
         Ok(Some(got as usize))
     }
 
-    /// The end of the peer's stream, read by the stream's `what` as no bytes where some were asked
-    /// for, told on the link diagnostics at debug level with its handle and the thread: the FIN a
-    /// link lost on both ends is traced to, beside the close of the end that sent it.
-    fn read_end(&self, what: &'static str) {
+    /// No bytes read by the stream's `what` into a room of `room` bytes, told on the link
+    /// diagnostics at debug level with its handle and the thread: the peer's end where the room
+    /// held any, which a link lost on both ends is traced to beside the close of the end that sent
+    /// it, and a read of no room, which reads no bytes whatever its peer did.
+    fn read_end(&self, what: &'static str, room: usize) {
         wz_session_core::diag_debug!(
             target: wz_session_core::diag::LINK_TARGET,
-            "{what} read 0 on socket {:#x} on thread {}",
+            "{what} read 0 into a room of {room} on socket {:#x} on thread {}",
             self.socket,
             thread_id()
         );
