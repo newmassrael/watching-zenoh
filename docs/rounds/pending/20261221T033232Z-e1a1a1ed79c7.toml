@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A time base links its waits and watches in place, so it holds no table of them on the heap, and a handle keeps its hold in one word.
+'''
+changes = '''
+The time base's wait and watch tables are deleted in favour of links in place; a handle's hold is one word; main merged in.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2222 passed, 16 failed: the 15 known and the owned round-trip race whose fix is item 3298, 0 other new; forms 30/30 pass.
+'''
+carry = '''
+Step of the open-heap replacement; sizes measured on 7c3cb29073 are +0 in nostd, pdef, api and ship, RAM +0.
+'''
