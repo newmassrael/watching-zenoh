@@ -3932,6 +3932,11 @@ pub enum LostCause {
     /// ([`crate::caps::LINK_CLOSE_LINGER_US`]), so this is how a close that gave up is told apart
     /// from one its peer ended.
     CloseExpired,
+    /// THIS side's close ended the link in order: it wrote what it held, ended its stream's
+    /// sending half, and its peer had it all and ended its own, or the close waits for neither.
+    /// Not [`Self::PeerClosed`], the end of a link this side did not close: a link that ends on
+    /// both sides tells which end's close began it.
+    ClosedHere,
     /// THIS side ended the link on a unit of its framing it cannot read: a length past its receive
     /// buffer, as zenoh-pico's stream read refuses one
     /// (`vendor/zenoh-pico/src/transport/common/rx.c` @ `return _Z_ERR_TRANSPORT_NO_SPACE;`), or a
@@ -3967,15 +3972,16 @@ impl LostCause {
             Self::CertificateExpired
             | Self::UnknownPriority
             | Self::ReliableGap
-            | Self::CloseExpired => false,
+            | Self::CloseExpired
+            | Self::ClosedHere => false,
         }
     }
 
     /// What a face's departure tells a program of the loss: the peer's close, a timeout, the
     /// host's number read by its kind ([`LinkCause::of_os_error`]), what the stack stated, and a
     /// teardown of this side's own (a certificate's deadline, a frame the session refused, a unit
-    /// the link could not read, a close that gave up on its peer) as `Other`, there being no
-    /// number of a stack for it.
+    /// the link could not read, a close that gave up on its peer or one that ended in order) as
+    /// `Other`, there being no number of a stack for it.
     pub fn link_cause(self) -> LinkCause {
         match self {
             Self::PeerClosed => LinkCause::new(LinkCauseKind::ClosedByPeer, 0),
@@ -3986,6 +3992,7 @@ impl LostCause {
             | Self::UnknownPriority
             | Self::ReliableGap
             | Self::CloseExpired
+            | Self::ClosedHere
             | Self::Unreadable => LinkCause::new(LinkCauseKind::Other, 0),
             Self::Stated(cause) => cause,
         }
@@ -4173,6 +4180,7 @@ mod tests {
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
             LostCause::CloseExpired,
+            LostCause::ClosedHere,
             LostCause::Unreadable,
         ] {
             assert_eq!(own.link_cause(), LinkCause::new(LinkCauseKind::Other, 0));
@@ -4221,6 +4229,24 @@ mod tests {
         assert!(
             LostCause::PeerClosed.may_tell_peer(),
             "CONTROL: a peer's end read here"
+        );
+    }
+
+    /// A link this side's close ended in order owes its peer nothing more, as its close wrote
+    /// what it held, and its departure is not told as its peer's end. Turned red by
+    /// `LostCause::ClosedHere` read as `ClosedByPeer`, which names the wrong end of a link lost
+    /// on both, or by `LostCause::may_tell_peer` answering `true` for it.
+    #[test]
+    fn a_link_this_side_closed_is_not_told_as_its_peers_end() {
+        assert!(!LostCause::ClosedHere.may_tell_peer());
+        assert_ne!(
+            LostCause::ClosedHere.link_cause(),
+            LostCause::PeerClosed.link_cause()
+        );
+        assert_eq!(
+            LostCause::PeerClosed.link_cause().kind,
+            LinkCauseKind::ClosedByPeer,
+            "CONTROL: a peer's end"
         );
     }
 
