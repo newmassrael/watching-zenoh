@@ -4894,7 +4894,7 @@ mod tests {
         // is another thread until it binds.
         let elsewhere = usize::MAX;
         transport
-            .with(|table| table.bind_drive(elsewhere))
+            .bind_drive_to(elsewhere)
             .expect("the other thread binds");
         assert_eq!(
             link.pump().send_blocking(b"frame", Reliability::Reliable),

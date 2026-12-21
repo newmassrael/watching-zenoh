@@ -92,7 +92,7 @@ pub(crate) enum MarkedIn {
 }
 
 impl ReadyWord {
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(AtomicU32::new(0))
     }
 
@@ -309,16 +309,18 @@ pub(super) struct Rows {
     /// What gives back the keep of every run ([`RunKeep`]), as the first lend that kept one
     /// stated it.
     let_go: Option<unsafe fn(NonNull<()>)>,
-    /// The rows of the heap whose link had something come since it was last read, as a run's word
-    /// holds its rows' ([`Run`]): the first [`u32::BITS`] rows' alone ([`Self::heap_word`]). It
-    /// lies beside the heap and not in it, so a row the heap moves as it grows leaves it where it
-    /// is, for as long as the table is.
-    heap_ready: ReadyWord,
+    /// The word the heap's rows are marked in, as a run's word holds its rows' ([`Run`]): the
+    /// first [`u32::BITS`] rows' alone ([`Self::heap_word`]). It lies outside the table, in its
+    /// transport's words ([`Self::mark_heap_in`]): every hold reaches the table as its one reach,
+    /// and a look reads the word with none, so a word in the table's bytes would be read through a
+    /// reach the next hold ended. `None` for a table no transport holds, whose heap rows no look
+    /// reads with no hold.
+    heap_ready: Option<NonNull<ReadyWord>>,
 }
 
 // SAFETY: the runs are the table's alone from the lend until they retire (`Rows::lend`), reached
 // through it and moved with it, as the heap's rows are; a keep may be given back on any thread
-// (`KeepsStorage`).
+// (`KeepsStorage`); the heap's word is atomic, and any thread may mark in it.
 unsafe impl Send for Rows {}
 
 /// Runs a table retired ([`Rows::take_retired`]), whose keeps are given back as this drops, with
@@ -364,19 +366,19 @@ impl Rows {
             lent: None,
             retired: None,
             let_go: None,
-            heap_ready: ReadyWord::new(),
+            heap_ready: None,
         }
+    }
+
+    /// Mark the heap's rows in `word`, which stands for as long as the table is reached through it.
+    pub(super) fn mark_heap_in(&mut self, word: NonNull<ReadyWord>) {
+        self.heap_ready = Some(word);
     }
 
     /// The word of the heap's rows, where the row of `handle`, one of the heap, has a bit in it.
     fn heap_word(&self, handle: LinkHandle) -> Option<NonNull<ReadyWord>> {
-        matches!(ReadyWord::marked_in(handle), MarkedIn::Heap)
-            .then(|| NonNull::from(&self.heap_ready))
-    }
-
-    /// The word of the heap's rows, standing for as long as the table does.
-    pub(super) fn heap_ready(&self) -> NonNull<ReadyWord> {
-        NonNull::from(&self.heap_ready)
+        self.heap_ready
+            .filter(|_| matches!(ReadyWord::marked_in(handle), MarkedIn::Heap))
     }
 
     /// The word the row of `handle` is marked in, the rows of `lender`'s run or, for `None`, the
@@ -435,7 +437,7 @@ impl Rows {
     pub(super) fn iter_marked_mut(
         &mut self,
     ) -> impl Iterator<Item = (&mut Row, Option<NonNull<ReadyWord>>)> {
-        let heap_ready = self.heap_ready();
+        let heap_ready = self.heap_ready;
         let heap = self.heap.as_mut_ptr();
         let mut walk = self.walk(heap);
         core::iter::from_fn(move || {
@@ -444,11 +446,12 @@ impl Rows {
                 // SAFETY: the walk is in a linked run's rows (`Walk::step`).
                 Some(run) => unsafe { Run::ready_word(run) },
                 // SAFETY: as `Self::iter` states: the row is written.
-                None => matches!(
-                    ReadyWord::marked_in(unsafe { row.as_ref() }.handle),
-                    MarkedIn::Heap
-                )
-                .then_some(heap_ready),
+                None => heap_ready.filter(|_| {
+                    matches!(
+                        ReadyWord::marked_in(unsafe { row.as_ref() }.handle),
+                        MarkedIn::Heap
+                    )
+                }),
             };
             // SAFETY: as `Self::iter_mut` states.
             Some((unsafe { &mut *row.as_ptr() }, word))
