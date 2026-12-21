@@ -510,6 +510,9 @@ pub use engine::ProgramTaskRefused;
 /// The deadlines a program states of a session's read task's start and stop.
 #[cfg(feature = "task-deadlines")]
 pub use engine::ReadTaskTiming;
+/// Why a count of those threads was refused.
+#[cfg(feature = "read-team")]
+pub use engine::ReadTeamRefused;
 /// What a read the program made came to, where the program steps its reads.
 #[cfg(not(feature = "threads"))]
 pub use engine::ReadTook;

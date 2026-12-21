@@ -19,8 +19,8 @@ use core::num::NonZeroUsize;
 /// The variable's name.
 pub(crate) const NAME: &core::ffi::CStr = c"ZENOH_RUNTIME";
 
-/// Why the runtime variable is not a configuration of the runtimes. Each position is the byte of
-/// the text where reading stopped.
+/// Why the runtime variable is not a configuration of the runtimes this build runs. Each position
+/// is the byte of the text where reading stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeVariableRefused {
     /// The text is not UTF-8.
@@ -52,6 +52,14 @@ pub enum RuntimeVariableRefused {
         /// Where.
         at: usize,
     },
+    /// More receive workers than the build holds owners for (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`):
+    /// refused, not narrowed to them.
+    PastPlaces {
+        /// The workers the text names.
+        workers: usize,
+        /// The most the build holds.
+        most: usize,
+    },
 }
 
 impl fmt::Display for RuntimeVariableRefused {
@@ -64,6 +72,12 @@ impl fmt::Display for RuntimeVariableRefused {
             Self::Twice { at } => write!(f, "a name given twice at byte {at}"),
             Self::OutOfRange { at } => write!(f, "a count out of range at byte {at}"),
             Self::NoThreads { at } => write!(f, "a count of zero threads at byte {at}"),
+            Self::PastPlaces { workers, most } => {
+                write!(
+                    f,
+                    "{workers} receive workers, past the {most} this build holds"
+                )
+            }
         }
     }
 }

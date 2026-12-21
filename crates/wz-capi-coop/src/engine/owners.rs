@@ -67,9 +67,16 @@ use super::leader_seat::LentSet;
 use super::runtime_variable::{self, RuntimeVariableRefused};
 use crate::arena::MAX_FACE_SETS;
 
-/// The most owners a pool has: a bound on the threads that own faces in the process, however many
-/// CPUs the host has.
-pub(crate) const MOST_OWNERS: usize = 16;
+/// The most owners a pool has: the places of its owners, which it keeps in static memory, so the
+/// build states them (`caps::MOST_RECEIVE_OWNERS`). The width the pool runs at is a policy apart
+/// (`OwnerPool::width`), and one past the places is refused where it is named, not narrowed.
+pub(crate) const MOST_OWNERS: usize = wz_session_core::caps::MOST_RECEIVE_OWNERS;
+
+// The width a pool runs at where nothing names one must fit its places.
+const _: () = assert!(
+    MOST_OWNERS >= super::READ_TEAM,
+    "the pool holds the two owners it runs where nothing names a width"
+);
 
 /// The most faces one wait of an owner's set answers: one that finds more answers the rest at the
 /// next, which finds them ready at once.
@@ -794,11 +801,19 @@ impl OwnerPool {
     }
 
     /// Name how wide the pool is from here on, before what the runtime variable names, `None` to
-    /// leave it to that and else to the CPUs (`Self::width`): owners made already past a narrower
-    /// width are given no face more.
-    pub(crate) fn name(&self, owners: Option<NonZeroUsize>) {
-        self.named
-            .store(owners.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+    /// leave it to that and else to [`super::READ_TEAM`] (`Self::width`): owners made already
+    /// past a narrower width are given no face more. A width past the pool's places is refused and
+    /// the width named before is kept.
+    pub(crate) fn name(&self, owners: Option<NonZeroUsize>) -> Result<(), super::ReadTeamRefused> {
+        let named = owners.map_or(0, NonZeroUsize::get);
+        if named > MOST_OWNERS {
+            return Err(super::ReadTeamRefused {
+                named,
+                most: MOST_OWNERS,
+            });
+        }
+        self.named.store(named, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Have each owner's thread look for its faces' input awake for up to `budget` before a wait
@@ -815,28 +830,28 @@ impl OwnerPool {
     /// executor, whose workers bound how many turn at once, so each face is an owner of its own as
     /// long as there are places, as upstream's receive task of each link is a task of its own, and
     /// no two faces wait on one owner's callback; else as the runtime variable named
-    /// ([`Self::configure`]); else one for each CPU the process may run on and never fewer than the
-    /// preset's [`super::READ_TEAM`], as upstream's runtime takes the worker count its
-    /// configuration names and otherwise its default, which a host of one CPU runs too
-    /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`): the callbacks of two
-    /// faces run at once there as upstream's do; at most [`MOST_OWNERS`], at least one.
+    /// ([`Self::configure`]); else [`super::READ_TEAM`], whatever the host's CPUs, as upstream's
+    /// runtime takes the worker count its configuration names and otherwise its default
+    /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). Never past
+    /// [`MOST_OWNERS`]: a count past it is refused where it is named (`Self::name`,
+    /// `Self::configure`).
     pub(crate) fn width(&self) -> usize {
-        let wide = match self.named.load(Ordering::Relaxed) {
+        match self.named.load(Ordering::Relaxed) {
             #[cfg(feature = "driven-reader")]
             0 if self.driver_start().is_some() => MOST_OWNERS,
             0 => match self.configured.load(Ordering::Relaxed) {
-                0 => os::cpus().map_or(super::READ_TEAM, |cpus| cpus.max(super::READ_TEAM)),
+                0 => super::READ_TEAM,
                 configured => configured,
             },
             named => named,
-        };
-        wide.clamp(1, MOST_OWNERS)
+        }
     }
 
     /// Read what the runtime variable names once for the pool, with `read`, and keep it: its count
     /// is the width from here on where the program names none, and its refusal is the answer to
     /// every call from here on, as upstream's runtimes, read once, panic at every use past a text
-    /// they cannot read. `read` is not called once the variable was read.
+    /// they cannot read. A count past the pool's places is such a refusal
+    /// ([`RuntimeVariableRefused::PastPlaces`]). `read` is not called once the variable was read.
     pub(crate) fn configure(
         &'static self,
         read: impl FnOnce() -> Result<Option<NonZeroUsize>, RuntimeVariableRefused>,
@@ -845,9 +860,16 @@ impl OwnerPool {
         if let EnvironmentRead::Read(read) = *environment {
             return read;
         }
-        let read = read().map(|count| {
-            self.configured
-                .store(count.map_or(0, NonZeroUsize::get), Ordering::Relaxed);
+        let read = read().and_then(|count| {
+            let workers = count.map_or(0, NonZeroUsize::get);
+            if workers > MOST_OWNERS {
+                return Err(RuntimeVariableRefused::PastPlaces {
+                    workers,
+                    most: MOST_OWNERS,
+                });
+            }
+            self.configured.store(workers, Ordering::Relaxed);
+            Ok(())
         });
         *environment = EnvironmentRead::Read(read);
         read
@@ -1871,12 +1893,12 @@ mod tests {
         for _ in 0..2 {
             let read = pool.configure(|| {
                 reads.fetch_add(1, Ordering::SeqCst);
-                Ok(NonZeroUsize::new(3))
+                Ok(NonZeroUsize::new(MOST_OWNERS))
             });
             assert_eq!(read, Ok(()));
         }
         assert_eq!(reads.load(Ordering::SeqCst), 1, "the variable is read once");
-        assert_eq!(pool.configured.load(Ordering::Relaxed), 3);
+        assert_eq!(pool.configured.load(Ordering::Relaxed), MOST_OWNERS);
     }
 
     /// An owner's count of turns and of changes to its share is a word of 32 bits: each is read
@@ -1887,6 +1909,22 @@ mod tests {
         let pool = OwnerPool::new();
         assert_eq!(core::mem::size_of_val(&pool.turns), 4 * MOST_OWNERS);
         assert_eq!(core::mem::size_of_val(&pool.shares), 4 * MOST_OWNERS);
+    }
+
+    /// The pool has a place for each owner the build states (`caps::MOST_RECEIVE_OWNERS`), in
+    /// each per-owner array and in its state's slots.
+    /// Turned red by a place count of its own beside the build's.
+    #[test]
+    fn the_pool_has_a_place_for_each_owner_the_build_states() {
+        assert_eq!(MOST_OWNERS, wz_session_core::caps::MOST_RECEIVE_OWNERS);
+        let pool: &'static OwnerPool =
+            alloc::boxed::Box::leak(alloc::boxed::Box::new(OwnerPool::new()));
+        assert_eq!(pool.sets.len(), MOST_OWNERS);
+        assert_eq!(pool.live.len(), MOST_OWNERS);
+        assert_eq!(pool.turning.len(), MOST_OWNERS);
+        assert_eq!(pool.blocked.len(), MOST_OWNERS);
+        assert_eq!(pool.words.len(), MOST_OWNERS);
+        assert_eq!(pool.lock().slots.len(), MOST_OWNERS);
     }
 
     /// A count of turns that wraps past 32 bits moved: the turn it was in (an odd count) ended,
@@ -1913,7 +1951,8 @@ mod tests {
     /// A pool of the test's own, as wide as `width`.
     fn pool(width: usize) -> &'static OwnerPool {
         let pool = Box::leak(Box::new(OwnerPool::new()));
-        pool.name(NonZeroUsize::new(width));
+        pool.name(NonZeroUsize::new(width))
+            .expect("the build holds that many owners");
         pool
     }
 
@@ -2274,7 +2313,9 @@ mod tests {
     /// face past the width, or one made at no face.
     #[test]
     fn owners_are_made_as_faces_come_and_never_past_the_width() {
-        let pool = pool(3);
+        // Three where the build holds them, its places where it holds fewer.
+        let wide = MOST_OWNERS.min(3);
+        let pool = pool(wide);
         assert_eq!(pool.owners_now(), 0, "CONTROL: no face, no owner");
         let fakes: Vec<_> = (0..4).map(|_| Fake::new()).collect();
         assert!(fakes[0].give(pool, 0, RUN));
@@ -2286,18 +2327,18 @@ mod tests {
         }
         assert_eq!(
             pool.owners_now(),
-            3,
+            wide,
             "as wide as named, for 4 sessions of 2 or 3 faces"
         );
         for fake in &fakes {
             for at in 1..3 {
-                assert!(fake.owners.owner_of(at).is_some_and(|owner| owner < 3));
+                assert!(fake.owners.owner_of(at).is_some_and(|owner| owner < wide));
             }
             until("each session's faces turned", || {
                 fake.passes.load(Ordering::SeqCst) > 0
             });
         }
-        assert!(pool.owners_now() <= 3);
+        assert!(pool.owners_now() <= wide);
         stop_all(pool, &fakes.iter().collect::<Vec<_>>());
     }
 
@@ -2432,7 +2473,8 @@ mod tests {
             "CONTROL: one thread turns both"
         );
         let first = stuck.threads();
-        pool.name(NonZeroUsize::new(2));
+        pool.name(NonZeroUsize::new(2))
+            .expect("the build holds that many owners");
         stuck.block_at.store(0, Ordering::SeqCst);
         stuck.block.store(true, Ordering::SeqCst);
         until("the callback blocks", || {
@@ -2646,7 +2688,8 @@ mod tests {
         assert!(stuck.give(pool, 0, RUN));
         assert!(other.give(pool, 0, RUN));
         until("both turned", || other.passes.load(Ordering::SeqCst) > 0);
-        pool.name(NonZeroUsize::new(2));
+        pool.name(NonZeroUsize::new(2))
+            .expect("the build holds that many owners");
         stuck.block_at.store(0, Ordering::SeqCst);
         stuck.block.store(true, Ordering::SeqCst);
         until("the other face moved", || {
@@ -2731,31 +2774,45 @@ mod tests {
         assert!(gate.due(), "a face found looks at the next wait");
     }
 
-    /// The pool is as wide as the CPUs where nothing is named, never fewer than the preset's
-    /// count (upstream's two receive workers, which a host of one CPU runs too), the preset's
-    /// count where the host tells none, and as named wherever a count is, one among them; at most
-    /// [`MOST_OWNERS`]. CONTROL: unnamed, the host's count. Turned red by a name the width does not
-    /// read, a bound left out, or an unnamed width below the preset's on a host of fewer CPUs.
+    /// The pool is two wide where nothing names a width, whatever the host's CPUs, as upstream's
+    /// receive runtime has two workers unless its variable names more, and as named wherever a
+    /// count is, one among them. CONTROL: unnamed, two. Turned red by a width read from the host's
+    /// CPUs, or a name the width does not read.
     #[test]
-    fn the_pool_is_as_wide_as_named_or_as_its_cpus() {
+    fn the_pool_is_two_wide_where_nothing_names_a_width_whatever_the_cpus() {
         let pool = Box::leak(Box::new(OwnerPool::new()));
-        let team = crate::engine::READ_TEAM;
-        let cpus = wz_platform::os::cpus()
-            .map_or(team, |cpus| cpus.max(team))
-            .clamp(1, MOST_OWNERS);
-        assert_eq!(pool.width(), cpus, "CONTROL: the CPUs");
-        assert!(
-            pool.width() >= team,
-            "never narrower than upstream's receive workers"
+        assert_eq!(
+            crate::engine::READ_TEAM,
+            2,
+            "upstream's two receive workers"
         );
-        pool.name(NonZeroUsize::new(1));
-        assert_eq!(pool.width(), 1, "a count named below the preset's");
-        pool.name(NonZeroUsize::new(2));
-        assert_eq!(pool.width(), 2, "the named count");
-        pool.name(NonZeroUsize::new(40));
-        assert_eq!(pool.width(), MOST_OWNERS, "a named count past the bound");
-        pool.name(None);
-        assert_eq!(pool.width(), cpus, "the CPUs again once the name is let go");
+        assert_eq!(pool.width(), 2, "CONTROL: unnamed");
+        assert_eq!(pool.name(NonZeroUsize::new(1)), Ok(()));
+        assert_eq!(pool.width(), 1, "a count named below the default");
+        assert_eq!(pool.name(NonZeroUsize::new(MOST_OWNERS)), Ok(()));
+        assert_eq!(pool.width(), MOST_OWNERS, "as many as the places");
+        assert_eq!(pool.name(None), Ok(()));
+        assert_eq!(pool.width(), 2, "two again once the name is let go");
+    }
+
+    /// A width named past the pool's places is refused, not narrowed to them, and the width named
+    /// before is kept; so is it through the library's door. CONTROL: the places themselves are
+    /// named. Turned red by a width clamped to the places, or a refused name that is kept.
+    #[test]
+    fn a_width_named_past_the_places_is_refused_not_narrowed() {
+        let pool = Box::leak(Box::new(OwnerPool::new()));
+        assert_eq!(pool.name(NonZeroUsize::new(MOST_OWNERS)), Ok(()), "CONTROL");
+        let past = crate::engine::ReadTeamRefused {
+            named: MOST_OWNERS + 1,
+            most: MOST_OWNERS,
+        };
+        assert_eq!(pool.name(NonZeroUsize::new(MOST_OWNERS + 1)), Err(past));
+        assert_eq!(pool.width(), MOST_OWNERS, "the width named before is kept");
+        assert_eq!(
+            crate::name_read_team(NonZeroUsize::new(MOST_OWNERS + 1)),
+            Err(past),
+            "the library's door refuses it as well"
+        );
     }
 
     /// Run each owner `pool` hands its driver on a thread of the test's: its turns, each followed by
@@ -2818,7 +2875,7 @@ mod tests {
         for fake in &fakes {
             assert_eq!(fake.owners.owner_of(0), None, "the stop took the face back");
         }
-        pool.name(None);
+        pool.name(None).expect("no width named is past the places");
         assert_eq!(pool.width(), MOST_OWNERS, "unnamed, an owner a face");
     }
 
@@ -2852,63 +2909,80 @@ mod tests {
 
     /// The runtime variable is read once for the pool: its count is the width where the program
     /// names none, a name of the program's comes first and, let go of, gives the width back to the
-    /// variable's count, past the bound the count is held to it, and a variable that names no count
-    /// leaves the CPUs. CONTROL: the CPUs before the variable is read. Turned red by a width that
-    /// does not read the variable's count, a variable read again, or a program's name that does
-    /// not come first.
+    /// variable's count, and a variable that names no count leaves two. CONTROL: two before the
+    /// variable is read. Turned red by a width that does not read the variable's count, a variable
+    /// read again, or a program's name that does not come first.
     #[test]
     fn the_runtime_variable_names_the_width_once_where_the_program_names_none() {
-        let cpus = wz_platform::os::cpus()
-            .map_or(crate::engine::READ_TEAM, |cpus| {
-                cpus.max(crate::engine::READ_TEAM)
-            })
-            .clamp(1, MOST_OWNERS);
         let pool = Box::leak(Box::new(OwnerPool::new()));
-        assert_eq!(pool.width(), cpus, "CONTROL: the CPUs");
-        assert_eq!(pool.configure(|| Ok(NonZeroUsize::new(5))), Ok(()));
-        assert_eq!(pool.width(), 5, "the variable's count");
+        assert_eq!(pool.width(), 2, "CONTROL: unnamed");
+        assert_eq!(
+            pool.configure(|| Ok(NonZeroUsize::new(MOST_OWNERS))),
+            Ok(())
+        );
+        assert_eq!(pool.width(), MOST_OWNERS, "the variable's count");
         assert_eq!(
             pool.configure(|| panic!("the variable is read once")),
             Ok(())
         );
-        assert_eq!(pool.width(), 5, "kept");
-        pool.name(NonZeroUsize::new(2));
-        assert_eq!(pool.width(), 2, "the program's name comes first");
-        pool.name(None);
+        assert_eq!(pool.width(), MOST_OWNERS, "kept");
+        assert_eq!(pool.name(NonZeroUsize::new(1)), Ok(()));
+        assert_eq!(pool.width(), 1, "the program's name comes first");
+        assert_eq!(pool.name(None), Ok(()));
         assert_eq!(
             pool.width(),
-            5,
+            MOST_OWNERS,
             "the variable's count once the name is let go"
         );
 
-        let wide = Box::leak(Box::new(OwnerPool::new()));
-        assert_eq!(wide.configure(|| Ok(NonZeroUsize::new(40))), Ok(()));
-        assert_eq!(wide.width(), MOST_OWNERS, "a count past the bound");
-
         let none = Box::leak(Box::new(OwnerPool::new()));
         assert_eq!(none.configure(|| Ok(None)), Ok(()));
-        assert_eq!(none.width(), cpus, "a variable that names no count");
+        assert_eq!(none.width(), 2, "a variable that names no count");
+    }
+
+    /// A variable that names more receive workers than the pool has places refuses the open from
+    /// its first reading on, as any variable the build cannot run, and is not narrowed to them;
+    /// the width stays two. CONTROL: as many workers as places are taken. Turned red by a count
+    /// clamped to the places, or a refusal not kept.
+    #[test]
+    fn a_runtime_variable_past_the_places_is_refused_not_narrowed() {
+        let fits = Box::leak(Box::new(OwnerPool::new()));
+        assert_eq!(
+            fits.configure(|| Ok(NonZeroUsize::new(MOST_OWNERS))),
+            Ok(()),
+            "CONTROL"
+        );
+        let pool = Box::leak(Box::new(OwnerPool::new()));
+        let past = RuntimeVariableRefused::PastPlaces {
+            workers: MOST_OWNERS + 1,
+            most: MOST_OWNERS,
+        };
+        assert_eq!(
+            pool.configure(|| Ok(NonZeroUsize::new(MOST_OWNERS + 1))),
+            Err(past)
+        );
+        assert_eq!(
+            pool.configure(|| Ok(NonZeroUsize::new(1))),
+            Err(past),
+            "read once"
+        );
+        assert_eq!(pool.width(), 2, "no count was taken");
     }
 
     /// A variable that is no configuration of the runtimes refuses from its first reading on and
     /// is not read again, as upstream's runtimes panic at every use past such a text; the width
-    /// stays the CPUs. Turned red by a refusal not kept, or a variable read again past it.
+    /// stays two. Turned red by a refusal not kept, or a variable read again past it.
     #[test]
     fn a_runtime_variable_refused_is_the_answer_to_every_call_after_it() {
-        let cpus = wz_platform::os::cpus()
-            .map_or(crate::engine::READ_TEAM, |cpus| {
-                cpus.max(crate::engine::READ_TEAM)
-            })
-            .clamp(1, MOST_OWNERS);
         let pool = Box::leak(Box::new(OwnerPool::new()));
         let refused = RuntimeVariableRefused::NoThreads { at: 22 };
         assert_eq!(pool.configure(|| Err(refused)), Err(refused));
         assert_eq!(
-            pool.configure(|| Ok(NonZeroUsize::new(5))),
+            pool.configure(|| Ok(NonZeroUsize::new(1))),
             Err(refused),
             "read once"
         );
-        assert_eq!(pool.width(), cpus, "no count was named");
+        assert_eq!(pool.width(), 2, "no count was named");
     }
 
     /// A row is its owner's of the run it was given in alone: released and moved only by that
