@@ -895,7 +895,7 @@ static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(imag
 )]));
 
 /// Both fields of a `z_queryable_options_t`, resolved, with upstream's defaults
-/// standing in for a NULL pointer.
+/// standing in for a NULL pointer, or `Z_EINVAL` for an origin the enum does not name.
 ///
 /// R311y554 — extracted so `allowed_origin` is read at the SAME seam as
 /// `complete`. They come from one struct and reading one while ignoring the
@@ -906,15 +906,15 @@ static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(imag
 /// `options` must be null or a valid queryable-options struct.
 pub(crate) unsafe fn queryable_declare_params(
     options: *const z_queryable_options_t,
-) -> (bool, wz_session_core::locality::Locality) {
+) -> Result<(bool, wz_session_core::locality::Locality), ZResult> {
     if options.is_null() {
         // `z_queryable_options_default` writes `complete = false` and
         // `allowed_origin = ZC_LOCALITY_ANY`.
-        return (false, wz_session_core::locality::Locality::Any);
+        return Ok((false, wz_session_core::locality::Locality::Any));
     }
     // SAFETY: the caller's contract.
     let o = unsafe { &*options };
-    (o.complete, crate::put::locality_from_c(o.allowed_origin))
+    Ok((o.complete, crate::put::locality_of(o.allowed_origin)?))
 }
 
 /// Behind a `z_owned_queryable_t` handle: the C queryable's row in its session's engine.
@@ -1011,7 +1011,10 @@ pub(crate) unsafe fn declare_queryable_on(
             return Z_ENULL;
         };
         // SAFETY: the caller's contract for the options struct.
-        let (complete, allowed_origin) = unsafe { queryable_declare_params(options) };
+        let (complete, allowed_origin) = match unsafe { queryable_declare_params(options) } {
+            Ok(params) => params,
+            Err(refusal) => return refusal,
+        };
 
         // One declaration through the port, whichever engine holds the session: the registry
         // fans it out to every face and replays it onto each that comes up, a node hosts it on its
@@ -2279,7 +2282,8 @@ mod tests {
         use wz_session_core::locality::Locality;
         // A NULL pointer is upstream's defaults, not an error.
         // SAFETY: null is the documented "use defaults" input.
-        let (complete, origin) = unsafe { queryable_declare_params(std::ptr::null()) };
+        let (complete, origin) =
+            unsafe { queryable_declare_params(std::ptr::null()) }.expect("the defaults");
         assert!(
             !complete,
             "z_queryable_options_default writes complete=false"
@@ -2305,7 +2309,8 @@ mod tests {
                     allowed_origin: c_value,
                 };
                 // SAFETY: a live local.
-                let (complete, origin) = unsafe { queryable_declare_params(&o) };
+                let (complete, origin) =
+                    unsafe { queryable_declare_params(&o) }.expect("a value the enum names");
                 assert_eq!(complete, complete_in, "complete must not be disturbed");
                 assert_eq!(
                     origin, expected,
@@ -2313,6 +2318,16 @@ mod tests {
                 );
             }
         }
+        // An origin the enum does not name is refused, `Z_EINVAL`.
+        let unnamed = z_queryable_options_t {
+            complete: false,
+            allowed_origin: 3,
+        };
+        // SAFETY: a live local.
+        assert_eq!(
+            unsafe { queryable_declare_params(&unnamed) }.err(),
+            Some(crate::result::Z_EINVAL)
+        );
     }
 
     /// Options defaults are what upstream's are, and `complete` starts FALSE —

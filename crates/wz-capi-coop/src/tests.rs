@@ -8306,6 +8306,9 @@ mod admission_heap;
 mod advanced;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
+// What a step's report says of the input the program handed in and no step read yet.
+#[cfg(all(feature = "app-transport", feature = "listen", feature = "push"))]
+mod app_step;
 mod arena;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
@@ -8368,6 +8371,9 @@ mod open_walk_time;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
 mod direct_runtime;
 mod entity_tables;
+// The clock a session's scouting starts on, read where the scouting reads it.
+#[cfg(all(feature = "scout-autoconnect", feature = "open-plan"))]
+mod scouting_clock;
 // A standing entity's origin and completeness changed in place, as the router is told them.
 #[cfg(feature = "entity-change")]
 mod entity_change;

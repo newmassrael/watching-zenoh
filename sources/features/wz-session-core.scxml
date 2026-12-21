@@ -28,7 +28,6 @@
   <sce:feature name="carries-advanced-time-grammar"/>
   <sce:feature name="carries-close-tells-peers"/>
   <sce:feature name="carries-concurrent-reads"/>
-  <sce:feature name="carries-congestion-control-check"/>
   <sce:feature name="carries-connect-holds-endpoint"/>
   <sce:feature name="carries-connect-joins-group"/>
   <sce:feature name="carries-declaration-sync-lose-link"/>

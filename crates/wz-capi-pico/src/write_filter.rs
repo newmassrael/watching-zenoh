@@ -90,9 +90,6 @@ pub(crate) struct PicoSession<'a> {
     pub(crate) handle: &'a PicoSessionHandle,
     pub(crate) engine: &'a EngineHold,
     pub(crate) mode: WhatAmI,
-    /// The session's `entity-key-declaration`, which an entity declared through it declares its
-    /// key by.
-    pub(crate) entity_keys: crate::session_ext::EntityKeys,
 }
 
 #[cfg(any(
@@ -101,14 +98,13 @@ pub(crate) struct PicoSession<'a> {
     all(test, feature = "peer", feature = "link-tcp")
 ))]
 impl<'a> PicoSession<'a> {
-    /// The session behind a borrowed handle: its drive's engine, its role and the rule its
-    /// entities declare their keys by, where the handle keeps them.
+    /// The session behind a borrowed handle: its drive's engine and its role, where the handle
+    /// keeps them.
     pub(crate) fn of(handle: &'a PicoSessionHandle) -> Self {
         Self {
             handle,
             engine: crate::session::engine_held(handle),
             mode: handle.ext.mode,
-            entity_keys: handle.ext.entity_keys(),
         }
     }
 }

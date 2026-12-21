@@ -1886,16 +1886,16 @@ pub(crate) use wz_session_core::publish_options::QosLevels;
 
 /// What the door reads of [`QosLevels`] from C, and how a write of them rides.
 pub(crate) trait PicoLevels: Sized {
-    /// What an options struct states in the fields every one of them has: one body every
-    /// declare, put and delete reads its options' QoS through, out of line so that none holds a
-    /// copy of the four conversions.
+    /// What an options struct states in the fields every one of them has, or `Z_EINVAL` for a value
+    /// its enum does not name: one body every declare, put and delete reads its options' QoS
+    /// through, out of line so that none holds a copy of the conversions.
     fn stated(
         priority: crate::qos::z_priority_t,
         congestion_control: crate::qos::z_congestion_control_t,
         is_express: bool,
         reliability: z_reliability_t,
         destination: Locality,
-    ) -> Self;
+    ) -> Result<Self, ZResult>;
 
     /// pico's `z_publisher_options_default`, which is what a NULL options
     /// pointer means (`vendor/zenoh-pico/src/api/api.c` @
@@ -1903,13 +1903,31 @@ pub(crate) trait PicoLevels: Sized {
     /// an advanced publisher is declared with.
     fn pico_default() -> Self;
 
-    /// What one C `z_publisher_options_t` declares; a NULL pointer is the default. Its moved
-    /// encoding is its declaration's to take (`crate::door::moved_encoding`).
+    /// What one C `z_publisher_options_t` declares, or `Z_EINVAL` for a value of an enum field the
+    /// enum does not name; a NULL pointer is the default. Its moved encoding is its declaration's
+    /// to take (`crate::door::moved_encoding`).
     ///
     /// # Safety
     /// `options` must be null or a valid publisher-options struct.
-    unsafe fn declared_by(options: *const z_publisher_options_t) -> Self;
+    unsafe fn declared_by(options: *const z_publisher_options_t) -> Result<Self, ZResult>;
 }
+
+/// The levels `z_publisher_options_default` writes, read through the conversions a program's are
+/// read through, so the defaults are stated once, as the C values the options carry.
+const PICO_LEVELS: QosLevels = match (
+    crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
+    crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
+    crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
+) {
+    (Ok(congestion_control), Ok(priority), Ok(reliability)) => QosLevels {
+        congestion_control,
+        priority,
+        is_express: false,
+        reliability,
+        destination: crate::locality::default_locality!("local-subscriber"),
+    },
+    _ => panic!("pico's defaults are values of its enums"),
+};
 
 impl PicoLevels for QosLevels {
     #[inline(never)]
@@ -1919,30 +1937,23 @@ impl PicoLevels for QosLevels {
         is_express: bool,
         reliability: z_reliability_t,
         destination: Locality,
-    ) -> Self {
-        Self {
-            congestion_control: crate::qos::congestion_from_pico(congestion_control),
-            priority: crate::qos::priority_from_pico(priority),
+    ) -> Result<Self, ZResult> {
+        Ok(Self {
+            congestion_control: crate::qos::congestion_of(congestion_control)?,
+            priority: crate::qos::priority_of(priority)?,
             is_express,
-            reliability: reliability_from_pico(reliability),
+            reliability: crate::qos::reliability_of(reliability)?,
             destination,
-        }
+        })
     }
 
-    // Read from the options `z_publisher_options_default` writes, so the defaults are stated
-    // once, where C reads them.
     fn pico_default() -> Self {
-        let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
-        // SAFETY: the default writes every field of the options.
-        unsafe {
-            z_publisher_options_default(options.as_mut_ptr());
-            Self::declared_by(options.as_ptr())
-        }
+        PICO_LEVELS
     }
 
-    unsafe fn declared_by(options: *const z_publisher_options_t) -> Self {
+    unsafe fn declared_by(options: *const z_publisher_options_t) -> Result<Self, ZResult> {
         if options.is_null() {
-            return Self::pico_default();
+            return Ok(Self::pico_default());
         }
         // SAFETY: the caller's: a valid options struct.
         let options = unsafe { &*options };
@@ -1951,7 +1962,7 @@ impl PicoLevels for QosLevels {
             options.congestion_control,
             options.is_express,
             options.reliability(),
-            options.allowed_destination(),
+            options.allowed_destination()?,
         )
     }
 }
@@ -2133,14 +2144,14 @@ impl PublisherBits {
     /// session's time.
     fn says_more(self) -> bool {
         #[cfg(wz_publisher_record)]
-        if self.records() {
-            return true;
-        }
+        let records = self.records();
+        #[cfg(not(wz_publisher_record))]
+        let records = false;
         #[cfg(feature = "publisher-settings")]
-        if self.timestamps() {
-            return true;
-        }
-        false
+        let timestamps = self.timestamps();
+        #[cfg(not(feature = "publisher-settings"))]
+        let timestamps = false;
+        records || timestamps
     }
 
     /// The same bits, the publisher's session letting a publish state a retry where `admits`.
@@ -3072,13 +3083,17 @@ impl SendParts {
         }
     }
 
-    /// The levels the options state, where the row reads them; none for NULL options.
-    pub(crate) fn levels(&self) -> Option<QosLevels> {
-        let levels = self
+    /// The levels the options state, where the row reads them; none for NULL options, and
+    /// `Z_EINVAL` for a value of an enum field the enum does not name.
+    pub(crate) fn levels(&self) -> Result<Option<QosLevels>, ZResult> {
+        let Some(levels) = self
             .facts
             .levels
             .as_ref()
-            .filter(|_| !self.options.is_null())?;
+            .filter(|_| !self.options.is_null())
+        else {
+            return Ok(None);
+        };
         let options = self.options;
         // SAFETY: `Self::of`'s caller's: each offset is a field of the type `field_at!` held it to.
         unsafe {
@@ -3087,32 +3102,19 @@ impl SendParts {
             #[cfg(not(feature = "unstable-api"))]
             let reliability = Z_RELIABILITY_RELIABLE;
             #[cfg(feature = "locality-options-sub")]
-            let destination =
-                crate::locality::locality_from_pico(field(options, levels.destination));
+            let destination = crate::locality::locality_of(field(options, levels.destination))?;
             // Without the field a write takes the locality of every entity of the build.
             #[cfg(not(feature = "locality-options-sub"))]
             let destination = crate::locality::default_locality!("local-subscriber");
-            Some(QosLevels::stated(
+            QosLevels::stated(
                 field(options, levels.priority),
                 field(options, levels.congestion_control),
                 self.is_express(),
                 reliability,
                 destination,
-            ))
+            )
+            .map(Some)
         }
-    }
-
-    /// The congestion control the options state as the struct holds it, which the session's
-    /// `congestion-control-check` judges ([`crate::qos::congestion_admitted`]).
-    #[cfg(feature = "congestion-control-check")]
-    fn congestion(&self) -> Option<crate::qos::z_congestion_control_t> {
-        let levels = self
-            .facts
-            .levels
-            .as_ref()
-            .filter(|_| !self.options.is_null())?;
-        // SAFETY: `Self::of`'s caller's: the offset is the struct's congestion control.
-        Some(unsafe { field(self.options, levels.congestion_control) })
     }
 
     /// The moved encoding, read where it lies for as long as these parts are; none where the options
@@ -3146,10 +3148,10 @@ impl SendParts {
 
     /// The options a write of `kind` is sent with: what every put starts from ([`put_options`])
     /// with what these parts carry over it, the moved attachment and encoding sent from where they
-    /// lie for as long as these parts are, the stamps, and the levels where the row reads them. One
-    /// body for the four write doors, out of line so that no door holds a copy of it.
+    /// lie for as long as these parts are, the stamps, and `levels`, what [`Self::levels`] read of
+    /// them. One body for the four write doors, out of line so that no door holds a copy of it.
     #[inline(never)]
-    fn options(&self, kind: SampleKind) -> PublishOptions<'_> {
+    fn options(&self, kind: SampleKind, levels: Option<QosLevels>) -> PublishOptions<'_> {
         let mut opts = put_options();
         opts.kind = kind;
         if let Some(attachment) = self.sent_attachment().ok().flatten() {
@@ -3167,7 +3169,7 @@ impl SendParts {
         if let Some(si) = self.source_info() {
             opts.set_source_info(si);
         }
-        if let Some(levels) = self.levels() {
+        if let Some(levels) = levels {
             levels.apply(&mut opts);
         }
         opts
@@ -3240,6 +3242,7 @@ mod put_options_tests {
         PUBLISHER_PUT_SEND, PUT_DEFAULTS, PUT_SEND,
     };
     use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
+    use crate::result::Z_EINVAL;
 
     /// A moved payload of `bytes`, owned by the caller.
     fn moved(bytes: &[u8]) -> z_moved_bytes_t {
@@ -3393,14 +3396,12 @@ mod put_options_tests {
         unsafe {
             let none = SendParts::of(core::ptr::null(), &PUT_SEND);
             assert!(
-                attachment_of(&none).is_none() && none.levels().is_none() && !none.is_express()
+                attachment_of(&none).is_none() && none.levels() == Ok(None) && !none.is_express()
             );
             assert!(
                 none.timestamp().is_none() && none.source_info().is_none(),
                 "NULL options state no stamp"
             );
-            #[cfg(feature = "congestion-control-check")]
-            assert_eq!(none.congestion(), None, "nor a congestion control");
 
             let (mut attachment, mut coding, mut ts) = (moved(b"put"), encoding(), stamp(11));
             let mut put = core::mem::zeroed::<z_put_options_t>();
@@ -3429,13 +3430,14 @@ mod put_options_tests {
             assert!(parts.is_express());
             assert_eq!(
                 parts.levels(),
-                Some(QosLevels::stated(
+                QosLevels::stated(
                     3,
                     Z_CONGESTION_CONTROL_BLOCK,
                     true,
                     reliability,
                     destination
-                ))
+                )
+                .map(Some)
             );
             #[cfg(feature = "unstable-api")]
             assert_eq!(eid(&parts), Some(0x11));
@@ -3468,13 +3470,8 @@ mod put_options_tests {
             assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(22));
             assert_eq!(
                 parts.levels(),
-                Some(QosLevels::stated(
-                    4,
-                    Z_CONGESTION_CONTROL_DROP,
-                    true,
-                    reliability,
-                    destination
-                ))
+                QosLevels::stated(4, Z_CONGESTION_CONTROL_DROP, true, reliability, destination)
+                    .map(Some)
             );
             #[cfg(feature = "unstable-api")]
             assert_eq!(eid(&parts), Some(0x22));
@@ -3496,7 +3493,7 @@ mod put_options_tests {
             assert!(parts.encoding.is_some(), "the publisher put's encoding");
             assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(33));
             assert!(
-                parts.levels().is_none() && !parts.is_express(),
+                parts.levels() == Ok(None) && !parts.is_express(),
                 "a publisher's own levels"
             );
             #[cfg(feature = "unstable-api")]
@@ -3515,7 +3512,7 @@ mod put_options_tests {
             let parts = parts_of(&options, &PUBLISHER_DELETE_SEND);
             assert!(attachment_of(&parts).is_none() && parts.encoding.is_none());
             assert_eq!(parts.timestamp().as_ref().map(|ts| ts.time), Some(44));
-            assert!(parts.levels().is_none());
+            assert_eq!(parts.levels(), Ok(None));
             #[cfg(feature = "unstable-api")]
             assert_eq!(eid(&parts), Some(0x44));
         }
@@ -3644,13 +3641,14 @@ mod put_options_tests {
     fn a_write_default_reads_back_as_pico_states_it() {
         use super::{PicoLevels, QosLevels};
         use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
-        let levels = Some(QosLevels::stated(
+        let levels = QosLevels::stated(
             Z_PRIORITY_DEFAULT,
             Z_CONGESTION_CONTROL_DROP,
             false,
             super::Z_RELIABILITY_RELIABLE,
             crate::locality::default_locality!("local-subscriber"),
-        ));
+        )
+        .map(Some);
         // SAFETY: each options struct is a live local its door filled.
         unsafe {
             let mut put = core::mem::zeroed::<z_put_options_t>();
@@ -3799,9 +3797,11 @@ mod put_options_tests {
             del.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
             del.is_express = true;
             let put_parts = parts_of(&put, &PUT_SEND);
-            let stated_put = put_parts.options(SampleKind::Put);
+            let stated_put =
+                put_parts.options(SampleKind::Put, put_parts.levels().expect("named levels"));
             let del_parts = parts_of(&del, &DELETE_SEND);
-            let stated_del = del_parts.options(SampleKind::Put);
+            let stated_del =
+                del_parts.options(SampleKind::Put, del_parts.levels().expect("named levels"));
             assert!(stated_put.qos.is_some(), "the stated QoS is set");
             assert_eq!(stated_put.qos, stated_del.qos);
             assert_eq!(stated_put.reliability, stated_del.reliability);
@@ -3811,7 +3811,7 @@ mod put_options_tests {
             );
             del.priority = 6;
             let again = parts_of(&del, &DELETE_SEND);
-            let restated = again.options(SampleKind::Put);
+            let restated = again.options(SampleKind::Put, again.levels().expect("named levels"));
             assert_ne!(
                 restated.qos, stated_put.qos,
                 "the delete's own priority is read"
@@ -3922,35 +3922,109 @@ mod put_options_tests {
         assert_eq!(of(Locality::SessionLocal).addressed(), None);
     }
 
-    /// A publisher declared with no options, or with null ones, takes what
-    /// `z_publisher_options_default` states: drop, the default priority, not express,
-    /// reliable, and the build's destination. Turned red by a default read from anywhere else that
-    /// states another value.
+    /// A publisher declared with no options, with null ones or with what
+    /// `z_publisher_options_default` writes takes pico's defaults: drop, the default priority, not
+    /// express, reliable, and the build's destination. Turned red by a default read from anywhere
+    /// else that states another value.
     #[test]
     fn a_publisher_with_no_options_takes_the_c_defaults() {
-        use super::{reliability_from_pico, PicoLevels, QosLevels, Z_RELIABILITY_RELIABLE};
-        use crate::qos::congestion_from_pico;
-        // SAFETY: a null options pointer is the default.
-        for levels in [QosLevels::pico_default(), unsafe {
-            QosLevels::declared_by(core::ptr::null())
-        }] {
-            assert_eq!(
-                levels.congestion_control,
-                congestion_from_pico(crate::qos::Z_CONGESTION_CONTROL_DROP)
-            );
-            assert_eq!(
-                levels.priority,
-                crate::qos::priority_from_pico(crate::qos::Z_PRIORITY_DEFAULT)
-            );
+        use super::{PicoLevels, QosLevels};
+        use wz_session_core::qos::{CongestionControl, Priority};
+        use wz_session_core::reliability::Reliability;
+        let mut options = core::mem::MaybeUninit::<super::z_publisher_options_t>::uninit();
+        // SAFETY: a null options pointer is the default, and the default door writes every field.
+        let (null, written) = unsafe {
+            super::z_publisher_options_default(options.as_mut_ptr());
+            (
+                QosLevels::declared_by(core::ptr::null()),
+                QosLevels::declared_by(options.as_ptr()),
+            )
+        };
+        for levels in [Ok(QosLevels::pico_default()), null, written] {
+            let levels = levels.expect("pico's defaults are values of its enums");
+            assert_eq!(levels.congestion_control, CongestionControl::Drop);
+            assert_eq!(levels.priority, Priority::Data);
             assert!(!levels.is_express);
-            assert_eq!(
-                levels.reliability,
-                reliability_from_pico(Z_RELIABILITY_RELIABLE)
-            );
+            assert_eq!(levels.reliability, Reliability::Reliable);
             assert_eq!(
                 levels.destination,
                 crate::locality::default_locality!("local-subscriber")
             );
+        }
+    }
+
+    /// A publisher's options that state a value an enum field does not name are refused as a
+    /// whole, `Z_EINVAL`, field by field, while each value the enum names is read. Turned red by a
+    /// field read through a conversion that takes every value.
+    #[test]
+    fn a_publishers_options_outside_their_enums_are_refused() {
+        use super::{PicoLevels, QosLevels};
+        let declared = |change: &dyn Fn(&mut super::z_publisher_options_t)| {
+            let mut options = core::mem::MaybeUninit::<super::z_publisher_options_t>::uninit();
+            // SAFETY: the default door writes every field, and the options hold no moved value.
+            unsafe {
+                super::z_publisher_options_default(options.as_mut_ptr());
+                let mut options = options.assume_init();
+                change(&mut options);
+                QosLevels::declared_by(&options)
+            }
+        };
+        assert!(
+            declared(&|o| o.congestion_control = 1).is_ok(),
+            "CONTROL: BLOCK"
+        );
+        assert!(declared(&|o| o.priority = 7).is_ok(), "CONTROL: background");
+        assert_eq!(declared(&|o| o.congestion_control = 2), Err(Z_EINVAL));
+        assert_eq!(declared(&|o| o.priority = 0), Err(Z_EINVAL));
+        assert_eq!(declared(&|o| o.priority = 8), Err(Z_EINVAL));
+        #[cfg(feature = "unstable-api")]
+        {
+            assert!(declared(&|o| o.reliability = super::Z_RELIABILITY_BEST_EFFORT).is_ok());
+            assert_eq!(declared(&|o| o.reliability = 2), Err(Z_EINVAL));
+        }
+        #[cfg(feature = "locality-options-sub")]
+        {
+            assert!(declared(&|o| o.allowed_destination = 2).is_ok());
+            assert_eq!(declared(&|o| o.allowed_destination = 3), Err(Z_EINVAL));
+        }
+    }
+
+    /// A put's and a delete's options that state a value an enum field does not name are read as
+    /// `Z_EINVAL`, which the write's body answers before it admits or sends anything
+    /// (`write_family`). Turned red by a row whose levels are read through a conversion that takes
+    /// every value.
+    #[test]
+    fn a_writes_levels_outside_their_enums_are_refused() {
+        // SAFETY: each options struct is a live local its door filled, holding no moved value.
+        unsafe {
+            let mut put = core::mem::zeroed::<z_put_options_t>();
+            z_put_options_default(&mut put);
+            put.congestion_control = 3;
+            assert_eq!(parts_of(&put, &PUT_SEND).levels(), Err(Z_EINVAL));
+            put.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+            put.priority = 9;
+            assert_eq!(parts_of(&put, &PUT_SEND).levels(), Err(Z_EINVAL));
+            put.priority = 1;
+            assert!(matches!(parts_of(&put, &PUT_SEND).levels(), Ok(Some(_))));
+
+            let mut del = core::mem::zeroed::<z_delete_options_t>();
+            z_delete_options_default(&mut del);
+            del.priority = 0;
+            assert_eq!(parts_of(&del, &DELETE_SEND).levels(), Err(Z_EINVAL));
+            del.priority = 5;
+            #[cfg(feature = "unstable-api")]
+            {
+                del.reliability = 4;
+                assert_eq!(parts_of(&del, &DELETE_SEND).levels(), Err(Z_EINVAL));
+                del.reliability = super::Z_RELIABILITY_RELIABLE;
+            }
+            #[cfg(feature = "locality-options-sub")]
+            {
+                del.allowed_destination = 5;
+                assert_eq!(parts_of(&del, &DELETE_SEND).levels(), Err(Z_EINVAL));
+                del.allowed_destination = crate::locality::Z_LOCALITY_REMOTE;
+            }
+            assert!(matches!(parts_of(&del, &DELETE_SEND).levels(), Ok(Some(_))));
         }
     }
 
@@ -4308,6 +4382,7 @@ mod put_options_tests {
             Z_RELIABILITY_BEST_EFFORT,
             destination,
         )
+        .expect("named levels")
         .apply(&mut sent);
         assert_eq!(sent.reliability, Reliability::BestEffort);
         assert_eq!(sent.qos.map(|qos| qos.is_express()), Some(true));
@@ -4320,6 +4395,7 @@ mod put_options_tests {
             Z_RELIABILITY_RELIABLE,
             destination,
         )
+        .expect("named levels")
         .apply(&mut other);
         assert_ne!(other.qos, sent.qos, "the priority is read");
         assert_eq!(other.reliability, Reliability::Reliable);
@@ -4344,7 +4420,7 @@ mod put_options_tests {
             options.timestamp = &mut ts;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
             assert!(parts.carry(), "a timestamp is carried");
-            let carried = parts.options(SampleKind::Put);
+            let carried = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             assert_eq!(carried.timestamp.as_ref().map(|ts| ts.time), Some(42));
         }
     }
@@ -4365,7 +4441,7 @@ mod put_options_tests {
             put.timestamp = &mut ts;
             put.is_express = true;
             let parts = parts_of(&put, &PUT_SEND);
-            let carried = parts.options(SampleKind::Put);
+            let carried = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             assert_eq!(carried.attachment, Some(&b"session"[..]));
             assert_eq!(carried.timestamp.as_ref().map(|ts| ts.time), Some(42));
             assert_eq!(
@@ -4381,7 +4457,7 @@ mod put_options_tests {
             options.attachment = &mut attachment;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
             assert!(parts.carry(), "an attachment is carried");
-            let carried = parts.options(SampleKind::Put);
+            let carried = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             assert_eq!(carried.attachment, Some(&b"publisher"[..]));
             assert!(carried.timestamp.is_none());
             assert!(attachment._this.handle.is_null(), "the attachment is spent");
@@ -4421,7 +4497,7 @@ mod put_options_tests {
             options.attachment = &mut attachment;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
             assert!(parts.carry(), "an attachment is carried");
-            let opts = parts.options(SampleKind::Put);
+            let opts = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             assert_eq!(opts.attachment, Some(&b"held"[..]));
             drop(opts);
             assert_eq!(
@@ -4461,7 +4537,7 @@ mod put_options_tests {
             options.source_info = &mut info;
             let parts = parts_of(&options, &PUBLISHER_PUT_SEND);
             assert!(parts.carry(), "a source info is carried");
-            let carried = parts.options(SampleKind::Put);
+            let carried = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             let source = carried.source_info.as_ref().expect("the source info");
             assert_eq!((source.eid, source.sn), (0x5150, 9001));
             assert_eq!(source.zid, [0xa1; 16]);
@@ -4483,15 +4559,15 @@ mod put_options_tests {
             let mut put = core::mem::zeroed::<z_put_options_t>();
             z_put_options_default(&mut put);
             let parts = parts_of(&put, &PUT_SEND);
-            let stated = parts.options(SampleKind::Put);
+            let stated = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             assert!(stated.source_info.is_none());
             let parts = SendParts::of(core::ptr::null(), &PUT_SEND);
-            let stated = parts.options(SampleKind::Put);
+            let stated = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             assert!(stated.source_info.is_none());
             let mut delete = core::mem::zeroed::<z_delete_options_t>();
             z_delete_options_default(&mut delete);
             let parts = parts_of(&delete, &DELETE_SEND);
-            let stated = parts.options(SampleKind::Put);
+            let stated = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             assert!(stated.source_info.is_none());
         }
     }
@@ -4510,14 +4586,14 @@ mod put_options_tests {
             del.timestamp = &mut ts;
             del.is_express = true;
             let parts = parts_of(&del, &DELETE_SEND);
-            let sent = parts.options(SampleKind::Del);
+            let sent = parts.options(SampleKind::Del, parts.levels().expect("named levels"));
             assert_eq!(sent.kind, SampleKind::Del, "the options name the kind");
             assert_eq!(sent.timestamp.as_ref().map(|ts| ts.time), Some(42));
             assert_eq!(sent.qos.map(|qos| qos.is_express()), Some(true));
             assert!(sent.attachment.is_none());
             assert!(sent.encoding.is_none());
             let parts = SendParts::of(core::ptr::null(), &DELETE_SEND);
-            let bare = parts.options(SampleKind::Del);
+            let bare = parts.options(SampleKind::Del, parts.levels().expect("named levels"));
             assert!(bare.timestamp.is_none());
         }
     }
@@ -4535,7 +4611,7 @@ mod put_options_tests {
             options.timestamp = &mut ts;
             let parts = parts_of(&options, &PUBLISHER_DELETE_SEND);
             assert!(parts.carry(), "a timestamp is carried");
-            let sent = parts.options(SampleKind::Put);
+            let sent = parts.options(SampleKind::Put, parts.levels().expect("named levels"));
             assert_eq!(sent.timestamp.as_ref().map(|ts| ts.time), Some(77));
             assert!(sent.attachment.is_none());
             assert!(sent.qos.is_none(), "the publisher lays its own");
@@ -4752,18 +4828,6 @@ pub const Z_RELIABILITY_RELIABLE: z_reliability_t = 0;
 /// pico `Z_RELIABILITY_BEST_EFFORT`.
 pub const Z_RELIABILITY_BEST_EFFORT: z_reliability_t = 1;
 
-/// A caller's `z_reliability_t` as wz's.
-///
-/// INVERTED against wz's own enum: pico spells `RELIABLE = 0` /
-/// `BEST_EFFORT = 1` while wz is `BestEffort = 0` / `Reliable = 1`. Written
-/// out for exactly that reason.
-fn reliability_from_pico(r: z_reliability_t) -> Reliability {
-    match r {
-        Z_RELIABILITY_BEST_EFFORT => Reliability::BestEffort,
-        _ => Reliability::Reliable,
-    }
-}
-
 /// Read a caller-supplied `z_timestamp_t*` option field into a wz hint.
 ///
 /// # Safety
@@ -4930,7 +4994,8 @@ impl WriteSource {
 /// the options' moved values, then a put's payload, so every refusal after them has spent all
 /// three, as pico's doors drop them whatever `_z_write` answered. A set of links or a retry the
 /// door's admission refused is answered next, before the source is read, and nothing is sent; then
-/// the write is sent from its source ([`send_on_session`], [`send_on_publisher`]).
+/// the write is sent from its source ([`send_on_session`], [`send_on_publisher`]). Options stating a
+/// level its enum does not name refuse the write, `Z_EINVAL`, before anything is admitted or sent.
 ///
 /// `retry` is what a zext door stated (`DoorRetry::NONE` for none) and `stated` what a door of
 /// `crate::publication` states beside the options (`WriteStatements::none()` for none).
@@ -4961,6 +5026,12 @@ pub(crate) unsafe fn write_family(
             None
         };
         let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
+        // The levels the options state, read once: a value an enum field does not name refuses the
+        // write before anything is admitted or sent.
+        let levels = match parts.levels() {
+            Ok(levels) => levels,
+            Err(code) => return code,
+        };
         let links = match source {
             WriteSource::Session { links, .. } => links,
             WriteSource::Publisher(_) => DoorLinks::NONE,
@@ -4979,25 +5050,16 @@ pub(crate) unsafe fn write_family(
         };
         match source {
             WriteSource::Session { zs, keyexpr, .. } => {
-                let mut opts = parts.options(write.kind);
+                let mut opts = parts.options(write.kind, levels);
                 #[cfg(feature = "switch-doors")]
                 {
                     opts.links = links;
                 }
-                send_on_session(
-                    zs,
-                    keyexpr,
-                    payload,
-                    &mut opts,
-                    retry,
-                    stated,
-                    #[cfg(feature = "congestion-control-check")]
-                    parts.congestion(),
-                )
+                send_on_session(zs, keyexpr, payload, &mut opts, retry, stated)
             }
-            WriteSource::Publisher(publisher) => {
-                send_on_publisher(publisher, write.kind, payload, &parts, retry, stated)
-            }
+            WriteSource::Publisher(publisher) => send_on_publisher(
+                publisher, write.kind, payload, &parts, levels, retry, stated,
+            ),
             // The block sends with the options it stamps, carrying what the parts moved in.
             #[cfg(feature = "advanced")]
             WriteSource::Advanced(advanced) => crate::advanced_block::send_on_advanced(
@@ -5031,9 +5093,6 @@ unsafe fn send_on_session<'a>(
     opts: &mut PublishOptions<'a>,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
-    #[cfg(feature = "congestion-control-check")] congestion: Option<
-        crate::qos::z_congestion_control_t,
-    >,
 ) -> ZResult {
     #[cfg(feature = "publish-retry")]
     {
@@ -5044,10 +5103,6 @@ unsafe fn send_on_session<'a>(
     let Some(state) = session_handle(zs) else {
         return Z_ERR_NULL;
     };
-    #[cfg(feature = "congestion-control-check")]
-    if let Err(code) = crate::qos::congestion_admitted(congestion, &state.ext.policy) {
-        return code;
-    }
     // What the write states beside its options (`crate::publication`), admitted by the session it
     // is made on and laid over what the options folded. The session's policy is read only where a
     // write can state a destination.
@@ -5117,7 +5172,8 @@ unsafe fn send_on_session<'a>(
 /// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which a put
 /// then sends even where they carry nothing else. A publisher undeclared or dropped is
 /// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
-/// null pointer `Z_ERR_NULL`.
+/// null pointer `Z_ERR_NULL`. `levels` is what the options stated ([`SendParts::levels`]): none for
+/// a publisher's own doors, whose levels are its declaration's.
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher.
@@ -5127,6 +5183,7 @@ unsafe fn send_on_publisher<'a>(
     kind: SampleKind,
     payload: &[u8],
     parts: &'a SendParts,
+    levels: Option<QosLevels>,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
 ) -> ZResult {
@@ -5142,7 +5199,7 @@ unsafe fn send_on_publisher<'a>(
     }
     let mut opts =
         (kind == SampleKind::Del || retry.is_some() || stated.states_anything() || parts.carry())
-            .then(|| parts.options(kind));
+            .then(|| parts.options(kind, levels));
     #[cfg(feature = "publish-retry")]
     if let Some(opts) = &mut opts {
         opts.admission_retry = retry;
@@ -5368,17 +5425,11 @@ unsafe fn publisher_asks<'k>(
 ) -> Result<crate::session::RowAsk<'k, 'static>, ZResult> {
     let options = options.cast::<z_publisher_options_t>();
     // SAFETY: the caller's.
-    let levels = unsafe { QosLevels::declared_by(options) };
+    let levels = unsafe { QosLevels::declared_by(options) }?;
     let levels = match node {
         Some(_) => levels.addressed().ok_or(Z_EINVAL)?,
         None => levels,
     };
-    #[cfg(feature = "congestion-control-check")]
-    crate::qos::congestion_admitted(
-        // SAFETY: the caller's.
-        unsafe { options.as_ref() }.map(|options| options.congestion_control),
-        &handle.ext.policy,
-    )?;
     let bits =
         PublisherBits::of(levels, encoding.map(|encoding| encoding.packed_id)).ok_or(Z_EINVAL)?;
     #[cfg(feature = "publish-retry")]
@@ -5519,15 +5570,17 @@ pub unsafe extern "C" fn z_closure_sample_drop(closure: *mut z_moved_closure_sam
 // --- subscriber exports ----------------------------------------------------
 
 /// The traffic a subscriber declared with `options` admits: its `allowed_origin` with
-/// `locality-options-sub`, and otherwise the locality of every entity of the build
-/// (`default_locality`): `Z_LOCALITY_ANY` where it carries `local-subscriber` (what
-/// `z_subscriber_options_default` writes), and remote only without it.
+/// `locality-options-sub`, `Z_EINVAL` for a value the enum does not name, and otherwise the
+/// locality of every entity of the build (`default_locality`): `Z_LOCALITY_ANY` where it carries
+/// `local-subscriber` (what `z_subscriber_options_default` writes), and remote only without it.
 ///
 /// # Safety
 /// `options` must be null or valid.
-unsafe fn subscriber_origin(options: *const crate::session::z_subscriber_options_t) -> Locality {
+unsafe fn subscriber_origin(
+    options: *const crate::session::z_subscriber_options_t,
+) -> Result<Locality, crate::locality::FieldRefusal> {
     if options.is_null() {
-        crate::locality::default_locality!("local-subscriber")
+        Ok(crate::locality::default_locality!("local-subscriber"))
     } else {
         (*options).allowed_origin()
     }
@@ -5642,14 +5695,15 @@ unsafe fn subscriber_order(
     options: *const c_void,
     _engine: &crate::session::EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Order {
+) -> Result<crate::session::Order, crate::locality::FieldRefusal> {
     // SAFETY: the caller's.
     let closure = unsafe { adopt_sample_closure(callback.cast()) };
-    crate::session::Order::subscriber(
-        // SAFETY: the caller's.
-        unsafe { subscriber_origin(options.cast()) },
+    // SAFETY: the caller's.
+    let origin = unsafe { subscriber_origin(options.cast()) }?;
+    Ok(crate::session::Order::subscriber(
+        origin,
         subscriber_sink(closure, then),
-    )
+    ))
 }
 
 /// A subscriber's facts. pico's two keys for one subscriber, which are NOT the same one: the
@@ -7055,7 +7109,8 @@ mod tests {
             false,
             Z_RELIABILITY_RELIABLE,
             Locality::Any,
-        );
+        )
+        .expect("named levels");
         let widest = (1 << ENCODING_BITS) - 1;
         let bits = PublisherBits::of(levels, Some(widest)).expect("the widest id the bits keep");
         assert_eq!(bits.encoding(), Some(widest));
@@ -7080,7 +7135,8 @@ mod tests {
             true,
             Z_RELIABILITY_RELIABLE,
             Locality::Remote,
-        );
+        )
+        .expect("named levels");
         for encoding in [None, Some(0), Some((1 << ENCODING_BITS) - 1)] {
             let bits = PublisherBits::of(levels, encoding).expect("fits");
             assert!(!bits.timestamps(), "a publisher is declared stamping none");
@@ -7122,7 +7178,8 @@ mod tests {
             true,
             Z_RELIABILITY_RELIABLE,
             Locality::Remote,
-        );
+        )
+        .expect("named levels");
         for encoding in [None, Some(0), Some((1 << ENCODING_BITS) - 1)] {
             let bits = PublisherBits::of(levels, encoding).expect("fits");
             assert!(
@@ -7153,7 +7210,8 @@ mod tests {
             true,
             Z_RELIABILITY_RELIABLE,
             Locality::Remote,
-        );
+        )
+        .expect("named levels");
         for encoding in [None, Some(0), Some((1 << ENCODING_BITS) - 1)] {
             let bits = PublisherBits::of(levels, encoding).expect("fits");
             assert!(

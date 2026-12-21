@@ -424,17 +424,11 @@ unsafe fn querier_asks<'k>(
     let mut asked = QueryAsk::PLAIN;
     // SAFETY: the caller's: `options` is null or valid querier options.
     match unsafe { options.as_ref() } {
-        Some(options) => crate::get::state_query!(&mut asked, options),
+        Some(options) => crate::get::state_query!(&mut asked, options)?,
         None => crate::get::state_defaults(&mut asked),
     }
     let word = FilterFacts::query_word(&asked, encoding.map(|encoding| encoding.packed_id))
         .ok_or(Z_EINVAL)?;
-    #[cfg(feature = "congestion-control-check")]
-    crate::qos::congestion_admitted(
-        // SAFETY: the caller's.
-        unsafe { options.as_ref() }.map(|options| options.congestion_control),
-        &handle.ext.policy,
-    )?;
     Ok(crate::write_filter::filter_ask(
         crate::write_filter::session_mode(handle),
         Plane::Queryables {
@@ -711,13 +705,13 @@ mod tests {
         let mut defaults = QueryAsk::PLAIN;
         crate::get::state_defaults(&mut defaults);
         let mut read = QueryAsk::PLAIN;
-        crate::get::state_query!(&mut read, &options);
+        crate::get::state_query!(&mut read, &options).expect("values the enums name");
         assert_eq!(shape(&read), shape(&defaults));
         options.timeout_ms = 77;
         options.target = crate::get::Z_QUERY_TARGET_ALL_COMPLETE;
         options.is_express = true;
         let mut set = QueryAsk::PLAIN;
-        crate::get::state_query!(&mut set, &options);
+        crate::get::state_query!(&mut set, &options).expect("values the enums name");
         assert_eq!(set.parts.timeout_ms, 77);
         assert_eq!(
             set.parts.target,
@@ -1053,7 +1047,7 @@ mod handle_tests {
         options.priority = 2;
         options.is_express = true;
         let mut stated = QueryAsk::PLAIN;
-        crate::get::state_query!(&mut stated, &options);
+        crate::get::state_query!(&mut stated, &options).expect("values the enums name");
         // SAFETY: a zeroed block is a null querier.
         let mut owned: z_owned_querier_t = unsafe { core::mem::zeroed() };
         // SAFETY: every pointer is live; the options' encoding is moved into the declaration.

@@ -290,9 +290,11 @@ pub trait SessionDatagramLink: LinkReadiness {
         None
     }
 
-    /// Whether the link holds input it has already taken from its stack: a whole batch read
-    /// together with the one before it, a datagram read while the loop waited. The next step
-    /// reads it, and a wait on the stack would not see it (`input_wait`, the heap profile's).
+    /// Whether the link holds input the next step reads without a wait: a whole batch read
+    /// together with the one before it, a datagram read while the loop waited, which a wait on
+    /// the stack would not see (`input_wait`, the heap profile's), or what the program queued on
+    /// a link of its own transport, which no system tells the program of. A link that cannot read
+    /// it until another gives a buffer back holds none (`waits_for_buffer`).
     fn holds_input(&self) -> bool {
         false
     }
@@ -3516,6 +3518,16 @@ pub trait LinkListener<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::
         None
     }
 
+    /// The wait of the socket the port and the links taken on it read together, each read taking
+    /// what it finds for all of them: a `udp/` port's and a QUIC endpoint's. Told whatever the
+    /// port itself waits on now ([`Self::input_wait`], which a `udp/` port names none of while a
+    /// source waits in its book, as it may while a link is taken), so the session knows a link
+    /// that shares the socket from one whose socket is its own. `None`, the default, for a port
+    /// whose links each have their own.
+    fn links_wait(&self) -> Option<WaitOn> {
+        None
+    }
+
     /// Whether a connection lies on the port only while its wait ([`Self::input_wait`]) finds it
     /// ready, so the node asks for one only after a wait did: a stream port's queue of
     /// connections. `false` for a port whose accept does work of its own, which the node asks at
@@ -3662,6 +3674,13 @@ where
         }
     }
 
+    fn links_wait(&self) -> Option<WaitOn> {
+        match self {
+            Self::Stack(port) => port.links_wait(),
+            Self::Own(port) => port.links_wait(),
+        }
+    }
+
     fn asked_when_ready(&self) -> bool {
         match self {
             Self::Stack(port) => port.asked_when_ready(),
@@ -3731,6 +3750,10 @@ impl<B: LinkBody<N>, N: crate::link_cells::CountKind, T: LinkListener<B, N> + ?S
 
     fn input_wait(&self) -> Option<WaitOn> {
         (**self).input_wait()
+    }
+
+    fn links_wait(&self) -> Option<WaitOn> {
+        (**self).links_wait()
     }
 
     fn asked_when_ready(&self) -> bool {

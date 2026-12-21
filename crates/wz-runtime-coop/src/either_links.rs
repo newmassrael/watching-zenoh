@@ -573,6 +573,10 @@ where
         on_side!(EitherListener, self, listener => listener.input_wait())
     }
 
+    fn links_wait(&self) -> Option<WaitOn> {
+        on_side!(EitherListener, self, listener => listener.links_wait())
+    }
+
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
     }
@@ -1642,6 +1646,9 @@ mod tests {
             }
             Taken::written(HeapBody::write(place, Held(RIGHT)))
         }
+        fn links_wait(&self) -> Option<WaitOn> {
+            Some(WaitOn::Socket(7))
+        }
     }
 
     type Both = EitherLinks<First, Second<true>>;
@@ -1918,6 +1925,11 @@ mod tests {
         let listener = right().open_listener(at).expect("the second stack listens");
         assert_eq!(listener.local(), at);
         assert!(listener.input_wait().is_none());
+        assert_eq!(
+            listener.links_wait(),
+            Some(WaitOn::Socket(7)),
+            "the socket its links read is its own side's word"
+        );
         let taken = listener
             .accepted()
             .expect("the listener is whole")

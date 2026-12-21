@@ -322,6 +322,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/scout_port.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout_port/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/secure_material.rs` | S7 | |
+| `crates/wz-capi-coop/src/session_time.rs` | S7 | |
 | `crates/wz-capi-coop/src/start_window.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules.rs` | excluded: test | Test-only file by its name. |
@@ -342,6 +343,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/receive_table.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/replay_names.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/row_timers.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/scouting_clock.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_counts.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/session_holders.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/south_bound.rs` | excluded: test | Test-only file by its name. |
@@ -352,6 +354,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/advanced.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests/aggregation.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/app_listen.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/app_step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/admission_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/listener_heap.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/arena.rs` | excluded: test | Test-only file by its name. |
@@ -599,6 +602,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/lib.rs` | S7, S12 | |
 | `crates/wz-capi-pico/src/link_cause.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_facts.rs` | S7 | |
+| `crates/wz-capi-pico/src/link_lease_world.rs` | excluded: test | Tests of a session of the simulated world whose own lease is shorter than its peer's keep-alive period, held for the peer's lease under `link-lease` = `peers`; compiled only under `#[cfg(test)]` (`lib.rs`). |
 | `crates/wz-capi-pico/src/link_peer.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_properties.rs` | S7 | |
 | `crates/wz-capi-pico/src/link_reads.rs` | S7 | |
@@ -1397,6 +1401,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/handshake_axes.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_bound.rs` | S1 | |
 | `crates/wz-session-core/src/handshake_sieve.rs` | S1 | |
+| `crates/wz-session-core/src/joined_names.rs` | S3 | |
 | `crates/wz-session-core/src/peer_row.rs` | S10 | |
 | `crates/wz-session-core/src/promise_word.rs` | S1 | |
 | `crates/wz-session-core/src/promises.rs` | S1 | |

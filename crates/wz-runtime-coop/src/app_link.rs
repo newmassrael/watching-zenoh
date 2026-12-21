@@ -58,7 +58,7 @@ use wz_session_core::app_link_table::{
     AcceptRead, AppLinkKind, AppLinkTable, DatagramFacts, DatagramRead, LinkHandle, LinkInterest,
     OpenProgress, StreamRead, DATAGRAM_MAX,
 };
-use wz_session_core::app_transport::{AppTransport, ReadyAt, RowsLease, Sent, SessionTransport};
+use wz_session_core::app_transport::{AppTransport, LinkMarks, RowsLease, Sent, SessionTransport};
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::group_locator::GroupLocator;
 use wz_session_core::link::{LostCause, DEFAULT_LINK_MTU};
@@ -954,14 +954,6 @@ struct Port {
 }
 
 impl Port {
-    /// Whether the listener is asked for a link once a wait found it ready
-    /// (`LinkListener::asked_when_ready`): a link the program accepted wakes the listener's
-    /// wait, while on a transport bound to a drive thread the program hands it in between steps,
-    /// where no wait sees it come, and the listener is asked at every step.
-    fn asked_when_ready(&self) -> bool {
-        !self.held.transport.waits_are_looks()
-    }
-
     /// The link, for an open that answers only once it is up: one still under way is refused, as
     /// one not up in time is.
     fn up(self) -> Result<Held, LinkOpenError> {
@@ -1164,6 +1156,14 @@ impl Held {
         );
     }
 
+    /// Whether a read of the link answers now: the program queued input the link has not read, or
+    /// ended it, which the read after the last of that input reports. Keeps no waker, so a wait's
+    /// stands.
+    fn holds_input(&self) -> bool {
+        self.transport
+            .with(|table| table.poll_readable(self.handle, None))
+    }
+
     /// Wait up to `timeout_ms` for `awaited`: whether it came.
     fn wait_for(&self, timeout_ms: u64, awaited: Awaited) -> bool {
         until(
@@ -1265,12 +1265,12 @@ fn until(
 pub struct AppWaits {
     transport: Arc<AppTransport>,
     wake: wait::Waits,
-    /// The word the session's lent rows are marked in (`SessionLinks::lend_program_queues`):
-    /// `None` where it lent none, each of its links then in a row of the heap. It lies in the
-    /// storage the session lent its rows of, in the session's block, and every holder of the
-    /// session's waits lies in that block too, so it stands for as long as they reach it.
-    /// `None` as well where it lent more rows than a word has bits: the table is asked then.
-    ready: Option<ReadyAt>,
+    /// The words the session's links are marked in: the heap's, in the table of `transport`,
+    /// which these waits hold, and the one of the rows the session lent
+    /// (`SessionLinks::lend_program_queues`), which lies in the storage it lent them of, in the
+    /// session's block; every holder of the session's waits lies in that block too, so it stands
+    /// for as long as they reach it. A row no word marks is asked of the table.
+    marks: LinkMarks,
 }
 
 /// Move the entries of `on` that `is_ready` answers for to its front, each asked once: how many
@@ -1295,9 +1295,9 @@ impl AppWaits {
     #[cfg(test)]
     fn new(transport: Arc<AppTransport>) -> Self {
         Self {
+            marks: transport.marks(),
             transport,
             wake: wait::Waits::heap(),
-            ready: None,
         }
     }
 
@@ -1305,19 +1305,30 @@ impl AppWaits {
     /// (`SessionLinks::lend_wake`): until then each wait looks once.
     fn unwoken(transport: Arc<AppTransport>) -> Self {
         Self {
+            marks: transport.marks(),
             transport,
             wake: wait::Waits::new(),
-            ready: None,
         }
     }
 
-    /// Whether `wait`'s link may have what it waits for, told by its mark in the word `at` with no
-    /// lock: what waits for input alone, whose mark stands until a read leaves the link with none,
-    /// or on the stack's wake. Entries of another stack's are never ready here ([`Self::ready`]).
-    fn marked(&self, at: ReadyAt, wait: LinkWait) -> bool {
+    /// Whether `wait`'s link is told by a mark (`Self::marked`): the wake and another stack's
+    /// entries are, and a link whose row a word marks.
+    fn told(&self, wait: LinkWait) -> bool {
         match wait.on {
-            // SAFETY: the word stands while these waits reach it (`Self::ready`, the field).
-            WaitOn::AppLink(handle) => unsafe { at.marked(handle) },
+            // SAFETY: the words stand while these waits reach them (`Self::marks`, the field).
+            WaitOn::AppLink(handle) => unsafe { self.marks.marked(handle) }.is_some(),
+            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => true,
+        }
+    }
+
+    /// Whether `wait`'s link may have what it waits for, told by its mark with no lock: what waits
+    /// for input alone, whose mark stands until a read leaves the link with none, or on the stack's
+    /// wake. Entries of another stack's are never ready here ([`Self::ready`]), nor a link no word
+    /// marks, which the caller asks of the table (`Self::told`).
+    fn marked(&self, wait: LinkWait) -> bool {
+        match wait.on {
+            // SAFETY: as `Self::told` states.
+            WaitOn::AppLink(handle) => unsafe { self.marks.marked(handle) }.unwrap_or(false),
             WaitOn::Wake(_) => self.wake.take_woken(),
             WaitOn::Socket(_) | WaitOn::Event(_) => false,
         }
@@ -1373,9 +1384,10 @@ impl AppWaits {
 /// entries are the caller's, seen through cells.
 ///
 /// The entries are told by the marks of their rows ([`AppWaits::marked`]) with no lock, and asked
-/// of the table ([`AppWaits::ready`]), in one hold, only where a mark does not tell (the rows have
-/// no word, or an entry waits for room, which no mark stands for) or where the wait goes on to
-/// park, which keeps its waker there.
+/// of the table ([`AppWaits::ready`]), in one hold, only where a mark does not tell (a row has no
+/// word, or an entry waits for room, which no mark stands for) or where the wait goes on to park,
+/// which keeps its waker there. Whether every entry is told is read before any is: the look at the
+/// wake takes it, and one taken by a look the table's then answers would be lost.
 ///
 /// No wake is lost between the two: the program's call raises the mark and takes the waker kept
 /// in one hold of the table, and the table's look keeps the waker in another. A call before that
@@ -1390,11 +1402,11 @@ impl Look for Found<'_> {
     fn pending(&mut self, waker: Option<&core::task::Waker>) -> bool {
         let (waits, on) = (self.waits, self.on);
         self.ready = 0;
-        if let Some(at) = waits
-            .ready
-            .filter(|_| !on.iter().any(|entry| entry.get().room))
-        {
-            self.ready = to_front(on, &mut |wait| waits.marked(at, wait));
+        if on.iter().all(|entry| {
+            let wait = entry.get();
+            !wait.room && waits.told(wait)
+        }) {
+            self.ready = to_front(on, &mut |wait| waits.marked(wait));
             if waker.is_none() {
                 return self.ready == 0;
             }
@@ -1579,6 +1591,10 @@ impl StreamSocket for AppStreamSocket {
 
     fn shutdown(&self) {
         self.held.transport.release(self.held.handle);
+    }
+
+    fn holds_unread(&self) -> bool {
+        self.held.holds_input()
     }
 
     // A host parks the owner's thread until the program's calls wake it; an image has no thread to
@@ -1799,6 +1815,10 @@ impl DatagramSocket for AppDatagramSocket {
 
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, AppLinkError> {
         self.take(buf)
+    }
+
+    fn holds_datagram(&self) -> bool {
+        self.held.holds_input()
     }
 
     #[cfg(any(unix, windows))]
@@ -2537,7 +2557,10 @@ where
         self.rows = None;
         self.transport.rows = None;
         self.rows = self.transport.lend_rows(queues);
-        self.waits.ready = self.rows.as_ref().and_then(RowsLease::ready);
+        self.waits.marks = self
+            .waits
+            .marks
+            .lending(self.rows.as_ref().and_then(RowsLease::ready));
     }
 
     // The links' one wake, which every link they open and every waiter on them waits on.
@@ -2700,8 +2723,10 @@ where
         Some(WaitOn::AppLink(self.port.held.handle))
     }
 
+    // The program's accept raises the port's mark, which a step's look reads on a transport
+    // bound to the drive thread as a wait reads it on any other (`AppWaits::marked`).
     fn asked_when_ready(&self) -> bool {
-        self.port.asked_when_ready()
+        true
     }
 
     fn opening(&self) -> PortOpen {
@@ -3903,12 +3928,12 @@ mod tests {
     }
 
     /// A listener of the program's, of either kind, is asked for a link once a wait found the
-    /// program's accept, which wakes the wait; on a transport bound to a drive thread, whose
-    /// program hands its accepts in between steps where no wait sees them, it is asked at every
-    /// step. Turned red by a listener that answers either way for both
-    /// (`Port::asked_when_ready`).
+    /// program's accept, on a transport bound to a drive thread too: the accept the program
+    /// hands in between steps raises the port's mark, which the next step's look reads. Turned
+    /// red by a listener asked at every step where its transport is bound
+    /// (`AppListener::asked_when_ready` false there).
     #[test]
-    fn a_listener_is_asked_when_ready_unless_its_transport_is_bound_to_a_drive_thread() {
+    fn a_listener_is_asked_when_ready_whether_its_transport_is_bound_or_not() {
         let (_script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 64)).woken();
         let stream = links.open_listener(Locator::tcp(PEER)).expect("listening");
@@ -3922,12 +3947,12 @@ mod tests {
         assert!(datagram.asked_when_ready(), "a datagram listener, likewise");
         let word = transport.bind_drive().expect("the test's thread binds");
         assert!(
-            !stream.asked_when_ready(),
-            "a bound transport's stream listener is asked at every step"
+            stream.asked_when_ready(),
+            "a bound transport's stream listener, its accept looked for"
         );
         assert!(
-            !datagram.asked_when_ready(),
-            "and so is its datagram listener"
+            datagram.asked_when_ready(),
+            "and its datagram listener, likewise"
         );
         transport.release_drive(word);
     }
@@ -4003,6 +4028,10 @@ mod tests {
             quiet.held.as_ref().unwrap().handle,
             fed.held.as_ref().unwrap().handle,
         );
+        // A link joined is marked by its answer until a read finds it empty, as every row is.
+        for handle in [quiet, fed] {
+            let _ = transport.with(|table| table.read_datagram(handle, None, |_| ()));
+        }
         let input = |handle| LinkWait::input(WaitOn::AppLink(handle));
         let socket = LinkWait::input(WaitOn::Socket(3));
         let mut on = [input(quiet), input(fed), socket];
@@ -4731,23 +4760,28 @@ mod tests {
         (links, waits, listener)
     }
 
-    /// A look of the session's waits tells its links by the marks of the rows it lent, and takes
-    /// the table in no look that finds one or none: a port with no link accepted is not ready, one
-    /// with a link is at every look until it is taken, and neither look reads the transport. An
-    /// entry that waits for room, a session that lent more rows than a word has bits and one that
-    /// lent none ask the table, and are told the same. Turned red by waits that do not carry the
-    /// lend's word (`AppLinks::lend_program_queues`), a lend again that leaves the word of the rows
-    /// it gave back, or a look that takes the transport where the marks tell (`Found::pending`).
+    /// A look of the session's waits tells its links by the marks of their rows, the rows it lent
+    /// or, where it lent none, the heap's, and takes the table in no look that finds one or none:
+    /// a port with no link accepted is not ready, one with a link is at every look until it is
+    /// taken, and neither look reads the transport. An entry that waits for room and a session
+    /// that lent more rows than a word has bits ask the table, and are told the same. Turned red by
+    /// waits that do not carry the lend's word (`AppLinks::lend_program_queues`) or the heap's
+    /// (`AppWaits::unwoken`), a heap row raised in no word (`Rows::find_marked`), a lend again
+    /// that leaves the word of the rows it gave back, or a look that takes the transport where the
+    /// marks tell (`Found::pending`).
     #[cfg(any(unix, windows))]
     #[test]
-    fn a_look_is_told_by_the_marks_of_the_lent_rows_and_takes_no_lock() {
+    fn a_look_is_told_by_the_marks_of_the_rows_and_takes_no_lock() {
         let queue = wz_session_core::limit_binding::Quota::at_most(64);
-        for (rows, told) in [(2, true), (33, false), (0, false)] {
+        for (rows, told) in [(2, true), (33, false), (0, true)] {
             let (_room, lent) = lent_rows(rows, queue);
             let (_script, transport) = transport();
             let (mut links, waits, listener) = listening(&transport, lent);
-            assert_eq!(waits.ready.is_some(), told, "{rows} rows");
-            let on = LinkWait::input(WaitOn::AppLink(listener.port.held.handle));
+            let port = listener.port.held.handle;
+            // SAFETY: the transport and the rows lent stand past every look below.
+            let marked = |waits: &AppWaits| unsafe { waits.marks.marked(port) };
+            assert_eq!(marked(&waits).is_some(), told, "{rows} rows");
+            let on = LinkWait::input(WaitOn::AppLink(port));
             // Made inside a hold of the table where the marks tell: a look that took it would wait
             // on itself.
             let look = |wait: LinkWait| {
@@ -4769,7 +4803,11 @@ mod tests {
             let (_none, none) = lent_rows(0, queue);
             drop(listener);
             links.lend_program_queues(none);
-            assert!(links.waits().ready.is_none(), "a lend of none");
+            assert_eq!(
+                marked(&links.waits()).is_some(),
+                rows == 0,
+                "a lend of none leaves no word of the rows it gave back"
+            );
         }
     }
 

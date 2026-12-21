@@ -3931,6 +3931,24 @@ pub trait NetworkMessageGatedHook0<'f>: super::response_final::ResponseFinalHook
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::response_final::ResponseFinalHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 #[cfg(feature = "codec-response-final")]
@@ -3950,6 +3968,24 @@ pub trait NetworkMessageGatedHook0<'f> {
         _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
+    }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        _admit: &::sce_forge_runtime::codec::ChainAdmit,
+        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _rank: Option<u32>,
+        _entry: &'f [u8],
+    ) -> bool {
+        false
     }
 }
 
@@ -3974,6 +4010,24 @@ pub trait NetworkMessageGatedHook1<'f>: super::response::ResponseHook<'f> {
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::response::ResponseHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 #[cfg(feature = "codec-response")]
@@ -3993,6 +4047,24 @@ pub trait NetworkMessageGatedHook1<'f> {
         _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
+    }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        _admit: &::sce_forge_runtime::codec::ChainAdmit,
+        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _rank: Option<u32>,
+        _entry: &'f [u8],
+    ) -> bool {
+        false
     }
 }
 
@@ -4017,6 +4089,24 @@ pub trait NetworkMessageGatedHook2<'f>: super::request::RequestHook<'f> {
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::request::RequestHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 #[cfg(feature = "codec-request")]
@@ -4036,6 +4126,24 @@ pub trait NetworkMessageGatedHook2<'f> {
         _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
+    }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        _admit: &::sce_forge_runtime::codec::ChainAdmit,
+        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _rank: Option<u32>,
+        _entry: &'f [u8],
+    ) -> bool {
+        false
     }
 }
 
@@ -4060,6 +4168,24 @@ pub trait NetworkMessageGatedHook3<'f>: super::push::PushHook<'f> {
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::push::PushHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 #[cfg(feature = "codec-push")]
@@ -4079,6 +4205,24 @@ pub trait NetworkMessageGatedHook3<'f> {
         _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
+    }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        _admit: &::sce_forge_runtime::codec::ChainAdmit,
+        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _rank: Option<u32>,
+        _entry: &'f [u8],
+    ) -> bool {
+        false
     }
 }
 
@@ -4103,6 +4247,24 @@ pub trait NetworkMessageGatedHook4<'f>: super::declare::DeclareHook<'f> {
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::declare::DeclareHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 #[cfg(feature = "codec-declare")]
@@ -4122,6 +4284,24 @@ pub trait NetworkMessageGatedHook4<'f> {
         _entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
         None
+    }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        _reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        _admit: &::sce_forge_runtime::codec::ChainAdmit,
+        _entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        _rank: Option<u32>,
+        _entry: &'f [u8],
+    ) -> bool {
+        false
     }
 }
 
@@ -4168,6 +4348,30 @@ pub trait NetworkMessageHook<'f>: super::interest::InterestHook<'f> + NetworkMes
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::interest::InterestHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as NetworkMessageGatedHook0<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as NetworkMessageGatedHook1<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as NetworkMessageGatedHook2<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as NetworkMessageGatedHook3<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as NetworkMessageGatedHook4<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::oam::OamHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 impl<'f, H: ?Sized> NetworkMessageHook<'f> for H where H: super::interest::InterestHook<'f> + NetworkMessageGatedHook0<'f> + NetworkMessageGatedHook1<'f> + NetworkMessageGatedHook2<'f> + NetworkMessageGatedHook3<'f> + NetworkMessageGatedHook4<'f> + super::oam::OamHook<'f> {}
@@ -4186,6 +4390,17 @@ impl<'f, H: ?Sized + NetworkMessageHook<'f>> ::sce_forge_runtime::table::TableHo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as NetworkMessageHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn read_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) {
+        <H as NetworkMessageHook<'f>>::read_table_body(self.0, reader, admit, entry_of, rank, entry);
     }
 }
 
@@ -4319,11 +4534,15 @@ impl<'a> NetworkMessageView<'a> {
     /// [`Self::read_with`] into `_out`, the place the caller names
     /// (docs/adr/0227): each field is written there once and each body the
     /// view holds, an arm of its variant or an embedded body, is read where it
-    /// stands in `_out`, in place where `_out` holds that arm or a present
-    /// body already, as a destination read into frame after frame does. An arm
-    /// `_out` does not hold, or a gated body it holds none of, is first made
-    /// holding its body's default, so each body is read by one call, and this
-    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
+    /// 2026-12-13).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     pub fn read_into_with<H: NetworkMessageHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
@@ -4335,13 +4554,17 @@ impl<'a> NetworkMessageView<'a> {
         // byte as its own header byte (Zenoh response/request body MID
         // dispatch shape per network.c:347-364 + 220-235).
         let _peek = cursor.peek_u8();
-        // Dispatch on the tag field; each arm reads its body's view where
-        // `_out.body` holds it (docs/adr/0227), by one call: where it holds
-        // another arm, the arm is first made holding its body's default, as
-        // the eager form installs it, so the body is read in place by its read
-        // into place alone and no value read of it is reached from here
-        // (docs/adr/0227, amendment of 2026-12-13). A destination read into
-        // frame after frame holds the arm already and is read as it is. The
+        // Dispatch on the tag field; each arm makes `_out.body` hold its body's
+        // view by one call (docs/adr/0227). A body whose view is read by its
+        // value read, which its read into place stores whole, is read so and
+        // made the arm once where `_out.body` stands, whatever arm it held: no
+        // default of the body is made first (docs/adr/0227, amendment of
+        // 2026-12-18). A body whose view is read where it stands is read in
+        // place where `_out.body` holds its arm, as a destination read into
+        // frame after frame does; where it holds another, the arm is first made
+        // holding the body's default, the one payload safe Rust makes an enum
+        // hold before a body is read into it, so no value read of the body is
+        // reached from here (docs/adr/0227, amendment of 2026-12-13). The
         // default arm (when declared) carries the runtime tag value so encode
         // can round-trip it back onto the wire.
         match _peek & 0x1F {
@@ -4356,16 +4579,7 @@ impl<'a> NetworkMessageView<'a> {
                 }
             }
             #[cfg(feature = "codec-response-final")]
-            26u8 => {
-                #[allow(unreachable_patterns)]
-                if !matches!(_out.body, NetworkMessageViewVariant::CodecZenohResponseFinal(_)) {
-                    _out.body = NetworkMessageViewVariant::CodecZenohResponseFinal(ResponseFinalView::default());
-                }
-                #[allow(irrefutable_let_patterns)]
-                if let NetworkMessageViewVariant::CodecZenohResponseFinal(_b) = &mut _out.body {
-                    ResponseFinalView::read_into_with(cursor, _b, _hook);
-                }
-            }
+            26u8 => _out.body = NetworkMessageViewVariant::CodecZenohResponseFinal(ResponseFinalView::read_with(cursor, _hook)),
             #[cfg(not(feature = "codec-response-final"))]
             26u8 => cursor.fail(CodecError::VariantArmNotBuilt),
             #[cfg(feature = "codec-response")]

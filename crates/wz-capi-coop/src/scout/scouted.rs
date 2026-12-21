@@ -58,26 +58,26 @@ impl core::fmt::Display for NotStarted {
 }
 
 /// Start what `plan` states for the session `engine` holds, under `policy`, its Scouts asked on
-/// the host's sockets `S` and timed by `clock`, and hold the open for its window. Answers the
-/// thread the session connects on, none where it autoconnects to nobody: the session's, which an
-/// ABI keeps beside the session's drive and drops before it.
-pub fn start<S, K, L, C, Abi>(
-    clock: K,
+/// the host's sockets `S` and timed by the session's own clock, and hold the open for its window:
+/// the one start of a session's scouting, so it reads the time the session reads (the host's for
+/// a session on no time base) and its copy of the clock lies in a thread that holds the session.
+/// Answers the thread the session connects on, none where it autoconnects to nobody: the
+/// session's, which an ABI keeps beside the session's drive and drops before it.
+pub fn start_on_session_clock<S, L, C, Abi>(
     plan: ScoutedPlan,
     policy: &SessionPolicy,
     engine: &EngineHold<Session<L, C, Abi>>,
 ) -> Result<Option<Connecting>, NotStarted>
 where
     S: MulticastSocket + ReadableAmong + 'static,
-    K: ClockSource + Send + 'static,
     L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
+    C: ClockSource + Clone + Send + 'static,
     Abi: EngineCallbacks,
     EngineHold<Session<L, C, Abi>>: Send,
 {
     let connecting = match plan.scouting {
-        Some(scouting) => connecting::<S, K, L, C, Abi>(
-            clock,
+        Some(scouting) => connecting::<S, C, L, C, Abi>(
+            engine.clock_copy(),
             scouting,
             plan.role,
             policy,

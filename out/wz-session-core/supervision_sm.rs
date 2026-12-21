@@ -1126,7 +1126,7 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
 
     // exits [], runs [], enters [Disarmed (enter true, initial false, invokes false)], is in Disarmed
     fn sce_effect_3d16a60fb13d8322(&mut self) {
-        self.sce_entries_c5e9e830e301dccd();
+        self.policy.sce_enter_0();
         self.run.enter(SupervisionState::Disarmed);
     }
 
@@ -1137,26 +1137,14 @@ impl<A: SupervisionActions + 'static> SupervisionCompiled<A> {
 
     // exits [], runs [], enters [Expiring (enter true, initial false, invokes false)], is in Expiring
     fn sce_effect_878e676d376c8e50(&mut self) {
-        self.sce_entries_563846043db22e29();
+        self.policy.sce_enter_2();
         self.run.enter(SupervisionState::Expiring);
     }
 
     // exits [], runs [], enters [Armed (enter true, initial false, invokes false)], is in Armed
     fn sce_effect_e7cd7551c22b888d(&mut self) {
-        self.sce_entries_a6930f363efc8c3f();
-        self.run.enter(SupervisionState::Armed);
-    }
-
-    fn sce_entries_563846043db22e29(&mut self) {
-        self.policy.sce_enter_2();
-    }
-
-    fn sce_entries_a6930f363efc8c3f(&mut self) {
         self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_c5e9e830e301dccd(&mut self) {
-        self.policy.sce_enter_0();
+        self.run.enter(SupervisionState::Armed);
     }
 }
 

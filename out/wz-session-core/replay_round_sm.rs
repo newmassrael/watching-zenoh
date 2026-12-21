@@ -1202,42 +1202,26 @@ impl<A: ReplayRoundActions + 'static> ReplayRoundCompiled<A> {
 
     // exits [], runs [], enters [Answering (enter true, initial false, invokes false)], is in Answering
     fn sce_effect_9add76d964670c65(&mut self) {
-        self.sce_entries_e14f1030876ca572();
+        self.policy.sce_enter_2();
         self.run.enter(ReplayRoundState::Answering);
     }
 
     // exits [], runs [], enters [Abandoned (enter true, initial false, invokes false)], is in Abandoned
     fn sce_effect_be0e334d30835565(&mut self) {
-        self.sce_entries_b60f2a7aa5c30e6e();
+        self.policy.sce_enter_3();
         self.run.enter(ReplayRoundState::Abandoned);
     }
 
     // exits [], runs [], enters [Live (enter true, initial false, invokes false)], is in Live
     fn sce_effect_c6ac6d1704bcd7c4(&mut self) {
-        self.sce_entries_90b66a7ec5542df6();
+        self.policy.sce_enter_4();
         self.run.enter(ReplayRoundState::Live);
     }
 
     // exits [], runs [], enters [Asking (enter true, initial false, invokes false)], is in Asking
     fn sce_effect_c9236e4cb0e03732(&mut self) {
-        self.sce_entries_3bfdcf05a8b75c45();
-        self.run.enter(ReplayRoundState::Asking);
-    }
-
-    fn sce_entries_3bfdcf05a8b75c45(&mut self) {
         self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_90b66a7ec5542df6(&mut self) {
-        self.policy.sce_enter_4();
-    }
-
-    fn sce_entries_b60f2a7aa5c30e6e(&mut self) {
-        self.policy.sce_enter_3();
-    }
-
-    fn sce_entries_e14f1030876ca572(&mut self) {
-        self.policy.sce_enter_2();
+        self.run.enter(ReplayRoundState::Asking);
     }
 }
 

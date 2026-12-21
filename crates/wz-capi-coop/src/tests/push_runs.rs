@@ -495,6 +495,34 @@ fn the_repeats_of_a_frame_are_handed_in_one_delivery() {
     });
 }
 
+/// A frame's repeats are asked for in one stretch, and none is asked for past the frame's last
+/// record: one stretch for the first Push, read and kept, and one for each frame after it, of many
+/// repeats or of one. CONTROL: each Push after the first is a repeat. Turned red by a read that asks
+/// for another stretch where the frame's records ended (`Session::hand_repeats`).
+#[test]
+fn a_frame_of_repeats_is_asked_for_in_one_stretch() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let count = || heard.lock().unwrap().len();
+        let stretches = || engine.takes.stretches.load(Ordering::SeqCst);
+        router.send(Command::Push("demo/x", b"v"));
+        sim.reads_until(&engine, "the first", || count() == 1);
+        assert_eq!(stretches(), 1, "the first is asked of, and read");
+        router.send(Command::PushBatch("demo/x", 16));
+        sim.reads_until(&engine, "a frame of them", || count() == 17);
+        assert_eq!(repeats(&engine), 16, "CONTROL: each is a repeat");
+        assert_eq!(stretches(), 2, "one stretch for the frame");
+        router.send(Command::Push("demo/x", b"v"));
+        sim.reads_until(&engine, "a frame of one", || count() == 18);
+        assert_eq!(repeats(&engine), 17, "CONTROL: the last is a repeat");
+        assert_eq!(stretches(), 3, "one stretch for a frame of one");
+    });
+}
+
 /// The Pushes of a run are handed on though their link comes to owe an answer under one of them:
 /// no Push takes the room the answer waits for, so the run is asked of it by the record after its
 /// last alone. CONTROL: each Push is heard once, and all but the first are repeats. Turned red by a

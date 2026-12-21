@@ -1920,7 +1920,22 @@ pub enum SessionSampleJudge {}
     feature = "threads",
     any(feature = "quic", all(feature = "listen", feature = "serial-host"))
 ))]
-struct PortWake(wz_host_sync::in_place::Mutex<Option<core::task::Waker>>);
+struct PortWake(wz_host_sync::in_place::Mutex<PortWakers>);
+
+/// What a [`PortWake`] wakes.
+#[cfg(all(
+    feature = "threads",
+    any(feature = "quic", all(feature = "listen", feature = "serial-host"))
+))]
+struct PortWakers {
+    /// The session's wake, which its reader's seat waits on.
+    seat: Option<core::task::Waker>,
+    /// The owners of the session's faces (`direct::OwnersWake`), given once the session lies
+    /// where it stays: a link the session dialled reads a socket of its own from an owner's set,
+    /// and a send over it takes off that socket what the owner waits for.
+    #[cfg(all(wz_owners, feature = "quic"))]
+    owners: Option<core::task::Waker>,
+}
 
 #[cfg(all(
     feature = "threads",
@@ -1932,8 +1947,13 @@ impl alloc::task::Wake for PortWake {
     }
 
     fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
-        if let Some(waker) = self.0.lock().as_ref() {
-            waker.wake_by_ref();
+        let wakers = self.0.lock();
+        if let Some(seat) = &wakers.seat {
+            seat.wake_by_ref();
+        }
+        #[cfg(all(wz_owners, feature = "quic"))]
+        if let Some(owners) = &wakers.owners {
+            owners.wake_by_ref();
         }
     }
 }
@@ -1959,8 +1979,20 @@ impl PortWakeOwner {
         // contract), and is woken only while it is held.
         let waker = unsafe { wake.waker() };
         Self(alloc::sync::Arc::new(PortWake(
-            wz_host_sync::in_place::Mutex::new(Some(waker)),
+            wz_host_sync::in_place::Mutex::new(PortWakers {
+                seat: Some(waker),
+                #[cfg(all(wz_owners, feature = "quic"))]
+                owners: None,
+            }),
         )))
+    }
+
+    /// Have a port's wake reach the owners of the session's faces through `owners` as well, or
+    /// them no more with `None`: the last waker given is let go of here, woken by no port after.
+    #[cfg(all(wz_owners, feature = "quic"))]
+    fn wake_owners_with(&self, owners: Option<core::task::Waker>) {
+        let last = core::mem::replace(&mut self.0 .0.lock().owners, owners);
+        drop(last);
     }
 
     /// A waker of the cell, which any port may keep past the session.
@@ -1975,8 +2007,14 @@ impl PortWakeOwner {
 ))]
 impl Drop for PortWakeOwner {
     fn drop(&mut self) {
-        let waker = self.0 .0.lock().take();
-        drop(waker);
+        let mut wakers = self.0 .0.lock();
+        let seat = wakers.seat.take();
+        #[cfg(all(wz_owners, feature = "quic"))]
+        let owners = wakers.owners.take();
+        drop(wakers);
+        drop(seat);
+        #[cfg(all(wz_owners, feature = "quic"))]
+        drop(owners);
     }
 }
 
@@ -3598,6 +3636,10 @@ pub(crate) struct Takes {
     /// thread's delivery entered once (`repeats`).
     #[cfg(wz_push_runs)]
     pub(crate) repeat_deliveries: core::sync::atomic::AtomicUsize,
+    /// The stretches of repeats a link's read asked its run for, whether one was handed or none
+    /// was found (`repeats`).
+    #[cfg(wz_push_runs)]
+    pub(crate) stretches: core::sync::atomic::AtomicUsize,
     /// Set by a test: a link's read keeps no Push, and reads each.
     #[cfg(wz_push_runs)]
     pub(crate) repeats_off: core::sync::atomic::AtomicBool,
@@ -3815,8 +3857,8 @@ pub(crate) struct Takes {
     /// Whether an owner was held so (`Takes::owner_backs_held`).
     #[cfg(all(wz_owners, feature = "std"))]
     pub(crate) owner_back_held: core::sync::atomic::AtomicBool,
-    /// Set by a test so that each step of a face finds a send of another thread under way on the
-    /// face's link (`direct`), as a step finds one that holds the link's send half.
+    /// Set by a test so that each step of a face that took input finds a send of another thread
+    /// under way on the face's link (`direct`), as a step finds one that holds the link's send half.
     #[cfg(all(wz_owners, feature = "std", wz_face_places))]
     pub(crate) sends_under_way: core::sync::atomic::AtomicBool,
     /// The passes of the seat whose program calls an owner of the pool took to make.
@@ -14578,6 +14620,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session that is no node opens the spans of what its links declare from its first link.
         #[cfg(feature = "tracing-spans")]
         self.open_routing_spans();
+        #[cfg(all(wz_owners, feature = "quic"))]
+        if let Some(held) = self.live() {
+            if let Some(owner) = held.0.engine.port_wake.as_ref() {
+                owner.wake_owners_with(Some(self.owners_waker()));
+            }
+        }
         self.open_links(until)?;
         #[cfg(feature = "scout-answer")]
         self.begin_answering();
@@ -17109,7 +17157,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|core| {
                 tables(&core.0.app)
                     .keyexprs()
-                    .iter()
+                    .declarations()
                     .map(|(_, row)| (row.id(), String::from(row.key())))
                     .collect()
             })
@@ -17131,11 +17179,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for (_, row) in tables.write_filters().iter() {
             recorded.extend(row.own());
         }
-        let held = tables.keyexprs().iter().filter_map(|(handle, row)| {
-            let records = recorded.iter().filter(|held| **held == handle).count();
-            let program = row.holds() as isize - records as isize;
-            (program != 0).then(|| (String::from(row.key()), program))
-        });
+        let held = tables
+            .keyexprs()
+            .declarations()
+            .filter_map(|(handle, row)| {
+                let records = recorded.iter().filter(|held| **held == handle).count();
+                let program = row.holds() as isize - records as isize;
+                (program != 0).then(|| (String::from(row.key()), program))
+            });
         Some(held.collect())
     }
 
@@ -24715,6 +24766,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.clock.now_us() / 1000
     }
 
+    /// A copy of the session's own clock, for its scouting's thread, which holds the session
+    /// (`scout::scouted::start_on_session_clock`): a clock on a time base is read only while what
+    /// holds the session's word stands, so no copy goes anywhere else.
+    #[cfg(all(feature = "scout-autoconnect", feature = "open-plan"))]
+    pub(crate) fn clock_copy(&self) -> C {
+        self.lock().0.engine.clock.clone()
+    }
+
     /// The session's [`SessionApi::node_timestamp`].
     // The session's own clock, read with no stamping policy applied, as upstream's
     // `Session::new_timestamp` reads its runtime's.
@@ -26515,6 +26574,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "group")]
         self.let_groups_go();
         self.let_go_links();
+        // No port reaches the session by the waker its wake was given (`direct::OwnersWake`) once
+        // the session's fields go.
+        #[cfg(all(wz_owners, feature = "quic"))]
+        if let Some(owner) = self.dropping().engine.port_wake.as_ref() {
+            owner.wake_owners_with(None);
+        }
         // The kept publishes' places lie in the session's arena where it lends them, which the
         // state's drop gives back: they are given back first.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -26554,6 +26619,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 open::Written::Whole,
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "std", wz_owners, feature = "quic"))]
+mod port_wake_tests {
+    use super::*;
+    use crate::atomic::AtomicUsize;
+    use alloc::sync::Arc;
+    use alloc::task::Wake;
+
+    /// A waker that counts its wakes.
+    #[derive(Default)]
+    struct Counted(AtomicUsize);
+
+    impl Wake for Counted {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A port's wake ends the wait of the seat and, once the session gave them, of the owners of
+    /// its faces, and neither once the session takes it back: a port may keep its waker past the
+    /// session. Turned red by a wake that leaves the owners out (`PortWake::wake_by_ref`), whose
+    /// link then waits for its socket's next input, or by one that keeps what it was given
+    /// (`PortWakeOwner::wake_owners_with`, the owner's drop).
+    #[test]
+    fn a_ports_wake_reaches_the_seat_and_the_owners_while_the_session_lends_them() {
+        let (seat, owners) = (Arc::new(Counted::default()), Arc::new(Counted::default()));
+        let woken = || {
+            (
+                seat.0.load(Ordering::SeqCst),
+                owners.0.load(Ordering::SeqCst),
+            )
+        };
+        let held = PortWakeOwner(Arc::new(PortWake(wz_host_sync::in_place::Mutex::new(
+            PortWakers {
+                seat: Some(seat.clone().into()),
+                owners: None,
+            },
+        ))));
+        let port = held.waker();
+        port.wake_by_ref();
+        assert_eq!(woken(), (1, 0), "CONTROL: the seat alone before the owners");
+        held.wake_owners_with(Some(owners.clone().into()));
+        port.wake_by_ref();
+        assert_eq!(woken(), (2, 1), "the owners too");
+        held.wake_owners_with(None);
+        assert_eq!(Arc::strong_count(&owners), 1, "the owners' waker let go of");
+        port.wake_by_ref();
+        assert_eq!(woken(), (3, 1), "the seat alone again");
+        drop(held);
+        port.wake_by_ref();
+        assert_eq!(woken(), (3, 1), "a wake after the session reaches nothing");
+        assert_eq!(Arc::strong_count(&seat), 1, "the seat's waker let go of");
     }
 }
 

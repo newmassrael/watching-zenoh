@@ -1100,34 +1100,22 @@ impl<A: SessionFsmMulticastActions + 'static> SessionFsmMulticastCompiled<A> {
 
     // exits [], runs [], enters [LinkOpening (enter true, initial false, invokes false)], is in LinkOpening
     fn sce_effect_945e16c0f0aeda21(&mut self) {
-        self.sce_entries_3b23162f5a7c1aba();
+        self.policy.sce_enter_1();
         self.run.enter(SessionFsmMulticastState::LinkOpening);
     }
 
     // exits [], runs [], enters [Running (enter true, initial false, invokes false)], is in Running
     fn sce_effect_b388a480c90569c8(&mut self) {
-        self.sce_entries_e175f60b29e5a628();
+        self.policy.sce_enter_2();
         self.run.enter(SessionFsmMulticastState::Running);
     }
 
     // exits [], runs [], enters [Stopped (enter true, initial false, invokes false)], is in Stopped, ends, exits []
     fn sce_effect_ba87bd57e25f9321(&mut self) {
-        self.sce_entries_842e8398b3565434();
+        self.policy.sce_enter_3();
         self.run.enter(SessionFsmMulticastState::Stopped);
         self.run.end_in(SessionFsmMulticastState::Stopped);
         self.run.exit();
-    }
-
-    fn sce_entries_3b23162f5a7c1aba(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_842e8398b3565434(&mut self) {
-        self.policy.sce_enter_3();
-    }
-
-    fn sce_entries_e175f60b29e5a628(&mut self) {
-        self.policy.sce_enter_2();
     }
 }
 

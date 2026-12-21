@@ -50,7 +50,7 @@ use crate::app_link_table::{
     LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend, Retired, SendGate, SendStep,
 };
 #[cfg(target_has_atomic = "ptr")]
-use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, ReadyWord, RunKeep};
+use crate::app_link_table::{KeepsStorage, KeptQueues, LentQueues, MarkedIn, ReadyWord, RunKeep};
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
 use crate::limits::SessionLimits;
@@ -609,6 +609,56 @@ impl ReadyAt {
     }
 }
 
+/// Where a session's links are marked while they have something to read: the word of the table's
+/// rows of the heap ([`AppTransport::marks`]) and the word of the run of rows the session lent
+/// ([`RowsLease::ready`]), so a look at its links reads their marks with no lock, whichever rows
+/// they lie in.
+#[cfg(target_has_atomic = "ptr")]
+#[derive(Clone, Copy)]
+pub struct LinkMarks {
+    heap: ReadyAt,
+    lent: Option<ReadyAt>,
+}
+
+#[cfg(target_has_atomic = "ptr")]
+impl LinkMarks {
+    /// These marks, the session's lent rows marked in `lent`, `None` while it lent none or lent
+    /// more rows than a word has bits.
+    pub fn lending(self, lent: Option<ReadyAt>) -> Self {
+        Self { lent, ..self }
+    }
+
+    /// Whether the session's link of `handle` may have something to read ([`ReadyAt::marked`]),
+    /// or `None` where no word marks its row: a row of the heap past its word's bits, or one of a
+    /// run lent with no word, which the table is asked for.
+    ///
+    /// # Safety
+    /// The transport the marks were read of stands, and the storage the session's rows were lent
+    /// of: the lease is held, or the storage's memory is.
+    pub unsafe fn marked(self, handle: LinkHandle) -> Option<bool> {
+        match ReadyWord::marked_in(handle) {
+            // SAFETY: the word lies in the transport's table, which the caller keeps standing.
+            MarkedIn::Heap => Some(unsafe { self.heap.marked(handle) }),
+            // SAFETY: the caller's.
+            MarkedIn::Run => self.lent.map(|at| unsafe { at.marked(handle) }),
+            MarkedIn::Table => None,
+        }
+    }
+}
+
+#[cfg(target_has_atomic = "ptr")]
+impl AppTransport {
+    /// The marks of the links of a session that opens them over this transport and lent it no
+    /// rows yet ([`LinkMarks::lending`]): the heap's word, which stands for as long as this
+    /// transport does.
+    pub fn marks(&self) -> LinkMarks {
+        LinkMarks {
+            heap: ReadyAt(self.with(|table| table.heap_ready_word())),
+            lent: None,
+        }
+    }
+}
+
 // SAFETY: the lease reaches the ready word alone beside its transport, and the word is atomic, so
 // any thread may look at it; the rest is the transport's, which is shared across threads.
 #[cfg(target_has_atomic = "ptr")]
@@ -1078,6 +1128,54 @@ mod tests {
         let long = over().lend_rows(unsafe { long.kept_by(()) });
         assert!(long.expect("33 rows lent").ready().is_none());
         drop(lease);
+    }
+
+    /// The links of a session that lent no rows are told by the word of the heap's rows, however
+    /// often it is asked, until each is read: a link the first of whose bytes came is marked and
+    /// the other is not, and a read that leaves it nothing lowers its mark. A row of the heap past
+    /// the word's bits is told by none, and asked of the table. Turned red by a row of the heap
+    /// raised in no word (`Rows::find_marked`), a heap word whose bit is another row's, or a row
+    /// past the bits given one of them (`ReadyWord::marked_in`).
+    #[test]
+    fn the_heap_s_links_are_told_by_their_word_until_they_are_read() {
+        let (_calls, transport) = transport();
+        let transport = Arc::new(transport);
+        let session = SessionTransport {
+            transport: Arc::clone(&transport),
+            queue: Quota::at_most(64),
+            rows: None,
+        };
+        let dial = || {
+            let dial = session
+                .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
+                .expect("a row of the heap");
+            let _ = transport.with(|table| table.read_stream(dial, &mut [0u8; 8], None));
+            dial
+        };
+        let (first, second) = (dial(), dial());
+        let marks = transport.marks();
+        // SAFETY: the transport stands past every look below, and no row was lent.
+        let marked = |link| unsafe { marks.marked(link) };
+        assert_eq!(marked(first), Some(false), "CONTROL: nothing came");
+        transport.received(first, b"abc", None).unwrap();
+        for _ in 0..2 {
+            assert_eq!((marked(first), marked(second)), (Some(true), Some(false)));
+        }
+        let _ = transport.with(|table| table.read_stream(first, &mut [0u8; 8], None));
+        assert_eq!(marked(first), Some(false), "read empty");
+
+        let mut past = second;
+        // Rows 2 to 32: the last is the first past the word's bits.
+        for _ in 2..=u32::BITS {
+            past = dial();
+        }
+        transport.received(past, b"abc", None).unwrap();
+        assert_eq!(marked(past), None, "a row past the word's bits");
+        assert_eq!(
+            marked(first),
+            Some(false),
+            "CONTROL: its bit is no other row's"
+        );
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never

@@ -1396,7 +1396,7 @@ pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_fo
 /// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait DeclareHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::ext_entry::ExtEntryHook<'f> + super::decl_kexpr::DeclKexprHook<'f> + super::undecl_kexpr::UndeclKexprHook<'f> + super::decl_subscriber::DeclSubscriberHook<'f> + super::undecl_subscriber::UndeclSubscriberHook<'f> + super::decl_queryable::DeclQueryableHook<'f> + super::undecl_queryable::UndeclQueryableHook<'f> + super::decl_token::DeclTokenHook<'f> + super::undecl_token::UndeclTokenHook<'f> + super::decl_final::DeclFinalHook<'f> {
+pub trait DeclareHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::shared_bodies::SetBodiesHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::decl_kexpr::DeclKexprHook<'f> + super::undecl_kexpr::UndeclKexprHook<'f> + super::decl_subscriber::DeclSubscriberHook<'f> + super::undecl_subscriber::UndeclSubscriberHook<'f> + super::decl_queryable::DeclQueryableHook<'f> + super::undecl_queryable::UndeclQueryableHook<'f> + super::decl_token::DeclTokenHook<'f> + super::undecl_token::UndeclTokenHook<'f> + super::decl_final::DeclFinalHook<'f> {
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -1439,9 +1439,36 @@ pub trait DeclareHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::ext_entry::ExtEntryHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::decl_kexpr::DeclKexprHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::undecl_kexpr::UndeclKexprHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::decl_subscriber::DeclSubscriberHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::undecl_subscriber::UndeclSubscriberHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::decl_queryable::DeclQueryableHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::undecl_queryable::UndeclQueryableHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::decl_token::DeclTokenHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::undecl_token::UndeclTokenHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::decl_final::DeclFinalHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
-impl<'f, H: ?Sized> DeclareHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::ext_entry::ExtEntryHook<'f> + super::decl_kexpr::DeclKexprHook<'f> + super::undecl_kexpr::UndeclKexprHook<'f> + super::decl_subscriber::DeclSubscriberHook<'f> + super::undecl_subscriber::UndeclSubscriberHook<'f> + super::decl_queryable::DeclQueryableHook<'f> + super::undecl_queryable::UndeclQueryableHook<'f> + super::decl_token::DeclTokenHook<'f> + super::undecl_token::UndeclTokenHook<'f> + super::decl_final::DeclFinalHook<'f> {}
+impl<'f, H: ?Sized> DeclareHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::shared_bodies::SetBodiesHook<'f> + super::ext_entry::ExtEntryHook<'f> + super::decl_kexpr::DeclKexprHook<'f> + super::undecl_kexpr::UndeclKexprHook<'f> + super::decl_subscriber::DeclSubscriberHook<'f> + super::undecl_subscriber::UndeclSubscriberHook<'f> + super::decl_queryable::DeclQueryableHook<'f> + super::undecl_queryable::UndeclQueryableHook<'f> + super::decl_token::DeclTokenHook<'f> + super::undecl_token::UndeclTokenHook<'f> + super::decl_final::DeclFinalHook<'f> {}
 
 /// A `DeclareHook` as the hook the table of `DeclareView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
@@ -1457,6 +1484,17 @@ impl<'f, H: ?Sized + DeclareHook<'f>> ::sce_forge_runtime::table::TableHook<'f> 
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as DeclareHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn read_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) {
+        <H as DeclareHook<'f>>::read_table_body(self.0, reader, admit, entry_of, rank, entry);
     }
 }
 
@@ -1538,8 +1576,13 @@ pub const DECLARE_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce
 #[allow(dead_code)]
 pub type DeclareExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-// The chain `extensions` is scanned by the rule other chains of its set state
-// alike, printed once in the set's module of shared bodies (docs/adr/0225, D3).
+
+/// The rule of the site of the chain `extensions` (docs/adr/0225, D7): the site
+/// its entries are shown to a hook at, and the places of its scan, of what
+/// it admits and of the slot and the kind its view keeps and notes the
+/// entry of each rank by, which the view's read hands the walk of its hook.
+const DECLARE_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&DECLARE_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_159E8B5BA50DC0EC));
+
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1616,11 +1659,15 @@ impl<'a> DeclareView<'a> {
     /// [`Self::read_with`] into `_out`, the place the caller names
     /// (docs/adr/0227): each field is written there once and each body the
     /// view holds, an arm of its variant or an embedded body, is read where it
-    /// stands in `_out`, in place where `_out` holds that arm or a present
-    /// body already, as a destination read into frame after frame does. An arm
-    /// `_out` does not hold, or a gated body it holds none of, is first made
-    /// holding its body's default, so each body is read by one call, and this
-    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
+    /// 2026-12-13).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     pub fn read_into_with<H: DeclareHook<'a>>(cursor: &mut SceReader<'a>, _out: &mut Self, _hook: &mut H) {
@@ -1645,19 +1692,24 @@ impl<'a> DeclareView<'a> {
         let extensions: Option<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>;
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &super::shared_bodies::CHAIN_ADMIT_A85E52E045513ADA, &DECLARE_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::nothing(), None);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, DECLARE_EXTENSIONS_SITE_RULE, &mut _keep);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
         }
         let _peek = cursor.peek_u8();
-        // Dispatch on the tag field; each arm reads its body's view where
-        // `_out.body` holds it (docs/adr/0227), by one call: where it holds
-        // another arm, the arm is first made holding its body's default, as
-        // the eager form installs it, so the body is read in place by its read
-        // into place alone and no value read of it is reached from here
-        // (docs/adr/0227, amendment of 2026-12-13). A destination read into
-        // frame after frame holds the arm already and is read as it is. The
+        // Dispatch on the tag field; each arm makes `_out.body` hold its body's
+        // view by one call (docs/adr/0227). A body whose view is read by its
+        // value read, which its read into place stores whole, is read so and
+        // made the arm once where `_out.body` stands, whatever arm it held: no
+        // default of the body is made first (docs/adr/0227, amendment of
+        // 2026-12-18). A body whose view is read where it stands is read in
+        // place where `_out.body` holds its arm, as a destination read into
+        // frame after frame does; where it holds another, the arm is first made
+        // holding the body's default, the one payload safe Rust makes an enum
+        // hold before a body is read into it, so no value read of the body is
+        // reached from here (docs/adr/0227, amendment of 2026-12-13). The
         // default arm (when declared) carries the runtime tag value so encode
         // can round-trip it back onto the wire.
         match _peek & 0x1F {
@@ -1669,14 +1721,7 @@ impl<'a> DeclareView<'a> {
                     DeclKexprView::read_into_with(cursor, _b, _hook);
                 }
             }
-            1u8 => {
-                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclKexpr(_)) {
-                    _out.body = DeclareViewVariant::CodecZenohUndeclKexpr(UndeclKexprView::default());
-                }
-                if let DeclareViewVariant::CodecZenohUndeclKexpr(_b) = &mut _out.body {
-                    UndeclKexprView::read_into_with(cursor, _b, _hook);
-                }
-            }
+            1u8 => _out.body = DeclareViewVariant::CodecZenohUndeclKexpr(UndeclKexprView::read_with(cursor, _hook)),
             2u8 => {
                 if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclSubscriber(_)) {
                     _out.body = DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView::default());
@@ -1685,14 +1730,7 @@ impl<'a> DeclareView<'a> {
                     DeclSubscriberView::read_into_with(cursor, _b, _hook);
                 }
             }
-            3u8 => {
-                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclSubscriber(_)) {
-                    _out.body = DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView::default());
-                }
-                if let DeclareViewVariant::CodecZenohUndeclSubscriber(_b) = &mut _out.body {
-                    UndeclSubscriberView::read_into_with(cursor, _b, _hook);
-                }
-            }
+            3u8 => _out.body = DeclareViewVariant::CodecZenohUndeclSubscriber(UndeclSubscriberView::read_with(cursor, _hook)),
             4u8 => {
                 if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclQueryable(_)) {
                     _out.body = DeclareViewVariant::CodecZenohDeclQueryable(DeclQueryableView::default());
@@ -1701,14 +1739,7 @@ impl<'a> DeclareView<'a> {
                     DeclQueryableView::read_into_with(cursor, _b, _hook);
                 }
             }
-            5u8 => {
-                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclQueryable(_)) {
-                    _out.body = DeclareViewVariant::CodecZenohUndeclQueryable(UndeclQueryableView::default());
-                }
-                if let DeclareViewVariant::CodecZenohUndeclQueryable(_b) = &mut _out.body {
-                    UndeclQueryableView::read_into_with(cursor, _b, _hook);
-                }
-            }
+            5u8 => _out.body = DeclareViewVariant::CodecZenohUndeclQueryable(UndeclQueryableView::read_with(cursor, _hook)),
             6u8 => {
                 if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclToken(_)) {
                     _out.body = DeclareViewVariant::CodecZenohDeclToken(DeclTokenView::default());
@@ -1717,35 +1748,12 @@ impl<'a> DeclareView<'a> {
                     DeclTokenView::read_into_with(cursor, _b, _hook);
                 }
             }
-            7u8 => {
-                if !matches!(_out.body, DeclareViewVariant::CodecZenohUndeclToken(_)) {
-                    _out.body = DeclareViewVariant::CodecZenohUndeclToken(UndeclTokenView::default());
-                }
-                if let DeclareViewVariant::CodecZenohUndeclToken(_b) = &mut _out.body {
-                    UndeclTokenView::read_into_with(cursor, _b, _hook);
-                }
-            }
-            26u8 => {
-                if !matches!(_out.body, DeclareViewVariant::CodecZenohDeclFinal(_)) {
-                    _out.body = DeclareViewVariant::CodecZenohDeclFinal(DeclFinalView::default());
-                }
-                if let DeclareViewVariant::CodecZenohDeclFinal(_b) = &mut _out.body {
-                    DeclFinalView::read_into_with(cursor, _b, _hook);
-                }
-            }
-            other => {
-                if let DeclareViewVariant::Default { tag: _t, .. } = &mut _out.body {
-                    *_t = DeclareUnknownTag(other);
-                } else {
-                    _out.body = DeclareViewVariant::Default {
-                        tag: DeclareUnknownTag(other),
-                        body: DeclFinalView::default(),
-                    };
-                }
-                if let DeclareViewVariant::Default { body: _b, .. } = &mut _out.body {
-                    DeclFinalView::read_into_with(cursor, _b, _hook);
-                }
-            }
+            7u8 => _out.body = DeclareViewVariant::CodecZenohUndeclToken(UndeclTokenView::read_with(cursor, _hook)),
+            26u8 => _out.body = DeclareViewVariant::CodecZenohDeclFinal(DeclFinalView::read_with(cursor, _hook)),
+            other => _out.body = DeclareViewVariant::Default {
+                tag: DeclareUnknownTag(other),
+                body: DeclFinalView::read_with(cursor, _hook),
+            },
         }
         _out.header = header;
         _out.interest_id = interest_id.into();

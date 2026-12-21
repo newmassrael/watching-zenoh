@@ -87,7 +87,7 @@ use crate::result::ZEXT_ERR_POLICY_OFF;
     feature = "publisher-settings"
 ))]
 use crate::result::ZEXT_ERR_UNSUPPORTED;
-#[cfg(any(feature = "publication-options", feature = "publisher-settings"))]
+#[cfg(feature = "publication-options")]
 use crate::result::Z_EINVAL;
 #[cfg(feature = "publication-options")]
 use crate::result::Z_ERR_NULL;
@@ -542,33 +542,24 @@ impl StatedQos {
             return Err(ZEXT_ERR_UNSUPPORTED);
         }
         let named = |bit: u32| stated & bit != 0;
+        // Each member read by the conversion its zenoh-pico option field is read by.
+        use crate::c_enum::PicoEnum;
         let congestion_control = if named(ZEXT_QOS_CONGESTION_CONTROL) {
-            Some(
-                match crate::c_enum::PicoEnum::from(bytes.congestion_control) {
-                    crate::qos::Z_CONGESTION_CONTROL_DROP => CongestionControl::Drop,
-                    crate::qos::Z_CONGESTION_CONTROL_BLOCK => CongestionControl::Block,
-                    _ => return Err(Z_EINVAL),
-                },
-            )
+            Some(crate::qos::congestion_of(PicoEnum::from(
+                bytes.congestion_control,
+            ))?)
         } else {
             None
         };
-        // zenoh-pico's priorities are 1 (real time) to 7 (background); 0 is zenoh's own control
-        // traffic, which no C option names.
         let priority = if named(ZEXT_QOS_PRIORITY) {
-            match bytes.priority {
-                1..=7 => Some(Priority::from_wire(bytes.priority)),
-                _ => return Err(Z_EINVAL),
-            }
+            Some(crate::qos::priority_of(PicoEnum::from(bytes.priority))?)
         } else {
             None
         };
         let reliability = if named(ZEXT_QOS_RELIABILITY) {
-            Some(match crate::c_enum::PicoEnum::from(bytes.reliability) {
-                crate::pubsub::Z_RELIABILITY_RELIABLE => Reliability::Reliable,
-                crate::pubsub::Z_RELIABILITY_BEST_EFFORT => Reliability::BestEffort,
-                _ => return Err(Z_EINVAL),
-            })
+            Some(crate::qos::reliability_of(PicoEnum::from(
+                bytes.reliability,
+            ))?)
         } else {
             None
         };

@@ -1071,27 +1071,19 @@ impl<A: StreamActivationActions + 'static> StreamActivationCompiled<A> {
 
     // exits [], runs [], enters [Delaying (enter true, initial false, invokes false)], is in Delaying
     fn sce_effect_58772903f50fedfe(&mut self) {
-        self.sce_entries_995502d59946c5ca();
+        self.policy.sce_enter_1();
         self.run.enter(StreamActivationState::Delaying);
     }
 
     // exits [], runs [], enters [Active (enter true, initial false, invokes false)], is in Active
     fn sce_effect_76799d2116443fcb(&mut self) {
-        self.sce_entries_cb6211d747a1f6a5();
+        self.policy.sce_enter_3();
         self.run.enter(StreamActivationState::Active);
     }
 
     // exits [], runs [], enters [], is in Inactive
     fn sce_effect_be488c569033c7c5(&mut self) {
         self.run.enter(StreamActivationState::Inactive);
-    }
-
-    fn sce_entries_995502d59946c5ca(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_cb6211d747a1f6a5(&mut self) {
-        self.policy.sce_enter_3();
     }
 }
 

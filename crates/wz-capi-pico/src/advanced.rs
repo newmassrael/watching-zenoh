@@ -470,19 +470,23 @@ unsafe fn advanced_publisher_options<'a>(
         return Ok(out);
     }
     if (*options).cache.is_enabled {
-        // R2596 — the three reply-QoS fields are READ now, through PICO's own
-        // converters: its `Z_CONGESTION_CONTROL_BLOCK` is 1 where zenoh-c's is
-        // 0, so the sibling ABI's mapping would invert the meaning. pico
-        // applies these per reply itself
-        // (`vendor/zenoh-pico/src/collections/advanced_cache.c`), and until now
-        // wz read none of them.
+        // The three reply-QoS fields are read through PICO's own conversions: its
+        // `Z_CONGESTION_CONTROL_BLOCK` is 1 where zenoh-c's is 0, so the sibling ABI's mapping
+        // would invert the meaning. pico applies these per reply itself
+        // (`vendor/zenoh-pico/src/collections/advanced_cache.c`). A value an enum does not name
+        // refuses the declaration, `Z_EINVAL`; both are read before one judgement, so the refusal
+        // is one path.
+        let (Ok(priority), Ok(congestion_control)) = (
+            crate::qos::priority_of((*options).cache.priority),
+            crate::qos::congestion_of((*options).cache.congestion_control),
+        ) else {
+            return Err(crate::result::Z_EINVAL);
+        };
         out.cache = Some(CacheConfig {
             max_samples: (*options).cache.max_samples.max(1),
             replies_config: RepliesConfig {
-                priority: crate::qos::priority_from_pico((*options).cache.priority),
-                congestion_control: crate::qos::congestion_from_pico(
-                    (*options).cache.congestion_control,
-                ),
+                priority,
+                congestion_control,
                 is_express: (*options).cache.is_express,
             },
         });
@@ -695,15 +699,6 @@ pub(crate) unsafe fn declare_advanced_publisher(
             )
         };
         let declared = (inner, encoding);
-        // The cache's; the publisher's is its door's.
-        #[cfg(feature = "congestion-control-check")]
-        if !options.is_null() {
-            let cache = &(*options).cache;
-            let stated = cache.is_enabled.then_some(cache.congestion_control);
-            if let Err(code) = crate::qos::congestion_admitted(stated, &handle.ext.policy) {
-                return code;
-            }
-        }
         // The publisher lies in a place of its session's, taken before anything is declared, so a
         // session with every place held refuses it and declares nothing, as pico answers a
         // publisher its heap cannot hold.

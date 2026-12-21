@@ -597,6 +597,26 @@ pub trait QueryValueZbufHook<'f>: super::query_value::QueryValueHook<'f> + super
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::query_value::QueryValueHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::encoding::EncodingHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::zbuf_slice::ZbufSliceHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 impl<'f, H: ?Sized> QueryValueZbufHook<'f> for H where H: super::query_value::QueryValueHook<'f> + super::encoding::EncodingHook<'f> + super::zbuf_slice::ZbufSliceHook<'f> {}
@@ -615,6 +635,17 @@ impl<'f, H: ?Sized + QueryValueZbufHook<'f>> ::sce_forge_runtime::table::TableHo
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as QueryValueZbufHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn read_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) {
+        <H as QueryValueZbufHook<'f>>::read_table_body(self.0, reader, admit, entry_of, rank, entry);
     }
 }
 

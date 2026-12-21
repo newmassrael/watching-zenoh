@@ -1,0 +1,11 @@
+title = "the send's layers taken to zenoh-pico's four, none added"
+design = "docs/size/steps/stack-paths.md"
+section = "4.3"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd"]
+owner = "stack-paths-1221"
+# Replacement ST, step 3. A put passes 14 frames from the door to the socket, zenoh-pico 4
+# (stack-paths.md 4.3); the layers that go are named in that section before the first step.
+estimate = [0, 2000]
+after = ["ST-2"]

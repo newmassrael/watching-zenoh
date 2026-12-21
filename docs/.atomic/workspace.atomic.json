@@ -8487,6 +8487,323 @@
       "carry_forward_bullets": [
         "Two lease tests of the heap-at-open step 4 branch run on this fix once that branch is rebased onto main."
       ]
+    },
+    "Round 6740": {
+      "decision_summary": "Refuse a C enum option outside its domain at the API boundary of both C ABIs (owner, 2026-12-21).\n- Each enum option (congestion, priority, reliability, locality, consolidation, query target) is read once by one fallible conversion; a value the enum does not name returns Z_EINVAL before anything is sent or declared. NULL options keep their defaults.\n- A publisher is checked once when declared, so its puts read nothing again; values moved into a refused call are still consumed.\n- This departs from the pico preset only for undefined input, which pico maps silently; the congestion-control-check policy and its capability are retired with the old silent mappings.\n- Kind: a fix by the owner's ruling, judged by correctness, with bytes minimised before it is taken.",
+      "changes_bullets": [
+        "crates/wz-capi-pico: congestion_of, priority_of, reliability_of, locality_of, consolidation_of and the target conversion; FieldRefusal (NoField in builds without locality fields); refusal tests.",
+        "crates/wz-capi-c: the same conversions, QueryFields::stated shared by get and querier; link-free refusal tests.",
+        "Retired: congestion-control-check capability and policy, with congestion_from_pico, congestion_admitted, priority_from_pico, reliability_from_pico, locality_from_pico, named_consolidation, SendParts::congestion and the C twins.",
+        "PicoSession no longer copies the entity key rule; liveliness and query read it from the lent handle (a dead field in one feature form since the advanced publisher declared through its door).",
+        "docs/logic-census files.md: a row for the pico lease test world.",
+        "docs/abi/pending: two meaning records and two break records."
+      ],
+      "verification_bullets": [
+        "Named refusal tests: pico lib and it (every door refuses, a refused write is not sent), capi-c lib and it in the default, advanced,group and no-unstable forms: all pass.",
+        "clippy -D warnings --all-targets on wz-capi-pico (three forms), wz-capi-c (three forms), wz-session-core, wz-capi-core, wz-conformance-build: rc 0.",
+        "Static gates 14, wz-verify facade, prose, deterministic and fact_owner --check: rc 0.",
+        "size-verdict of the merged tip against b6017161d0: nostd +240, pdef +112, api +272, ship +248 flash; RAM +0 on all four (before the byte steps, against 12aab58339: +368, +288, +288, +216).",
+        "logic_census_coverage_gate --check: 0 after the row for the pico lease test world."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "publish_stated is the largest symbol of the growth in api and ship (427 and 468 B); a further step may fold its refusal path.",
+        "The capi-c integration tests on a link-free session no longer count that nothing reached a subscriber; the pico simulated-world tests still count delivery."
+      ]
+    },
+    "Round 6741": {
+      "decision_summary": "Fix a Miri-found data race and uninitialised read on a key expression's count in the session tables.\n- A slot of the key expression table now holds its head (count, id, links, key length, table) beside the row, in a repr(C) cell with the head first; putting or taking the row writes no head byte, and the count is written only atomically.\n- A holder keeps the head's address, so a hold that outlived its row's withdrawal reads only the count (count_at).\n- Tables with no head use a zero-sized head and keep their code and layout.\n- Kind: defect fix, judged by correctness; bytes minimised over three steps.",
+      "changes_bullets": [
+        "crates/wz-session-core: slot_map RowCell, SlotHead and SlotCell, head_in lookup; session_tables KeyexprHead with an atomic count; tests for the two-thread release of a stale hold and for the head bytes kept through rows.",
+        "crates/wz-capi-coop, wz-capi-core: walk declarations through declarations(); wz-capi-pico keyexpr retain reads count_at.",
+        "deploy/fact_owners.json and docs/deterministic-tests/system-layer.tsv rows."
+      ],
+      "verification_bullets": [
+        "Miri: the new two-thread test raced a non-atomic count write against a count read on origin/main; the retracted declarations test read an uninitialised count; both green on the fix, with the slot head test (3 passed, strict provenance).",
+        "Native: wz-session-core session_tables:: 287 and slot_map:: 87; wz-capi-pico keyexpr 46.",
+        "clippy -D warnings: wz-session-core default and storage-profile,session-slot,bounded-heapless; wz-capi-core, wz-capi-coop, wz-capi-pico.",
+        "Static gates and wz-verify facade, prose, deterministic and fact_owner --check: 0.",
+        "size-verdict against 4c195d9b66: nostd +80, pdef -160, api -96, ship +0 flash; RAM +0 on all four (first form +192, +304, -160, +264)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Static policy's rows_at_mut still makes a mutable borrow of a whole column, the class of the session tables aliasing fix; and KeyHold head, mapping_id and the pico facts still form a shared reference to the facts, sound only on a live hold."
+      ]
+    },
+    "Round 6742": {
+      "decision_summary": "Step 1 of the receive's per-message replacement: a Push reads its face once, where its lend finds it, and the peer's class and link come with it.",
+      "changes_bullets": [
+        "lend_push and project_push write the peer's class and link into came with the plan; hand_sample_held reads them, peer_class and peer_link are gone; a received put is handed by the one step after it."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2232 passed, 14 known, 0 new, at d29e42e7ee (two_faces_are_processed_in_parallel stalled once under load and passed alone); forms 6/6 pass; lane: link_sets world 7, declared_put 3 passed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Measured on 38a6bd7111: nostd -56, pdef -112, api +0, ship +0, RAM +0; steps 2 to 5 of rx-per-message follow."
+      ]
+    },
+    "Round 6743": {
+      "decision_summary": "A face's slot try and the ranked lock try are compiled only in the builds that call them.",
+      "changes_bullets": [
+        "try_slot and form::try_lock_ranked follow the cfg union of their callers, so the std and router forms of capi-coop no longer carry dead bodies."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2232 passed, 14 known, 0 new, at bd2a4b0011 (a_face_given_back_while_a_send_holds_its_link stalled once and passed alone); 2 unit(s): 2 pass, 0 fail, 0 not measured, 0 skipped; lane: clippy std, router and default forms rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Repays the main red the one-read step 2b-2 left in two non-default forms."
+      ]
+    },
+    "Round 6744": {
+      "decision_summary": "wz moves its SCE pin to 46a07cb795, whose generated chains say by type that no hook looks at a body.",
+      "changes_bullets": [
+        "vendor/sce moves to 46a07cb795; out/ is regenerated (90 files); the codecs say no chain hook looks at a body, and the session core's chain admission says so in one blanket impl."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at a4d11cd5a7; forms 2/2 rc 0; size nostd -1410, pdef -2310, api -2314, ship -2552 B, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Lands the SCE fix the owner approved: every image shrinks, none grows."
+      ]
+    },
+    "Round 6745": {
+      "decision_summary": "A link's Close says where it was sent and why, and the peer that took it says so too.",
+      "changes_bullets": [
+        "Debug lines at every place a Close is sent, where one is received, where a session tells its links their end, and where a peer end is decided; none in a build without log."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 2395c92d1f; forms 6/6 rc 0; size nostd, pdef, api 0 B, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Gives the Windows multi-thread drop red the lines that name which side closed and why."
+      ]
+    },
+    "Round 6746": {
+      "decision_summary": "The receive's structural replacement takes steps 4, 5a and 5b: a repeat walks no copy of its kept sample and marks its callback's thread only where supervision asks.",
+      "changes_bullets": [
+        "RX-4 moves the repeat's hand-out to the receive walk; RX-5'a marks a callback's thread only in supervision builds; RX-5'b keeps a repeated Push's facts, not its sample; design notes follow the code."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 743b637c7d; 30 unit(s): 30 pass, 0 fail, 0 not measured, 0 skipped; size nostd -184, pdef -528, api -492, ship -588 B; RAM -8, -32, -32, -32 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement rx-per-message, steps 4, 5a and 5b; register rows rx-per-message-4, -5a and -5b."
+      ]
+    },
+    "Round 6747": {
+      "decision_summary": "A driven session's empty step takes no lock and walks no row: a resting face has no dial, and a port no longer asks when ready.",
+      "changes_bullets": [
+        "Port::asked_when_ready goes; face_entries reads a resting face as one with no dial, so a wait no longer re-enters the session entry under its lock; engine tests open app links the way the products do."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2235 passed, 14 known, 0 new, at df7e2b0544; forms 30/30 rc 0; size +0, +0, +0, +0 B, RAM 0; at_rest tests count 0 takes, 0 face passes, 0 session turns over 8 empty steps."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement step-at-rest, steps 1 and 2 (register rows rest-1, rest-2)."
+      ]
+    },
+    "Round 6748": {
+      "decision_summary": "The multi-thread engine's step and chain-buffer defects and its lock check are fixed.",
+      "changes_bullets": [
+        "A step is due at once while a link's queue holds input; a face waiting for a chain buffer hears one came back; a kept chain is cut only for a message its link takes; the lockset check counts every lock a thread holds."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2239 passed, 14 known, 0 new, at ac66627862; 30 unit(s): 30 pass, 0 fail, 0 not measured, 0 skipped; size nostd +16, pdef +80, api +48, ship +48 B, RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fixes, judged on correctness; the bytes are the defect fixes' own."
+      ]
+    },
+    "Round 6749": {
+      "decision_summary": "A link reads its lease and keep-alives off a word, and a send reads its lease only where it may wait: no facts lock on a put.",
+      "changes_bullets": [
+        "PushDeadline reads its bound only where it waits; lease_terms reads the answered_pace word, written in the same hold at the three places that change the answered node."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 2b81fceb08; forms 2/2 rc 0; size +16, +0, -16, -32 B (nostd, pdef, api, ship), RAM 0; the facts_lock test counts 3 holds before and 0 after."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix: removes the 5 locks per put the blocking-wait bound added."
+      ]
+    },
+    "Round 6750": {
+      "decision_summary": "A group send that finds no room waits in place, says NoRoom or gives up as its route asks, and a build without groups compiles none of it.",
+      "changes_bullets": [
+        "OfGroup is read before the stage rebinds; a route keeps one RouteGroup byte only where a send reads it; told answers Took {Sent, Lost, GivenUp only with multicast}."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2232 passed, 14 known, 0 new real (a_face_given_back stalled and passed alone; its owner is fixing the flake), at b4142c5b77; 10 unit(s): 10 pass, 0 fail, 0 not measured, 0 skipped; size +0, +416, +416, +272 B (nostd, pdef, api, ship), RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fix judged on correctness; the bytes are the group branch's own and none reach a build without groups."
+      ]
+    },
+    "Round 6751": {
+      "decision_summary": "The test of a face given back while a send holds its link finds the send under way only at a step that took input, so a late owner step cannot fail it.",
+      "changes_bullets": [
+        "find_send_under_way fires only where taken != 0; test-only code and doc comments change, no sleeps or time bounds."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 6722f8a65b; 1 unit(s): 1 pass, 0 fail, 0 not measured, 0 skipped; tests::listen_host:: 66 passed in one process."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Repays a flake seen twice in full runs; flake count goes to zero."
+      ]
+    },
+    "Round 6752": {
+      "decision_summary": "The DLL's data goes down: every policy's and link key's names are cut from one text, the owner pool starts all zero, and its counts are 32-bit words.",
+      "changes_bullets": [
+        "Policy and link-key names come from one text with u16 ends; read_link_config walks keys with no char checks; the owner pool's state is made at first lock so PROCESS is zero-initialised; turns and shares are AtomicU32."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2236 passed, 14 known, 0 new, at afb4f50fca; forms 12/12 rc 0; size over the group fix it sits on: nostd 0, pdef 0, api -58, ship -104 B; RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "DLL data diet; carries the group fix (item 3319) beneath it."
+      ]
+    },
+    "Round 6753": {
+      "decision_summary": "A program step takes fewer locks: whether a run is bound and its wake section are read off words, and an owed Final is read with its shortness in one hold.",
+      "changes_bullets": [
+        "ML-1 keeps whether a run is bound in an atomic word; ML-2 keeps the wake section in a word; ML-4a reads owed_at and is_short in one hold; the test binds as another thread without starting one."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 91c5c7d49d; 25 unit(s): 25 pass, 0 fail, 0 not measured, 0 skipped; size +0, +0, +0, +0 B, RAM 0; lock_holds put 16 to 12, get 67 to 56."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement program-step-locks, steps ML-1, ML-2 and ML-4a."
+      ]
+    },
+    "Round 6754": {
+      "decision_summary": "One clock opens the session: the opener reads the one host clock instead of carrying its own.",
+      "changes_bullets": [
+        "The clock-opener structural steps: the opener's own clock goes; HostMade::parts reads the host's; dead cfg arms trimmed to their callers."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2237 passed, 14 known, 0 new, at 6460f9a025; forms 29/30, the one fail is main's (unused Z_EINVAL import in wz-capi-pico publication.rs under publisher-metadata, a file this branch does not touch); size +0, -16, -48, -16 B (nostd, pdef, api, ship), RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement ONE-clock: every image shrinks or holds, none grows."
+      ]
+    },
+    "Round 6755": {
+      "decision_summary": "Repay two clippy reds on main in the publisher forms of wz-capi-pico.\n- The invalid-value import is gated by publication-options, the one switch whose code uses it since the enum boundary moved its other use.\n- A bare write says more when its record or its timestamps say so, written as one expression so no form leaves a bool-literal guard.\n- Kind: defect fix, judged by correctness.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/publication.rs: the Z_EINVAL import gate.",
+        "crates/wz-capi-pico/src/pubsub.rs: says_more as records || timestamps."
+      ],
+      "verification_bullets": [
+        "clippy -D warnings, wz-capi-pico --all-targets, in four forms: publisher-settings and publisher-metadata (both red on origin/main), publication-options and default: rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6756": {
+      "decision_summary": "A look with nothing to find takes no lock in the pico forms too: the table's own rows are marked in a word a look reads.",
+      "changes_bullets": [
+        "Rows::heap_ready marks the first 32 heap rows; a session's waits carry it beside its lent rows' word; Found::pending reads the words when every entry is covered and falls back to the table hold otherwise."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2241 passed, 14 known, 0 new, at 85a32d5185; 4 unit(s): 4 pass, 0 fail, 0 not measured, 0 skipped; size +0, +0, +0, +0 B (nostd, pdef, api, ship), RAM 0, 0, 0, 0 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement step-at-rest, step 3 of 3 (register row rest-3)."
+      ]
+    },
+    "Round 6757": {
+      "decision_summary": "The receive's step RX-5'c is withdrawn: wz's per-frame reads and latch pair one for one with zenoh-pico's mutex and reference count, so nothing would be deleted.",
+      "changes_bullets": [
+        "rx-per-message.md 4.5' records the line-by-line reading and why the reads count and the per-frame latch stay; the receive gap is placed in the drive steps."
+      ],
+      "verification_bullets": [
+        "Documentation only; commit hook, reason_citation, prose_dep_graph and prose_feature gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Closes RX-5'c with its reason; no register row."
+      ]
+    },
+    "Round 6758": {
+      "decision_summary": "The stack's paths are read against zenoh-pico frame by frame, and the replacement that brings each path under it is set out in three steps.",
+      "changes_bullets": [
+        "stack-paths.md tables four paths and the top ten frames beside pico's; register rows ST-1 to ST-3 are opened, not started."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; 14 static gates and 4 wz-verify gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Opens structural replacement stack-paths (register rows ST-1, ST-2, ST-3)."
+      ]
+    },
+    "Round 6759": {
+      "decision_summary": "A put and a get take fewer locks: the time list's words are read with no hold, a reply's loss is read in the hold that reads its row, and a driven get reads its transport in the hold that takes it.",
+      "changes_bullets": [
+        "ML-4b answers a get with one body; ML-6 keeps the time base's lock for its waits alone; ML-5a reads short in answer_of; SL-1 reads unlinked_under in ask_legs and drops issue_order's own hold; ML-5 rest withdrawn with its reason."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2242 passed, 14 known, 0 new, at 0ef2997192 merged; land-forms 30 of 30 pass; size 0, -80, -160, -76 B (nostd, pdef, api, ship), RAM 0; lock counts put 16 to 11, get 67 to 51."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement put-get locks, steps ML-4b, ML-5a, ML-6 and session-holds SL-1 (register rows ML-4b, ML-5a, ML-6, SL-1; ML-5 withdrawn)."
+      ]
     }
   },
   "inventory_entries": {
