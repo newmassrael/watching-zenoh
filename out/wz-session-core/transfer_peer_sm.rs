@@ -1334,6 +1334,25 @@ pub struct TransferPeerCompiled<A: TransferPeerActions + 'static> {
     run: ::sce_rust_runtime::CompiledRun<TransferPeerState, TransferPeerEvent>,
 }
 
+/// The contents `sce_effect_bb85fff5d1265559` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum TransferPeerContentbb85fff5d1265559 {
+    T21,
+    T29,
+    T8,
+}
+
+/// The contents `sce_effect_effd792176b64110` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum TransferPeerContenteffd792176b64110 {
+    Nothing,
+    T20,
+    T28,
+    T7,
+}
+
 impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
     /// Held when a machine is built: the document of a compiled machine takes
     /// the reactive turn (docs/adr/0148), which the runtime answers from the
@@ -1455,7 +1474,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Offering, 7);
-                    self.sce_effect_30e8f3e47a334f61();
+                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::T7);
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
@@ -1475,7 +1494,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Offering, 8);
-                    self.sce_effect_ea701459e2307839();
+                    self.sce_effect_bb85fff5d1265559(TransferPeerContentbb85fff5d1265559::T8);
                     return;
                 }
                 _ => {}
@@ -1483,7 +1502,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Waiting => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Waiting, 3);
-                    self.sce_effect_9e03fde6c2f36a74();
+                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::Nothing);
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
@@ -1506,7 +1525,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Deferred => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Deferred, 2);
-                    self.sce_effect_9e03fde6c2f36a74();
+                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::Nothing);
                     return;
                 }
                 TransferPeerEvent::PeerGone => {
@@ -1524,7 +1543,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
             TransferPeerState::Accepted => match event {
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Accepted, 4);
-                    self.sce_effect_4a614b79ebfca0f2();
+                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::T20);
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
@@ -1539,7 +1558,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Accepted, 5);
-                    self.sce_effect_beca2c65e0cbca7c();
+                    self.sce_effect_bb85fff5d1265559(TransferPeerContentbb85fff5d1265559::T21);
                     return;
                 }
                 TransferPeerEvent::ReleaseDue => {
@@ -1572,7 +1591,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::MessageCancelled => {
                     self.run.observe(TransferPeerState::Releasing, 6);
-                    self.sce_effect_4b1430de5f00ce8d();
+                    self.sce_effect_effd792176b64110(TransferPeerContenteffd792176b64110::T28);
                     return;
                 }
                 TransferPeerEvent::PeerAborted => {
@@ -1592,7 +1611,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
                 }
                 TransferPeerEvent::PeerStalled => {
                     self.run.observe(TransferPeerState::Releasing, 7);
-                    self.sce_effect_2cb6d3eb1c577937();
+                    self.sce_effect_bb85fff5d1265559(TransferPeerContentbb85fff5d1265559::T29);
                     return;
                 }
                 _ => {}
@@ -1623,7 +1642,7 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
 
     // exits [], runs [], enters [Waiting (enter true, initial false, invokes false)], is in Waiting
     fn sce_effect_15b233b8f9dd8176(&mut self) {
-        self.sce_entries_c2803fda9be3a5c9();
+        self.policy.sce_enter_1();
         self.run.enter(TransferPeerState::Waiting);
     }
 
@@ -1637,38 +1656,6 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
     // exits [], runs [], enters [], is in Accepted
     fn sce_effect_227318bdc02fdf52(&mut self) {
         self.run.enter(TransferPeerState::Accepted);
-    }
-
-    // exits [], runs [Releasing, transition at 153:5], enters [], is in Stalled, ends, exits []
-    fn sce_effect_2cb6d3eb1c577937(&mut self) {
-        self.policy.sce_content_29();
-        self.run.enter(TransferPeerState::Stalled);
-        self.run.end_in(TransferPeerState::Stalled);
-        self.run.exit();
-    }
-
-    // exits [], runs [Offering, transition at 101:5], enters [], is in Cancelled, ends, exits []
-    fn sce_effect_30e8f3e47a334f61(&mut self) {
-        self.policy.sce_content_7();
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
-        self.run.exit();
-    }
-
-    // exits [], runs [Accepted, transition at 131:5], enters [], is in Cancelled, ends, exits []
-    fn sce_effect_4a614b79ebfca0f2(&mut self) {
-        self.policy.sce_content_20();
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
-        self.run.exit();
-    }
-
-    // exits [], runs [Releasing, transition at 150:5], enters [], is in Cancelled, ends, exits []
-    fn sce_effect_4b1430de5f00ce8d(&mut self) {
-        self.policy.sce_content_28();
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
-        self.run.exit();
     }
 
     // exits [], runs [], enters [], is in Released, ends, exits []
@@ -1685,10 +1672,15 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
         self.run.exit();
     }
 
-    // exits [], runs [], enters [], is in Cancelled, ends, exits []
-    fn sce_effect_9e03fde6c2f36a74(&mut self) {
-        self.run.enter(TransferPeerState::Cancelled);
-        self.run.end_in(TransferPeerState::Cancelled);
+    // exits [], runs one of [Accepted, transition at 134:5; Releasing, transition at 153:5; Offering, transition at 104:5], enters [], is in Stalled, ends, exits []
+    fn sce_effect_bb85fff5d1265559(&mut self, sce_content: TransferPeerContentbb85fff5d1265559) {
+        match sce_content {
+            TransferPeerContentbb85fff5d1265559::T21 => self.policy.sce_content_21(),
+            TransferPeerContentbb85fff5d1265559::T29 => self.policy.sce_content_29(),
+            TransferPeerContentbb85fff5d1265559::T8 => self.policy.sce_content_8(),
+        }
+        self.run.enter(TransferPeerState::Stalled);
+        self.run.end_in(TransferPeerState::Stalled);
         self.run.exit();
     }
 
@@ -1699,17 +1691,9 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
         self.run.exit();
     }
 
-    // exits [], runs [Accepted, transition at 134:5], enters [], is in Stalled, ends, exits []
-    fn sce_effect_beca2c65e0cbca7c(&mut self) {
-        self.policy.sce_content_21();
-        self.run.enter(TransferPeerState::Stalled);
-        self.run.end_in(TransferPeerState::Stalled);
-        self.run.exit();
-    }
-
     // exits [], runs [], enters [Offering (enter true, initial false, invokes false)], is in Offering
     fn sce_effect_bfa563919aa2b409(&mut self) {
-        self.sce_entries_da31b80b03b771aa();
+        self.policy.sce_enter_0();
         self.run.enter(TransferPeerState::Offering);
     }
 
@@ -1720,15 +1704,20 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
 
     // exits [], runs [], enters [Releasing (enter true, initial false, invokes false)], is in Releasing
     fn sce_effect_e3a29a1a45f46ae9(&mut self) {
-        self.sce_entries_4d88bdadab551c44();
+        self.policy.sce_enter_4();
         self.run.enter(TransferPeerState::Releasing);
     }
 
-    // exits [], runs [Offering, transition at 104:5], enters [], is in Stalled, ends, exits []
-    fn sce_effect_ea701459e2307839(&mut self) {
-        self.policy.sce_content_8();
-        self.run.enter(TransferPeerState::Stalled);
-        self.run.end_in(TransferPeerState::Stalled);
+    // exits [], runs one of [nothing; Accepted, transition at 131:5; Releasing, transition at 150:5; Offering, transition at 101:5], enters [], is in Cancelled, ends, exits []
+    fn sce_effect_effd792176b64110(&mut self, sce_content: TransferPeerContenteffd792176b64110) {
+        match sce_content {
+            TransferPeerContenteffd792176b64110::Nothing => {},
+            TransferPeerContenteffd792176b64110::T20 => self.policy.sce_content_20(),
+            TransferPeerContenteffd792176b64110::T28 => self.policy.sce_content_28(),
+            TransferPeerContenteffd792176b64110::T7 => self.policy.sce_content_7(),
+        }
+        self.run.enter(TransferPeerState::Cancelled);
+        self.run.end_in(TransferPeerState::Cancelled);
         self.run.exit();
     }
 
@@ -1744,18 +1733,6 @@ impl<A: TransferPeerActions + 'static> TransferPeerCompiled<A> {
         self.run.enter(TransferPeerState::Sent);
         self.run.end_in(TransferPeerState::Sent);
         self.run.exit();
-    }
-
-    fn sce_entries_4d88bdadab551c44(&mut self) {
-        self.policy.sce_enter_4();
-    }
-
-    fn sce_entries_c2803fda9be3a5c9(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_da31b80b03b771aa(&mut self) {
-        self.policy.sce_enter_0();
     }
 }
 

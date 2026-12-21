@@ -1083,6 +1083,24 @@ pub struct ScoutingCompiled<A: ScoutingActions + 'static> {
     run: ::sce_rust_runtime::CompiledRun<ScoutingState, ScoutingEvent>,
 }
 
+/// The contents `sce_effect_ddebe19f756ff94f` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum ScoutingContentddebe19f756ff94f {
+    Nothing,
+    T2,
+    T3,
+    T5,
+}
+
+/// The contents `sce_effect_ffa623e78fa2caba` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum ScoutingContentffa623e78fa2caba {
+    Nothing,
+    T4,
+}
+
 impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
     /// Held when a machine is built: the document of a compiled machine takes
     /// the reactive turn (docs/adr/0148), which the runtime answers from the
@@ -1126,7 +1144,7 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_8559222810956a7c();
+        self.sce_effect_ddebe19f756ff94f(ScoutingContentddebe19f756ff94f::Nothing);
         Ok(())
     }
 
@@ -1198,12 +1216,12 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
             ScoutingState::Sending => match event {
                 ScoutingEvent::LinkTxFailed => {
                     self.run.observe(ScoutingState::Sending, 1);
-                    self.sce_effect_276f09b36a69d3c1();
+                    self.sce_effect_ddebe19f756ff94f(ScoutingContentddebe19f756ff94f::T2);
                     return;
                 }
                 ScoutingEvent::ScoutTxDone => {
                     self.run.observe(ScoutingState::Sending, 0);
-                    self.sce_effect_f282e2ffd700b710();
+                    self.sce_effect_ffa623e78fa2caba(ScoutingContentffa623e78fa2caba::Nothing);
                     return;
                 }
                 _ => {}
@@ -1212,18 +1230,18 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
                 ScoutingEvent::HelloReceived => {
                     if self.policy.sce_guard_3(sce_event_data) {
                         self.run.observe(ScoutingState::AwaitingHello, 0);
-                        self.sce_effect_bda92eef745f6f77();
+                        self.sce_effect_ddebe19f756ff94f(ScoutingContentddebe19f756ff94f::T3);
                         return;
                     }
                     if self.policy.sce_guard_4(sce_event_data) {
                         self.run.observe(ScoutingState::AwaitingHello, 1);
-                        self.sce_effect_c862959a5eb05de4();
+                        self.sce_effect_ffa623e78fa2caba(ScoutingContentffa623e78fa2caba::T4);
                         return;
                     }
                 }
                 ScoutingEvent::ScoutTimerElapsed => {
                     self.run.observe(ScoutingState::AwaitingHello, 2);
-                    self.sce_effect_cf89a550f9a0da6a();
+                    self.sce_effect_ddebe19f756ff94f(ScoutingContentddebe19f756ff94f::T5);
                     return;
                 }
                 _ => {}
@@ -1245,32 +1263,14 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
         self.run.exit();
     }
 
-    // exits [], runs [Sending, transition at 133:5], enters [], is in Idle
-    fn sce_effect_276f09b36a69d3c1(&mut self) {
-        self.policy.sce_content_2();
-        self.run.enter(ScoutingState::Idle);
-    }
-
-    // exits [], runs [], enters [], is in Idle
-    fn sce_effect_8559222810956a7c(&mut self) {
-        self.run.enter(ScoutingState::Idle);
-    }
-
-    // exits [], runs [AwaitingHello, transition at 160:5], enters [], is in Idle
-    fn sce_effect_bda92eef745f6f77(&mut self) {
-        self.policy.sce_content_3();
-        self.run.enter(ScoutingState::Idle);
-    }
-
-    // exits [], runs [AwaitingHello, transition at 163:5], enters [], is in AwaitingHello
-    fn sce_effect_c862959a5eb05de4(&mut self) {
-        self.policy.sce_content_4();
-        self.run.enter(ScoutingState::AwaitingHello);
-    }
-
-    // exits [], runs [AwaitingHello, transition at 166:5], enters [], is in Idle
-    fn sce_effect_cf89a550f9a0da6a(&mut self) {
-        self.policy.sce_content_5();
+    // exits [], runs one of [nothing; Sending, transition at 133:5; AwaitingHello, transition at 160:5; AwaitingHello, transition at 166:5], enters [], is in Idle
+    fn sce_effect_ddebe19f756ff94f(&mut self, sce_content: ScoutingContentddebe19f756ff94f) {
+        match sce_content {
+            ScoutingContentddebe19f756ff94f::Nothing => {},
+            ScoutingContentddebe19f756ff94f::T2 => self.policy.sce_content_2(),
+            ScoutingContentddebe19f756ff94f::T3 => self.policy.sce_content_3(),
+            ScoutingContentddebe19f756ff94f::T5 => self.policy.sce_content_5(),
+        }
         self.run.enter(ScoutingState::Idle);
     }
 
@@ -1280,8 +1280,12 @@ impl<A: ScoutingActions + 'static> ScoutingCompiled<A> {
         self.run.enter(ScoutingState::Sending);
     }
 
-    // exits [], runs [], enters [], is in AwaitingHello
-    fn sce_effect_f282e2ffd700b710(&mut self) {
+    // exits [], runs one of [nothing; AwaitingHello, transition at 163:5], enters [], is in AwaitingHello
+    fn sce_effect_ffa623e78fa2caba(&mut self, sce_content: ScoutingContentffa623e78fa2caba) {
+        match sce_content {
+            ScoutingContentffa623e78fa2caba::Nothing => {},
+            ScoutingContentffa623e78fa2caba::T4 => self.policy.sce_content_4(),
+        }
         self.run.enter(ScoutingState::AwaitingHello);
     }
 }

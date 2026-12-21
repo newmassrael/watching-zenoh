@@ -99,6 +99,11 @@ impl<'f, E: ?Sized> sce_forge_runtime::codec::ChainHook<'f, E> for Observer {
     }
 }
 
+/// An observer's read reads no body of a known entry, so nothing is shown here.
+impl<'f, B: ?Sized> sce_forge_runtime::codec::BodyHook<'f, B> for Observer {
+    const SHOWS: bool = false;
+}
+
 /// What `read` reads from `cursor` with the entries of every chain it reaches judged by `set`, or
 /// by none for an observer's read (`None`); the cursor then holds the admission it held before,
 /// and the entry the read's admission refused (`SceCursor::refused`).

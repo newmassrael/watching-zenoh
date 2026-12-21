@@ -115,11 +115,11 @@ pub enum UnicastLinkState {
     Idle = 0,
     #[cfg(feature = "link-dial-walk")] Dialing = 1,
     #[cfg(feature = "link-dial-walk")] Handshaking = 2,
-    Up = 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 },
-    Backoff = 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 },
+    Up = const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } },
+    Backoff = const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } },
     #[cfg(feature = "link-dial-walk")] Held = 5,
-    #[cfg(feature = "face-departures")] Departing = 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 },
-    Closed = 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 },
+    #[cfg(feature = "face-departures")] Departing = const { 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } },
+    Closed = const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } },
 }
 
 /// Each state's number, as the document's tables and the policy's behaviour
@@ -151,32 +151,32 @@ impl UnicastLinkState {
 pub enum UnicastLinkEvent {
     BackoffOver = 0,
     #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] DepartureHeld = 1,
-    #[cfg(feature = "face-departures")] DepartureTold = 1 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] DepartureWaits = 2 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    DialEnded = 1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    DialExhausted = 2 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] DialGone = 3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] DialMade = 4 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] DialNext = 5 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] HandshakeBegun = 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] HandshakeDone = 7 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] HandshakeEnded = 8 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] HandshakeExhausted = 9 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] HandshakeGone = 10 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] HandshakeHeld = 11 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] HandshakeNext = 12 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] HeldOver = 13 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    LinkClose = 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    LinkEnded = 4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    LinkGone = 5 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkHeld = 17 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 },
-    LinkLost = 6 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] LinkOpen = 18 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "link-dial-walk")] LinkTaken = 19 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    LinkUp = 7 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
-    #[cfg(feature = "carries-reconnect-pace")] LinkWaits = 8 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    #[cfg(feature = "face-departures")] DepartureTold = const { 1 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] DepartureWaits = const { 2 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    DialEnded = const { 1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    DialExhausted = const { 2 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] DialGone = const { 3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] DialMade = const { 4 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] DialNext = const { 5 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] HandshakeBegun = const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] HandshakeDone = const { 7 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] HandshakeEnded = const { 8 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] HandshakeExhausted = const { 9 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] HandshakeGone = const { 10 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] HandshakeHeld = const { 11 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] HandshakeNext = const { 12 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] HeldOver = const { 13 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    LinkClose = const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    LinkEnded = const { 4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    LinkGone = const { 5 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] LinkHeld = const { 17 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } },
+    LinkLost = const { 6 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] LinkOpen = const { 18 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "link-dial-walk")] LinkTaken = const { 19 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    LinkUp = const { 7 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
+    #[cfg(feature = "carries-reconnect-pace")] LinkWaits = const { 8 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
     /// W3C SCXML 3.13: Sentinel for eventless transition dispatch
-    Null = 8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 },
+    Null = const { 8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },
 }
 
 /// Each event's number, as the runtime's queues and the policy's behaviour
@@ -293,15 +293,15 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // Handshaking
             #[cfg(feature = "link-dial-walk")] StateRow::new(None, StateKind::Atomic, StateId(2), None),
             // Up
-            StateRow::new(None, StateKind::Atomic, StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 }), None),
+            StateRow::new(None, StateKind::Atomic, StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } }), None),
             // Backoff
-            StateRow::new(None, StateKind::Atomic, StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 }), None),
+            StateRow::new(None, StateKind::Atomic, StateId(const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } }), None),
             // Held
             #[cfg(feature = "link-dial-walk")] StateRow::new(None, StateKind::Atomic, StateId(5), None),
             // Departing
-            #[cfg(feature = "face-departures")] StateRow::new(None, StateKind::Atomic, StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }), None),
+            #[cfg(feature = "face-departures")] StateRow::new(None, StateKind::Atomic, StateId(const { 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } }), None),
             // Closed
-            StateRow::new(None, StateKind::Final, StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }), None),
+            StateRow::new(None, StateKind::Final, StateId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } }), None),
         ],
         histories: &[
         ],
@@ -311,13 +311,13 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // Idle, transition at 135:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(0)), Target::state(StateId(2)), false, false),
             // Idle, transition at 138:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), false, false),
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), false, false),
             // Idle, transition at 139:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), false, false),
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), false, false),
             // Idle, transition at 141:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, true),
             // Idle, transition at 144:5
-            TransitionRow::new(Some(StateId(0)), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, false),
+            TransitionRow::new(Some(StateId(0)), Target::state(StateId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, false),
             // Dialing, transition at 152:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::NONE, false, true),
             // Dialing, transition at 155:5
@@ -327,11 +327,11 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // Dialing, transition at 158:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(4)), false, false),
             // Dialing, transition at 159:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, true),
             // Dialing, transition at 162:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, false),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, false),
             // Dialing, transition at 163:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(1)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, true),
             // Handshaking, transition at 169:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(3)), false, false),
             // Handshaking, transition at 170:5
@@ -339,77 +339,77 @@ pub const UNICAST_LINK_TABLES: ::sce_rust_runtime::DocumentTables<'static> = {
             // Handshaking, transition at 173:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(4)), false, true),
             // Handshaking, transition at 176:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, true),
             // Handshaking, transition at 180:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, true),
             // Handshaking, transition at 183:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(5)), false, true),
             // Handshaking, transition at 186:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(2)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, true),
             // Up, transition at 198:5
-            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(const { 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, true),
             // Up, transition at 201:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(3)), Target::state(StateId(1)), false, true),
             // Up, transition at 205:5
-            TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(0)), false, true),
+            TransitionRow::new(Some(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(0)), false, true),
             // Up, transition at 211:5
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] TransitionRow::new(Some(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(const { 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, true),
             // Up, transition at 215:5
-            #[cfg(feature = "carries-reconnect-pace")] TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), false, true),
+            #[cfg(feature = "carries-reconnect-pace")] TransitionRow::new(Some(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), false, true),
             // Up, transition at 223:5
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(6)), false, true),
             // Up, transition at 230:5
             #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(3)), Target::state(StateId(5)), false, true),
             // Up, transition at 234:5
-            TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            TransitionRow::new(Some(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, true),
             // Up, transition at 238:5
-            TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            TransitionRow::new(Some(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, true),
             // Up, transition at 243:5
-            TransitionRow::new(Some(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, true),
+            TransitionRow::new(Some(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, true),
             // Backoff, transition at 253:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(4)), Target::state(StateId(1)), false, false),
             // Backoff, transition at 254:5
-            TransitionRow::new(Some(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(0)), false, false),
+            TransitionRow::new(Some(StateId(const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(0)), false, false),
             // Backoff, transition at 255:5
-            TransitionRow::new(Some(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), Target::state(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, false),
+            TransitionRow::new(Some(StateId(const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), Target::state(StateId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, false),
             // Held, transition at 262:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(1)), false, false),
             // Held, transition at 263:5
             #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(4)), false, false),
             // Held, transition at 264:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, true),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, true),
             // Held, transition at 267:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, false),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, false),
             // Held, transition at 268:5
-            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), false, false),
+            #[cfg(feature = "link-dial-walk")] TransitionRow::new(Some(StateId(5)), Target::state(StateId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), false, false),
             // Departing, transition at 274:5
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(1)), false, false),
             // Departing, transition at 275:5
-            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), Target::state(StateId(0)), false, false),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(const { 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), Target::state(StateId(0)), false, false),
             // Departing, transition at 276:5
             #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] TransitionRow::new(Some(StateId(6)), Target::state(StateId(5)), false, false),
             // Departing, transition at 278:5
-            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] TransitionRow::new(Some(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), Target::state(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), false, false),
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] TransitionRow::new(Some(StateId(const { 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), Target::state(StateId(const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), false, false),
             // Departing, transition at 279:5
-            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), Target::state(StateId(4 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 })), false, false),
+            #[cfg(feature = "face-departures")] TransitionRow::new(Some(StateId(const { 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), Target::state(StateId(const { 4 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } })), false, false),
             // the document's initial transition
             TransitionRow::new(None, Target::state(StateId(0)), false, false),
         ],
         targets: &[],
-        initial: TransitionId(10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 23 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 }),
+        initial: TransitionId(const { 10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 23 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } }),
         default_state: ::sce_rust_runtime::StateId(UnicastLinkState::Idle as u16),
-        null_event: ::sce_rust_runtime::EventId(8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }),
+        null_event: ::sce_rust_runtime::EventId(const { 8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }),
         error_events: &[],
         walk: &::sce_rust_runtime::ROW_WALK,
-        entry_rows: &[/* Idle, transition at 134:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Idle, transition at 135:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(2), /* Idle, transition at 138:5 */ EntryRow::at(if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Idle, transition at 139:5 */ EntryRow::at(2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Idle, transition at 141:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Idle, transition at 144:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Dialing, transition at 152:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::NONE, /* Dialing, transition at 155:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(2), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Dialing, transition at 158:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Dialing, transition at 159:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 169:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(4), /* Handshaking, transition at 170:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Handshaking, transition at 173:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Handshaking, transition at 176:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 180:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 183:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(10), /* Handshaking, transition at 186:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Up, transition at 198:5 */ #[cfg(feature = "face-departures")] EntryRow::at(6 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Up, transition at 201:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Up, transition at 205:5 */ EntryRow::at(6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Up, transition at 211:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] EntryRow::at(6 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Up, transition at 215:5 */ #[cfg(feature = "carries-reconnect-pace")] EntryRow::at(2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Up, transition at 223:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(12), /* Up, transition at 230:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(10), /* Up, transition at 234:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Up, transition at 238:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Up, transition at 243:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Backoff, transition at 253:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Backoff, transition at 254:5 */ EntryRow::at(6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Backoff, transition at 255:5 */ EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Held, transition at 262:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Held, transition at 263:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Held, transition at 264:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Held, transition at 267:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Held, transition at 268:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Departing, transition at 274:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(0), /* Departing, transition at 275:5 */ #[cfg(feature = "face-departures")] EntryRow::at(8 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }), /* Departing, transition at 276:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(10), /* Departing, transition at 278:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] EntryRow::at(2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Departing, transition at 279:5 */ #[cfg(feature = "face-departures")] EntryRow::at(4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* the document's initial transition */ EntryRow::at(6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 }),],
-        entry_paths: &[/* entering Dialing */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Dialing */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(1), false), /* entering Handshaking */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Handshaking */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(2), false), /* entering Up */ EntryStep::count(1), /* Up */ EntryStep::new(StateId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 }), false), /* entering Backoff */ EntryStep::count(1), /* Backoff */ EntryStep::new(StateId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 }), false), /* entering Closed */ EntryStep::count(1), /* Closed */ EntryStep::new(StateId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }), false), /* entering Held */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Held */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(5), false), /* entering Departing */ #[cfg(feature = "face-departures")] EntryStep::count(1), /* Departing */ #[cfg(feature = "face-departures")] EntryStep::new(StateId(3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false),],
+        entry_rows: &[/* Idle, transition at 134:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Idle, transition at 135:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(2), /* Idle, transition at 138:5 */ EntryRow::at(const { if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Idle, transition at 139:5 */ EntryRow::at(const { 2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Idle, transition at 141:5 */ EntryRow::at(const { 4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Idle, transition at 144:5 */ EntryRow::at(const { 4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Dialing, transition at 152:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::NONE, /* Dialing, transition at 155:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(2), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Dialing, transition at 158:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Dialing, transition at 159:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 169:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(4), /* Handshaking, transition at 170:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Handshaking, transition at 173:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Handshaking, transition at 176:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 180:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Handshaking, transition at 183:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(10), /* Handshaking, transition at 186:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Up, transition at 198:5 */ #[cfg(feature = "face-departures")] EntryRow::at(const { 6 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 } }), /* Up, transition at 201:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Up, transition at 205:5 */ EntryRow::at(const { 6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 } }), /* Up, transition at 211:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] EntryRow::at(const { 6 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 } }), /* Up, transition at 215:5 */ #[cfg(feature = "carries-reconnect-pace")] EntryRow::at(const { 2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Up, transition at 223:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(12), /* Up, transition at 230:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(10), /* Up, transition at 234:5 */ EntryRow::at(const { 4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Up, transition at 238:5 */ EntryRow::at(const { 4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Up, transition at 243:5 */ EntryRow::at(const { 4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Backoff, transition at 253:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Backoff, transition at 254:5 */ EntryRow::at(const { 6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 } }), /* Backoff, transition at 255:5 */ EntryRow::at(const { 4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Held, transition at 262:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(0), /* Held, transition at 263:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(6), /* Held, transition at 264:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Held, transition at 267:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Held, transition at 268:5 */ #[cfg(feature = "link-dial-walk")] EntryRow::at(8), /* Departing, transition at 274:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] EntryRow::at(0), /* Departing, transition at 275:5 */ #[cfg(feature = "face-departures")] EntryRow::at(const { 8 + if cfg!(feature = "link-dial-walk") { 6 } else { 0 } }), /* Departing, transition at 276:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] EntryRow::at(10), /* Departing, transition at 278:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] EntryRow::at(const { 2 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Departing, transition at 279:5 */ #[cfg(feature = "face-departures")] EntryRow::at(const { 4 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* the document's initial transition */ EntryRow::at(const { 6 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 6 } else { 0 } }),],
+        entry_paths: &[/* entering Dialing */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Dialing */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(1), false), /* entering Handshaking */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Handshaking */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(2), false), /* entering Up */ EntryStep::count(1), /* Up */ EntryStep::new(StateId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } }), false), /* entering Backoff */ EntryStep::count(1), /* Backoff */ EntryStep::new(StateId(const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } }), false), /* entering Closed */ EntryStep::count(1), /* Closed */ EntryStep::new(StateId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } }), false), /* entering Held */ #[cfg(feature = "link-dial-walk")] EntryStep::count(1), /* Held */ #[cfg(feature = "link-dial-walk")] EntryStep::new(StateId(5), false), /* entering Departing */ #[cfg(feature = "face-departures")] EntryStep::count(1), /* Departing */ #[cfg(feature = "face-departures")] EntryStep::new(StateId(const { 3 + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } }), false), /* entering Idle */ EntryStep::count(1), /* Idle */ EntryStep::new(StateId(0), false),],
         history: None,
         parallel: None,
         selection: None,
         candidates: Some(CandidateRows {
-            first_cell: &[/* Idle */ 0, /* Dialing */ #[cfg(feature = "link-dial-walk")] 6, /* Handshaking */ #[cfg(feature = "link-dial-walk")] 13, /* Up */ (4 + if cfg!(feature = "link-dial-walk") { 16 } else { 0 }), /* Backoff */ (8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 16 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held */ #[cfg(feature = "link-dial-walk")] (26 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Departing */ #[cfg(feature = "face-departures")] (10 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Closed */ (10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* end */ (10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }),],
-            cells: &[/* Idle on dial.ended */ CandidateCell::new(EventId(1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 0), /* Idle on dial.exhausted */ CandidateCell::new(EventId(2 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 2), /* Idle on link.close */ CandidateCell::new(EventId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 4), /* Idle on link.open */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(18 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 6), /* Idle on link.taken */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(19 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 8), /* Idle on link.up */ CandidateCell::new(EventId(7 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 6 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 }), /* Dialing on dial.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(1 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 12), /* Dialing on dial.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(2 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 14), /* Dialing on dial.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 16), /* Dialing on dial.made */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(4 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 18), /* Dialing on dial.next */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(5 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 20), /* Dialing on handshake.begun */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 22), /* Dialing on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 24), /* Handshaking on handshake.done */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(7 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 26), /* Handshaking on handshake.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(8 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 28), /* Handshaking on handshake.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(9 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 30), /* Handshaking on handshake.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(10 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 32), /* Handshaking on handshake.held */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(11 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 34), /* Handshaking on handshake.next */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(12 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 36), /* Handshaking on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 38), /* Up on link.close */ CandidateCell::new(EventId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 8 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 }), /* Up on link.ended */ CandidateCell::new(EventId(4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 10 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 }), /* Up on link.gone */ CandidateCell::new(EventId(5 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 12 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 }), /* Up on link.held */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(17 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 }), 46), /* Up on link.lost */ CandidateCell::new(EventId(6 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 14 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Up on link.waits */ #[cfg(feature = "carries-reconnect-pace")] CandidateCell::new(EventId(8 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 16 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 33 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Backoff on backoff.over */ CandidateCell::new(EventId(0), 16 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 33 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Backoff on link.close */ CandidateCell::new(EventId(3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 18 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 34 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on dial.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(1 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 54 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on dial.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(2 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 56 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on dial.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 58 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on held.over */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(13 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 60 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Held on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 62 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), /* Departing on departure.held */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), 68 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 }), /* Departing on departure.told */ #[cfg(feature = "face-departures")] CandidateCell::new(EventId(1 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 21 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 44 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 }), /* Departing on departure.waits */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] CandidateCell::new(EventId(2 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 26 + if cfg!(feature = "link-dial-walk") { 45 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 }), /* Departing on link.close */ #[cfg(feature = "face-departures")] CandidateCell::new(EventId(4 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 }), 23 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 5 } else { 0 } + if cfg!(feature = "link-dial-walk") { 45 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 }),],
-            candidates: &[/* Idle, transition at 141:5 */ Candidate::count(1), /* Idle, transition at 141:5 */ Candidate::new(TransitionId(2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), /* Idle, transition at 139:5 */ Candidate::count(1), /* Idle, transition at 139:5 */ Candidate::new(TransitionId(1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), /* Idle, transition at 144:5 */ Candidate::count(1), /* Idle, transition at 144:5 */ Candidate::new(TransitionId(3 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), /* Idle, transition at 134:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Idle, transition at 134:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(0)), /* Idle, transition at 135:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Idle, transition at 135:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(1)), /* Idle, transition at 138:5 */ Candidate::count(1), /* Idle, transition at 138:5 */ Candidate::new(TransitionId(if cfg!(feature = "link-dial-walk") { 2 } else { 0 })), /* Dialing, transition at 159:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 159:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(10)), /* Dialing, transition at 158:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 158:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(9)), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(11)), /* Dialing, transition at 152:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 152:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(6)), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(8)), /* Dialing, transition at 155:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 155:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(7)), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(12)), /* Handshaking, transition at 169:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 169:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(13)), /* Handshaking, transition at 176:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 176:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(16)), /* Handshaking, transition at 173:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 173:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(15)), /* Handshaking, transition at 180:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 180:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(17)), /* Handshaking, transition at 183:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 183:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(18)), /* Handshaking, transition at 170:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 170:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(14)), /* Handshaking, transition at 186:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 186:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(19)), /* Up, transition at 243:5 */ Candidate::count(1), /* Up, transition at 243:5 */ Candidate::new(TransitionId(7 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Up, transition at 234:5 */ Candidate::count(1), /* Up, transition at 234:5 */ Candidate::new(TransitionId(5 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Up, transition at 238:5 */ Candidate::count(1), /* Up, transition at 238:5 */ Candidate::new(TransitionId(6 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Up, transition at 223:5; Up, transition at 230:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(2), /* Up, transition at 223:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(23 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 })), /* Up, transition at 230:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::count(1), /* Up, transition at 230:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(22 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 })), /* Up, transition at 198:5; Up, transition at 201:5; Up, transition at 205:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(3), /* Up, transition at 198:5; Up, transition at 205:5 */ #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(2), /* Up, transition at 198:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(4 + if cfg!(feature = "link-dial-walk") { 16 } else { 0 })), /* Up, transition at 201:5; Up, transition at 205:5 */ #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(2), /* Up, transition at 201:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(20 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 })), /* Up, transition at 205:5 */ #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::count(1), /* Up, transition at 205:5 */ Candidate::new(TransitionId(4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 })), /* Up, transition at 211:5; Up, transition at 215:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::count(2), /* Up, transition at 211:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::new(TransitionId(6 + if cfg!(feature = "link-dial-walk") { 17 } else { 0 })), /* Up, transition at 215:5 */ #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))] Candidate::count(1), /* Up, transition at 215:5 */ #[cfg(feature = "carries-reconnect-pace")] Candidate::new(TransitionId(5 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 })), /* Backoff, transition at 253:5; Backoff, transition at 254:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(2), /* Backoff, transition at 253:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(25 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Backoff, transition at 254:5 */ #[cfg(not(feature = "link-dial-walk"))] Candidate::count(1), /* Backoff, transition at 254:5 */ Candidate::new(TransitionId(8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 18 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Backoff, transition at 255:5 */ Candidate::count(1), /* Backoff, transition at 255:5 */ Candidate::new(TransitionId(9 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 18 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 264:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 264:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(30 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 263:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 263:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(29 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 267:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 267:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(31 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 262:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 262:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(28 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Held, transition at 268:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 268:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(32 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 })), /* Departing, transition at 276:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(1), /* Departing, transition at 276:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(38 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 })), /* Departing, transition at 274:5; Departing, transition at 275:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(2), /* Departing, transition at 274:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(34 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 })), /* Departing, transition at 275:5 */ #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(1), /* Departing, transition at 275:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(11 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 })), /* Departing, transition at 278:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::count(1), /* Departing, transition at 278:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::new(TransitionId(14 + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 3 } else { 0 })), /* Departing, transition at 279:5 */ #[cfg(feature = "face-departures")] Candidate::count(1), /* Departing, transition at 279:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(12 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 3 } else { 0 })),],
+            first_cell: &[/* Idle */ 0, /* Dialing */ #[cfg(feature = "link-dial-walk")] 6, /* Handshaking */ #[cfg(feature = "link-dial-walk")] 13, /* Up */ const { 4 + if cfg!(feature = "link-dial-walk") { 16 } else { 0 } }, /* Backoff */ const { 8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 16 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }, /* Held */ #[cfg(feature = "link-dial-walk")] const { 26 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }, /* Departing */ #[cfg(feature = "face-departures")] const { 10 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }, /* Closed */ const { 10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }, /* end */ const { 10 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 21 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } },],
+            cells: &[/* Idle on dial.ended */ CandidateCell::new(EventId(const { 1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 0), /* Idle on dial.exhausted */ CandidateCell::new(EventId(const { 2 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 2), /* Idle on link.close */ CandidateCell::new(EventId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 4), /* Idle on link.open */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 18 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 6), /* Idle on link.taken */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 19 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 8), /* Idle on link.up */ CandidateCell::new(EventId(const { 7 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 6 + if cfg!(feature = "link-dial-walk") { 4 } else { 0 } }), /* Dialing on dial.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 1 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 12), /* Dialing on dial.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 2 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 14), /* Dialing on dial.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 16), /* Dialing on dial.made */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 4 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 18), /* Dialing on dial.next */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 5 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 20), /* Dialing on handshake.begun */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 6 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 22), /* Dialing on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 24), /* Handshaking on handshake.done */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 7 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 26), /* Handshaking on handshake.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 8 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 28), /* Handshaking on handshake.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 9 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 30), /* Handshaking on handshake.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 10 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 32), /* Handshaking on handshake.held */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 11 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 34), /* Handshaking on handshake.next */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 12 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 36), /* Handshaking on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), 38), /* Up on link.close */ CandidateCell::new(EventId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 8 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 } }), /* Up on link.ended */ CandidateCell::new(EventId(const { 4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 10 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 } }), /* Up on link.gone */ CandidateCell::new(EventId(const { 5 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 12 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 } }), /* Up on link.held */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(const { 17 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } }), 46), /* Up on link.lost */ CandidateCell::new(EventId(const { 6 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 14 + if cfg!(feature = "link-dial-walk") { 32 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Up on link.waits */ #[cfg(feature = "carries-reconnect-pace")] CandidateCell::new(EventId(const { 8 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 13 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 16 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 33 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Backoff on backoff.over */ CandidateCell::new(EventId(0), const { 16 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 33 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Backoff on link.close */ CandidateCell::new(EventId(const { 3 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 18 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 34 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Held on dial.ended */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 1 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 54 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Held on dial.exhausted */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 2 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 56 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Held on dial.gone */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 3 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 58 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Held on held.over */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 13 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 60 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Held on link.close */ #[cfg(feature = "link-dial-walk")] CandidateCell::new(EventId(const { 14 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 62 + if cfg!(feature = "carries-reconnect-pace") { 2 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), /* Departing on departure.held */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] CandidateCell::new(EventId(1), const { 68 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 } }), /* Departing on departure.told */ #[cfg(feature = "face-departures")] CandidateCell::new(EventId(const { 1 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 21 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 44 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 } }), /* Departing on departure.waits */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] CandidateCell::new(EventId(const { 2 + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 26 + if cfg!(feature = "link-dial-walk") { 45 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 } }), /* Departing on link.close */ #[cfg(feature = "face-departures")] CandidateCell::new(EventId(const { 4 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 11 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } }), const { 23 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 5 } else { 0 } + if cfg!(feature = "link-dial-walk") { 45 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 5 } else { 0 } }),],
+            candidates: &[/* Idle, transition at 141:5 */ Candidate::count(1), /* Idle, transition at 141:5 */ Candidate::new(TransitionId(const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), /* Idle, transition at 139:5 */ Candidate::count(1), /* Idle, transition at 139:5 */ Candidate::new(TransitionId(const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), /* Idle, transition at 144:5 */ Candidate::count(1), /* Idle, transition at 144:5 */ Candidate::new(TransitionId(const { 3 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), /* Idle, transition at 134:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Idle, transition at 134:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(0)), /* Idle, transition at 135:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Idle, transition at 135:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(1)), /* Idle, transition at 138:5 */ Candidate::count(1), /* Idle, transition at 138:5 */ Candidate::new(TransitionId(const { if cfg!(feature = "link-dial-walk") { 2 } else { 0 } })), /* Dialing, transition at 159:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 159:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(10)), /* Dialing, transition at 158:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 158:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(9)), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 162:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(11)), /* Dialing, transition at 152:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 152:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(6)), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 157:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(8)), /* Dialing, transition at 155:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 155:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(7)), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Dialing, transition at 163:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(12)), /* Handshaking, transition at 169:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 169:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(13)), /* Handshaking, transition at 176:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 176:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(16)), /* Handshaking, transition at 173:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 173:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(15)), /* Handshaking, transition at 180:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 180:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(17)), /* Handshaking, transition at 183:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 183:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(18)), /* Handshaking, transition at 170:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 170:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(14)), /* Handshaking, transition at 186:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Handshaking, transition at 186:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(19)), /* Up, transition at 243:5 */ Candidate::count(1), /* Up, transition at 243:5 */ Candidate::new(TransitionId(const { 7 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Up, transition at 234:5 */ Candidate::count(1), /* Up, transition at 234:5 */ Candidate::new(TransitionId(const { 5 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Up, transition at 238:5 */ Candidate::count(1), /* Up, transition at 238:5 */ Candidate::new(TransitionId(const { 6 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Up, transition at 223:5; Up, transition at 230:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(2), /* Up, transition at 223:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(const { 23 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } })), /* Up, transition at 230:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] Candidate::count(1), /* Up, transition at 230:5 */ #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(const { 22 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } })), /* Up, transition at 198:5; Up, transition at 201:5; Up, transition at 205:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(3), /* Up, transition at 198:5; Up, transition at 205:5 */ #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(2), /* Up, transition at 198:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(const { 4 + if cfg!(feature = "link-dial-walk") { 16 } else { 0 } })), /* Up, transition at 201:5; Up, transition at 205:5 */ #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] Candidate::count(2), /* Up, transition at 201:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(const { 20 + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } })), /* Up, transition at 205:5 */ #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] Candidate::count(1), /* Up, transition at 205:5 */ Candidate::new(TransitionId(const { 4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } })), /* Up, transition at 211:5; Up, transition at 215:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::count(2), /* Up, transition at 211:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::new(TransitionId(const { 6 + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } })), /* Up, transition at 215:5 */ #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures")))] Candidate::count(1), /* Up, transition at 215:5 */ #[cfg(feature = "carries-reconnect-pace")] Candidate::new(TransitionId(const { 5 + if cfg!(feature = "face-departures") { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 17 } else { 0 } })), /* Backoff, transition at 253:5; Backoff, transition at 254:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(2), /* Backoff, transition at 253:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(const { 25 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Backoff, transition at 254:5 */ #[cfg(not(feature = "link-dial-walk"))] Candidate::count(1), /* Backoff, transition at 254:5 */ Candidate::new(TransitionId(const { 8 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 18 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Backoff, transition at 255:5 */ Candidate::count(1), /* Backoff, transition at 255:5 */ Candidate::new(TransitionId(const { 9 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 18 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Held, transition at 264:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 264:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(const { 30 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Held, transition at 263:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 263:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(const { 29 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Held, transition at 267:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 267:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(const { 31 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Held, transition at 262:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 262:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(const { 28 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Held, transition at 268:5 */ #[cfg(feature = "link-dial-walk")] Candidate::count(1), /* Held, transition at 268:5 */ #[cfg(feature = "link-dial-walk")] Candidate::new(TransitionId(const { 32 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk")) { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } })), /* Departing, transition at 276:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::count(1), /* Departing, transition at 276:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] Candidate::new(TransitionId(const { 38 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } })), /* Departing, transition at 274:5; Departing, transition at 275:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::count(2), /* Departing, transition at 274:5 */ #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] Candidate::new(TransitionId(const { 34 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } })), /* Departing, transition at 275:5 */ #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] Candidate::count(1), /* Departing, transition at 275:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(const { 11 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 2 } else { 0 } + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 2 } else { 0 } })), /* Departing, transition at 278:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::count(1), /* Departing, transition at 278:5 */ #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] Candidate::new(TransitionId(const { 14 + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 3 } else { 0 } })), /* Departing, transition at 279:5 */ #[cfg(feature = "face-departures")] Candidate::count(1), /* Departing, transition at 279:5 */ #[cfg(feature = "face-departures")] Candidate::new(TransitionId(const { 12 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 3 } else { 0 } + if cfg!(feature = "link-dial-walk") { 24 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 3 } else { 0 } })),],
         }),
     }
 };
@@ -880,7 +880,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // W3C SCXML 3.4: what this document's state tree bounds, read by the
     // generator and written here so every buffer of the runtime's microstep is
     // this document's size and no larger, in both profiles. Every set of states
-    // the runtime keeps is a bit vector of this document's 7 state(s); a
+    // the runtime keeps is a bit vector of this document's 8 state(s); a
     // configuration holds 1 state(s) at most, the capacity of the
     // `Configuration` a host reads; a selection enables 1 transition(s) at most, one from each atomic state
     // of one configuration; a microstep owes 0 history default(s) at most;
@@ -895,7 +895,7 @@ impl<A: UnicastLinkActions + 'static> StatePolicy for UnicastLinkPolicy<A> {
     // of its tables, which builds no set of states and walks no stack, so the
     // workspace holds the enabled set alone.
     type Workspace = ::sce_rust_runtime::Workspace<0, 1, 0, 0>;
-    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }) }, { ::sce_rust_runtime::record_words(4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 }, 0) }, 0>;
+    type RunStore = ::sce_rust_runtime::RunStore<{ ::sce_rust_runtime::state_words(const { 4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } }) }, { ::sce_rust_runtime::record_words(const { 4 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 3 } else { 0 } }, 0) }, 0>;
     type Configuration = UnicastLinkConfiguration;
     // docs/adr/0096: what refuses this machine's start. One with a script
     // engine is refused when its script session cannot be established; one
@@ -2205,6 +2205,149 @@ pub struct UnicastLinkCompiled<A: UnicastLinkActions + 'static> {
     run: ::sce_rust_runtime::CompiledRun<UnicastLinkState, UnicastLinkEvent>,
 }
 
+#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] /// The contents `sce_effect_2ae3be601311d32f` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent2ae3be601311d32f {
+    T20,
+    T23,
+    T25,
+}
+
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] /// The contents `sce_effect_36d8e857b7a3ed6d` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent36d8e857b7a3ed6d {
+    Nothing,
+    T14,
+}
+
+#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] /// The contents `sce_effect_3b06a548b885a1c3` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent3b06a548b885a1c3 {
+    Nothing,
+    T10,
+    T2,
+    T8,
+    T9,
+}
+
+#[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] /// The contents `sce_effect_7b2f1585831eca1e` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent7b2f1585831eca1e {
+    #[cfg(feature = "link-dial-walk")] T20,
+    #[cfg(feature = "link-dial-walk")] T23,
+    #[cfg(not(feature = "link-dial-walk"))] T4,
+    #[cfg(not(feature = "link-dial-walk"))] T6,
+}
+
+#[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] /// The contents `sce_effect_065919af3d6fd4a0` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent065919af3d6fd4a0 {
+    Nothing,
+    T14,
+    T20,
+}
+
+#[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] /// The contents `sce_effect_6b2aeac5758922b3` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent6b2aeac5758922b3 {
+    T18,
+    #[cfg(not(feature = "carries-reconnect-pace"))] T22,
+    #[cfg(feature = "carries-reconnect-pace")] T23,
+}
+
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] /// The contents `sce_effect_6271b9290e5809ee` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent6271b9290e5809ee {
+    T20,
+    T23,
+}
+
+#[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] /// The contents `sce_effect_6f466068a1d8afc3` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent6f466068a1d8afc3 {
+    Nothing,
+    T15,
+    T22,
+}
+
+#[cfg(feature = "link-dial-walk")] /// The contents `sce_effect_b71a70cbf93a142d` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContentb71a70cbf93a142d {
+    Nothing,
+    T10,
+    T12,
+    T16,
+    T17,
+    T19,
+    #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] T22,
+    #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] T23,
+    #[cfg(any(all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), not(all(feature = "face-departures", feature = "link-dial-walk"))))] T24,
+    #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] T25,
+    #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] T31,
+    #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] T30,
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] T26,
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] T32,
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))] T27,
+    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] T33,
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] T28,
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] T29,
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] T35,
+    T4,
+}
+
+#[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] /// The contents `sce_effect_e10964b3e8695ce2` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContente10964b3e8695ce2 {
+    Nothing,
+    T18,
+}
+
+#[cfg(any(all(feature = "face-departures", feature = "link-dial-walk"), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"))))] /// The contents `sce_effect_f21f92ca6c57d45c` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContentf21f92ca6c57d45c {
+    Nothing,
+    T15,
+}
+
+#[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] /// The contents `sce_effect_204b34f765e89582` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent204b34f765e89582 {
+    Nothing,
+    T5,
+}
+
+#[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] /// The contents `sce_effect_8e1fc12bb8b9910f` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContent8e1fc12bb8b9910f {
+    Nothing,
+    T4,
+}
+
+#[cfg(all(not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] /// The contents `sce_effect_efe333173642d51b` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum UnicastLinkContentefe333173642d51b {
+    Nothing,
+    T2,
+    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures")))] T5,
+    T6,
+    T7,
+    #[cfg(any(feature = "carries-reconnect-pace", feature = "face-departures"))] T8,
+}
+
 impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     /// Held when a machine is built: the document of a compiled machine takes
     /// the reactive turn (docs/adr/0148), which the runtime answers from the
@@ -2248,7 +2391,8 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_8559222810956a7c();
+        #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] self.sce_effect_8559222810956a7c();
+        #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_8e1fc12bb8b9910f(UnicastLinkContent8e1fc12bb8b9910f::Nothing);
         Ok(())
     }
 
@@ -2305,23 +2449,31 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
         match self.run.get_current_state() {
             UnicastLinkState::Idle => match event {
                 UnicastLinkEvent::DialEnded => {
-                    self.run.observe(UnicastLinkState::Idle, 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 });
-                    self.sce_effect_d784c0f801a28758();
+                    self.run.observe(UnicastLinkState::Idle, const { 2 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } });
+                    #[cfg(feature = "link-dial-walk")] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T4);
+                    #[cfg(all(not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::T2);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_3b06a548b885a1c3(UnicastLinkContent3b06a548b885a1c3::T2);
                     return;
                 },
                 UnicastLinkEvent::DialExhausted => {
-                    self.run.observe(UnicastLinkState::Idle, 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 });
-                    self.sce_effect_dec019100a6b6d1a();
+                    self.run.observe(UnicastLinkState::Idle, const { 1 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } });
+                    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk"), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"))))] self.sce_effect_f21f92ca6c57d45c(UnicastLinkContentf21f92ca6c57d45c::Nothing);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_6f466068a1d8afc3(UnicastLinkContent6f466068a1d8afc3::Nothing);
+                    #[cfg(any(all(feature = "face-departures", not(feature = "link-dial-walk")), all(not(feature = "carries-reconnect-pace"), not(feature = "link-dial-walk"))))] self.sce_effect_dec019100a6b6d1a();
+                    #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_204b34f765e89582(UnicastLinkContent204b34f765e89582::Nothing);
                     return;
                 },
                 UnicastLinkEvent::LinkClose => {
-                    self.run.observe(UnicastLinkState::Idle, 3 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 });
-                    self.sce_effect_11b36ec925897447();
+                    self.run.observe(UnicastLinkState::Idle, const { 3 + if cfg!(feature = "link-dial-walk") { 2 } else { 0 } });
+                    #[cfg(feature = "link-dial-walk")] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::Nothing);
+                    #[cfg(all(not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::Nothing);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_3b06a548b885a1c3(UnicastLinkContent3b06a548b885a1c3::Nothing);
                     return;
                 },
                 #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::LinkOpen => {
                     self.run.observe(UnicastLinkState::Idle, 0);
-                    self.sce_effect_105b183ee5b34e99();
+                    #[cfg(not(all(feature = "face-departures", feature = "link-dial-walk")))] self.sce_effect_065919af3d6fd4a0(UnicastLinkContent065919af3d6fd4a0::Nothing);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] self.sce_effect_36d8e857b7a3ed6d(UnicastLinkContent36d8e857b7a3ed6d::Nothing);
                     return;
                 },
                 #[cfg(feature = "link-dial-walk")] UnicastLinkEvent::LinkTaken => {
@@ -2330,7 +2482,7 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
                     return;
                 },
                 UnicastLinkEvent::LinkUp => {
-                    self.run.observe(UnicastLinkState::Idle, if cfg!(feature = "link-dial-walk") { 2 } else { 0 });
+                    self.run.observe(UnicastLinkState::Idle, const { if cfg!(feature = "link-dial-walk") { 2 } else { 0 } });
                     self.sce_effect_a9aa1d9b83b6a0c1();
                     return;
                 },
@@ -2339,112 +2491,148 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
             #[cfg(feature = "link-dial-walk")] UnicastLinkState::Dialing => match event {
                 UnicastLinkEvent::DialEnded => {
                     self.run.observe(UnicastLinkState::Dialing, 4);
-                    self.sce_effect_3fcc4573c6b36010();
+                    self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T10);
                     return;
-                }
+                },
                 UnicastLinkEvent::DialExhausted => {
                     self.run.observe(UnicastLinkState::Dialing, 3);
-                    self.sce_effect_dec019100a6b6d1a();
+                    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk"), not(feature = "carries-reconnect-pace")))] self.sce_effect_f21f92ca6c57d45c(UnicastLinkContentf21f92ca6c57d45c::Nothing);
+                    #[cfg(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_6f466068a1d8afc3(UnicastLinkContent6f466068a1d8afc3::Nothing);
                     return;
-                }
+                },
                 UnicastLinkEvent::DialGone => {
                     self.run.observe(UnicastLinkState::Dialing, 5);
-                    self.sce_effect_11b36ec925897447();
+                    self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::Nothing);
                     return;
-                }
+                },
                 UnicastLinkEvent::DialMade => {
                     self.run.observe(UnicastLinkState::Dialing, 0);
                     self.sce_effect_c3a38ff74a3d74fc();
                     return;
-                }
+                },
                 UnicastLinkEvent::DialNext => {
                     self.run.observe(UnicastLinkState::Dialing, 2);
-                    self.sce_effect_105b183ee5b34e99();
+                    #[cfg(not(all(feature = "face-departures", feature = "link-dial-walk")))] self.sce_effect_065919af3d6fd4a0(UnicastLinkContent065919af3d6fd4a0::Nothing);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] self.sce_effect_36d8e857b7a3ed6d(UnicastLinkContent36d8e857b7a3ed6d::Nothing);
                     return;
-                }
+                },
                 UnicastLinkEvent::HandshakeBegun => {
                     self.run.observe(UnicastLinkState::Dialing, 1);
                     self.sce_effect_81af580ad0f0f28c();
                     return;
-                }
+                },
                 UnicastLinkEvent::LinkClose => {
                     self.run.observe(UnicastLinkState::Dialing, 6);
-                    self.sce_effect_110d5f77aa38f576();
+                    self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T12);
                     return;
-                }
-                _ => {}
+                },
+                _ => {},
             },
             #[cfg(feature = "link-dial-walk")] UnicastLinkState::Handshaking => match event {
                 UnicastLinkEvent::HandshakeDone => {
                     self.run.observe(UnicastLinkState::Handshaking, 0);
                     self.sce_effect_a9aa1d9b83b6a0c1();
                     return;
-                }
+                },
                 UnicastLinkEvent::HandshakeEnded => {
                     self.run.observe(UnicastLinkState::Handshaking, 3);
-                    self.sce_effect_87a7dcc2b9762425();
+                    self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T16);
                     return;
-                }
+                },
                 UnicastLinkEvent::HandshakeExhausted => {
                     self.run.observe(UnicastLinkState::Handshaking, 2);
-                    self.sce_effect_542e151255f1f70a();
+                    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk"), not(feature = "carries-reconnect-pace")))] self.sce_effect_f21f92ca6c57d45c(UnicastLinkContentf21f92ca6c57d45c::T15);
+                    #[cfg(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_6f466068a1d8afc3(UnicastLinkContent6f466068a1d8afc3::T15);
                     return;
-                }
+                },
                 UnicastLinkEvent::HandshakeGone => {
                     self.run.observe(UnicastLinkState::Handshaking, 4);
-                    self.sce_effect_0dba4f43b7911190();
+                    self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T17);
                     return;
-                }
+                },
                 UnicastLinkEvent::HandshakeHeld => {
                     self.run.observe(UnicastLinkState::Handshaking, 5);
-                    self.sce_effect_c824c58ca10d858f();
+                    #[cfg(not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))] self.sce_effect_c824c58ca10d858f();
+                    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_6b2aeac5758922b3(UnicastLinkContent6b2aeac5758922b3::T18);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_e10964b3e8695ce2(UnicastLinkContente10964b3e8695ce2::T18);
                     return;
-                }
+                },
                 UnicastLinkEvent::HandshakeNext => {
                     self.run.observe(UnicastLinkState::Handshaking, 1);
-                    self.sce_effect_380fbb81d556ba26();
+                    #[cfg(not(all(feature = "face-departures", feature = "link-dial-walk")))] self.sce_effect_065919af3d6fd4a0(UnicastLinkContent065919af3d6fd4a0::T14);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] self.sce_effect_36d8e857b7a3ed6d(UnicastLinkContent36d8e857b7a3ed6d::T14);
                     return;
-                }
+                },
                 UnicastLinkEvent::LinkClose => {
                     self.run.observe(UnicastLinkState::Handshaking, 6);
-                    self.sce_effect_56984decde0a2da5();
+                    self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T19);
                     return;
-                }
-                _ => {}
+                },
+                _ => {},
             },
             UnicastLinkState::Up => match event {
                 UnicastLinkEvent::LinkClose => {
-                    self.run.observe(UnicastLinkState::Up, 3 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
-                    self.sce_effect_f1c168b95756e077();
+                    self.run.observe(UnicastLinkState::Up, const { 3 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } });
+                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T25);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T26);
+                    #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T24);
+                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T27);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T29);
+                    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::T8);
+                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::T7);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_3b06a548b885a1c3(UnicastLinkContent3b06a548b885a1c3::T10);
                     return;
                 },
                 UnicastLinkEvent::LinkEnded => {
-                    self.run.observe(UnicastLinkState::Up, 1 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
-                    self.sce_effect_7c9e077e5acac7c8();
+                    self.run.observe(UnicastLinkState::Up, const { 1 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } });
+                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T23);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T24);
+                    #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T22);
+                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T25);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T27);
+                    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::T6);
+                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::T5);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_3b06a548b885a1c3(UnicastLinkContent3b06a548b885a1c3::T8);
                     return;
                 },
                 UnicastLinkEvent::LinkGone => {
-                    self.run.observe(UnicastLinkState::Up, 2 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
-                    self.sce_effect_9ee0e03f180063c6();
+                    self.run.observe(UnicastLinkState::Up, const { 2 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } });
+                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T24);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T25);
+                    #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T23);
+                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T26);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T28);
+                    #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::T7);
+                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::T6);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_3b06a548b885a1c3(UnicastLinkContent3b06a548b885a1c3::T9);
                     return;
                 },
                 #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkEvent::LinkHeld => {
-                    self.run.observe(UnicastLinkState::Up, 2 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 });
-                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_4499a7bea040e22a();
-                    #[cfg(not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))] self.sce_effect_0122bd6a991bf5ef();
+                    self.run.observe(UnicastLinkState::Up, const { 2 + if cfg!(feature = "carries-reconnect-pace") { 1 } else { 0 } + if cfg!(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } });
+                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_6b2aeac5758922b3(UnicastLinkContent6b2aeac5758922b3::T22);
+                    #[cfg(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_6b2aeac5758922b3(UnicastLinkContent6b2aeac5758922b3::T23);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.sce_effect_6271b9290e5809ee(UnicastLinkContent6271b9290e5809ee::T23);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.sce_effect_2ae3be601311d32f(UnicastLinkContent2ae3be601311d32f::T25);
                     return;
                 },
                 UnicastLinkEvent::LinkLost => {
                     self.run.observe(UnicastLinkState::Up, 0);
-                    #[cfg(feature = "face-departures")] self.sce_effect_9b099efb78255945();
-                    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_be23b359e40d9e68();
-                    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_557ff66ef40ece03();
+                    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_065919af3d6fd4a0(UnicastLinkContent065919af3d6fd4a0::T20);
+                    #[cfg(all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_9b099efb78255945();
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_7b2f1585831eca1e(UnicastLinkContent7b2f1585831eca1e::T20);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_7b2f1585831eca1e(UnicastLinkContent7b2f1585831eca1e::T4);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.sce_effect_6271b9290e5809ee(UnicastLinkContent6271b9290e5809ee::T20);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_2ae3be601311d32f(UnicastLinkContent2ae3be601311d32f::T20);
+                    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_8e1fc12bb8b9910f(UnicastLinkContent8e1fc12bb8b9910f::T4);
                     return;
                 },
                 #[cfg(feature = "carries-reconnect-pace")] UnicastLinkEvent::LinkWaits => {
-                    self.run.observe(UnicastLinkState::Up, 1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 });
-                    #[cfg(feature = "face-departures")] self.sce_effect_6feac920bb702e5c();
-                    #[cfg(not(feature = "face-departures"))] self.sce_effect_5ff377b1cac8893e();
+                    self.run.observe(UnicastLinkState::Up, const { 1 + if cfg!(feature = "face-departures") { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } });
+                    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_6f466068a1d8afc3(UnicastLinkContent6f466068a1d8afc3::T22);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_7b2f1585831eca1e(UnicastLinkContent7b2f1585831eca1e::T23);
+                    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_7b2f1585831eca1e(UnicastLinkContent7b2f1585831eca1e::T6);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_2ae3be601311d32f(UnicastLinkContent2ae3be601311d32f::T23);
+                    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_204b34f765e89582(UnicastLinkContent204b34f765e89582::T5);
                     return;
                 },
                 _ => {},
@@ -2452,65 +2640,78 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
             UnicastLinkState::Backoff => match event {
                 UnicastLinkEvent::BackoffOver => {
                     self.run.observe(UnicastLinkState::Backoff, 0);
-                    #[cfg(feature = "link-dial-walk")] self.sce_effect_105b183ee5b34e99();
-                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_8559222810956a7c();
+                    #[cfg(all(feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_8559222810956a7c();
+                    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.sce_effect_8e1fc12bb8b9910f(UnicastLinkContent8e1fc12bb8b9910f::Nothing);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] self.sce_effect_36d8e857b7a3ed6d(UnicastLinkContent36d8e857b7a3ed6d::Nothing);
+                    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_065919af3d6fd4a0(UnicastLinkContent065919af3d6fd4a0::Nothing);
                     return;
-                }
+                },
                 UnicastLinkEvent::LinkClose => {
-                    self.run.observe(UnicastLinkState::Backoff, 1 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 });
-                    self.sce_effect_11b36ec925897447();
+                    self.run.observe(UnicastLinkState::Backoff, const { 1 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } });
+                    #[cfg(all(not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::Nothing);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_3b06a548b885a1c3(UnicastLinkContent3b06a548b885a1c3::Nothing);
+                    #[cfg(feature = "link-dial-walk")] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::Nothing);
                     return;
-                }
-                _ => {}
+                },
+                _ => {},
             },
             #[cfg(feature = "link-dial-walk")] UnicastLinkState::Held => match event {
                 UnicastLinkEvent::DialEnded => {
                     self.run.observe(UnicastLinkState::Held, 2);
-                    self.sce_effect_92697f4f5144d98c();
+                    #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T31);
+                    #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T30);
+                    #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T33);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T35);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::T32);
                     return;
-                }
+                },
                 UnicastLinkEvent::DialExhausted => {
                     self.run.observe(UnicastLinkState::Held, 1);
-                    self.sce_effect_dec019100a6b6d1a();
+                    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk"), not(feature = "carries-reconnect-pace")))] self.sce_effect_f21f92ca6c57d45c(UnicastLinkContentf21f92ca6c57d45c::Nothing);
+                    #[cfg(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk"))))] self.sce_effect_6f466068a1d8afc3(UnicastLinkContent6f466068a1d8afc3::Nothing);
                     return;
-                }
+                },
                 UnicastLinkEvent::DialGone => {
                     self.run.observe(UnicastLinkState::Held, 3);
-                    self.sce_effect_11b36ec925897447();
+                    self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::Nothing);
                     return;
-                }
+                },
                 UnicastLinkEvent::HeldOver => {
                     self.run.observe(UnicastLinkState::Held, 0);
-                    self.sce_effect_105b183ee5b34e99();
+                    #[cfg(not(all(feature = "face-departures", feature = "link-dial-walk")))] self.sce_effect_065919af3d6fd4a0(UnicastLinkContent065919af3d6fd4a0::Nothing);
+                    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] self.sce_effect_36d8e857b7a3ed6d(UnicastLinkContent36d8e857b7a3ed6d::Nothing);
                     return;
-                }
+                },
                 UnicastLinkEvent::LinkClose => {
                     self.run.observe(UnicastLinkState::Held, 4);
-                    self.sce_effect_11b36ec925897447();
+                    self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::Nothing);
                     return;
-                }
-                _ => {}
+                },
+                _ => {},
             },
             #[cfg(feature = "face-departures")] UnicastLinkState::Departing => match event {
                 #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkEvent::DepartureHeld => {
                     self.run.observe(UnicastLinkState::Departing, 2);
-                    self.sce_effect_b900153d5aae2a77();
+                    self.sce_effect_e10964b3e8695ce2(UnicastLinkContente10964b3e8695ce2::Nothing);
                     return;
                 },
                 UnicastLinkEvent::DepartureTold => {
                     self.run.observe(UnicastLinkState::Departing, 0);
-                    #[cfg(feature = "link-dial-walk")] self.sce_effect_105b183ee5b34e99();
+                    #[cfg(feature = "link-dial-walk")] self.sce_effect_36d8e857b7a3ed6d(UnicastLinkContent36d8e857b7a3ed6d::Nothing);
                     #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_8559222810956a7c();
                     return;
                 },
                 #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] UnicastLinkEvent::DepartureWaits => {
-                    self.run.observe(UnicastLinkState::Departing, 1 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
-                    self.sce_effect_dec019100a6b6d1a();
+                    self.run.observe(UnicastLinkState::Departing, const { 1 + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } });
+                    #[cfg(feature = "link-dial-walk")] self.sce_effect_f21f92ca6c57d45c(UnicastLinkContentf21f92ca6c57d45c::Nothing);
+                    #[cfg(not(feature = "link-dial-walk"))] self.sce_effect_dec019100a6b6d1a();
                     return;
                 },
                 UnicastLinkEvent::LinkClose => {
-                    self.run.observe(UnicastLinkState::Departing, 1 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 });
-                    self.sce_effect_11b36ec925897447();
+                    self.run.observe(UnicastLinkState::Departing, const { 1 + if cfg!(all(feature = "carries-reconnect-pace", feature = "face-departures")) { 1 } else { 0 } + if cfg!(feature = "link-dial-walk") { 1 } else { 0 } + if cfg!(all(feature = "link-dial-walk", feature = "session-unicast-accept")) { 1 } else { 0 } });
+                    #[cfg(feature = "link-dial-walk")] self.sce_effect_b71a70cbf93a142d(UnicastLinkContentb71a70cbf93a142d::Nothing);
+                    #[cfg(all(not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] self.sce_effect_efe333173642d51b(UnicastLinkContentefe333173642d51b::Nothing);
+                    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.sce_effect_3b06a548b885a1c3(UnicastLinkContent3b06a548b885a1c3::Nothing);
                     return;
                 },
                 _ => {},
@@ -2532,119 +2733,90 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
         self.run.exit();
     }
 
-    // exits [], runs [Up, transition at 230:5], enters [], is in Held
-    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] fn sce_effect_0122bd6a991bf5ef(&mut self) {
-        #[cfg(not(feature = "carries-reconnect-pace"))] self.policy.sce_content_22();
-        #[cfg(feature = "carries-reconnect-pace")] self.policy.sce_content_23();
+    // exits [], runs one of [Up, transition at 198:5; Up, transition at 211:5; Up, transition at 223:5], enters [], is in Departing
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_effect_2ae3be601311d32f(&mut self, sce_content: UnicastLinkContent2ae3be601311d32f) {
+        match sce_content {
+            UnicastLinkContent2ae3be601311d32f::T20 => self.policy.sce_content_20(),
+            UnicastLinkContent2ae3be601311d32f::T23 => self.policy.sce_content_23(),
+            UnicastLinkContent2ae3be601311d32f::T25 => self.policy.sce_content_25(),
+        }
+        self.run.enter(UnicastLinkState::Departing);
+    }
+
+    // exits [], runs one of [nothing; Handshaking, transition at 170:5], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
+    #[cfg(all(feature = "face-departures", feature = "link-dial-walk"))] fn sce_effect_36d8e857b7a3ed6d(&mut self, sce_content: UnicastLinkContent36d8e857b7a3ed6d) {
+        match sce_content {
+            UnicastLinkContent36d8e857b7a3ed6d::Nothing => {},
+            UnicastLinkContent36d8e857b7a3ed6d::T14 => self.policy.sce_content_14(),
+        }
+        self.policy.sce_enter_1();
+        self.run.enter(UnicastLinkState::Dialing);
+    }
+
+    // exits [], runs one of [nothing; Up, transition at 243:5; Idle, transition at 141:5; Up, transition at 234:5; Up, transition at 238:5], enters [], is in Closed, ends, exits []
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] fn sce_effect_3b06a548b885a1c3(&mut self, sce_content: UnicastLinkContent3b06a548b885a1c3) {
+        match sce_content {
+            UnicastLinkContent3b06a548b885a1c3::Nothing => {},
+            UnicastLinkContent3b06a548b885a1c3::T10 => self.policy.sce_content_10(),
+            UnicastLinkContent3b06a548b885a1c3::T2 => self.policy.sce_content_2(),
+            UnicastLinkContent3b06a548b885a1c3::T8 => self.policy.sce_content_8(),
+            UnicastLinkContent3b06a548b885a1c3::T9 => self.policy.sce_content_9(),
+        }
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
+    }
+
+    // exits [], runs one of [Up, transition at 198:5; Up, transition at 211:5], enters [], is in Departing
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] fn sce_effect_7b2f1585831eca1e(&mut self, sce_content: UnicastLinkContent7b2f1585831eca1e) {
+        match sce_content {
+            #[cfg(feature = "link-dial-walk")] UnicastLinkContent7b2f1585831eca1e::T20 => self.policy.sce_content_20(),
+            #[cfg(feature = "link-dial-walk")] UnicastLinkContent7b2f1585831eca1e::T23 => self.policy.sce_content_23(),
+            #[cfg(not(feature = "link-dial-walk"))] UnicastLinkContent7b2f1585831eca1e::T4 => self.policy.sce_content_4(),
+            #[cfg(not(feature = "link-dial-walk"))] UnicastLinkContent7b2f1585831eca1e::T6 => self.policy.sce_content_6(),
+        }
+        self.run.enter(UnicastLinkState::Departing);
+    }
+
+    // exits [], runs one of [nothing; Handshaking, transition at 170:5; Up, transition at 201:5], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
+    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] fn sce_effect_065919af3d6fd4a0(&mut self, sce_content: UnicastLinkContent065919af3d6fd4a0) {
+        match sce_content {
+            UnicastLinkContent065919af3d6fd4a0::Nothing => {},
+            UnicastLinkContent065919af3d6fd4a0::T14 => self.policy.sce_content_14(),
+            UnicastLinkContent065919af3d6fd4a0::T20 => self.policy.sce_content_20(),
+        }
+        self.policy.sce_enter_1();
+        self.run.enter(UnicastLinkState::Dialing);
+    }
+
+    // exits [], runs one of [Handshaking, transition at 183:5; Up, transition at 230:5], enters [], is in Held
+    #[cfg(all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] fn sce_effect_6b2aeac5758922b3(&mut self, sce_content: UnicastLinkContent6b2aeac5758922b3) {
+        match sce_content {
+            UnicastLinkContent6b2aeac5758922b3::T18 => self.policy.sce_content_18(),
+            #[cfg(not(feature = "carries-reconnect-pace"))] UnicastLinkContent6b2aeac5758922b3::T22 => self.policy.sce_content_22(),
+            #[cfg(feature = "carries-reconnect-pace")] UnicastLinkContent6b2aeac5758922b3::T23 => self.policy.sce_content_23(),
+        }
         self.run.enter(UnicastLinkState::Held);
     }
 
-    // exits [], runs [Handshaking, transition at 180:5], enters [], is in Closed, ends, exits []
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_0dba4f43b7911190(&mut self) {
-        self.policy.sce_content_17();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
-    }
-
-    // exits [], runs [], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_105b183ee5b34e99(&mut self) {
-        self.sce_entries_2b6a2c1862257411();
-        self.run.enter(UnicastLinkState::Dialing);
-    }
-
-    // exits [], runs [Dialing, transition at 163:5], enters [], is in Closed, ends, exits []
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_110d5f77aa38f576(&mut self) {
-        self.policy.sce_content_12();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
-    }
-
-    // exits [], runs [], enters [], is in Closed, ends, exits []
-    fn sce_effect_11b36ec925897447(&mut self) {
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
-    }
-
-    // exits [], runs [Handshaking, transition at 170:5], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_380fbb81d556ba26(&mut self) {
-        self.policy.sce_content_14();
-        self.sce_entries_2b6a2c1862257411();
-        self.run.enter(UnicastLinkState::Dialing);
-    }
-
-    // exits [], runs [Dialing, transition at 159:5], enters [], is in Closed, ends, exits []
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_3fcc4573c6b36010(&mut self) {
-        self.policy.sce_content_10();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
-    }
-
-    // exits [], runs [Up, transition at 223:5], enters [], is in Departing
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_effect_4499a7bea040e22a(&mut self) {
-        #[cfg(not(all(feature = "carries-reconnect-pace", feature = "face-departures")))] self.policy.sce_content_23();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] self.policy.sce_content_25();
+    // exits [], runs one of [Up, transition at 198:5; Up, transition at 223:5], enters [], is in Departing
+    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] fn sce_effect_6271b9290e5809ee(&mut self, sce_content: UnicastLinkContent6271b9290e5809ee) {
+        match sce_content {
+            UnicastLinkContent6271b9290e5809ee::T20 => self.policy.sce_content_20(),
+            UnicastLinkContent6271b9290e5809ee::T23 => self.policy.sce_content_23(),
+        }
         self.run.enter(UnicastLinkState::Departing);
     }
 
-    // exits [], runs [Handshaking, transition at 173:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_542e151255f1f70a(&mut self) {
-        self.policy.sce_content_15();
-        self.sce_entries_b7d80009673a903f();
+    // exits [], runs one of [nothing; Handshaking, transition at 173:5; Up, transition at 215:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] fn sce_effect_6f466068a1d8afc3(&mut self, sce_content: UnicastLinkContent6f466068a1d8afc3) {
+        match sce_content {
+            UnicastLinkContent6f466068a1d8afc3::Nothing => {},
+            UnicastLinkContent6f466068a1d8afc3::T15 => self.policy.sce_content_15(),
+            UnicastLinkContent6f466068a1d8afc3::T22 => self.policy.sce_content_22(),
+        }
+        self.policy.sce_enter_4();
         self.run.enter(UnicastLinkState::Backoff);
-    }
-
-    // exits [], runs [Handshaking, transition at 186:5], enters [], is in Closed, ends, exits []
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_56984decde0a2da5(&mut self) {
-        self.policy.sce_content_19();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
-    }
-
-    // exits [], runs [Up, transition at 215:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] fn sce_effect_5ff377b1cac8893e(&mut self) {
-        self.policy.sce_content_22();
-        self.sce_entries_b7d80009673a903f();
-        self.run.enter(UnicastLinkState::Backoff);
-    }
-
-    // exits [], runs [Up, transition at 211:5], enters [], is in Departing
-    #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures"))] fn sce_effect_6feac920bb702e5c(&mut self) {
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_23();
-        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_6();
-        self.run.enter(UnicastLinkState::Departing);
-    }
-
-    // exits [], runs [Up, transition at 205:5], enters [], is in Idle
-    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] fn sce_effect_557ff66ef40ece03(&mut self) {
-        self.policy.sce_content_4();
-        self.run.enter(UnicastLinkState::Idle);
-    }
-
-    // exits [], runs [Up, transition at 215:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
-    #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] fn sce_effect_5ff377b1cac8893e(&mut self) {
-        self.policy.sce_content_5();
-        self.sce_entries_b7d80009673a903f();
-        self.run.enter(UnicastLinkState::Backoff);
-    }
-
-    // exits [], runs [Up, transition at 234:5], enters [], is in Closed, ends, exits []
-    fn sce_effect_7c9e077e5acac7c8(&mut self) {
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_23();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_24();
-        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_22();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_25();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_27();
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_5();
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_6();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_8();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
     }
 
     // exits [], runs [], enters [], is in Handshaking
@@ -2653,68 +2825,70 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     }
 
     // exits [], runs [], enters [], is in Idle
-    fn sce_effect_8559222810956a7c(&mut self) {
+    #[cfg(any(feature = "face-departures", feature = "link-dial-walk"))] fn sce_effect_8559222810956a7c(&mut self) {
         self.run.enter(UnicastLinkState::Idle);
     }
 
-    // exits [], runs [Handshaking, transition at 176:5], enters [], is in Closed, ends, exits []
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_87a7dcc2b9762425(&mut self) {
-        self.policy.sce_content_16();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
-    }
-
-    // exits [], runs [Held, transition at 264:5], enters [], is in Closed, ends, exits []
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_92697f4f5144d98c(&mut self) {
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_31();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_32();
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_30();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_33();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_35();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
-    }
-
     // exits [], runs [Up, transition at 198:5], enters [], is in Departing
-    #[cfg(feature = "face-departures")] fn sce_effect_9b099efb78255945(&mut self) {
+    #[cfg(all(feature = "face-departures", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] fn sce_effect_9b099efb78255945(&mut self) {
         #[cfg(feature = "link-dial-walk")] self.policy.sce_content_20();
         #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_4();
         self.run.enter(UnicastLinkState::Departing);
     }
 
-    // exits [], runs [Up, transition at 238:5], enters [], is in Closed, ends, exits []
-    fn sce_effect_9ee0e03f180063c6(&mut self) {
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_24();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_25();
-        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_23();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_26();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_28();
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_6();
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_7();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_9();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
+    // exits [], runs one of [nothing; Up, transition at 215:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    #[cfg(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")))] fn sce_effect_204b34f765e89582(&mut self, sce_content: UnicastLinkContent204b34f765e89582) {
+        match sce_content {
+            UnicastLinkContent204b34f765e89582::Nothing => {},
+            UnicastLinkContent204b34f765e89582::T5 => self.policy.sce_content_5(),
+        }
+        self.policy.sce_enter_2();
+        self.run.enter(UnicastLinkState::Backoff);
+    }
+
+    // exits [], runs one of [nothing; Up, transition at 205:5], enters [], is in Idle
+    #[cfg(all(not(feature = "face-departures"), not(feature = "link-dial-walk")))] fn sce_effect_8e1fc12bb8b9910f(&mut self, sce_content: UnicastLinkContent8e1fc12bb8b9910f) {
+        match sce_content {
+            UnicastLinkContent8e1fc12bb8b9910f::Nothing => {},
+            UnicastLinkContent8e1fc12bb8b9910f::T4 => self.policy.sce_content_4(),
+        }
+        self.run.enter(UnicastLinkState::Idle);
     }
 
     // exits [], runs [], enters [Up (enter true, initial false, invokes false)], is in Up
     fn sce_effect_a9aa1d9b83b6a0c1(&mut self) {
-        self.sce_entries_0cedfadf067d2e2d();
+        #[cfg(feature = "link-dial-walk")] self.policy.sce_enter_3();
+        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_enter_1();
         self.run.enter(UnicastLinkState::Up);
     }
 
-    // exits [], runs [Up, transition at 201:5], enters [Dialing (enter true, initial false, invokes false)], is in Dialing
-    #[cfg(all(feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk"))))] fn sce_effect_be23b359e40d9e68(&mut self) {
-        self.policy.sce_content_20();
-        self.sce_entries_2b6a2c1862257411();
-        self.run.enter(UnicastLinkState::Dialing);
-    }
-
-    // exits [], runs [], enters [], is in Held
-    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_effect_b900153d5aae2a77(&mut self) {
-        self.run.enter(UnicastLinkState::Held);
+    // exits [], runs one of [nothing; Dialing, transition at 159:5; Dialing, transition at 163:5; Handshaking, transition at 176:5; Handshaking, transition at 180:5; Handshaking, transition at 186:5; Up, transition at 234:5; Up, transition at 238:5; Up, transition at 243:5; Held, transition at 264:5; Idle, transition at 141:5], enters [], is in Closed, ends, exits []
+    #[cfg(feature = "link-dial-walk")] fn sce_effect_b71a70cbf93a142d(&mut self, sce_content: UnicastLinkContentb71a70cbf93a142d) {
+        match sce_content {
+            UnicastLinkContentb71a70cbf93a142d::Nothing => {},
+            UnicastLinkContentb71a70cbf93a142d::T10 => self.policy.sce_content_10(),
+            UnicastLinkContentb71a70cbf93a142d::T12 => self.policy.sce_content_12(),
+            UnicastLinkContentb71a70cbf93a142d::T16 => self.policy.sce_content_16(),
+            UnicastLinkContentb71a70cbf93a142d::T17 => self.policy.sce_content_17(),
+            UnicastLinkContentb71a70cbf93a142d::T19 => self.policy.sce_content_19(),
+            #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] UnicastLinkContentb71a70cbf93a142d::T22 => self.policy.sce_content_22(),
+            #[cfg(any(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept")))))] UnicastLinkContentb71a70cbf93a142d::T23 => self.policy.sce_content_23(),
+            #[cfg(any(all(not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), not(all(feature = "face-departures", feature = "link-dial-walk"))))] UnicastLinkContentb71a70cbf93a142d::T24 => self.policy.sce_content_24(),
+            #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] UnicastLinkContentb71a70cbf93a142d::T25 => self.policy.sce_content_25(),
+            #[cfg(any(all(feature = "carries-reconnect-pace", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] UnicastLinkContentb71a70cbf93a142d::T31 => self.policy.sce_content_31(),
+            #[cfg(all(not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] UnicastLinkContentb71a70cbf93a142d::T30 => self.policy.sce_content_30(),
+            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] UnicastLinkContentb71a70cbf93a142d::T26 => self.policy.sce_content_26(),
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] UnicastLinkContentb71a70cbf93a142d::T32 => self.policy.sce_content_32(),
+            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures"), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))] UnicastLinkContentb71a70cbf93a142d::T27 => self.policy.sce_content_27(),
+            #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] UnicastLinkContentb71a70cbf93a142d::T33 => self.policy.sce_content_33(),
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkContentb71a70cbf93a142d::T28 => self.policy.sce_content_28(),
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkContentb71a70cbf93a142d::T29 => self.policy.sce_content_29(),
+            #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] UnicastLinkContentb71a70cbf93a142d::T35 => self.policy.sce_content_35(),
+            UnicastLinkContentb71a70cbf93a142d::T4 => self.policy.sce_content_4(),
+        }
+        self.run.enter(UnicastLinkState::Closed);
+        self.run.end_in(UnicastLinkState::Closed);
+        self.run.exit();
     }
 
     // exits [], runs [Dialing, transition at 152:5], enters [], is in Dialing
@@ -2724,53 +2898,49 @@ impl<A: UnicastLinkActions + 'static> UnicastLinkCompiled<A> {
     }
 
     // exits [], runs [Handshaking, transition at 183:5], enters [], is in Held
-    #[cfg(feature = "link-dial-walk")] fn sce_effect_c824c58ca10d858f(&mut self) {
+    #[cfg(all(feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] fn sce_effect_c824c58ca10d858f(&mut self) {
         self.policy.sce_content_18();
         self.run.enter(UnicastLinkState::Held);
     }
 
-    // exits [], runs [Idle, transition at 141:5], enters [], is in Closed, ends, exits []
-    fn sce_effect_d784c0f801a28758(&mut self) {
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_content_4();
-        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_content_2();
-        self.run.enter(UnicastLinkState::Closed);
-        self.run.end_in(UnicastLinkState::Closed);
-        self.run.exit();
+    // exits [], runs one of [nothing; Handshaking, transition at 183:5], enters [], is in Held
+    #[cfg(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] fn sce_effect_e10964b3e8695ce2(&mut self, sce_content: UnicastLinkContente10964b3e8695ce2) {
+        match sce_content {
+            UnicastLinkContente10964b3e8695ce2::Nothing => {},
+            UnicastLinkContente10964b3e8695ce2::T18 => self.policy.sce_content_18(),
+        }
+        self.run.enter(UnicastLinkState::Held);
     }
 
-    // exits [], runs [], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
-    fn sce_effect_dec019100a6b6d1a(&mut self) {
-        self.sce_entries_b7d80009673a903f();
+    // exits [], runs one of [nothing; Handshaking, transition at 173:5], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    #[cfg(any(all(feature = "face-departures", feature = "link-dial-walk"), all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"))))] fn sce_effect_f21f92ca6c57d45c(&mut self, sce_content: UnicastLinkContentf21f92ca6c57d45c) {
+        match sce_content {
+            UnicastLinkContentf21f92ca6c57d45c::Nothing => {},
+            UnicastLinkContentf21f92ca6c57d45c::T15 => self.policy.sce_content_15(),
+        }
+        self.policy.sce_enter_4();
         self.run.enter(UnicastLinkState::Backoff);
     }
 
-    // exits [], runs [Up, transition at 243:5], enters [], is in Closed, ends, exits []
-    fn sce_effect_f1c168b95756e077(&mut self) {
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", not(all(feature = "carries-reconnect-pace", feature = "face-departures")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "link-dial-walk", feature = "session-unicast-accept", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept")))))] self.policy.sce_content_25();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_26();
-        #[cfg(all(feature = "link-dial-walk", not(feature = "carries-reconnect-pace"), not(all(feature = "face-departures", feature = "link-dial-walk")), not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))))] self.policy.sce_content_24();
-        #[cfg(any(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", not(all(feature = "link-dial-walk", feature = "session-unicast-accept"))), all(feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept", not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_27();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", feature = "link-dial-walk", feature = "session-unicast-accept"))] self.policy.sce_content_29();
-        #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures"), not(feature = "link-dial-walk")))] self.policy.sce_content_7();
-        #[cfg(any(all(feature = "carries-reconnect-pace", not(feature = "face-departures"), not(feature = "link-dial-walk")), all(feature = "face-departures", not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures")))))] self.policy.sce_content_8();
-        #[cfg(all(feature = "carries-reconnect-pace", feature = "face-departures", not(feature = "link-dial-walk")))] self.policy.sce_content_10();
+    // exits [], runs [], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
+    #[cfg(any(all(feature = "face-departures", not(feature = "link-dial-walk")), all(not(feature = "carries-reconnect-pace"), not(feature = "link-dial-walk"))))] fn sce_effect_dec019100a6b6d1a(&mut self) {
+        self.policy.sce_enter_2();
+        self.run.enter(UnicastLinkState::Backoff);
+    }
+
+    // exits [], runs one of [nothing; Idle, transition at 141:5; Up, transition at 234:5; Up, transition at 238:5; Up, transition at 243:5], enters [], is in Closed, ends, exits []
+    #[cfg(all(not(feature = "link-dial-walk"), not(all(feature = "carries-reconnect-pace", feature = "face-departures"))))] fn sce_effect_efe333173642d51b(&mut self, sce_content: UnicastLinkContentefe333173642d51b) {
+        match sce_content {
+            UnicastLinkContentefe333173642d51b::Nothing => {},
+            UnicastLinkContentefe333173642d51b::T2 => self.policy.sce_content_2(),
+            #[cfg(all(not(feature = "carries-reconnect-pace"), not(feature = "face-departures")))] UnicastLinkContentefe333173642d51b::T5 => self.policy.sce_content_5(),
+            UnicastLinkContentefe333173642d51b::T6 => self.policy.sce_content_6(),
+            UnicastLinkContentefe333173642d51b::T7 => self.policy.sce_content_7(),
+            #[cfg(any(feature = "carries-reconnect-pace", feature = "face-departures"))] UnicastLinkContentefe333173642d51b::T8 => self.policy.sce_content_8(),
+        }
         self.run.enter(UnicastLinkState::Closed);
         self.run.end_in(UnicastLinkState::Closed);
         self.run.exit();
-    }
-
-    fn sce_entries_0cedfadf067d2e2d(&mut self) {
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_enter_3();
-        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_enter_1();
-    }
-
-    #[cfg(feature = "link-dial-walk")] fn sce_entries_2b6a2c1862257411(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_b7d80009673a903f(&mut self) {
-        #[cfg(feature = "link-dial-walk")] self.policy.sce_enter_4();
-        #[cfg(not(feature = "link-dial-walk"))] self.policy.sce_enter_2();
     }
 }
 
