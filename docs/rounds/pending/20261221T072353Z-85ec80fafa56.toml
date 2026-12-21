@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Step 1 of the receive's per-message replacement: a Push reads its face once, where its lend finds it, and the peer's class and link come with it.
+'''
+changes = '''
+lend_push and project_push write the peer's class and link into came with the plan; hand_sample_held reads them, peer_class and peer_link are gone; a received put is handed by the one step after it.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2232 passed, 14 known, 0 new, at d29e42e7ee (two_faces_are_processed_in_parallel stalled once under load and passed alone); forms 6/6 pass; lane: link_sets world 7, declared_put 3 passed.
+'''
+carry = '''
+Measured on 38a6bd7111: nostd -56, pdef -112, api +0, ship +0, RAM +0; steps 2 to 5 of rx-per-message follow.
+'''
