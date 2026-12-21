@@ -131,7 +131,7 @@ which outlives the face, read in `rx.n_dropped` of `CoopEngine::transport_stats`
 read counts it in the engine (`DirectSink::hand`), the round form in the session's round
 (`FaceDispatch`), and the report sums the two.
 
-## 9. Without the Router, every claim (2026-12-22)
+## 8. Without the Router, every claim (2026-12-22)
 
 Sections 3 and 4 sized one pool for both forms. In the form without the Router (the zenoh-pico
 preset, policy `reassembly-router` off) that was a defect: zenoh-pico allocates a buffer for
