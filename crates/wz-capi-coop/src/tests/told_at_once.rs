@@ -9,7 +9,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use wz_capi_port::{EntityRow, PeerLists, Refusal, Retraction, SubscriberSink, WireKey};
+use wz_capi_port::{
+    EntityRow, FanoutError, PeerLists, Refusal, Retraction, SubscriberSink, WireKey,
+};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -271,9 +273,12 @@ fn a_retraction_whose_link_makes_no_room_is_answered_unsent_and_its_link_stands(
     });
 }
 
-/// The same on a session its expiry closes: the declaration is refused and its link ends, the wait
-/// made once and its expiry settled by the session's close. CONTROL: the declaration took its whole
-/// wait. Turned red by a wait spent that is waited for again in the send or settled as kept
+/// The same on a session its expiry closes: the declaration is refused, the wait made once, and its
+/// expiry settled by the session's close, which a send made after it finds ordered and is refused
+/// at once, as upstream's transport marks its pipelines disabled as it decides to close
+/// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `tl.pipeline.mark_disabled();`).
+/// CONTROL: the declaration took its whole wait. Turned red by a wait spent that is waited for
+/// again in the send, or by an expiry settled as kept or not settled at all
 /// (`Session::wait_links_room`, `at_once::send`).
 #[test]
 fn a_declaration_whose_link_makes_no_room_on_a_session_its_expiry_closes_is_refused() {
@@ -297,9 +302,20 @@ fn a_declaration_whose_link_makes_no_room_on_a_session_its_expiry_closes_is_refu
             Err(Refusal::ExceedsCapacity),
             "the client's one link refused it (seed {seed:#x})"
         );
-        sim.reads_until(&client, "the link to end", || {
-            client.peer_identities().is_empty()
-        });
+        let since = sim.clock().now_us();
+        let after = client.publish_on_wire_all(
+            "demo/stall",
+            &WireKey::literal(),
+            b"after",
+            &PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Block),
+        );
+        assert_eq!(
+            (after, sim.clock().now_us() - since),
+            (Err(FanoutError::LinkLost), 0),
+            "a send after the expiry is refused at once (seed {seed:#x})"
+        );
     });
 }
 
@@ -466,8 +482,9 @@ fn a_change_is_told_to_every_face_though_one_waits_for_room() {
 /// A peer's declaration one face's link makes no room for within the wait stands, the other face's
 /// peer is told it, and the full face's link stands, as zenoh-pico's send to its peers answers no
 /// peer's failure and ends no link (`vendor/zenoh-pico/src/transport/common/tx.c` @
-/// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`); so does its retraction,
-/// answered as sent. Where a refusal excludes, the full face's link ends instead. CONTROL: the wait
+/// `_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, &curr_peer->_socket);`); so does the retraction of
+/// one declared while it had room, answered as made. Where a refusal excludes, the full face's link
+/// ends instead. CONTROL: the wait
 /// was spent. Turned red by a declaration taken back for one peer's refusal, by a retraction
 /// answered as unsent for it (`Replays::retract`), or by a link ended for the change
 /// (`at_once::send`), which ends every other send on it.
@@ -477,10 +494,12 @@ fn a_face_that_makes_no_room_stands_and_the_others_are_told() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (peers, session) = opened_twice(&sim);
+        let kept = subscribe(&session, "demo/kept/s").expect("a declaration with room");
+        sim.rest(&session);
         fill(&sim, &session);
         let before = told(&peers[1]);
         let since = sim.clock().now_us();
-        let row = subscribe(&session, "demo/stall/s").expect("a peer's declaration stands");
+        subscribe(&session, "demo/stall/s").expect("a peer's declaration stands");
         let waited_us = sim.clock().now_us() - since;
         assert!(
             (WAIT_US..2 * WAIT_US).contains(&waited_us),
@@ -494,24 +513,16 @@ fn a_face_that_makes_no_room_stands_and_the_others_are_told() {
         );
         #[cfg(feature = "declaration-refusal-excludes")]
         {
-            let _ = row;
+            let _ = kept;
             sim.reads_until(&session, "the refusing face's link to end", || {
                 session.faces_up() == 1
             });
         }
         #[cfg(not(feature = "declaration-refusal-excludes"))]
         {
-            sim.give_room(STAND_IN_AT);
-            sim.rest(&session);
-            assert_eq!(
-                session.faces_up(),
-                2,
-                "the full face's link stands (seed {seed:#x})"
-            );
-            fill(&sim, &session);
             let before = told(&peers[1]);
             assert_eq!(
-                session.undeclare_entity(row),
+                session.undeclare_entity(kept),
                 Retraction::Retracted,
                 "a peer's retraction one face refused is answered as made (seed {seed:#x})"
             );
@@ -526,7 +537,7 @@ fn a_face_that_makes_no_room_stands_and_the_others_are_told() {
             assert_eq!(
                 session.faces_up(),
                 2,
-                "the full face's link stands past the retraction (seed {seed:#x})"
+                "the full face's link stands (seed {seed:#x})"
             );
         }
     });

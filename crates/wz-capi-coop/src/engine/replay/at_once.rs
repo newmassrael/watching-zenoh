@@ -12,7 +12,8 @@
 //! `z_result_t _z_send_declare(`): a client's declaration is refused whole and taken back, as
 //! zenoh-pico's is (`_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`),
 //! and a peer's stands for its other faces, as zenoh-pico's send to its peers answers no peer's
-//! failure. A link that comes up is told every row that stands.
+//! failure. What a change given up on costs is the session's expiry policy's, as it is for every
+//! message that may not be dropped. A link that comes up is told every row that stands.
 //!
 //! Every send of a session whose reader waits (`wz_in_place`) is made so, the reader's among them.
 //! One whose reader waits for no room (`reader-never-waits`) is told at once where it has one face
@@ -115,7 +116,9 @@ fn resynced<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
 /// and for a replay's, and sends nothing to a link that wait was spent on. A link that took no
 /// change stands, as zenoh-pico's declaration whose send fails leaves its link
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `z_result_t _z_send_declare(`): ending it would
-/// end a link that carries every other send of the session for one change.
+/// end a link that carries every other send of the session for one change. What the change given
+/// up on costs is the session's expiry policy's, settled where the wait was spent
+/// (`room_waited`), as for every message that may not be dropped.
 // Out of line: a row's declaration and a retraction are sent by this one body.
 #[cfg(wz_in_place)]
 #[inline(never)]
