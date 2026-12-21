@@ -1,5 +1,7 @@
 # The session of the zenoh-pico preset: zenoh-pico's structure, by budget
 
+Status: in progress, 2026-12-21.
+
 The design of the session of every build of the zenoh-pico preset, held to zenoh-pico's own bytes
 job by job. It replaces `docs/design/sessions-one-send-path.md` for the preset: that note kept the
 lock form of the owner's delegated ruling of 2026-12-01 in every build and reached about a tenth of
@@ -16,7 +18,7 @@ zenoh-pico's, so its size is at most zenoh-pico's; only an extension combination
 The coordinator's decision under that delegation: a combination of the zenoh-pico preset takes
 zenoh-pico's structure. A form zenoh-pico has not (each face's send lock and the plans, legs and
 owed answers built around it, the engine's own copies of rows, a replay engine of its own) is an
-extension switch, off in the preset; a release profile names it where a measurement says so. The
+extension switch, off in the preset; a profile names it where a measurement says so. The
 ruling of 2026-12-01 (`docs/design/u1-one-session-core.md` 3.8 and 3.8.1, a send lock per face) holds
 in the builds that name the switch and in no other.
 
@@ -163,16 +165,16 @@ build at all.
 
 | switch | what it builds | in the zenoh-pico preset | who names it |
 |---|---|---|---|
-| `face-send-places` (capability `WZ_CAP_FACE_SEND_PLACES`) | each face of a session that takes faces past the dial role's its own send place: in a build of one thread a lock-free place per face (`wz_face_places`); with `threads`, the place of each face apart from the session's send lock, the plans decided under the session's lock and written after it (`wz_plans`: `engine/plan.rs`, `replay::told_of`, `Told::delta`, `write_leg`, `write_plan`), the read team's leaders (`wz_leaders`) and the transmit hold (`wz_transmit_hold`) | off: every face shares one send place; with `threads`, zenoh-pico's three locks, the send-lock form (`wz_send_lock`) | profiles `host-peer-all`, `host-peer-all-st`, `host-peer-raweth`, and the release's `host-peer-ext`, `host-peer-ext-admin` and `host-peer-ext-admin-st`; the zenoh-c ABI and the Rust API, whose presets are zenoh's (a transmit queue per link); `wz-capi-coop`'s own default build; `router` and `transmit-hold`, which need it |
+| `face-send-places` (capability `WZ_CAP_FACE_SEND_PLACES`) | each face of a session that takes faces past the dial role's its own send place: in a build of one thread a lock-free place per face (`wz_face_places`); with `threads`, the place of each face apart from the session's send lock, the plans decided under the session's lock and written after it (`wz_plans`: `engine/plan.rs`, `replay::told_of`, `Told::delta`, `write_leg`, `write_plan`), the read team's leaders (`wz_leaders`) and the transmit hold (`wz_transmit_hold`) | off: every face shares one send place; with `threads`, zenoh-pico's three locks, the send-lock form (`wz_send_lock`) | profiles `host-peer-all`, `host-peer-all-st`, `host-peer-raweth`, `host-peer-ext`, `host-peer-ext-admin` and `host-peer-ext-admin-st`; the zenoh-c ABI and the Rust API, whose presets are zenoh's (a transmit queue per link); `wz-capi-coop`'s own default build; `router` and `transmit-hold`, which need it |
 | `concurrent-reads` | reads of one session from several threads at once | off | `host-peer-ext`, `host-peer-ext-admin` |
-| `read-team` | the read task as a team of threads | off | none of the release profiles |
+| `read-team` | the read task as a team of threads | off | none of the `host-peer-ext` profiles |
 | the `declaration-sync-pacing` policy's `on` | a replay told in paced turns (`ReplayPacing::REACHABLE`) | off (the domain leaves it out) | a document that states it, where the build reaches it |
 
 Later stages add a switch for each further form they find zenoh-pico without, named in the commit
 that adds it, with its row here.
 
-The release carries every capability that leaves a session's default behaviour zenoh-pico's
-(`docs/release-proof-pico-windows.md` section 9.1), so `host-peer-ext-admin` names
+The profile `host-peer-ext-admin` carries every capability that leaves a session's default
+behaviour zenoh-pico's (`docs/release-proof-pico-windows.md` section 9.1), so it names
 `face-send-places` and `concurrent-reads`, each a behaviour held apart (`RELEASE_BEHAVIOURS` of
 `scripts/lib/pico_windows_package.py`) with a ratchet row of its own. Its twin (`host-peer-admin`),
 which holds zenoh-pico's size, names none of the four and takes the send-lock form of stage 1.
@@ -295,7 +297,7 @@ session's is one dispatch of a record, as `_z_handle_network_message` is.
 
 Budget 14,913 + 5,085 against 36,118 + 7,219. The open of the faces (`open_links`, `assemble`,
 `lend_session`) against `_z_open`; the region the open lays out (`arena`, `region`) is the
-no-heap form the release ships by the owner's decision and is held to this unit's budget, not
+no-heap form the owner's decision takes and is held to this unit's budget, not
 taken out of it.
 
 ## 7. Overlaps

@@ -1,8 +1,9 @@
 # Test fixtures: a test provides what it needs, and the lanes use the same door
 
-Status: steps A to D are in place for the zenoh-pico oracle and the zenohd routers, the
-shared-memory variant included. Step E (choosing
-less than a lane) is a design, below, with nothing of it built yet.
+Status: in progress, 2026-12-14.
+
+Steps A to D are in place for the zenoh-pico oracle and the zenohd routers, the shared-memory
+variant included. Step E (choosing less than a lane) is the design of section E.
 
 ## The defect
 
@@ -120,7 +121,7 @@ consequences:
    restore a shared path after them.
 5. **What a C library leaves its program.** Done: each recipe of wz's C libraries (the zenoh-c
    ABI's oracle, default, lifecycle and release forms, the pico library's reference, default and arm forms)
-   reads the library it made with `shipped_names.py --imports`, and a shipped ELF is held to the
+   reads the library it made with `shipped_names.py --imports`, and any other ELF is held to the
    same rule by `--check`. A strong symbol the library leaves undefined must be bound to a symbol
    version of a library it needs (`elf_facts.unbound_imports`); any other refuses every program
    that links it, so the fixture fails where it is made, with the symbol named. The symbols a

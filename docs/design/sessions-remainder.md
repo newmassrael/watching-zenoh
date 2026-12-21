@@ -1,8 +1,10 @@
 # The sessions remainder: what the coop cases carry over zenoh-pico, by body and by step
 
-Status: design, 2026-12-08, on the coordinator's reading of main at `dda08e6d88` (size ledger
-`--explain`, the four cases of `docs/size/readings/size-closure-ledger.md` section 5). Size lane. Nothing here was
-built or measured by this note: every byte is a body of that reading, and every range an estimate.
+Status: design, 2026-12-11.
+
+Read on the coordinator's reading of main at `dda08e6d88` (size ledger `--explain`, the four cases
+of `docs/size/readings/size-closure-ledger.md` section 5): every byte is a body of that reading, and
+every range an estimate.
 
 ## 1. The reading, by job
 
@@ -178,7 +180,7 @@ files of ten crates), so each is its lane's, with the C ABI's surface unchanged.
 
 Read before any of the three was written, on the client's and the peer's line readings of this
 note's section 1 (`1fbc65f32f`, `d271cf3f1d`) and on the Windows x64 library `host-peer-admin`
-of run 47994178989 (`88c2ab6ef5`, its PDB, the api form the release ships). Section 4's ranges
+of run 47994178989 (`88c2ab6ef5`, its PDB, the api form). Section 4's ranges
 for the three are above what their bodies hold:
 
 | | bodies read | client | peer | api x64 | what is left to take |
