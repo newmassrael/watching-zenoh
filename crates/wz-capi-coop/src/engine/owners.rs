@@ -3141,7 +3141,7 @@ mod tests {
     }
 
     /// The pool's one record of who owns a row, its marks, searched by the model checker under
-    /// every schedule of a give, a move and a stop.
+    /// the schedules of a give, a move and a stop beside the owners' turns.
     #[cfg(feature = "model")]
     mod searched {
         use std::boxed::Box;
@@ -3328,19 +3328,10 @@ mod tests {
             fn wait_ended(&self) {}
         }
 
-        /// A give, a move and a stop, each on a thread of its own under every schedule of the
-        /// model checker's bounded search and its sampled ones: the seat gives three rows and
-        /// stops the run, each of two owners turns what is marked its own, and a callback in the
-        /// first owner's turn marks it blocked, which the second owner reads and takes its other
-        /// row by. In every run each row the owner turns is held by its set, the stop returns
-        /// with no row marked and no run registered and each row given back once, and the owners'
-        /// sets hold nothing once they ended. CONTROL: some run moved a row. Turned red by a set
-        /// that holds a row its owner does not or keeps one moved away (`OwnerPool::sync`), by a
-        /// row given back twice or never (`OwnerPool::leave`), or by a stop that returns with a
-        /// row marked (`OwnerPool::reclaim`).
-        #[test]
-        fn a_row_follows_its_mark_through_a_give_a_move_and_a_stop() {
-            let search = Search {
+        /// The search every test of the pool's record runs under: every schedule within one
+        /// preemption, then sampled ones, as the engine's own searches (`tests::sim::every_schedule`).
+        fn search() -> Search {
+            Search {
                 preemptions: 1,
                 sampled: Some(Sampled {
                     seed: 0x6f77_6e65_7273,
@@ -3348,66 +3339,187 @@ mod tests {
                     depth: 3,
                 }),
                 ..Search::default()
-            };
-            check_with(search, || {
-                let pool: &'static OwnerPool = Box::leak(Box::new(OwnerPool::new()));
-                pool.name(NonZeroUsize::new(2))
-                    .expect("the build holds that many owners");
-                pool.refuse_threads(true);
-                let sets: [&'static ModelSet; 2] = [
-                    Box::leak(Box::new(ModelSet::new())),
-                    Box::leak(Box::new(ModelSet::new())),
-                ];
-                for (member, set) in sets.iter().enumerate() {
-                    let set: Box<dyn ReadySet> = Box::new(*set);
-                    pool.sets[member].store(Box::into_raw(Box::new(set)), Ordering::Release);
-                    pool.live[member].store(true, Ordering::Release);
-                }
-                let session = Arc::new(Searched {
-                    owners: Owners::new(),
-                    pool,
-                    sets,
-                    slots: [const { AtomicBool::new(false) }; ROWS],
-                    stopped: AtomicBool::new(false),
-                    back: [const { AtomicUsize::new(0) }; ROWS],
-                });
-                let done: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
-                let owner = |member: usize| {
-                    move || {
-                        pool.words[member].store(os::current_word(), Ordering::Release);
-                        let set = pool.set(member).expect("made by the test");
-                        let mut owner = OwnerLoop::new(member);
-                        loop {
-                            let _ = pool.owner_turn(&mut owner, set);
-                            if done.load(Ordering::Acquire) && owner.entries.is_empty() {
-                                break;
-                            }
-                            set.wait(&mut owner.keys, u32::MAX);
-                        }
-                    }
-                };
+            }
+        }
+
+        /// A pool of two owners made by hand, with no thread of its own, each waiting on a set of
+        /// the search's, and a session of the search over it.
+        fn two_owners() -> (&'static OwnerPool, [&'static ModelSet; 2], Arc<Searched>) {
+            let pool: &'static OwnerPool = Box::leak(Box::new(OwnerPool::new()));
+            pool.name(NonZeroUsize::new(2))
+                .expect("the build holds that many owners");
+            pool.refuse_threads(true);
+            let sets: [&'static ModelSet; 2] = [
+                Box::leak(Box::new(ModelSet::new())),
+                Box::leak(Box::new(ModelSet::new())),
+            ];
+            for (member, set) in sets.iter().enumerate() {
+                let set: Box<dyn ReadySet> = Box::new(*set);
+                pool.sets[member].store(Box::into_raw(Box::new(set)), Ordering::Release);
+                pool.live[member].store(true, Ordering::Release);
+            }
+            let session = Arc::new(Searched {
+                owners: Owners::new(),
+                pool,
+                sets,
+                slots: [const { AtomicBool::new(false) }; ROWS],
+                stopped: AtomicBool::new(false),
+                back: [const { AtomicUsize::new(0) }; ROWS],
+            });
+            (pool, sets, session)
+        }
+
+        /// Give row `at` of `session` to `pool`, as its seat does.
+        fn give(pool: &'static OwnerPool, session: &Arc<Searched>, at: usize) -> bool {
+            pool.give(
+                super::super::SessionReach {
+                    session: session.at(),
+                    reach: &|| Some(session.clone() as Arc<dyn PooledSession>),
+                    made: &|| None,
+                },
+                RUN,
+                at,
+                &session.owners,
+            )
+        }
+
+        /// One turn of `owner` on the calling thread, which it names as the owner's.
+        fn turn(pool: &'static OwnerPool, owner: &mut OwnerLoop) {
+            let member = owner.me;
+            pool.words[member].store(os::current_word(), Ordering::Release);
+            let set = pool.set(member).expect("made by the test");
+            let _ = pool.owner_turn(owner, set);
+        }
+
+        /// Whether row `at` is among `owner`'s entries, held by its set.
+        fn holds(owner: &OwnerLoop, at: usize) -> bool {
+            owner
+                .entries
+                .iter()
+                .flat_map(|entry| &entry.mine.faces)
+                .any(|owned| owned.at == at && owned.on.is_some())
+        }
+
+        /// A row given beside its owner's turn: the turn that reads the owner's share moved by the
+        /// give takes the row in and holds it in its set, and one that reads it unmoved takes
+        /// nothing in. CONTROL: the turn after both holds the row. Turned red by a mark stored
+        /// after the owner is told (`Owners::give`, `OwnerPool::give_held`), or by marks read
+        /// before the share is (`OwnerPool::owner_turn`), at which a turn told reads no row its own.
+        #[test]
+        fn a_row_given_beside_its_owners_turn_is_held_by_the_turn_told_of_it() {
+            check_with(search(), || {
+                let (pool, sets, session) = two_owners();
+                let mut owner = OwnerLoop::new(0);
+                turn(pool, &mut owner);
                 scope(|threads| {
-                    let first = threads.spawn(owner(0));
-                    let second = threads.spawn(owner(1));
                     let seat = threads.spawn(|| {
-                        for at in 0..ROWS {
-                            let given = pool.give(
-                                super::super::SessionReach {
-                                    session: session.at(),
-                                    reach: &|| Some(session.clone() as Arc<dyn PooledSession>),
-                                    made: &|| None,
-                                },
-                                RUN,
-                                at,
-                                &session.owners,
-                            );
-                            assert!(given, "an owner runs for every row");
-                        }
-                        session.stopped.store(true, Ordering::Release);
+                        assert!(give(pool, &session, 1), "an owner runs for the row");
+                    });
+                    let turning = threads.spawn(|| turn(pool, &mut owner));
+                    seat.join();
+                    turning.join();
+                });
+                let told = owner.share == Some(pool.shares[0].load(Ordering::Acquire));
+                assert_eq!(
+                    holds(&owner, 1),
+                    told,
+                    "the turn that read its share moved holds the row, and no other"
+                );
+                turn(pool, &mut owner);
+                assert!(
+                    holds(&owner, 1) && sets[0].holds(WaitOn::Socket(1)),
+                    "CONTROL: the turn after the give holds the row"
+                );
+            });
+        }
+
+        /// A row moved off an owner a callback marked blocked, beside that owner's turn: once both
+        /// owners turned again, each row is held by the set of the owner its mark names and by no
+        /// other, and is an entry of that owner alone. CONTROL: some run moved a row. Turned red by
+        /// a move that leaves the row in the blocked owner's set (`OwnerPool::sync` letting go of
+        /// no row it lost), a taker that takes nothing in, or a move of the row in the blocked turn
+        /// (`PooledSession::hand` under the row's read slot).
+        #[test]
+        fn a_row_moved_off_a_blocked_owner_follows_its_mark_into_the_takers_set() {
+            check_with(search(), || {
+                let (pool, sets, session) = two_owners();
+                for at in 0..ROWS {
+                    assert!(give(pool, &session, at), "an owner runs for every row");
+                }
+                let mut owners = [OwnerLoop::new(0), OwnerLoop::new(1)];
+                for owner in &mut owners {
+                    turn(pool, owner);
+                }
+                assert_eq!(
+                    session.owners.owner_of(2),
+                    Some(0),
+                    "CONTROL: the first owner holds two rows"
+                );
+                let [first, second] = &mut owners;
+                scope(|threads| {
+                    let blocking = threads.spawn(|| turn(pool, first));
+                    let taking = threads.spawn(|| turn(pool, second));
+                    blocking.join();
+                    taking.join();
+                });
+                for owner in &mut owners {
+                    turn(pool, owner);
+                }
+                for at in 0..ROWS {
+                    let marked = session.owners.owner_of(at).expect("every row stays owned");
+                    for (member, owner) in owners.iter().enumerate() {
+                        let theirs = member == marked;
+                        assert_eq!(
+                            sets[member].holds(WaitOn::Socket(at)),
+                            theirs,
+                            "row {at}: held by the set of the owner its mark names alone"
+                        );
+                        assert_eq!(
+                            holds(owner, at),
+                            theirs,
+                            "row {at}: an entry of the owner its mark names alone"
+                        );
+                    }
+                }
+            });
+            assert!(
+                MOVED.load(std::sync::atomic::Ordering::Relaxed) > 0,
+                "CONTROL: some run moved a row of the blocked owner"
+            );
+        }
+
+        /// A stop of the run beside its owners' turns: the stop returns once no row is marked and
+        /// none is on its way back, each row given back to the seat once, and once the owners
+        /// turned again their sets hold nothing and their entries are empty. CONTROL: the rows are
+        /// held before the stop. Turned red by a stop that returns with a row marked or a give-back
+        /// under way (`OwnerPool::reclaim`, `Registered::leaving`), a row given back twice
+        /// (`OwnerPool::leave`), or a set left holding a row of the stopped run (`OwnerPool::sync`).
+        #[test]
+        fn a_stop_beside_its_owners_turns_returns_with_every_row_back_once() {
+            check_with(search(), || {
+                let (pool, sets, session) = two_owners();
+                for at in 0..2 {
+                    assert!(give(pool, &session, at), "an owner runs for every row");
+                }
+                let mut owners = [OwnerLoop::new(0), OwnerLoop::new(1)];
+                for owner in &mut owners {
+                    turn(pool, owner);
+                }
+                assert!(
+                    (0..2).all(|at| sets.iter().any(|set| set.holds(WaitOn::Socket(at)))),
+                    "CONTROL: the rows are held before the stop"
+                );
+                session.stopped.store(true, Ordering::Release);
+                let [first, second] = &mut owners;
+                scope(|threads| {
+                    let seat = threads.spawn(|| {
                         let back = reclaim_whole(pool, session.at(), Some(RUN), &session.owners);
-                        assert!(!back.holds(0), "the seat's thread is no owner");
                         assert!(
-                            (0..ROWS).all(|at| session.owners.owner_of(at).is_none()),
+                            !back.holds(0) && !back.holds(1),
+                            "the seat's thread is no owner"
+                        );
+                        assert!(
+                            (0..2).all(|at| session.owners.owner_of(at).is_none()),
                             "the stop returns with no row marked"
                         );
                         assert!(
@@ -3415,29 +3527,30 @@ mod tests {
                             "and no run registered"
                         );
                         assert!(
-                            session
-                                .back
+                            session.back[..2]
                                 .iter()
                                 .all(|back| back.load(Ordering::Acquire) == 1),
                             "each row given back to the seat once"
                         );
-                        done.store(true, Ordering::Release);
-                        pool.wake(0);
-                        pool.wake(1);
                     });
+                    let a = threads.spawn(|| turn(pool, first));
+                    let b = threads.spawn(|| turn(pool, second));
                     seat.join();
-                    first.join();
-                    second.join();
+                    a.join();
+                    b.join();
                 });
+                for owner in &mut owners {
+                    turn(pool, owner);
+                }
                 assert!(
                     sets.iter().all(|set| set.none()),
-                    "the owners' sets hold nothing once they ended"
+                    "the owners' sets hold nothing of the stopped run"
+                );
+                assert!(
+                    owners.iter().all(|owner| owner.entries.is_empty()),
+                    "and their entries are empty"
                 );
             });
-            assert!(
-                MOVED.load(std::sync::atomic::Ordering::Relaxed) > 0,
-                "CONTROL: some run moved a row of the blocked owner"
-            );
         }
     }
 }
