@@ -198,6 +198,19 @@ where
     }
 }
 
+/// The word of the session's time base, `time_base`, given to the config of its `input`, the
+/// one the ABI built, where it lies.
+#[cfg(feature = "time-base")]
+#[inline(always)]
+fn give_word(input: &mut OpenInput<'_>, time_base: Option<&TimeBaseHold>) {
+    input.config.clock_moves = crate::time_base::clock_moves(time_base);
+}
+
+/// A build without `time-base` has no word to give.
+#[cfg(not(feature = "time-base"))]
+#[inline(always)]
+fn give_word(_input: &mut OpenInput<'_>, _time_base: Option<&TimeBaseHold>) {}
+
 impl<L, H, Abi> Session<L, SessionClock<H>, Abi>
 where
     L: CoopLinks + 'static,
@@ -214,7 +227,6 @@ where
     // The input is written where it was handed, never bound anew: a new binding is a second
     // place of it in the caller's frame, which the copy into it fills.
     #[inline(always)]
-    #[cfg_attr(not(feature = "time-base"), allow(unused_mut))]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
         mut input: OpenInput<'_>,
         clocked: Clocked<'_, H, M>,
@@ -232,13 +244,7 @@ where
             clock,
             parts,
         } = clocked;
-        // The word goes into the config the ABI built; a build without `time-base` has none to give.
-        #[cfg(feature = "time-base")]
-        {
-            input.config.clock_moves = crate::time_base::clock_moves(time_base);
-        }
-        #[cfg(not(feature = "time-base"))]
-        let _ = time_base;
+        give_word(&mut input, time_base);
         Self::assemble_at(
             TimedParts::<SessionClock<H>, M> {
                 parts,
