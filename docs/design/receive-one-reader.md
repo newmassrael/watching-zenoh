@@ -811,6 +811,12 @@ the door's process-wide table (`ffi::callback_table`, a table of one entry in a 
    storage; and one count in the single-threaded arm. None has a room to fill, so a refusal is
    structurally absent: `zext_callbacks_get_refused` stays exported and answers 0.
 
+   Read again on 2026-12-21 (`docs/design/rx-per-message.md`, RX-5'a): of the four askers, three
+   are gone. The door's waits went with D3-10, and the advanced plane's miss callbacks and
+   `zext_interface_run_in_callback` mark the thread but ask nothing. The supervision hook's
+   replacement is the one asker left, so the mark is raised only in a build with `supervision`;
+   every other build calls the program with no mark, as zenoh-pico does.
+
 **The step.**
 
 - **D1.6a, one join in L3** (as built). One body, `CoopEngine::join`: it waits with no lock held,

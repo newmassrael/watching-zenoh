@@ -1073,7 +1073,7 @@ impl<A: MulticastPeerActions + 'static> MulticastPeerCompiled<A> {
 
     // exits [], runs [], enters [Expired (enter true, initial false, invokes false)], is in Expired
     fn sce_effect_4a6fa671998389a8(&mut self) {
-        self.sce_entries_01b2039eb54856fd();
+        self.policy.sce_enter_3();
         self.run.enter(MulticastPeerState::Expired);
     }
 
@@ -1084,21 +1084,13 @@ impl<A: MulticastPeerActions + 'static> MulticastPeerCompiled<A> {
 
     // exits [], runs [], enters [Discovered (enter true, initial false, invokes false)], is in Discovered
     fn sce_effect_a639646d701b1a7f(&mut self) {
-        self.sce_entries_4b1aee9b35e3086e();
+        self.policy.sce_enter_1();
         self.run.enter(MulticastPeerState::Discovered);
     }
 
     // exits [], runs [], enters [], is in Active
     fn sce_effect_d83a09ada28dbabe(&mut self) {
         self.run.enter(MulticastPeerState::Active);
-    }
-
-    fn sce_entries_01b2039eb54856fd(&mut self) {
-        self.policy.sce_enter_3();
-    }
-
-    fn sce_entries_4b1aee9b35e3086e(&mut self) {
-        self.policy.sce_enter_1();
     }
 }
 

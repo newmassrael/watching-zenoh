@@ -451,10 +451,12 @@ pub trait DatagramSocket: Sized {
         let _ = peer;
     }
 
-    /// Whether a datagram for this socket's link was taken off the stack already, by another
-    /// reader of a socket the link shares (a listener's, `PortPeer`), and waits to be read: the
-    /// link's owner then steps it at once, where a wait on the stack would not end for it. The
-    /// provided answer is no, for a socket that is its link's alone.
+    /// Whether a datagram for this socket's link waits to be read, told without a wait and
+    /// without a call of the system's: one taken off the stack already by another reader of a
+    /// socket the link shares (a listener's, `PortPeer`), for which no wait on the stack would
+    /// end, or one the program queued on a link of its own transport, which only the engine can
+    /// tell the program of. The link's owner then steps it at once. The provided answer is no,
+    /// for a system's socket that is its link's alone, which the wait asks.
     fn holds_datagram(&self) -> bool {
         false
     }

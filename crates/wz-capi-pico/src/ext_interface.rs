@@ -508,8 +508,9 @@ pub unsafe extern "C" fn zext_interface_bytes_view(
 /// waiting when `body` calls it, as it does inside a callback the core runs itself, since the
 /// wait would be for the callback that is waiting.
 ///
-/// Returns `Z_OK` once `body` has returned; `Z_ERR_NULL` for no `body`, which runs nothing. Every
-/// thread is marked, however many run callbacks at once, so no body is refused.
+/// Returns `Z_OK` once `body` has returned; `Z_ERR_NULL` for no `body`, which runs nothing. Where
+/// the build makes the mark (`InCallback`), every thread is marked, however many run callbacks at
+/// once, so no body is refused.
 ///
 /// # Safety
 /// `body` is null or safe to call with `context`.
@@ -996,12 +997,20 @@ mod tests {
         }
     }
 
+    /// The body runs once, and where the supervisor is built, the mark's one asker, inside the
+    /// mark of its thread, which ends with it. Turned red by a door that does not run the body, or
+    /// one that marks nothing where the supervisor asks.
     #[test]
     fn the_body_runs_as_a_callback_and_the_mark_is_gone_after() {
         unsafe extern "C" fn probe(context: *mut c_void) {
-            *context.cast::<bool>() = InCallback::here();
+            #[cfg(feature = "supervision")]
+            let ran = InCallback::here();
+            #[cfg(not(feature = "supervision"))]
+            let ran = true;
+            *context.cast::<bool>() = ran;
         }
         let mut inside = false;
+        #[cfg(feature = "supervision")]
         assert!(!InCallback::here());
         // SAFETY: the probe writes the local it is handed, for the call.
         let code = unsafe {
@@ -1011,7 +1020,8 @@ mod tests {
             )
         };
         assert_eq!(code, Z_OK);
-        assert!(inside, "the body ran inside the mark");
+        assert!(inside, "the body ran, inside the mark where one is made");
+        #[cfg(feature = "supervision")]
         assert!(!InCallback::here(), "the mark ends with the body");
         // SAFETY: no body is named.
         assert_eq!(

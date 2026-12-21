@@ -8020,6 +8020,82 @@ mod facts_lock {
         }
     }
 
+    /// A link reads the lease and the keep-alives it paces its KeepAlive by, and bounds the wait
+    /// of a message that may not be dropped by, with no hold of a lock, whether it answers a node
+    /// by its statement or not, as zenoh-pico's transport reads its one lease: such a message
+    /// reads them at every send. CONTROL: what they read is the node's once its InitSyn names it,
+    /// and the session's again once a reopen lets the node go. Turned red by a read of the
+    /// facts' answered node (`with_facts`) in `own_lease_ms` or `keepalive_interval_ms`.
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "session-unicast-accept",
+        feature = "codec-init-body"
+    ))]
+    #[test]
+    fn a_link_reads_its_lease_and_keep_alives_with_no_lock() {
+        use crate::inbound::{ControlFacts, InitFacts};
+        use crate::link_settings::{LinkSettings, LinkStatements};
+        use crate::session_init_params::KeepAliveConf;
+        use crate::session_zid::SessionZid;
+        const NODE: [u8; 4] = [0xB0, 0xB1, 0xB2, 0xB3];
+        let node = LinkSettings::default()
+            .with_lease_ms(Some(4_000))
+            .with_keep_alive(Some(2));
+        let mut statements = LinkStatements::new();
+        assert_eq!(statements.state_node(&NODE, node), Ok(()));
+        let session = super::params();
+        let (actions, _link) = bundle();
+        actions.answer_nodes_with(statements.node_answers().expect("the heap has room"));
+        let read = || {
+            let mut paced = (0, 0, 0);
+            let holds = holds_in(|| {
+                paced = (
+                    actions.adopted_lease_ms(),
+                    actions.keepalive_interval_ms(),
+                    actions.lease_left_us(),
+                );
+            });
+            (holds, paced)
+        };
+        let ours = |lease_ms: u64, keep_alive: KeepAliveConf| {
+            let interval_ms = keep_alive.interval_ms(lease_ms, lease_ms);
+            (
+                lease_ms,
+                interval_ms,
+                crate::lease::lease_left_us(lease_ms, interval_ms),
+            )
+        };
+        let sessions = ours(session.lease_ms, session.keep_alive);
+        assert_eq!(read(), (0, sessions), "the session's, no node named");
+        actions.admit_init(&ControlFacts::Init(InitFacts {
+            is_ack: false,
+            version: wz_codecs::wire_const::PROTOCOL_VERSION,
+            whatami: 1,
+            zid: Some(SessionZid::from_array(NODE)),
+            s: None,
+            cookie: None,
+        }));
+        assert_eq!(
+            actions.answered_node(),
+            Some(node),
+            "CONTROL: the node answered"
+        );
+        let nodes = ours(
+            4_000,
+            KeepAliveConf {
+                per_lease: 2,
+                ..session.keep_alive
+            },
+        );
+        assert_ne!(nodes, sessions, "CONTROL: the node's pace is another");
+        assert_eq!(read(), (0, nodes), "the node's");
+        #[cfg(feature = "session-reconnect")]
+        {
+            actions.reset_for_reopen(actions.kernel_peer());
+            assert_eq!(read(), (0, sessions), "the session's again after a reopen");
+        }
+    }
+
     /// A link taken on a listener answers the node its InitSyn names by the statement made for
     /// that node: the node's batch bounds the caps the InitAck answers, its lease is the one the
     /// link adopts at most, its keep-alives divide that lease, and its origin and crossing are
@@ -8174,7 +8250,7 @@ mod facts_lock {
     /// KeepAlive is due, and a message that may not be dropped then keeps that KeepAlive behind
     /// its whole wait for room (`wait_before_close`): the two together stay inside the lease the
     /// peer may hold a dialled link for, the smaller of its own and the one the peer's OpenAck
-    /// advertised (`SessionLinkActions::paced_lease_ms`), at the session's default times and
+    /// advertised (`SessionLinkActions::paced_lease_of`), at the session's default times and
     /// where the peer's is the shorter, under either `link-lease` rule. CONTROL: the session's wait
     /// is longer than what each lease leaves past two intervals. Turned red by a wait bounded by
     /// the session's parameters alone, or by a lease as a whole.
@@ -8214,7 +8290,7 @@ mod facts_lock {
     /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
     /// The CONTROL is the lease the link holds its peer for under `peers`: the longer one.
     /// Turned red by a keepalive that divides the lease held for the peer
-    /// (`SessionLinkActions::paced_lease_ms` reading `adopted_lease_ms` alone).
+    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone).
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {

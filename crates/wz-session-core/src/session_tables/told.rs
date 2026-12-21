@@ -1252,11 +1252,14 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         loop {
             *said = None;
             let row = if *from < ENTITIES {
-                let Some((handle, row)) = self.keyexprs.next_from_in(self.keyexprs_lend(), from)
+                let Some(found) = self
+                    .keyexprs
+                    .next_headed_from_in(self.keyexprs_lend(), from)
                 else {
                     *from = ENTITIES;
                     continue;
                 };
+                let (handle, row) = super::KeyexprRow::of(found);
                 if !reaches(row.links()) || !wanted(ToldTable::Keyexprs, handle.erase()) {
                     continue;
                 }

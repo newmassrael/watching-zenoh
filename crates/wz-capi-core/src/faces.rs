@@ -4559,7 +4559,7 @@ impl SharedSession {
         // the alias must not reach it earlier. Cheap to guarantee here, and
         // impossible to notice if it were wrong until a race showed up.
         let slot = link_slot_of_face(id);
-        for (_, entry) in guard.tables.keyexprs().iter() {
+        for (_, entry) in guard.tables.keyexprs().declarations() {
             // A declaration on a set is not replayed onto a link it does not name.
             if !entry.links().restriction().allows(slot) {
                 continue;
@@ -6340,7 +6340,7 @@ impl SharedSession {
         self.lock()
             .tables
             .keyexprs()
-            .iter()
+            .declarations()
             .map(|(_, entry)| (entry.id(), entry.key().to_owned()))
             .collect()
     }

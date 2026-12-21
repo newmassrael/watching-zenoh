@@ -651,6 +651,75 @@ mod world_tests {
         unsafe { zext_session_step(z_session_loan(node.place()), 0, core::ptr::null_mut()) }
     }
 
+    /// One step of `node`'s session, on its drive thread, and the report it wrote.
+    fn step_reported(node: &Node) -> zext_session_step_report_t {
+        let mut report = zext_session_step_report_t::default();
+        // SAFETY: a session of the world's, on the test's thread, which drives it, and a report
+        // of this frame.
+        let stepped = unsafe { zext_session_step(z_session_loan(node.place()), 0, &mut report) };
+        assert_eq!(stepped, Z_OK);
+        report
+    }
+
+    /// Whether `node`'s session holds input its next step takes at once.
+    fn holds_input(node: &Node) -> bool {
+        // SAFETY: as in `faces_up`.
+        unsafe { session_handle(z_session_loan(node.place())) }
+            .is_some_and(|handle| engine_held(handle).holds_input())
+    }
+
+    /// Each put that reaches an application-driven session, the dialling one and the listening
+    /// one, a stream and a datagram alike, is handed to its subscriber by the one step made after
+    /// it, which leaves no input held and reports the session due by its lease, not at once: a
+    /// program that steps when its transport took bytes and again when the report says steps
+    /// once a message, as zenoh-pico's read task reads a batch in one pass of its loop. CONTROL:
+    /// the step after the run hands nothing more. Turned red by a step that leaves its face
+    /// holding input after the batch it read, or a report of a due at once after a read.
+    #[test]
+    fn a_received_put_is_handed_by_one_step_that_leaves_nothing_due_at_once() {
+        const PUTS: usize = 8;
+        for world in worlds() {
+            let listening = world.listening();
+            let driven = world.driven();
+            world.turns_until("the driven session's link to come up", || {
+                faces_up(&driven) == 1
+            });
+            for (from, to) in [(&listening, &driven), (&driven, &listening)] {
+                let heard = AtomicUsize::new(0);
+                let mut subscriber = subscribe(to, &heard);
+                world.turns_until("a put heard across the link", || {
+                    put(from);
+                    heard.load(Ordering::SeqCst) > 0
+                });
+                world.turns_to_rest();
+                heard.store(0, Ordering::SeqCst);
+                for n in 1..=PUTS {
+                    assert_eq!(put(from), Z_OK);
+                    let report = step_reported(to);
+                    assert_eq!(
+                        heard.load(Ordering::SeqCst),
+                        n,
+                        "the one step after put {n} hands it"
+                    );
+                    assert!(!holds_input(to), "no input held after put {n}'s step");
+                    assert!(
+                        report.next_due_ms > 0,
+                        "due at once after put {n}'s step: {report:?}"
+                    );
+                }
+                let _ = step_reported(to);
+                assert_eq!(
+                    heard.load(Ordering::SeqCst),
+                    PUTS,
+                    "CONTROL: the step after the run hands nothing more"
+                );
+                // SAFETY: the subscriber declared above, let go of once, before its counter.
+                unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+            }
+            world.end([driven, listening]);
+        }
+    }
+
     /// An application-driven session whose listener the program answers as under way, a stream
     /// listener and a datagram one alike: the open returns, a step lets the listener be, and once
     /// the program reports it up a session dials it, its face comes up on the listener, and

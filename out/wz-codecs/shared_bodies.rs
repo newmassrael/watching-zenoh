@@ -7,61 +7,315 @@
 // items as `super::shared_bodies::<item>`. The codecs an item reads or writes
 // are compiled wherever this module is.
 
-/// What the chains of the set that share `CHAIN_ADMIT_A85E52E045513ADA` add to the identities
-/// they know (docs/adr/0199, D2 and D4), which it is ruled by.
+/// The scans, the admissions and the places the rules of the chains of the set name
+/// by place (docs/adr/0225, D7, fifth amendment): each value once, named by the
+/// digest of its expression, so the rule of a chain's site holds the site and
+/// three numbers, and a read hands its walk the rule as a value.
+pub struct SetChains;
+
+impl ::sce_forge_runtime::codec::ChainTables for SetChains {
+    const SCANS: &'static [::sce_forge_runtime::codec::ChainScanTable] = &[
+        ::sce_forge_runtime::codec::ChainScanTable::new(
+            ::sce_forge_runtime::codec::ChainTable::new(
+                ::sce_forge_runtime::codec::ChainEnd::Flag,
+                None,
+                ::sce_forge_runtime::codec::Span::range(7, 1),
+                &[],
+                1,
+            ),
+            0,
+        ),
+        ::sce_forge_runtime::codec::ChainScanTable::new(
+            ::sce_forge_runtime::codec::ChainTable::new(
+                ::sce_forge_runtime::codec::ChainEnd::Flag,
+                None,
+                ::sce_forge_runtime::codec::Span::range(7, 1),
+                &[],
+                0,
+            ),
+            0,
+        ),
+    ];
+    const ADMITS: &'static [::sce_forge_runtime::codec::ChainAdmit] = &[
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x1, ::sce_forge_runtime::codec::Repeat::Last), (0x4, ::sce_forge_runtime::codec::Repeat::Last), (0x5, ::sce_forge_runtime::codec::Repeat::Last), (0x6, ::sce_forge_runtime::codec::Repeat::Last), (0x27, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last), (0x44, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x33, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(18, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x21, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x12, ::sce_forge_runtime::codec::Repeat::Last), (0x41, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).lacking(&[#[cfg(not(feature = "shm"))] 0x12]).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(3, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(0, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x27, ::sce_forge_runtime::codec::Repeat::Last), (0x51, ::sce_forge_runtime::codec::Repeat::Last), (0x52, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x2, ::sce_forge_runtime::codec::Repeat::Last), (0x3, ::sce_forge_runtime::codec::Repeat::Last), (0x31, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x25, ::sce_forge_runtime::codec::Repeat::Last), (0x26, ::sce_forge_runtime::codec::Repeat::Last), (0x33, ::sce_forge_runtime::codec::Repeat::Last), (0x34, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last), (0x47, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(25, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x12, ::sce_forge_runtime::codec::Repeat::Last), (0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).lacking(&[#[cfg(not(feature = "shm"))] 0x12]).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(5, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x4, ::sce_forge_runtime::codec::Repeat::Last), (0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last), (0x45, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(8, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last), (0x47, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(14, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x33, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last), (0x47, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(21, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x1, ::sce_forge_runtime::codec::Repeat::Last), (0x5, ::sce_forge_runtime::codec::Repeat::Last), (0x6, ::sce_forge_runtime::codec::Repeat::Last), (0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x27, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last), (0x43, ::sce_forge_runtime::codec::Repeat::Last), (0x44, ::sce_forge_runtime::codec::Repeat::Last), (0x48, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x31, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(12, 1),
+        ::sce_forge_runtime::codec::ChainAdmit::new(
+            &[(0x5f, ::sce_forge_runtime::codec::Repeat::Last)],
+            ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
+            ::sce_forge_runtime::codec::Span::range(4, 1),
+        ).ruled(&::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)).reading(2, 1),
+    ];
+    const PLACES: &'static [u8] = &::sce_forge_runtime::codec::places_of::<32>(&[
+        &Self::ADMITS[Self::ADMIT_8EF318CAB46A01D7 as usize].kept_by_rank::<4>(&[(0x21, 0), (0x43, 1), (0x47, 2)]),
+        &Self::ADMITS[Self::ADMIT_2C3CD7285DA73A80 as usize].kept_by_rank::<2>(&[(0x41, 0), (0x42, 1)]),
+        &Self::ADMITS[Self::ADMIT_795F7C62931A8383 as usize].kept_by_rank::<4>(&[(0x41, 0), (0x43, 1), (0x45, 2)]),
+        &Self::ADMITS[Self::ADMIT_A9D604339FF1D44B as usize].kept_by_rank::<4>(&[(0x21, 0), (0x47, 1)]),
+        &Self::ADMITS[Self::ADMIT_E7985DEEFBD9FB7E as usize].kept_by_rank::<1>(&[(0x31, 0)]),
+        &Self::ADMITS[Self::ADMIT_4EB85A5500FD997A as usize].kept_by_rank::<7>(&[(0x21, 0), (0x34, 1), (0x47, 2)]),
+        &Self::ADMITS[Self::ADMIT_6E70C7A5983F78A0 as usize].by_rank::<3>(&[(0x12, 0)]),
+        &Self::ADMITS[Self::ADMIT_FDA2BA25135BC110 as usize].kept_by_rank::<1>(&[(0x5f, 0)]),
+        &Self::ADMITS[Self::ADMIT_357F8A2C0447F00A as usize].kept_by_rank::<3>(&[(0x31, 0), (0x2, 1), (0x3, 2)]),
+        &Self::ADMITS[Self::ADMIT_6E70C7A5983F78A0 as usize].kept_by_rank::<3>(&[(0x41, 0), (0x43, 1)]),
+    ]);
+}
+
 #[allow(dead_code)]
-const CHAIN_RULES_A85E52E045513ADA: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x42, read: ::sce_forge_runtime::codec::read_body::<super::timestamp_ext::TimestampExtWalk> }]);
-/// What the chains of the set that state it alike admit of the entries they
-/// read (docs/adr/0173 decision 5, docs/adr/0225 D1): the identities they know,
-/// ascending, each with what a second entry of it does; the bits of the entry's
-/// carrier an identity is; and the flag that marks an entry mandatory.
+impl SetChains {
+    /// The place of a chain's scan in the table of scans.
+    pub const SCAN_891402C943AB3983: u16 = 0;
+    /// The place of a chain's scan in the table of scans.
+    pub const SCAN_E66935398A102169: u16 = 1;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_0EA73542B490B784: u16 = 0;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_159E8B5BA50DC0EC: u16 = 1;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_16D9A443E592C75F: u16 = 2;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_2753347861833649: u16 = 3;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_2C3CD7285DA73A80: u16 = 4;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_34F957E5703D9809: u16 = 5;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_357F8A2C0447F00A: u16 = 6;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_4EB85A5500FD997A: u16 = 7;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_6E70C7A5983F78A0: u16 = 8;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_795F7C62931A8383: u16 = 9;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_8EF318CAB46A01D7: u16 = 10;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_A9D604339FF1D44B: u16 = 11;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_D47257F730E848A9: u16 = 12;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_D9399BE04C368C94: u16 = 13;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_E7985DEEFBD9FB7E: u16 = 14;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_FC572CA49D0140CD: u16 = 15;
+    /// The place of what a chain admits in the table of admissions.
+    pub const ADMIT_FDA2BA25135BC110: u16 = 16;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_106E578B5F72C42E: u16 = 0;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_12C4EEE10B6FEB64: u16 = 4;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_170EA7F5EAB774AF: u16 = 6;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_1D8D7EC64DC24FCF: u16 = 10;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_36CA7F5A679BF877: u16 = 14;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_5BCA5867EBC580FD: u16 = 15;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_8A61D116E100AEA0: u16 = 22;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_8A6EB8B7BFA21A93: u16 = 25;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_9480111B3C2BA1E2: u16 = 26;
+    /// Where a view's run of places starts in the table of places.
+    pub const PLACES_C3A93AFBCD16A816: u16 = 29;
+}
+/// The hook of the body view of `responder_ext` of the chains of the set, read only in a
+/// build with a feature: asked for in that build, and nothing in another.
+#[cfg(feature = "codec-response")]
 #[allow(dead_code)]
-pub(super) static CHAIN_ADMIT_A85E52E045513ADA: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
-    &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x33, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
-    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-    ::sce_forge_runtime::codec::Span::range(4, 1),
-).ruled(CHAIN_RULES_A85E52E045513ADA);
-/// What the chains of the set that share `CHAIN_ADMIT_BA8E39C7440D5CB5` add to the identities
-/// they know (docs/adr/0199, D2 and D4), which it is ruled by.
+pub trait SetBodiesHook0<'f>: ::sce_forge_runtime::codec::BodyHook<'f, <super::responder_ext::ResponderExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>> { #[doc = "Whether the hook looks at the view."] const SHOWS_VIEW: bool = <Self as ::sce_forge_runtime::codec::BodyHook<'f, <super::responder_ext::ResponderExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>>::SHOWS; }
+
+#[cfg(feature = "codec-response")]
+impl<'f, H: ?Sized + ::sce_forge_runtime::codec::BodyHook<'f, <super::responder_ext::ResponderExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>> SetBodiesHook0<'f> for H {}
+
+/// Nothing, in a build without the feature the body view of `responder_ext` of
+/// the chains of the set is read in.
+#[cfg(not(feature = "codec-response"))]
 #[allow(dead_code)]
-const CHAIN_RULES_BA8E39C7440D5CB5: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x42, read: ::sce_forge_runtime::codec::read_body::<super::timestamp_ext::TimestampExtWalk> }]);
-/// What the chains of the set that state it alike admit of the entries they
-/// read (docs/adr/0173 decision 5, docs/adr/0225 D1): the identities they know,
-/// ascending, each with what a second entry of it does; the bits of the entry's
-/// carrier an identity is; and the flag that marks an entry mandatory.
+pub trait SetBodiesHook0<'f> { #[doc = "Whether the hook looks at the view: no build without the feature reads it."] const SHOWS_VIEW: bool = false; }
+
+#[cfg(not(feature = "codec-response"))]
+impl<'f, H: ?Sized> SetBodiesHook0<'f> for H {}
+
+/// The hook of the body view of `source_info_ext` of the chains of the set, read only in a
+/// build with a feature: asked for in that build, and nothing in another.
+#[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
 #[allow(dead_code)]
-pub(super) static CHAIN_ADMIT_BA8E39C7440D5CB5: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
-    &[(0x21, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
-    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-    ::sce_forge_runtime::codec::Span::range(4, 1),
-).ruled(CHAIN_RULES_BA8E39C7440D5CB5);
-/// What the chains of the set that share `CHAIN_ADMIT_BFAD0C062E3EAAC2` add to the identities
-/// they know (docs/adr/0199, D2 and D4), which it is ruled by.
+pub trait SetBodiesHook1<'f>: ::sce_forge_runtime::codec::BodyHook<'f, <super::source_info_ext::SourceInfoExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>> { #[doc = "Whether the hook looks at the view."] const SHOWS_VIEW: bool = <Self as ::sce_forge_runtime::codec::BodyHook<'f, <super::source_info_ext::SourceInfoExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>>::SHOWS; }
+
+#[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
+impl<'f, H: ?Sized + ::sce_forge_runtime::codec::BodyHook<'f, <super::source_info_ext::SourceInfoExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>> SetBodiesHook1<'f> for H {}
+
+/// Nothing, in a build without the feature the body view of `source_info_ext` of
+/// the chains of the set is read in.
+#[cfg(not(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response")))]
 #[allow(dead_code)]
-const CHAIN_RULES_BFAD0C062E3EAAC2: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x5f, read: ::sce_forge_runtime::codec::read_body::<super::wire_expr_ext::WireExprExtWalk> }]);
-/// What the chains of the set that state it alike admit of the entries they
-/// read (docs/adr/0173 decision 5, docs/adr/0225 D1): the identities they know,
-/// ascending, each with what a second entry of it does; the bits of the entry's
-/// carrier an identity is; and the flag that marks an entry mandatory.
+pub trait SetBodiesHook1<'f> { #[doc = "Whether the hook looks at the view: no build without the feature reads it."] const SHOWS_VIEW: bool = false; }
+
+#[cfg(not(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response")))]
+impl<'f, H: ?Sized> SetBodiesHook1<'f> for H {}
+
+/// The hook of the body view of `wire_expr_ext` of the chains of the set, read only in a
+/// build with a feature: asked for in that build, and nothing in another.
+#[cfg(feature = "codec-declare")]
 #[allow(dead_code)]
-pub(super) static CHAIN_ADMIT_BFAD0C062E3EAAC2: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
-    &[(0x5f, ::sce_forge_runtime::codec::Repeat::Last)],
-    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-    ::sce_forge_runtime::codec::Span::range(4, 1),
-).ruled(CHAIN_RULES_BFAD0C062E3EAAC2);
-/// How the chains of the set that state this rule alike are scanned
-/// (docs/adr/0173, docs/adr/0225 D3): where they end, their depth, the bits of
-/// the entry's carrier that end them and the place of that carrier, as data the
-/// runtime's one scan reads, handed beside what each chain admits and the site
-/// its entries are shown to a hook at.
+pub trait SetBodiesHook3<'f>: ::sce_forge_runtime::codec::BodyHook<'f, <super::wire_expr_ext::WireExprExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>> { #[doc = "Whether the hook looks at the view."] const SHOWS_VIEW: bool = <Self as ::sce_forge_runtime::codec::BodyHook<'f, <super::wire_expr_ext::WireExprExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>>::SHOWS; }
+
+#[cfg(feature = "codec-declare")]
+impl<'f, H: ?Sized + ::sce_forge_runtime::codec::BodyHook<'f, <super::wire_expr_ext::WireExprExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>> SetBodiesHook3<'f> for H {}
+
+/// Nothing, in a build without the feature the body view of `wire_expr_ext` of
+/// the chains of the set is read in.
+#[cfg(not(feature = "codec-declare"))]
 #[allow(dead_code)]
-pub(super) static CHAIN_SCAN_CEDD7133C16BC925: ::sce_forge_runtime::codec::ChainScanTable = ::sce_forge_runtime::codec::ChainScanTable::new(
-    ::sce_forge_runtime::codec::ChainTable::new(
-        ::sce_forge_runtime::codec::ChainEnd::Flag,
-        None,
-        ::sce_forge_runtime::codec::Span::range(7, 1),
-        &[],
-        0,
-    ),
-    0,
-);
+pub trait SetBodiesHook3<'f> { #[doc = "Whether the hook looks at the view: no build without the feature reads it."] const SHOWS_VIEW: bool = false; }
+
+#[cfg(not(feature = "codec-declare"))]
+impl<'f, H: ?Sized> SetBodiesHook3<'f> for H {}
+
+/// What a hook of the bodies of the chains of the set is asked to be (docs/adr/0225,
+/// D7, amendment of 2026-12-20): a `BodyHook` of each view a body is read as.
+#[allow(dead_code)]
+pub trait SetBodiesHook<'f>: SetBodiesHook0<'f> + SetBodiesHook1<'f> + ::sce_forge_runtime::codec::BodyHook<'f, <super::timestamp_ext::TimestampExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>> + SetBodiesHook3<'f> {}
+
+impl<'f, H: ?Sized + SetBodiesHook0<'f> + SetBodiesHook1<'f> + ::sce_forge_runtime::codec::BodyHook<'f, <super::timestamp_ext::TimestampExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>> + SetBodiesHook3<'f>> SetBodiesHook<'f> for H {}
+
+/// How the bodies of the known identities of the chains of the set are read
+/// (docs/adr/0199, D4; docs/adr/0225, D7, amendments of 2026-12-20 and fifth
+/// amendment): each by the codec of the number its table holds for its rank
+/// where its chain's admission holds, or the one the set the read is judged
+/// by names for it, once, its view shown to a hook that looks at it before
+/// the entry is. One type for every chain, so one walk for each entry and
+/// one read of a body for each hook.
+#[allow(dead_code)]
+pub enum SetBodies {}
+
+impl ::sce_forge_runtime::codec::ChainBodies for SetBodies {
+    const CODECS: &'static [&'static str] = &["responder_ext", "source_info_ext", "timestamp_ext", "wire_expr_ext"];
+    const NUMBERS: &'static [u8] = &[1, ::sce_forge_runtime::codec::NO_PLACE, 3, ::sce_forge_runtime::codec::NO_PLACE, 1, ::sce_forge_runtime::codec::NO_PLACE, 1, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 1, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 2, ::sce_forge_runtime::codec::NO_PLACE, 2, 0, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 2, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 2, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, ::sce_forge_runtime::codec::NO_PLACE, 2, ::sce_forge_runtime::codec::NO_PLACE];
+    const CHOSEN_BY_SETS: bool = false;
+
+    #[allow(unused_variables)]
+    #[inline(always)]
+    fn judge(number: u8, reader: &mut ::sce_forge_runtime::codec::SceReader<'_>) -> bool {
+        match number {
+            #[cfg(feature = "codec-response")]
+            0 => ::sce_forge_runtime::codec::judge_known_body::<super::responder_ext::ResponderExtWalk>(reader),
+            #[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
+            1 => ::sce_forge_runtime::codec::judge_known_body::<super::source_info_ext::SourceInfoExtWalk>(reader),
+            2 => ::sce_forge_runtime::codec::judge_known_body::<super::timestamp_ext::TimestampExtWalk>(reader),
+            #[cfg(feature = "codec-declare")]
+            3 => ::sce_forge_runtime::codec::judge_known_body::<super::wire_expr_ext::WireExprExtWalk>(reader),
+            _ => false,
+        }
+    }
+}
+
+impl<'f, H: ?Sized + SetBodiesHook<'f>> ::sce_forge_runtime::codec::ChainBodiesShown<'f, H> for SetBodies {
+    const SHOWN: bool = <H as SetBodiesHook0<'f>>::SHOWS_VIEW || <H as SetBodiesHook1<'f>>::SHOWS_VIEW || <H as ::sce_forge_runtime::codec::BodyHook<'f, <super::timestamp_ext::TimestampExtWalk as ::sce_forge_runtime::codec::ListWalk<0>>::Entry<'f>>>::SHOWS || <H as SetBodiesHook3<'f>>::SHOWS_VIEW;
+
+    #[allow(unused_variables)]
+    #[inline(always)]
+    fn read(
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        hook: &mut H,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        number: u8,
+        body: &'f [u8],
+        refuse_unread: bool,
+    ) -> Result<(), ::sce_forge_runtime::codec::Refusal> {
+        match number {
+            #[cfg(feature = "codec-response")]
+            0 => ::sce_forge_runtime::codec::read_known_body::<super::responder_ext::ResponderExtWalk>(body, refuse_unread)
+                .map(|view| ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body)),
+            #[cfg(any(feature = "codec-push", all(feature = "codec-request", feature = "request-put-del"), all(feature = "codec-request", feature = "request-query"), feature = "codec-response"))]
+            1 => ::sce_forge_runtime::codec::read_known_body::<super::source_info_ext::SourceInfoExtWalk>(body, refuse_unread)
+                .map(|view| ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body)),
+            2 => ::sce_forge_runtime::codec::read_known_body::<super::timestamp_ext::TimestampExtWalk>(body, refuse_unread)
+                .map(|view| ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body)),
+            #[cfg(feature = "codec-declare")]
+            3 => ::sce_forge_runtime::codec::read_known_body::<super::wire_expr_ext::WireExprExtWalk>(body, refuse_unread)
+                .map(|view| ::sce_forge_runtime::codec::show_body(reader, hook, entry_of, &view, body)),
+            _ => Ok(()),
+        }
+    }
+}

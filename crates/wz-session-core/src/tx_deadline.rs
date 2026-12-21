@@ -428,10 +428,13 @@ impl PushDeadline {
 
     /// This deadline with its whole wait no longer than `bound_us`: a message that may not be
     /// dropped waits no longer than what the lease of its link leaves the link's KeepAlive
-    /// (`SessionLinkActions::lease_left_us`).
+    /// (`SessionLinkActions::lease_left_us`). The bound is read only where the deadline has a wait
+    /// left to bound: a probe's or a spent send's waits for nothing, and its sender reads no lease.
     #[must_use]
-    pub fn within_us(mut self, bound_us: u64) -> Self {
-        self.left_us = self.left_us.min(bound_us);
+    pub fn within(mut self, bound_us: impl FnOnce() -> u64) -> Self {
+        if self.left_us != 0 {
+            self.left_us = self.left_us.min(bound_us());
+        }
         self
     }
 
@@ -781,6 +784,44 @@ mod tests {
                 &crate::policy::SessionPolicy::defaults(),
                 &crate::limits::SessionLimits::BUILD,
             )
+        }
+    }
+
+    /// A deadline's wait is bounded by what its bound reads, which is read only where there is a
+    /// wait to bound: an ordinary blocking deadline reads it once and waits no longer, a probe's
+    /// and a spent send's, which wait for nothing, never read it. Turned red by a bound read
+    /// whatever the deadline waits, or by one not applied to a deadline that waits.
+    #[test]
+    fn a_deadline_reads_its_bound_only_where_it_waits() {
+        let conf = blocking_conf(None);
+        let reads = core::cell::Cell::new(0_usize);
+        let bound = |us: u64| {
+            let reads = &reads;
+            move || {
+                reads.set(reads.get() + 1);
+                us
+            }
+        };
+        let waits = PushDeadline::new(false, &conf).within(bound(400));
+        assert_eq!(waits.ask(), RoomWait::Block { wait_us: 400 });
+        let longer = PushDeadline::new(false, &conf).within(bound(5_000));
+        assert_eq!(longer.ask(), RoomWait::Block { wait_us: 1_000 });
+        assert_eq!(
+            reads.get(),
+            2,
+            "CONTROL: a deadline that waits reads its bound"
+        );
+        #[cfg(feature = "alloc")]
+        {
+            let probe = PushDeadline::probe(false, &conf).within(bound(400));
+            assert_eq!(probe.ask(), RoomWait::Block { wait_us: 0 });
+            let spent = PushDeadline::spent(false, &conf).within(bound(400));
+            assert_eq!(spent.ask(), RoomWait::Block { wait_us: 0 });
+            assert_eq!(
+                reads.get(),
+                2,
+                "a deadline that waits for nothing reads no bound"
+            );
         }
     }
 
