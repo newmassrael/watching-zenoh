@@ -341,7 +341,7 @@ mod tests {
 
     /// The owner of the values the tests below take: each test's threads take a value one after
     /// another, each joined before the next starts.
-    struct OneAfterAnother;
+    pub(super) struct OneAfterAnother;
 
     // SAFETY: every take of a value of these tests is made by one thread at a time, the threads
     // run one after another and each is joined before the next is started.
@@ -352,7 +352,7 @@ mod tests {
         type Holders = crate::sync::HeldByOneTask;
     }
 
-    type Held = Confined<OneAfterAnother>;
+    pub(super) type Held = Confined<OneAfterAnother>;
     #[cfg(feature = "model")]
     type Value = <Held as LockKind>::Mutex<u32>;
 
@@ -392,63 +392,6 @@ mod tests {
         }
         super::HELD.with_borrow(|held| assert!(held.is_empty(), "every mark let go of"));
         assert_eq!(Held::with(&value, |count| *count), 1);
-    }
-
-    /// A thread's storage with a drop of its own may take locks and a value as the thread ends: a
-    /// session such storage keeps is closed there. The check's own storage of the thread may be
-    /// gone by then, and those takes are left unchecked, as any of the thread's after it. CONTROL:
-    /// one of the two drops, kept before and after the check's storage, ran once it was gone.
-    /// Turned red by a mark, a let-go or a take that reads that storage where it is gone, which
-    /// panics in the thread's end (in a session's close an abort, its unwind letting go again).
-    #[test]
-    fn takes_made_as_the_thread_ends_after_the_checks_storage_pass() {
-        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::panic::{catch_unwind, AssertUnwindSafe};
-
-        static LOCK: u8 = 0;
-        static GONE: AtomicUsize = AtomicUsize::new(0);
-        static FAILED: AtomicBool = AtomicBool::new(false);
-
-        struct TakesOnDrop;
-
-        impl Drop for TakesOnDrop {
-            fn drop(&mut self) {
-                if super::HELD.try_with(|_| ()).is_err() {
-                    GONE.fetch_add(1, Ordering::Relaxed);
-                }
-                let value = Held::wrap(0);
-                let taken = catch_unwind(AssertUnwindSafe(|| {
-                    let _held = RankHeld::tried(HoldRank::Session).naming(&LOCK);
-                    Held::with(&value, |count| *count += 1);
-                }));
-                if taken.is_err() {
-                    FAILED.store(true, Ordering::Relaxed);
-                }
-            }
-        }
-
-        std::thread_local! {
-            static BEFORE: TakesOnDrop = const { TakesOnDrop };
-            static AFTER: TakesOnDrop = const { TakesOnDrop };
-        }
-
-        // The storage of a thread is let go of in the order it was first reached, or the reverse
-        // of it: one of the two drops runs after the check's storage either way.
-        std::thread::spawn(|| {
-            BEFORE.with(|_| ());
-            let _held = RankHeld::tried(HoldRank::Session).naming(&LOCK);
-            AFTER.with(|_| ());
-        })
-        .join()
-        .expect("the thread ends");
-        assert!(
-            GONE.load(Ordering::Relaxed) >= 1,
-            "CONTROL: a drop ran after the check's storage was gone"
-        );
-        assert!(
-            !FAILED.load(Ordering::Relaxed),
-            "a take as the thread ended reached the check's storage after it was gone"
-        );
     }
 
     /// The check across threads that take a value one after another, each joined before the next
@@ -555,5 +498,72 @@ mod tests {
                 assert!(!taken_holding(&value, &[]), "a take with no lock after it");
             });
         }
+    }
+}
+
+// A host thread's end is the subject: the host lets go of the thread's storage in an order of its
+// own, the check's list among it.
+#[cfg(all(test, feature = "runtime"))]
+mod thread_end_tests {
+    extern crate std;
+
+    use super::tests::Held;
+    use crate::sync::{HoldRank, LockKind, RankHeld};
+
+    /// A thread's storage with a drop of its own may take locks and a value as the thread ends: a
+    /// session such storage keeps is closed there. The check's own storage of the thread may be
+    /// gone by then, and those takes are left unchecked, as any of the thread's after it. CONTROL:
+    /// one of the two drops, kept before and after the check's storage, ran once it was gone.
+    /// Turned red by a mark, a let-go or a take that reads that storage where it is gone, which
+    /// panics in the thread's end (in a session's close an abort, its unwind letting go again).
+    #[test]
+    fn takes_made_as_the_thread_ends_after_the_checks_storage_pass() {
+        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        static LOCK: u8 = 0;
+        static GONE: AtomicUsize = AtomicUsize::new(0);
+        static FAILED: AtomicBool = AtomicBool::new(false);
+
+        struct TakesOnDrop;
+
+        impl Drop for TakesOnDrop {
+            fn drop(&mut self) {
+                if super::HELD.try_with(|_| ()).is_err() {
+                    GONE.fetch_add(1, Ordering::Relaxed);
+                }
+                let value = Held::wrap(0);
+                let taken = catch_unwind(AssertUnwindSafe(|| {
+                    let _held = RankHeld::tried(HoldRank::Session).naming(&LOCK);
+                    Held::with(&value, |count| *count += 1);
+                }));
+                if taken.is_err() {
+                    FAILED.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+
+        std::thread_local! {
+            static BEFORE: TakesOnDrop = const { TakesOnDrop };
+            static AFTER: TakesOnDrop = const { TakesOnDrop };
+        }
+
+        // The storage of a thread is let go of in the order it was first reached, or the reverse
+        // of it: one of the two drops runs after the check's storage either way.
+        std::thread::spawn(|| {
+            BEFORE.with(|_| ());
+            let _held = RankHeld::tried(HoldRank::Session).naming(&LOCK);
+            AFTER.with(|_| ());
+        })
+        .join()
+        .expect("the thread ends");
+        assert!(
+            GONE.load(Ordering::Relaxed) >= 1,
+            "CONTROL: a drop ran after the check's storage was gone"
+        );
+        assert!(
+            !FAILED.load(Ordering::Relaxed),
+            "a take as the thread ended reached the check's storage after it was gone"
+        );
     }
 }
