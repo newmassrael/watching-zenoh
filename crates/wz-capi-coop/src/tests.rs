@@ -8318,6 +8318,9 @@ mod admission_heap;
 mod advanced;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
+// What a step's report says of the input the program handed in and no step read yet.
+#[cfg(all(feature = "app-transport", feature = "listen", feature = "push"))]
+mod app_step;
 mod arena;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
