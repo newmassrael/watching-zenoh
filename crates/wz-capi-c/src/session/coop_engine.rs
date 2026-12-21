@@ -735,7 +735,7 @@ where
         Ok(self)
     }
 
-    fn links(survey: Self, clock: &SessionClock) {
+    fn links(survey: Self, clock: &SessionClock, _place: &mut core::mem::MaybeUninit<()>) {
         let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
         wz_capi_coop::scout::survey::<host::Multicast, _>(
             clock,
@@ -1243,8 +1243,8 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
     type Links = Links;
     type Refused = NotOpened;
 
-    fn links(links: Links, _clock: &SessionClock) -> Links {
-        links
+    fn links(links: Links, _clock: &SessionClock, place: &mut core::mem::MaybeUninit<Links>) {
+        place.write(links);
     }
 
     fn parts(self, clock: &SessionClock) -> Result<Links, NotOpened> {

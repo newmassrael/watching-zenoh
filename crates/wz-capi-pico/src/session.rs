@@ -6226,26 +6226,50 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
     }
 
     #[inline(always)]
-    fn links(parts: LinkParts<'a>, _clock: &SessionClockOf) -> PicoLinks {
+    fn links(
+        parts: LinkParts<'a>,
+        _clock: &SessionClockOf,
+        place: &mut core::mem::MaybeUninit<PicoLinks>,
+    ) {
         session_links(
+            place,
             parts.stage,
             #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
             parts.tls,
             #[cfg(feature = "link-dtls")]
             parts.dtls,
-        )
+        );
     }
 }
 
-/// The links of [`place_session`]: the host's sockets', over a secure channel and joining groups
-/// where the build does either, and the stacks the build carries beside them (WebSocket, tty,
-/// FIFO and QUIC links, the program's transport). Each step wraps the one before it by value, so
-/// where the build carries a stack the stage is out of line: its values are given back before the
-/// engine is assembled, and never lie in the open's frame beside the session's config while it
-/// is. It cannot fail, every part a config may be refused for made before it, so its answer is
-/// the links themselves, written where the assembly is handed them: the open's frame holds them
-/// once. Where the build carries no stack the stage is a few wraps of the
-/// host's links, made in its one caller.
+// The plan reads which stack the links are to be: the program's transport's where the config
+// hands one, beside the host's where its links ride both, the host's otherwise.
+impl wz_capi_coop::session_time::LinksOf<PicoLinks> for LinkParts<'_> {
+    fn shape(&self) -> wz_capi_coop::LinksShape {
+        #[cfg(feature = "app-transport")]
+        {
+            use wz_capi_coop::either_links::EitherSide;
+            let side = match &self.stage.app_transport {
+                None => EitherSide::Left,
+                #[cfg(feature = "link-settings")]
+                Some(_) if self.stage.both_stacks => EitherSide::Both,
+                Some(_) => EitherSide::Right,
+            };
+            PicoLinks::shape_of::<wz_capi_coop::LinkCount>(side)
+        }
+        #[cfg(not(feature = "app-transport"))]
+        wz_capi_coop::LinksShape::of_type::<PicoLinks, wz_capi_coop::LinkCount>()
+    }
+}
+
+/// The links of [`place_session`], written at `place`, where the engine keeps them: the host's
+/// sockets', over a secure channel and joining groups where the build does either, and the stacks
+/// the build carries beside them (WebSocket, tty, FIFO and QUIC links, the program's transport).
+/// Each step wraps the one before it by value, so where the build carries a stack the stage is out
+/// of line: its values are given back once the links are written, and never lie in the open's
+/// frame beside the session's config. It cannot fail, every part a config may be refused for made
+/// before it. Where the build carries no stack the stage is a few wraps of the host's links, made
+/// in its one caller.
 #[cfg_attr(
     any(
         feature = "transport-link-ws",
@@ -6269,11 +6293,12 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
     inline(always)
 )]
 fn session_links(
+    place: &mut core::mem::MaybeUninit<PicoLinks>,
     stage: LinkSources<'_>,
     #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
     tls: wz_capi_coop::tls::HostTls<crate::coop_host::TcpDial, SessionClockOf>,
     #[cfg(feature = "link-dtls")] dtls: crate::coop_host::HostDtls<SessionClockOf>,
-) -> PicoLinks {
+) {
     let LinkSources {
         limits,
         #[cfg(any(
@@ -6340,7 +6365,8 @@ fn session_links(
     #[cfg(feature = "app-transport")]
     let Some((transport, clock)) = app_transport
     else {
-        return PicoLinks::Left(links);
+        place.write(PicoLinks::Left(links));
+        return;
     };
     // The program's links are made where they lie, set as the builders would set them, and moved
     // once into the links the open answers: no chain of their values lies in this frame.
@@ -6365,11 +6391,12 @@ fn session_links(
     // each link opened over the one its endpoint states.
     #[cfg(all(feature = "app-transport", feature = "link-settings"))]
     if both_stacks {
-        return PicoLinks::both(links, app_links);
+        place.write(PicoLinks::both(links, app_links));
+        return;
     }
     #[cfg(feature = "app-transport")]
     let links = PicoLinks::Right(app_links);
-    links
+    place.write(links);
 }
 
 /// Undo what `before` declared into a session the open is about to drop.

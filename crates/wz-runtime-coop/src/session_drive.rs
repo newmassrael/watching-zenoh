@@ -2907,6 +2907,57 @@ pub struct WakePlace {
     pub memory: crate::kept::KeptHold,
 }
 
+/// What a session's plan reads of its links before it is handed them: the bytes of a cell that
+/// holds any link they open, whether each link claims a cell, and whether they keep a table of
+/// their links' queues. The constants of a stack's type ([`Self::of_type`]), or for a stack that
+/// chooses one of two at run time the chosen one's, so links made where the session keeps them
+/// are laid out for before they are made.
+#[cfg(not(feature = "session-slot"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinksShape {
+    /// [`SessionLinks::link_cell_bytes`].
+    pub cell_bytes: usize,
+    /// [`SessionLinks::links_take_cells`].
+    pub take_cells: bool,
+    /// [`SessionLinks::program_queues`].
+    #[cfg(feature = "app-link")]
+    pub program_queues: bool,
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl LinksShape {
+    /// The shape of every stack of type `L`, a type that chooses no stack at run time.
+    pub const fn of_type<L: SessionLinks<N>, N: crate::link_cells::CountKind>() -> Self {
+        Self {
+            cell_bytes: L::LINK_CELL_BYTES,
+            take_cells: L::LINKS_TAKE_CELLS,
+            #[cfg(feature = "app-link")]
+            program_queues: L::PROGRAM_QUEUES,
+        }
+    }
+
+    /// The shape `links` answer.
+    pub fn of<L: SessionLinks<N>, N: crate::link_cells::CountKind>(links: &L) -> Self {
+        Self {
+            cell_bytes: links.link_cell_bytes(),
+            take_cells: links.links_take_cells(),
+            #[cfg(feature = "app-link")]
+            program_queues: links.program_queues(),
+        }
+    }
+
+    /// The shape of two stacks held side by side, each link placed in a cell of either's: cells
+    /// large enough for the larger, and what either claims or keeps.
+    pub const fn beside(self, other: Self) -> Self {
+        Self {
+            cell_bytes: crate::link_cells::larger_cell(self.cell_bytes, other.cell_bytes),
+            take_cells: self.take_cells || other.take_cells,
+            #[cfg(feature = "app-link")]
+            program_queues: self.program_queues || other.program_queues,
+        }
+    }
+}
+
 /// What a network stack gives a session shell that is written once for all of
 /// them: the means to open the two ends of a UDP session link.
 ///

@@ -3,7 +3,7 @@
 
 //! A session's time, made once for every C ABI over this engine: the clock every timer of the
 //! session reads, the program's word that it moved (`time-base`), and the links made over that
-//! clock as the argument of the one engine the open assembles of them
+//! clock where the one engine the open assembles of them keeps them
 //! ([`Session::assemble_timed`]). A scout's window, which lives no longer than its call, runs on
 //! the same clock ([`TimedLinks::within_call`]).
 //!
@@ -14,10 +14,14 @@
 //! here, handed to the links that [`MakeLinks`] makes and to the engine with the word, and read back
 //! by nothing outside the engine, whose scouting starts on it (`scout::scouted::start_on_session_clock`).
 
+use core::marker::PhantomData;
+use core::mem::MaybeUninit;
+
 use crate::arena::{OpenStorage, RegionSet};
 use crate::open_source::OpenInput;
-use crate::{ClockSource, CoopLinks, EngineHold, OpenError, OpenKeyIds, Session};
+use crate::{ClockSource, CoopLinks, EngineHold, LinksAt, OpenError, OpenKeyIds, Session};
 use wz_capi_port::EngineCallbacks;
+use wz_runtime_coop::session_drive::LinksShape;
 use wz_runtime_coop::session_runtime::LinksEntropy;
 use wz_session_core::policy::SessionPolicy;
 
@@ -39,8 +43,8 @@ pub enum TimeBaseHold {}
 
 /// What makes the links of a session over the clock its timers read, in two steps: every part of
 /// them that may be refused first ([`Self::parts`]), then the links of those parts, which nothing
-/// refuses ([`Self::links`]), so they are made as the engine's argument itself and never a value
-/// handed on. Each ABI's own links, or a scout's window, which runs within its call
+/// refuses ([`Self::links`]), written where the engine keeps them and never a value handed on.
+/// Each ABI's own links, or a scout's window, which runs within its call
 /// ([`TimedLinks::within_call`]).
 ///
 /// # Safety
@@ -49,7 +53,7 @@ pub enum TimeBaseHold {}
 /// parts and the links they answer alone: the parts go to [`Self::links`] and the links to the
 /// engine that holds the session's word, and a copy kept anywhere else could read a time base whose
 /// last hold is gone. A maker run within a call answers nothing (`()`), so it keeps no copy past
-/// its call.
+/// its call. [`Self::links`] writes the links whole at the place it is handed.
 pub unsafe trait MakeLinks<C> {
     /// What the links are made of once every part of them that may be refused is made: the maker
     /// itself where nothing of them is refused, the links themselves where a refusal may fall among
@@ -63,8 +67,45 @@ pub unsafe trait MakeLinks<C> {
     /// Every part of the links that may be refused, made over `clock`.
     fn parts(self, clock: &C) -> Result<Self::Parts, Self::Refused>;
 
-    /// The links of `parts`, their timers reading `clock`.
-    fn links(parts: Self::Parts, clock: &C) -> Self::Links;
+    /// Write the links of `parts` at `place`, their timers reading `clock`.
+    fn links(parts: Self::Parts, clock: &C, place: &mut MaybeUninit<Self::Links>);
+}
+
+/// What an open's plan reads of the links a maker's parts make before they are made
+/// ([`Session::assemble_timed`]): the links' own shape where the parts are the links.
+pub trait LinksOf<L> {
+    /// The shape of the links these parts make.
+    fn shape(&self) -> LinksShape;
+}
+
+impl<L: CoopLinks> LinksOf<L> for L {
+    fn shape(&self) -> LinksShape {
+        LinksShape::of::<_, crate::LinkCount>(self)
+    }
+}
+
+/// The parts of a session's links, which the engine's assembly makes the links of where it keeps
+/// them ([`LinksAt`]) with the maker `M`.
+struct TimedParts<C, M: MakeLinks<C>> {
+    parts: M::Parts,
+    maker: PhantomData<fn(&C) -> M>,
+}
+
+// SAFETY: the maker writes the links whole at their place (`MakeLinks::links`), and the parts
+// answer the shape of the links they make (`LinksOf`).
+unsafe impl<C, M: MakeLinks<C>> LinksAt<M::Links, C> for TimedParts<C, M>
+where
+    M::Parts: LinksOf<M::Links>,
+{
+    fn shape(&self) -> LinksShape {
+        self.parts.shape()
+    }
+
+    // Inlined into the lend, its one caller, so the links are written at their place.
+    #[inline(always)]
+    fn make_at(self, clock: &C, place: &mut MaybeUninit<M::Links>) {
+        M::links(self.parts, clock, place);
+    }
 }
 
 /// The time a session's links are made on: the program's time base its open hands, or the host's
@@ -152,7 +193,7 @@ where
         M: MakeLinks<SessionClock<H>, Links = ()>,
     {
         let Clocked { clock, parts, .. } = self.clocked()?;
-        M::links(parts, &clock);
+        M::links(parts, &clock, &mut MaybeUninit::uninit());
         Ok(())
     }
 }
@@ -163,9 +204,9 @@ where
     SessionClock<H>: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    /// [`Self::assemble`] on the session's `clocked` time: the links made of their parts as the
-    /// assembly's argument itself, and the config given the word. The one way a session of any C
-    /// ABI is assembled; the answer is the engine's own.
+    /// [`Self::assemble_at`] on the session's `clocked` time: the links made of their parts where
+    /// the engine keeps them, and the config given the word. The one way a session of any C ABI is
+    /// assembled; the answer is the engine's own.
     // Inlined into its one caller per ABI: a body of its own would only hand its arguments on, a
     // copy of the open's input among them.
     #[inline(always)]
@@ -179,6 +220,7 @@ where
     ) -> Result<EngineHold<Self>, OpenError>
     where
         M: MakeLinks<SessionClock<H>, Links = L>,
+        M::Parts: LinksOf<L>,
     {
         let Clocked {
             time_base,
@@ -194,10 +236,11 @@ where
         }
         #[cfg(not(feature = "time-base"))]
         let _ = time_base;
-        Self::assemble(
-            // Made as the argument itself, never a value of this frame that is read and then
-            // handed on: a value read once is copied where it is handed on by value.
-            M::links(parts, &clock),
+        Self::assemble_at(
+            TimedParts::<SessionClock<H>, M> {
+                parts,
+                maker: PhantomData,
+            },
             clock,
             entropy,
             input,
@@ -243,7 +286,7 @@ mod tests {
             Ok(self)
         }
 
-        fn links(parts: Self, clock: &C) {
+        fn links(parts: Self, clock: &C, _place: &mut MaybeUninit<()>) {
             parts.read.set(Some(clock.now_us()));
         }
     }
