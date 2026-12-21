@@ -523,8 +523,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `first` is the send's first pass, made by its caller with no wait (`again` `None`): what
     /// it came to and the faces it found no room on, which the passes here go on from. The caller
     /// makes it so a send its links took at once runs no pass behind a callback. `pass` is the
-    /// same pass, handed as `dyn` so its body is one in the image: the first pass's call and the
-    /// later passes' call it, and neither inlines a copy.
+    /// same pass, handed as `dyn` so the later passes are one body in the image. A caller whose
+    /// first pass is on the path of every put hands a closure that calls its pass instead, so the
+    /// first call inlines the pass rather than calling the body the `dyn` made of it.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     pub(super) fn until_room<O>(
         &self,

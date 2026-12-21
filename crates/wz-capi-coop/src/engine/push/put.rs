@@ -3159,16 +3159,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             outcome
         };
         // The first pass is the put's own call: a put whose every face took it, the most of them,
-        // waits for nothing and goes through no pass of the wait.
+        // waits for nothing and goes through no pass of the wait. The wait is handed a closure
+        // that calls the pass, not the pass itself: a pass made `dyn` is a body of its own, which
+        // the first call would then call too, on the path of every put.
         let mut no_room = DroppedOn::none(reached.as_of());
         let first = pass(false, None, &mut no_room);
         if no_room.is_empty() {
             return first;
         }
-        self.until_room(reached.as_of(), wait, (first, no_room), &mut pass, |_| {
-            self.count_unsent_drop();
-            Err(FanoutError::NoRoom)
-        })
+        self.until_room(
+            reached.as_of(),
+            wait,
+            (first, no_room),
+            &mut |spent, again, no_room| pass(spent, again, no_room),
+            |_| {
+                self.count_unsent_drop();
+                Err(FanoutError::NoRoom)
+            },
+        )
     }
 
     /// What a test set to run once every face was found to take a put and none was sent it yet
