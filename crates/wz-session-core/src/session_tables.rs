@@ -1842,7 +1842,8 @@ pub trait KeyHolds: Send + Sync {
 /// these two words and nothing else of it.
 ///
 /// It names no session and lets nothing go when it is dropped, so the object that keeps it names
-/// its session beside it and gives it back to that session ([`Self::release`]); it is neither
+/// its session beside it and gives it back to that session ([`Self::release`]), or, borrowing that
+/// session, keeps it on it, given back as it goes ([`Self::on`]); it is neither
 /// copied nor cloned, so each hold is given back once, and one dropped unused is warned of where
 /// it is made. What a session records holds its declarations in the same count itself, and takes
 /// no hold.
@@ -1981,6 +1982,39 @@ impl KeyHold {
     /// there is nothing to give it back to.
     pub fn outlived_its_session(self) {
         let Self { row: _, at: _ } = self;
+    }
+
+    /// This hold, given back to `session`, the session it was taken of, as it goes
+    /// ([`KeyHoldOn`]).
+    pub fn on<H: KeyHolds + ?Sized>(self, session: &H) -> KeyHoldOn<'_, H> {
+        KeyHoldOn {
+            hold: self,
+            session,
+        }
+    }
+}
+
+/// A hold given back to its session as it goes: what a holder that keeps a borrow of the session
+/// the hold was taken of keeps ([`KeyHold::on`]). A hold alone names no session, so it lets nothing
+/// go when it is dropped: an ABI's object keeps it in words of its own with no borrow of its
+/// session, and gives it back as that ABI's drop of a key says, pico's at the key's drop and
+/// zenoh-c's at its undeclaration alone.
+#[must_use = "dropped, the hold is given back at once"]
+pub struct KeyHoldOn<'s, H: KeyHolds + ?Sized> {
+    hold: KeyHold,
+    session: &'s H,
+}
+
+impl<H: KeyHolds + ?Sized> KeyHoldOn<'_, H> {
+    /// The hold, to read its declaration by ([`KeyHold::mapping_id`], [`KeyHold::row`]).
+    pub fn hold(&self) -> &KeyHold {
+        &self.hold
+    }
+}
+
+impl<H: KeyHolds + ?Sized> Drop for KeyHoldOn<'_, H> {
+    fn drop(&mut self) {
+        core::mem::replace(&mut self.hold, KeyHold::NONE).release(self.session);
     }
 }
 

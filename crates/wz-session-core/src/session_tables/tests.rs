@@ -1182,6 +1182,48 @@ fn a_retracted_hold_keeps_its_slot_until_it_is_given_back<P: Storage>(
     assert_eq!(session.0.load(core::sync::atomic::Ordering::Relaxed), 2);
 }
 
+/// A hold on its session is given back to it as it goes ([`KeyHoldOn`]): at the row while another
+/// hold of the declaration is counted, and to the session as the last. One that holds nothing
+/// reaches no session.
+///
+/// # Control
+///
+/// A `KeyHoldOn` whose drop gives nothing back reds the count after the copy and the session's
+/// count after the declaration's own.
+#[test]
+fn a_hold_on_its_session_is_given_back_as_it_goes() {
+    let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+    let declared = tables.declare_keyexpr("demo/on").unwrap();
+    // SAFETY: the row stands, held by the declaration, in tables that keep their rows apart from
+    // themselves and stand to the end of the test.
+    let count = unsafe { KeyexprFacts::count_at(declared.at) };
+    assert_eq!(count.retain(declared.handle), Ok(()), "a copy's hold");
+    let session = GivenBack::default();
+    {
+        // SAFETY: as `count`'s: the copy's hold, taken at the row.
+        let copy = unsafe { KeyHold::taken(declared.handle, declared.at) }.on(&session);
+        assert_eq!(copy.hold().row(), Some(declared.handle));
+    }
+    assert_eq!(count.holds(), 1, "the copy went back at the row");
+    assert_eq!(session.0.load(core::sync::atomic::Ordering::Relaxed), 0);
+    {
+        // SAFETY: as above: the declaration's own hold.
+        let _own = unsafe { KeyHold::taken(declared.handle, declared.at) }.on(&session);
+    }
+    assert_eq!(
+        session.0.load(core::sync::atomic::Ordering::Relaxed),
+        1,
+        "the last went to the session"
+    );
+    drop(KeyHold::NONE.on(&session));
+    assert_eq!(
+        session.0.load(core::sync::atomic::Ordering::Relaxed),
+        1,
+        "a hold of nothing reaches none"
+    );
+    assert_eq!(tables.undeclare_keyexpr(declared.handle), Some(declared.id));
+}
+
 /// [`a_retracted_hold_keeps_its_slot_until_it_is_given_back`] on tables of the region policy.
 #[test]
 fn a_retracted_hold_of_a_region_table_keeps_its_slot_until_it_is_given_back() {

@@ -11071,7 +11071,9 @@ mod matching_aggregate_tests {
     /// not the one the entry's going lets go of. The ids are minted from the last, so they wrap at
     /// the next declaration and the id comes again within as many as it is from 1. Turned red by
     /// an entry that lets go by the id (`release_named` through `release_keyexpr`), which
-    /// retracts the new declaration.
+    /// retracts the new declaration. The retracted declaration's row stays while its program's
+    /// hold does, which goes back to the session as it is dropped (`KeyHoldOn`), its slot with
+    /// it: turned red too by a hold whose drop gives nothing back.
     #[test]
     fn an_entrys_going_spares_a_declaration_that_took_a_retracted_id_again() {
         let shared = SharedSession::new(
@@ -11081,11 +11083,13 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
-        let old = shared
+        // Given back to `shared` as it goes, as a holder that keeps a borrow of its session does.
+        let old_hold = shared
             .acquire_keyexpr("wz/held/old".to_owned())
-            .expect("the first id is not exhausted");
+            .expect("the first id is not exhausted")
+            .on(&shared);
         // SAFETY: the hold was taken of `shared`, which stands for the read.
-        let old = unsafe { old.mapping_id() };
+        let old = unsafe { old_hold.hold().mapping_id() };
         let sub = shared
             .port_subscriber_on_links(
                 "wz/held/old/x".to_owned(),
@@ -11121,8 +11125,17 @@ mod matching_aggregate_tests {
             vec![(old, "wz/held/new".to_owned())],
             "the new declaration stands after the old holder went"
         );
+        let rows = |shared: &SharedSession| shared.lock().tables.keyexprs().len();
+        assert_eq!(rows(&shared), 2, "the retracted row stays for its hold");
+        drop(old_hold);
+        assert_eq!(
+            rows(&shared),
+            1,
+            "the hold went back as it went, and its slot with it"
+        );
         again.release(&shared);
         assert!(shared.keyexpr_declarations().is_empty());
+        assert_eq!(rows(&shared), 0);
     }
 
     /// `declare_keyexpr` is not `acquire_keyexpr`: each call is its own
