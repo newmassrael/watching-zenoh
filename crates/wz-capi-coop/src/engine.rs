@@ -7594,6 +7594,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.make_owed_calls();
     }
 
+    fn now_us(&self) -> u64 {
+        self.owners_now_us()
+    }
+
     fn own_pass(
         &self,
         member: usize,

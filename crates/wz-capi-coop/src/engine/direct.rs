@@ -10239,6 +10239,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             && self.ownable(face)
     }
 
+    /// The session's clock, which the pool's owners read a turn of the session on
+    /// (`owners::PooledSession::now_us`).
+    #[cfg(wz_owners)]
+    pub(super) fn owners_now_us(&self) -> u64 {
+        self.due.now_us()
+    }
+
     /// How long an owner's next wait may be for the faces `mine`: none where one is owed a turn or
     /// holds input already taken from its stack, a millisecond where a face's slot was held
     /// elsewhere, else until the earliest of its faces' dues, at most the session's idle bound.

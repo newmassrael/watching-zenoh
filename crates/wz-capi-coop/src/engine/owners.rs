@@ -30,8 +30,8 @@
 //!
 //! A session's stop takes its faces back before it returns: the owners holding them let go of them
 //! after the turn each is in, and a stop on a thread of the pool lets go of its own at once. An
-//! owner whose turn has run for two of the watchers' waits ([`STALL_MS`]), read on the host's
-//! monotonic clock, is stuck in a callback: an owner not in a turn takes its faces whose read slots
+//! owner whose turn has run for two of the watchers' waits ([`STALL_MS`]), read on the clock of
+//! the session the turn is in, is stuck in a callback: an owner not in a turn takes its faces whose read slots
 //! are free, so a callback that blocks holds its own face and nothing else while fewer owners than
 //! the width are stuck. The time is the clock's, not a count of looks: an owner holding faces looks
 //! at every wake of its own, and two of those may come within a short turn.
@@ -76,34 +76,67 @@ pub(crate) const MOST_OWNERS: usize = 16;
 const OWNED_KEYS: usize = 16;
 
 /// How long the owners not in a turn wait at most while another owner is in one: a turn seen at
-/// two of these waits in a row is stuck, and its owner's other faces are taken.
+/// three of these looks in a row is stuck, and its owner's other faces are taken.
 const STALL_MS: u32 = 10;
 
-/// How long a turn runs, seen by another owner, before it is stuck: two of the watchers' waits.
-const STUCK_NS: u64 = 2 * STALL_MS as u64 * 1_000_000;
+/// How long a turn runs, seen by another owner, before it is stuck: one of the watchers' waits
+/// past the look that first read the clock for it, which is the second look that saw it, so two
+/// waits past the first.
+const STUCK_US: u64 = STALL_MS as u64 * 1_000;
 
-/// What an owner has seen of another's turns: that owner's count of turns begun and ended, and
-/// when it was first seen at that count, on the host's monotonic clock.
+/// What an owner has seen of another's turns: that owner's count of turns begun and ended, the
+/// session the turn was in, and when it was seen there on that session's clock, [`Self::UNREAD`]
+/// until a look read it.
 #[derive(Clone, Copy, Default)]
 struct Seen {
     turns: u32,
-    since_ns: u64,
+    /// The low bits of where the session lies, which tell two sessions of one turn apart.
+    session: u32,
+    since_us: u64,
 }
 
 impl Seen {
-    /// The count `turns` seen at `now_ns`: whether the turn it is in (an odd count) has been
-    /// seen for [`STUCK_NS`] at least, or its owner is marked blocked (`blocked`,
-    /// `OwnerPool::block_here`), which is stuck at once; a count that moved seen from here on.
-    fn look(&mut self, turns: u32, now_ns: u64, blocked: bool) -> bool {
+    /// No reading of the clock yet for the turn seen.
+    const UNREAD: u64 = u64::MAX;
+
+    /// The count `turns` seen in a turn of `session`: whether the turn it is in (an odd count)
+    /// has run for [`STUCK_US`] on the session's clock, read by `now_us` (`None` where the session
+    /// left the pool), since the second look that saw it, or its owner is marked blocked
+    /// (`blocked`, `OwnerPool::block_here`), which is stuck at once; a count or a session that
+    /// moved is seen afresh. Only a turn seen before reads the clock, so a look at a short turn
+    /// reads none.
+    fn look(
+        &mut self,
+        turns: u32,
+        session: usize,
+        blocked: bool,
+        now_us: impl FnOnce() -> Option<u64>,
+    ) -> bool {
         let in_turn = turns % 2 == 1;
-        if turns != self.turns {
+        // Two engines lie apart, so their low bits tell them apart.
+        let session = session as u32;
+        if turns != self.turns || session != self.session {
             *self = Self {
                 turns,
-                since_ns: now_ns,
+                session,
+                since_us: Self::UNREAD,
             };
             return in_turn && blocked;
         }
-        in_turn && (blocked || now_ns.saturating_sub(self.since_ns) >= STUCK_NS)
+        if !in_turn {
+            return false;
+        }
+        if blocked {
+            return true;
+        }
+        let Some(now_us) = now_us() else {
+            return false;
+        };
+        if self.since_us == Self::UNREAD {
+            self.since_us = now_us;
+            return false;
+        }
+        now_us.saturating_sub(self.since_us) >= STUCK_US
     }
 }
 
@@ -365,6 +398,10 @@ pub(crate) trait PooledSession: Send + Sync {
     /// Make the calls the session's seat left owed in its record (`Owners::owe`), with nothing
     /// of the session held: an owner's turn of the session (`OwnerPool::owe`).
     fn hand_owed(&self);
+
+    /// The session's clock, in microseconds, which an owner reads a turn of the session on
+    /// (`OwnerPool::take_stuck`).
+    fn now_us(&self) -> u64;
 
     /// A wait an owner counted for the session's faces (`OwnedRun::waiting`) is over with no
     /// turn of them to count it: the owner holds none of them any more.
@@ -915,6 +952,23 @@ impl OwnerPool {
             .is_some_and(|live| live.load(Ordering::Acquire))
     }
 
+    /// The clock of `session`, a session whose faces the pool holds, read with the pool's lock let
+    /// go of: the clock its timers read, so a pool the program's time base moves judges a turn on
+    /// it. `None` for no session or one that left the pool.
+    fn session_now_us(&self, session: usize) -> Option<u64> {
+        if session == 0 {
+            return None;
+        }
+        let reach = self
+            .lock()
+            .register
+            .iter()
+            .flatten()
+            .find(|reg| reg.session == session)
+            .map(|reg| reg.reach.clone())?;
+        Some(reach.now_us())
+    }
+
     /// Whether a callback in the owner `member`'s turn marked it blocked.
     fn blocked(&self, member: usize) -> bool {
         self.blocked
@@ -1365,7 +1419,7 @@ impl OwnerPool {
                 .entries
                 .retain(|entry| !entry.over && !entry.mine.faces.is_empty());
         }
-        if self.take_stuck(me, &mut owner.seen, wz_host_sync::monotonic_ns()) {
+        if self.take_stuck(me, &mut owner.seen, &|session| self.session_now_us(session)) {
             // The faces taken are turned at once; no linger is read across the take.
             owner.others = true;
             return Some(0);
@@ -1531,15 +1585,29 @@ impl OwnerPool {
     }
 
     /// Take the faces of every owner stuck in a turn by what the owner `me` has seen of it
-    /// (`seen`, [`Seen::look`]) at `now_ns` on the host's monotonic clock, or marked blocked
-    /// (`Self::block_here`), each one whose read slot is free: into the set of the owner `me`
-    /// and out of the stuck one's. Whether one was taken.
-    fn take_stuck(&'static self, me: usize, seen: &mut [Seen; MOST_OWNERS], now_ns: u64) -> bool {
+    /// (`seen`, [`Seen::look`]) on the clock of the session the turn is in, read by `now_us`, or
+    /// marked blocked (`Self::block_here`), each one whose read slot is free: into the set of the
+    /// owner `me` and out of the stuck one's. Whether one was taken.
+    fn take_stuck(
+        &'static self,
+        me: usize,
+        seen: &mut [Seen; MOST_OWNERS],
+        now_us: &dyn Fn(usize) -> Option<u64>,
+    ) -> bool {
         let mut stuck = [false; MOST_OWNERS];
         let mut any = false;
-        for (member, (seen, turns)) in seen.iter_mut().zip(&self.turns).enumerate() {
-            if seen.look(turns.load(Ordering::Acquire), now_ns, self.blocked(member))
-                && member != me
+        for (member, (seen, (turns, turning))) in seen
+            .iter_mut()
+            .zip(self.turns.iter().zip(&self.turning))
+            .enumerate()
+        {
+            let session = turning.load(Ordering::Acquire);
+            if seen.look(
+                turns.load(Ordering::Acquire),
+                session,
+                self.blocked(member),
+                || now_us(session),
+            ) && member != me
                 && self.alive(member)
             {
                 if let Some(stuck) = stuck.get_mut(member) {
@@ -1821,13 +1889,13 @@ mod tests {
     use std::vec::Vec;
 
     use core::num::NonZeroUsize;
-    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
 
     use super::{
         Entry, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession,
-        RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_NS,
+        RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_US,
     };
     use crate::arena::MAX_FACE_SETS;
 
@@ -1895,19 +1963,39 @@ mod tests {
     #[test]
     fn a_count_of_turns_that_wraps_moved() {
         let mut seen = Seen::default();
-        assert!(!seen.look(u32::MAX, 0, false), "CONTROL: a turn first seen");
         assert!(
-            seen.look(u32::MAX, STUCK_NS, false),
-            "CONTROL: the same turn seen for STUCK_NS is stuck"
+            !seen.look(u32::MAX, SESSION, false, unread),
+            "CONTROL: a turn first seen"
         );
         assert!(
-            !seen.look(0, 2 * STUCK_NS, false),
+            !seen.look(u32::MAX, SESSION, false, at(0)),
+            "CONTROL: its second look reads the clock"
+        );
+        assert!(
+            seen.look(u32::MAX, SESSION, false, at(STUCK_US)),
+            "CONTROL: the same turn seen for STUCK_US is stuck"
+        );
+        assert!(
+            !seen.look(0, SESSION, false, unread),
             "the wrapped count is between turns"
         );
         assert!(
-            !seen.look(1, 2 * STUCK_NS, false),
+            !seen.look(1, SESSION, false, unread),
             "the turn after it is seen afresh"
         );
+    }
+
+    /// A session the looks name.
+    const SESSION: usize = 0x1_0040;
+
+    /// The clock of the session a turn is in, read as `us`.
+    fn at(us: u64) -> impl FnOnce() -> Option<u64> {
+        move || Some(us)
+    }
+
+    /// A clock a look must not read.
+    fn unread() -> Option<u64> {
+        panic!("a look that judges nothing by the clock read it")
     }
 
     /// A pool of the test's own, as wide as `width`.
@@ -1994,9 +2082,14 @@ mod tests {
         /// The turns its seat's owed calls were made in, and the thread of each.
         owed_made: AtomicUsize,
         owed_threads: Mutex<Vec<usize>>,
+        /// Its clock, in microseconds; [`Fake::HOST`] for the host's, which moves as the owners'
+        /// threads run.
+        clock_us: AtomicU64,
     }
 
     impl Fake {
+        const HOST: u64 = u64::MAX;
+
         fn new() -> Arc<Self> {
             Arc::new(Self {
                 owners: Owners::new(),
@@ -2012,6 +2105,7 @@ mod tests {
                 first: Mutex::new(None),
                 owed_made: AtomicUsize::new(0),
                 owed_threads: Mutex::new(Vec::new()),
+                clock_us: AtomicU64::new(Self::HOST),
             })
         }
 
@@ -2119,6 +2213,13 @@ mod tests {
 
         fn wait_ended(&self) {
             self.waits_ended.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn now_us(&self) -> u64 {
+            match self.clock_us.load(Ordering::SeqCst) {
+                Self::HOST => wz_host_sync::monotonic_ns() / 1_000,
+                set => set,
+            }
         }
 
         fn hand_owed(&self) {
@@ -2470,45 +2571,126 @@ mod tests {
     /// the look does not read (`Seen::look`).
     #[test]
     fn a_turn_is_stuck_by_the_time_it_was_seen_not_the_looks_that_saw_it() {
+        const OTHER: usize = 0x2_0080;
         let mut seen = Seen::default();
         assert!(
-            !seen.look(3, 1_000, false),
-            "a turn first seen is not stuck"
+            !seen.look(3, SESSION, false, unread),
+            "a turn first seen is not stuck, and reads no clock"
         );
         assert!(
-            !seen.look(3, 1_000 + STUCK_NS / 4, false),
+            !seen.look(3, SESSION, false, at(1_000)),
+            "its second look reads the clock and judges nothing"
+        );
+        assert!(
+            !seen.look(3, SESSION, false, at(1_000 + STUCK_US / 4)),
             "two looks within a short turn judge nothing"
         );
         assert!(
-            seen.look(3, 1_000 + STUCK_NS, false),
+            seen.look(3, SESSION, false, at(1_000 + STUCK_US)),
             "CONTROL: the same turn seen for the bound is stuck"
         );
         assert!(
-            !seen.look(5, 2 * STUCK_NS, false),
+            !seen.look(3, SESSION, false, || None),
+            "a session that left the pool judges nothing"
+        );
+        assert!(
+            !seen.look(3, OTHER, false, unread),
+            "the same count in a turn of another session is seen afresh"
+        );
+        assert!(
+            !seen.look(3, OTHER, false, at(10 * STUCK_US)),
+            "its bound is read on that session's clock from its second look"
+        );
+        assert!(
+            seen.look(3, OTHER, false, at(11 * STUCK_US)),
+            "and passed on it"
+        );
+        assert!(
+            !seen.look(5, OTHER, false, unread),
             "a count that moved is seen afresh"
         );
         assert!(
-            !seen.look(5, 2 * STUCK_NS + STUCK_NS / 2, false),
-            "its bound is counted from when it moved"
+            !seen.look(5, OTHER, false, at(20 * STUCK_US)),
+            "its bound is counted from when it was read"
         );
-        assert!(!seen.look(6, 10 * STUCK_NS, false), "a count between turns");
+        assert!(!seen.look(6, OTHER, false, unread), "a count between turns");
         assert!(
-            !seen.look(6, 20 * STUCK_NS, false),
+            !seen.look(6, OTHER, false, unread),
             "an owner between turns is never stuck"
         );
         let mut marked = Seen::default();
         assert!(
-            marked.look(7, 1_000, true),
+            marked.look(7, SESSION, true, unread),
             "a turn marked blocked is stuck at its first look"
         );
         assert!(
-            marked.look(7, 1_000 + STUCK_NS / 4, true),
-            "and at every look within the bound"
+            marked.look(7, SESSION, true, unread),
+            "and at every look, with no clock read"
         );
         assert!(
-            !marked.look(8, 1_000, true),
+            !marked.look(8, SESSION, true, unread),
             "an owner between turns is never stuck, marked or not"
         );
+    }
+
+    /// An owner judges another's turn on the clock of the session that turn is in, read through
+    /// the pool's register (`OwnerPool::session_now_us`): the turn is stuck once that clock passed
+    /// its bound, whatever the host's clock did meanwhile, and its face is taken. The pool's two
+    /// owners are made by hand with no thread, the first in a turn of the session holding its face.
+    /// CONTROL: the turn is not stuck while the session's clock stands within the bound. Turned
+    /// red by a look on any other clock (the host's monotonic one moves microseconds here), or one
+    /// that reads the session's clock at its first look.
+    #[test]
+    fn a_turn_is_judged_on_the_clock_of_its_session() {
+        use super::{Face, Registered};
+
+        let pool = pool(2);
+        let other = Fake::new();
+        for member in 0..2 {
+            let set: Box<dyn ReadySet> = Box::new(FakeSet::default());
+            pool.sets[member].store(Box::into_raw(Box::new(set)), Ordering::Release);
+            pool.live[member].store(true, Ordering::Release);
+        }
+        pool.turns[0].store(1, Ordering::Release);
+        pool.turning[0].store(other.at(), Ordering::Release);
+        {
+            let mut state = pool.lock();
+            state.register.push(Some(Registered {
+                session: other.at(),
+                run: RUN,
+                reach: other.clone(),
+                faces: 1,
+            }));
+            state.slots[0].faces.push(Face {
+                place: 0,
+                run: RUN,
+                at: 0,
+                on: WaitOn::Socket(0),
+            });
+        }
+        other.owners.give(0, 0, RUN);
+        let mut seen = [Seen::default(); MOST_OWNERS];
+        let clock = |session: usize| pool.session_now_us(session);
+        other.clock_us.store(5_000, Ordering::SeqCst);
+        for look in ["first", "second"] {
+            assert!(
+                !pool.take_stuck(1, &mut seen, &clock),
+                "CONTROL: the {look} look judges nothing"
+            );
+        }
+        other.clock_us.store(5_000 + STUCK_US - 1, Ordering::SeqCst);
+        assert!(
+            !pool.take_stuck(1, &mut seen, &clock),
+            "CONTROL: within the bound on the session's clock"
+        );
+        assert_eq!(other.owners.owner_of(0), Some(0), "CONTROL: its face stays");
+        other.clock_us.store(5_000 + STUCK_US, Ordering::SeqCst);
+        assert!(
+            pool.take_stuck(1, &mut seen, &clock),
+            "the session's clock passed the bound"
+        );
+        assert_eq!(other.owners.owner_of(0), Some(1), "the face moved");
+        assert_eq!(pool.session_now_us(0), None, "no session, no clock");
     }
 
     /// The set an owner the pool makes waits on.
@@ -2617,13 +2799,13 @@ mod tests {
         other.owners.give(0, 0, RUN);
         let mut seen = [Seen::default(); MOST_OWNERS];
         assert!(
-            !pool.take_stuck(1, &mut seen, 1_000),
+            !pool.take_stuck(1, &mut seen, &|_| Some(1_000)),
             "CONTROL: an unmarked turn first seen is not stuck"
         );
         assert_eq!(other.owners.owner_of(0), Some(0), "CONTROL: its face stays");
         pool.blocked[0].store(true, Ordering::Release);
         assert!(
-            pool.take_stuck(1, &mut seen, 1_000 + STUCK_NS / 4),
+            pool.take_stuck(1, &mut seen, &|_| Some(1_000 + STUCK_US / 4)),
             "a marked turn's face is taken within the clock's bound"
         );
         assert_eq!(other.owners.owner_of(0), Some(1), "the face moved");
