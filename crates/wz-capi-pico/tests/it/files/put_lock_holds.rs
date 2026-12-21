@@ -29,15 +29,16 @@ use std::collections::BTreeMap;
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use wz_capi_pico::platform::z_bytes_from_static_buf;
 use wz_capi_pico::session_step::zext_session_step;
 use wz_capi_pico::{
-    z_bytes_copy_from_buf, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
-    z_config_loan_mut, z_congestion_control_t, z_declare_publisher, z_declare_subscriber,
-    z_loaned_sample_t, z_owned_bytes_t, z_owned_config_t, z_owned_publisher_t,
-    z_owned_subscriber_t, z_publisher_drop, z_publisher_loan, z_publisher_move,
-    z_publisher_options_default, z_publisher_options_t, z_publisher_put, z_session_loan,
-    z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
-    z_view_keyexpr_t, zp_config_insert, Z_CONFIG_MODE_KEY, Z_OK,
+    z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
+    z_congestion_control_t, z_declare_publisher, z_declare_subscriber, z_loaned_sample_t,
+    z_owned_bytes_t, z_owned_config_t, z_owned_publisher_t, z_owned_subscriber_t, z_publisher_drop,
+    z_publisher_loan, z_publisher_move, z_publisher_options_default, z_publisher_options_t,
+    z_publisher_put, z_session_loan, z_subscriber_move, z_undeclare_subscriber,
+    z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
+    Z_CONFIG_MODE_KEY, Z_OK,
 };
 
 use crate::streams::{delivering, Streams};
@@ -134,8 +135,43 @@ unsafe fn config() -> z_owned_config_t {
     }
 }
 
-/// The frames of `trace` past the release and the guard that made it, each as its function and
-/// its place: the take's site.
+/// `name` without its generic arguments, which make a frame of this engine's types unreadable:
+/// a `<` after a name or a path separator opens arguments, dropped with their separator; one that
+/// opens a qualified path is kept.
+fn without_arguments(name: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut kept = 0usize;
+    for ch in name.chars() {
+        match ch {
+            '<' if depth > 0 => depth += 1,
+            '<' if out.ends_with(|before: char| {
+                before.is_alphanumeric() || before == '_' || before == ':'
+            }) =>
+            {
+                if out.ends_with("::") {
+                    out.truncate(out.len() - 2);
+                }
+                depth = 1;
+            }
+            '>' if depth > 0 => depth -= 1,
+            '<' => {
+                kept += 1;
+                out.push(ch);
+            }
+            '>' if kept > 0 => {
+                kept -= 1;
+                out.push(ch);
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The frames of `trace` past the release, the guard that made it and the standard library's
+/// glue, each as its function and its place: the take's site.
 fn site(trace: &Backtrace) -> String {
     let text = trace.to_string();
     let mut frames: Vec<(String, String)> = Vec::new();
@@ -147,7 +183,7 @@ fn site(trace: &Backtrace) -> String {
                 last.1 = at.to_owned();
             }
         } else if let Some((_, name)) = line.split_once(": ") {
-            frames.push((name.to_owned(), String::new()));
+            frames.push((without_arguments(name), String::new()));
         }
     }
     let past_release = frames
@@ -156,9 +192,10 @@ fn site(trace: &Backtrace) -> String {
         .map_or(0, |at| at + 1);
     frames[past_release..]
         .iter()
-        .filter(|(name, _)| {
-            !name.starts_with("core::ptr::drop_in_place")
-                && !name.contains("as core::ops::drop::Drop>::drop")
+        .filter(|(name, at)| {
+            !at.starts_with("/rustc/")
+                && !name.starts_with("core::")
+                && !name.contains("drop_in_place")
                 && !name.contains("wz_host_sync::")
         })
         .take(3)
@@ -257,24 +294,19 @@ fn a_put_costs_its_sender_no_more_holds_than_it_did() {
         );
 
         // Until the sender knows the subscriber: a put every 20 ms of the program's time.
-        let mut n = 0;
         world.every_until(
             "the receiver hears the sender",
             20,
-            || {
-                put(&publisher, n);
-                n += 1;
-            },
+            || put(&publisher),
             || heard.load(Ordering::SeqCst) > 0,
         );
-        let mut wait_heard = |counting: bool| {
+        let wait_heard = |counting: bool| {
             let want = heard.load(Ordering::SeqCst) + 1;
             if counting {
-                counted(|| put(&publisher, n));
+                counted(|| put(&publisher));
             } else {
-                put(&publisher, n);
+                put(&publisher);
             }
-            n += 1;
             for _ in 0..TURNS {
                 if heard.load(Ordering::SeqCst) >= want {
                     break;
