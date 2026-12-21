@@ -955,7 +955,7 @@ impl OwnerPool {
     /// The clock of `session`, a session whose faces the pool holds, read with the pool's lock let
     /// go of: the clock its timers read, so a pool the program's time base moves judges a turn on
     /// it. `None` for no session or one that left the pool.
-    fn session_now_us(&self, session: usize) -> Option<u64> {
+    fn session_now_us(&'static self, session: usize) -> Option<u64> {
         if session == 0 {
             return None;
         }
