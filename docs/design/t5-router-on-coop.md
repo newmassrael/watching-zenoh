@@ -1,8 +1,9 @@
-# T5, the router on the cooperative engine: the boundary, the seams and the first steps
+# The router on the cooperative engine: the boundary, the seams and the first steps
 
-Status: design note for step T5 of `docs/design/tokio-engine-exit.md` (section 3, row T5; section 2.4).
-Read at `origin/main` `d0a6cb9d9a`. Nothing was built or run for it; every line number below was
-read off that tree.
+Status: in progress, 2026-12-19.
+
+Step T5 of `docs/design/tokio-engine-exit.md` (section 3, row T5; section 2.4), read at
+`origin/main` `d0a6cb9d9a`; every line number below was read off that tree.
 
 T5 puts the router role on the cooperative engine as the intermediate of section 2.4: one cooperative
 engine holds the router role over every face, over the router tables T1 lifts, with no second router.

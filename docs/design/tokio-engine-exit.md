@@ -1,16 +1,16 @@
 # The tokio engine's exit from every preset
 
-Status: design, 2026-12-05, on `origin/main` `10b9076680`. It is the plan the owner's decisions E1, E2
-and E5 of `docs/c-abi-engine-and-memory.md` (lines 54-85) ask for before the tokio engine path is
-deleted: one sans-I/O engine, the cooperative one (`wz-capi-coop` over `wz-session-core`,
-`wz-runtime-coop` and `wz-session-mcu`), under every preset, and tokio at most a thin driver of it.
-Section 0 fixes the acceptance before any code. The note extends phase P5 of that record (lines
-277-282), which names the C libraries only, to the Rust API and the router. It adds what P5 leaves
-out: the zenoh-c ABI's own P1 to P4, the Rust API's driver (C) and the router's intermediate form.
+Status: in progress, 2026-12-20.
 
-Nothing here was built, run or measured by this lane. Every count is read from the tree at the base
-(the manifests, `grep`, `wc -l`). Every byte figure is a committed reading, cited where it lies. Every
-figure a step is expected to move is an estimate and is named one.
+Read on `origin/main` `10b9076680` (2026-12-05). It is the plan the owner's decisions E1, E2 and E5 of
+`docs/c-abi-engine-and-memory.md` (lines 54-85) ask for before the tokio engine path is deleted: one
+sans-I/O engine, the cooperative one (`wz-capi-coop` over `wz-session-core`, `wz-runtime-coop` and
+`wz-session-mcu`), under every preset, and tokio at most a thin driver of it. Section 0 fixes the
+acceptance before any code. The note extends phase P5 of that record (lines 277-282), which names
+the C libraries only, to the Rust API and the router. It adds what P5 leaves out: the zenoh-c ABI's
+own P1 to P4, the Rust API's driver (C) and the router's intermediate form. Every count is read from
+the tree at the base (the manifests, `grep`, `wc -l`); every byte figure is a committed reading,
+cited where it lies; every figure a step is expected to move is an estimate and is named one.
 
 ## 0. Acceptance criteria, fixed before code
 
@@ -1194,7 +1194,7 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 | 23 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
 | 24 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | this lane | done: `transport_ws`, `transport_serial` and `transport_unixpipe` lay the `ws/`, `serial/` and `unixpipe/` links over the host's stack (row 20, `coop_engine/links.rs`), each behind a CONTROL put over `tcp/`: `a_put_crosses_a_ws_link`, `a_put_crosses_a_serial_wire` (a pty pair), `a_put_crosses_a_unixpipe_link`, `a_unixpipe_listener_makes_its_fifo_with_the_documents_mode`, and each one's refusal in a build without it (`a_build_without_ws_refuses_a_ws_endpoint`, `a_build_without_serial_refuses_a_serial_endpoint`, `a_build_without_unixpipe_refuses_a_unixpipe_endpoint`); a serial frame is lent the room its stuffing seals it in (`a_serial_link_writes_the_frame_of_a_batch_handed_over_as_bytes`) |
 | 25 | a multicast group session, and zenoh-ext's group | refused at the open | this lane | done: a session joins each UDP group its document listens on beside its unicast links, each member a multicast transport (`coop_engine::group`: `two_members_of_a_group_hear_each_others_puts_as_two_peers_over_a_link_do`, `a_member_is_a_multicast_transport_from_its_beacon_until_its_close` with `unstable`; a group to dial refused in upstream's words, and a listened group by name in a build without `transport_udp`); zenoh-ext's group (`zenoh_ext::group`) is the group the C ABIs join over the session's engine (`wz_ext_pubsub::group::HostedGroup`): `two_members_of_a_group_see_each_other_and_the_greater_id_leads`, `a_member_that_leaves_is_told_as_its_lease_running_out`, `a_member_or_a_group_named_by_a_wildcard_is_refused_in_upstreams_words` |
-| log-sink | the library's own log handed to a sink the program sets (`zext_log_set_callback`, `zext_log_set_level`) | not carried: the capability's ABIs are the core's and the pico ABI's (`deploy/wz-config.toml`), `wz-capi-core` carries its name alone, and `wz-capi-c` has no feature of it | a99e | closed by the coordinator's decision of 2026-12-07, not carried: the release DLL runs on the cooperative engine alone and the tokio engine is leaving; `the_tokio_engine_build_advertises_no_log_sink` (`crates/wz-capi-c/src/abi.rs`) |
+| log-sink | the library's own log handed to a sink the program sets (`zext_log_set_callback`, `zext_log_set_level`) | not carried: the capability's ABIs are the core's and the pico ABI's (`deploy/wz-config.toml`), `wz-capi-core` carries its name alone, and `wz-capi-c` has no feature of it | a99e | closed by the coordinator's decision of 2026-12-07, not carried: the Windows build of the pico C ABI runs on the cooperative engine alone and the tokio engine is leaving; `the_tokio_engine_build_advertises_no_log_sink` (`crates/wz-capi-c/src/abi.rs`) |
 | client-lookup | a client that states no endpoint and scouts opens to the first node that answers, as upstream's `connect_first` does (`zenoh/src/net/runtime/orchestrator.rs` @ `if self.connect(&hello.zid, &hello.locators).await {`); a wz key, off by default, has the client look again once it loses that node, where upstream's does not | the session opens and dials nothing (`wz_capi_coop::scout::scouted` starts no scouting for a client); `wz-capi-c` holds a lookup of its own (`session/coop_engine.rs`, `mod lookup`) | ae8b | done: the lookup is the first dial of the dial role's walk in the engine (`wz_capi_coop::look_up`, `CoopConfig::dial_from`, `DialFrom::LookedUp`), its sockets of the ABI's platform (`LookupPort`) opened in a place of the session's arena as each look begins and let go of as it ends, so no build holds a scouting socket between looks and a look after the open takes no heap (`a_walk_that_looks_its_node_up_again_allocates_nothing`); each link to the node is dialled for its zid; `wz-capi-c`, the zenoh crate and the pico ABI each hand the engine a look and keep no lookup of their own; after a loss the walk looks again under the `lookup-after-loss` policy, on in the zenoh-pico original as its reopen scouts again, off in zenoh's and zenoh-c's (`a_client_looks_again_once_it_lost_its_node_under_the_policy`, `a_lost_node_is_looked_up_again_and_the_one_that_answers_then_opened_to`) |
 
 A callback that waits inside the cooperative arm is not a row of this table: it is section 1.3,
