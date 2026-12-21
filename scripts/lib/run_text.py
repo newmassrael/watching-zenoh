@@ -152,8 +152,9 @@ LOAD_TEXT_SECTION = ".text.load"
 #: What the load section takes: crtbegin's code, by its file as the linkers' own scripts name it for its
 #: constructors (GCC's `crtbeginS.o`, compiler-rt's `clang_rt.crtbegin.o`).
 LOAD_TEXT_INPUT = "*crtbegin*.o(.text)"
-#: The script the library's link reads (crates/.cargo/capi-run-text.toml): its head comment is written by hand and
-#: kept, its SECTIONS statement written by `run-text`.
+#: The list the Windows release is laid out by (`pico_windows_package.RUN_TEXT_LIST`): a GNU/Linux release is laid out
+#: by a plan of its own build (docs/design/rss-parity.md section 7.6). Its head comment is written by hand and kept,
+#: its SECTIONS statement written by `run-text`.
 RUN_TEXT_SCRIPT = ROOT / "crates" / "wz-capi-pico" / "link" / "run-text.ld"
 #: The head of a list made where there was none.
 NEW_HEAD = ("/* The functions a traced run of the library executed, laid out together by its link. Written by wz's\n"
