@@ -1,4 +1,6 @@
-# The pico C ABI as one library or two
+# The zenoh-pico C ABI as one library or two
+
+Status: reference, 2026-12-22.
 
 The pico C ABI library (`wz-capi-pico`) carries zenoh-pico's API over a wz engine and wz's own doors.
 Among those doors, the doors of the additional features are a layer over the rest, the core:
@@ -16,7 +18,7 @@ message catalog's door adds its rows through `zext_stream_supervisor_add`, a C d
 This document says how that layer is held apart from the core, how the same sources build as one
 library or as two, what crosses between the two, and how the two forms are held to one behaviour.
 
-## The layer
+## 1. The layer
 
 A door names the core only as a library linked through C could: an `extern "C"` function, a
 constant, a static or a `#[repr(C)]` type of a public module of the crate root, or an item of the
@@ -28,7 +30,7 @@ of the stack a door names only stateless libraries (`wz-app-frame`, the models a
 `scripts/lib/layer_direction_gate.py` holds both directions over the sources (its rules 4 to 8 and
 `EXTENSION_DOORS`).
 
-## Two forms from one source
+## 2. Two forms from one source
 
 | Form | Libraries | How it is built |
 |---|---|---|
@@ -36,11 +38,11 @@ of the stack a door names only stateless libraries (`wz-app-frame`, the models a
 | two libraries | `wz_capi_pico`, `zext_pico` | the core: `wz-capi-pico` with the same features, compiled with `--cfg wz_additional_apart`; the doors: `wz-capi-pico-ext` with the features of that list it declares |
 
 The additional library's names follow the core's. Its cdylib target is `zext_pico`, a neutral
-word, the name it ships under when a package names none. Its imports from the core name the core
+word, the name it has when a build names none. Its imports from the core name the core
 by the name its build is given, `WZ_CAPI_PICO_CORE_NAME` (`wz_capi_pico` when none is given):
 on Windows each block of imports names the core's DLL itself (`raw-dylib`, written by
 `wz_cdylib_build::pico_core_imports`), and elsewhere the build links the core of that name
-(`WZ_CAPI_PICO_CORE_DIR`). A package that renames the core renames the additional library too:
+(`WZ_CAPI_PICO_CORE_DIR`). A build that renames the core renames the additional library too:
 on Windows `scripts/lib/pico_windows_package.py --library NAME --ext-library NAME` links it again
 under its name, as the one library is, and on an ELF target `WZ_CAPI_PICO_EXT_NAME` gives it the
 SONAME of the name it is copied to.
@@ -75,12 +77,10 @@ library is linked to, which it then records as a library it needs.
 `scripts/pico-additional-forms.sh` builds both forms on Linux; `scripts/lib/pico_windows_package.py
 --form split` makes the Windows package of the second form, both DLLs with their import libraries
 and symbols. Both libraries of the second form are built as the one library is, without `std`, by
-the `capi-nostd` profile and its configuration (the section "The additional library without
-`std`" below). No release carries the second form: a release ships the one library (owner,
-2026-11-23, `docs/c-abi-engine-and-memory.md` E7), and the Platform lane builds the split package
-and holds it to the imports and the no-heap reading the one library is held to.
+the `capi-nostd` profile and its configuration (section 5). The one library is the form the profiles build (`docs/c-abi-engine-and-memory.md`
+E7); the Platform lane builds the split package and holds it to the imports and the no-heap reading the one library is held to.
 
-## What crosses between the two
+## 3. What crosses between the two
 
 The boundary is an hourglass: a narrow C interface between two libraries that each keep their own
 state, allocator and runtime.
@@ -104,7 +104,7 @@ state, allocator and runtime.
 3. **No object of a language runtime crosses.** No `FILE`, no heap block of one C runtime for the
    other to free, no Rust value: a door and the core exchange C scalars, pointers to `#[repr(C)]`
    storage and C function pointers. Each library defines its own allocator and panic handler, and
-   links no `std` in a build that ships.
+   links no `std` in a `capi-nostd` build.
 4. **The interface's version is asked.** `zext_interface_version` answers the core's major and
    minor version. The doors call `zext_interface_major_1`, a function named by the major
    version, so the system's loader does not load the doors' library over a core of another major
@@ -112,7 +112,7 @@ state, allocator and runtime.
    too. At run time `zext_additional_interface` answers the version the doors were built against
    and whether the core answers one they run on.
 
-## How the two forms are held to one behaviour
+## 4. How the two forms are held to one behaviour
 
 - **The view is the core's.** `crates/wz-capi-pico/src/additional_view_tests.rs` compiles
   `core_view.rs` into the core's tests and holds each declaration to the core's own: the size,
@@ -134,7 +134,7 @@ state, allocator and runtime.
   program against each form's package and runs them; the check program asks
   `zext_additional_interface` of the pair it links.
 
-## The additional library without `std`
+## 5. The additional library without `std`
 
 `zext_pico` is built without `std`, as the core is, so the split form is held to the same no-heap
 contract (`docs/upstream-parity.md`, D12) and the same imports as the one library, and no reading
@@ -146,7 +146,7 @@ Built with `std`, the library was refused by the package's no-heap reading
 (`scripts/lib/pico_windows_package.py` `no_heap_reading`), which holds every library of a package
 to imports its counter can stand in front of, on both widths: `zext_pico.dll imports
 GetProcAddress of kernel32.dll`. The import table and the symbols of a split package of that
-build (x64, release, the package of 2026-12-02) say where it came from:
+build (x64, the package of 2026-12-02) say where it came from:
 
 - all ten calls of `GetProcAddress` and the one of `LoadLibraryA` lay in `std`'s backtrace
   printer (`std::backtrace_rs::dbghelp::Dbghelp::ensure_open` and `::symbol`, reached from
@@ -174,8 +174,8 @@ wz_cdylib_runtime::c_library_runtime!();
 
 Under a profile that unwinds (the workspace's own check, lint and test builds) the crate links
 `std`, whose allocator and panic handler stand in, for the reason the core's library does: a stable
-toolchain builds no unwinding artifact without it. Every build that ships or is measured does not
-unwind (`capi-nostd`, the one build a package ships).
+toolchain builds no unwinding artifact without it. Every build that is packaged or measured does
+not unwind (`capi-nostd`, the one build a package holds).
 
 ### The runtime a library without `std` defines: one crate, `wz-cdylib-runtime`
 
@@ -199,7 +199,7 @@ The crate depends on `core`, `libc` on a POSIX host, `windows-sys` on Windows an
 on) and `host-std` (a host build that links `std`: the C runtime is `std`'s, so
 `wz-msvc-runtime` is not loaded beside it; the core's `host-std` turns it on). `wz-capi-pico`
 depends on `wz-cdylib-runtime` under its feature `os-host` and keeps the path its last crates name:
-`abi::c_library_runtime!()` in `wz-capi-pico-lib` and in a pinning repository's own library crate
+`abi::c_library_runtime!()` in `wz-capi-pico-lib` and in any other library crate that builds it
 names the core's macro, and neither names this crate. `wz-capi-pico-ext` depends on `wz-cdylib-runtime`
 directly.
 

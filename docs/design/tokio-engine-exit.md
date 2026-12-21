@@ -152,7 +152,7 @@ yet are built by step T0, before any engine code moves.
 |---|---|---|---|---|
 | 1 | the QoS extension | `transport-qos`, `session-extqos` (`wz-runtime-tokio/Cargo.toml:835`, `:841`), named by `wz-capi-c` (`:451`) and `wz-zenoh` (`:162`) | `wz-runtime-coop/Cargo.toml:363` | `wz-capi-coop` names it nowhere; the negotiation and the priorities on a face row |
 | 2 | TLS | rustls (`src/lib.rs:2078`, `wz-runtime-tokio/Cargo.toml:1023`) and the certificate door (`tls-identity-make`, `:1030`; `wz-capi-c/Cargo.toml:252`) | Mbed TLS (`wz-capi-coop/Cargo.toml:633`, `wz-capi-pico/Cargo.toml:1414`) | zenoh-c's TLS keys on the cooperative channel, and the certificate door |
-| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:58-70`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:657-696`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build |
+| 3 | zenoh-c's per-face drive: callbacks of different faces run at once, and one blocked callback holds its own face only (`docs/parallel-faces-design.md:60-72`) | `FaceDrive::PerFace` (`wz-capi-core/src/drive.rs:3942`) | `concurrent-reads`, Leader/Followers on the reader's seat (`wz-capi-coop/Cargo.toml:201`, `docs/design/receive-one-reader.md:657-696`) | the bounded callback pool of section 6, decision 4 (each thread a partition of faces), and the contract test on that build |
 | 4 | the multicast group | `multicast_glue.rs` (7,141 lines, `lib.rs:1658`), `multicast-transport` (`wz-capi-core/Cargo.toml:258`) | `group` (`wz-capi-coop/Cargo.toml:587`), `group-host` (`:599`), `multicast-declarations` (`:621`) | U5-4 and U5-6 (`docs/design/u456-advanced-group-kinds.md:467`, `:469`) |
 | 5 | the admin space of a router and of the Rust API (`@/<zid>/...`, read and write) | `lib.rs:750`, `adminspace-core` (`wz-runtime-tokio/Cargo.toml:278`), `adminspace-write` (`:559`), named by `wz-zenoh` (`:172` list) and `wz-rest` | pico's admin space (`wz-capi-pico/Cargo.toml:801`) and the MCU's (`wz-session-mcu`'s `adminspace-core`, `adminspace-fixed`), both over the neutral `wz-admin` | the router's rows; the write half is taken (`wz-capi-coop`'s `admin_space::config`, which zenoh-c's cooperative open declares) |
 | 6 | the advanced subscriber's Rust door | `src/advanced_subscriber.rs` (5,570 lines, `lib.rs:2428`) | `advanced` (`wz-capi-coop/Cargo.toml:245`), with `wz-ext-pubsub`'s engine host | the host bound to the core, U1 P2 (`docs/design/u1-one-session-core.md:538`) |
@@ -170,7 +170,7 @@ yet are built by step T0, before any engine code moves.
 - `FaceDrive` as an engine's choice (`src/drive.rs:537`). Its two forms become driver forms: E2's B
   with one reader for pico, and with `concurrent-reads` for zenoh-c.
 - The runtime pool (`wz-runtime-tokio/src/lib.rs:1528`) and `WZ_CAPI_WORKER_THREADS`
-  (`docs/parallel-faces-design.md:56`).
+  (`docs/parallel-faces-design.md:58`).
 - `wz-session-core`'s `fixed-by-engine-tokio`, the policies that engine runs one way. It is named by
   pico's `engine-tokio` (`wz-capi-pico/Cargo.toml:179`).
 - `wz-session-core`'s `scout_static`, the static-locator synthesis under `scouting-static`, which only
@@ -197,8 +197,8 @@ yet are built by step T0, before any engine code moves.
   change the read permission of a running node would be a feature of its own, off by default, under a
   permission of its own.
 
-The decision record already retires the first two (`docs/c-abi-engine-and-memory.md:142-144`, and P3
-at `:241-256`).
+The decision record already retires the first two (`docs/c-abi-engine-and-memory.md:160-162`, and P3
+at `:259-274`).
 
 ### 1.5 Features that carry only a name
 
@@ -268,7 +268,7 @@ Every preset takes the layers of `docs/design/u1-one-session-core.md` 3.1 (lines
 - L0, the cooperative pump over a host layer: `wz-runtime-posix` on Linux and Windows, Zephyr, the MCU
   stacks.
 
-The drivers are E2's (`docs/c-abi-engine-and-memory.md:60-67`): (A) caller-driven, (B) a driver thread
+The drivers are E2's (`docs/c-abi-engine-and-memory.md:62-68`): (A) caller-driven, (B) a driver thread
 or threads over the host's readiness, (C) an async adapter. A driver holds no rule of the protocol. It
 calls the engine's read, step and due time and nothing else.
 
@@ -287,7 +287,7 @@ both ABIs.
   thread-per-core shape on the client side.
 - **It opens from a zenoh document** through the open plan's factory for the cooperative engine
   (`docs/zenoh-api-on-the-engine.md` 5.2, layer 2: `open(plan)` is an operation of an engine).
-- **It takes the zenoh-c ABI's own P1 to P4** (`docs/c-abi-engine-and-memory.md:277-282`): first the
+- **It takes the zenoh-c ABI's own P1 to P4** (`docs/c-abi-engine-and-memory.md:295-302`): first the
   cooperative engine with `std` and the heap, then its own rows of the no-heap ratchet (E3). This note
   moves the engine; the heap is P2's.
 
@@ -386,7 +386,7 @@ engine.
   which keeps back only one the
   router gates). The tables are the router's own, shared among the owners by the
   `routing-table-sharing` policy (`docs/router-table-snapshots.md`). P7's one engine per core with
-  rings between cores (`docs/c-abi-engine-and-memory.md:65-67`) is not built: it would copy the
+  rings between cores (`docs/c-abi-engine-and-memory.md:67-68`) is not built: it would copy the
   tables to every core and broadcast every declaration to them, and no measured cell asks for it yet.
 - **Intermediate, stated:** one cooperative engine holding the router role over every face.
   - Its tables are the router tables T1 lifts out of `wz-runtime-tokio`, unchanged, behind the face
@@ -492,7 +492,7 @@ What the cooperative sessions run refuses, by key path before anything opens (`B
 
 - **The measured pair.** One engine-against-engine reading exists on one feature set: the client's.
   `pico-client-udp` on the tokio engine read 2,057,617 bytes of text against 1,030,646 for
-  `pico-client-coop`, in one run on one host (`docs/c-abi-engine-and-memory.md:14-20`). The tokio
+  `pico-client-coop`, in one run on one host (`docs/c-abi-engine-and-memory.md:16-22`). The tokio
   engine and its runtime were 49.9% of that build.
 - **What does not leave with the engine.**
   - The link libraries of zenoh-c's default (rustls on ring, quinn, tungstenite, rsa). They took
@@ -1501,7 +1501,7 @@ The steps the exit waits on:
 ### 5.4 Drift while both engines stand
 
 Two engines keep two copies of each rule, and they disagree: the mutual-dial race
-(`docs/c-abi-engine-and-memory.md:29-36`). Until T6 and T7, a difference C1cc or Z8 finds on the
+(`docs/c-abi-engine-and-memory.md:31-38`). Until T6 and T7, a difference C1cc or Z8 finds on the
 cooperative build is fixed in L3, or recorded as a stated difference (D7 of
 `docs/zenoh-api-on-the-engine.md:159-163`). It is never kept as a per-engine switch.
 
@@ -1513,7 +1513,7 @@ to it.
 1. **E5 is per library.** A library's tokio path is deleted once that library's own suites pass on the
    cooperative engine. pico's goes at T2, on pico's upstream tests, Layer E and the pico C1cs cases on
    the cooperative engine; it does not wait for zenoh-c's suites. This reads E5 and P5
-   (`docs/c-abi-engine-and-memory.md:82-85`, `:277-282`) library by library.
+   (`docs/c-abi-engine-and-memory.md:91-94`, `:295-302`) library by library.
 2. **Placement follows the direction of dependence and the consumer.**
    - The router tables, the interceptors, gossip and storage go to `wz-router-core`: `no_std` with
      `alloc`, sans-I/O, over `wz-session-core`'s types. Clients and MCU images never link it. The
@@ -1530,7 +1530,7 @@ to it.
    configuration's runtime thread setting, the core count by default. A face's callbacks stay in order
    on its one thread.
    - Consequence: a blocked callback holds the faces of its own partition, where the tokio engine's
-     per-face drive held its own face only (`docs/parallel-faces-design.md:58-70`). The contract test
+     per-face drive held its own face only (`docs/parallel-faces-design.md:60-72`). The contract test
      (`crates/wz-capi-c/tests/it/files/parallel_faces_roundtrip.rs`, whose two peers' first callbacks
      wait for each other) holds on the cooperative build only when those peers are in two partitions;
      T4 restates the test to the partitioned contract in the commit that builds the pool.

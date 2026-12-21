@@ -1,5 +1,7 @@
 # A get over the program's transport on the cooperative engine
 
+Status: reference, 2026-12-22.
+
 Layer S's count of the allocations of gets between two open sessions
 (`crates/wz-capi-pico/tests/allocation_faults.rs`,
 `gets_between_open_sessions_are_counted_for_their_allocations`) took 42 to 50 s on the cooperative
@@ -9,8 +11,8 @@ run of the same test, and the puts of the same file, are fast. Both sessions are
 joined by the program's own transport (an in-memory pipe, `tests/support/pipe_pair.rs`), each
 with its read task.
 
-This note follows each leg of one get, names the wait, and says what was changed. Nothing here was
-built or run: it is a reading of the code, and section 5 says what a run has to show.
+This note follows each leg of one get, names the wait, and says what was changed; section 5 says
+how a run confirms it.
 
 ## 1. The legs of one get
 

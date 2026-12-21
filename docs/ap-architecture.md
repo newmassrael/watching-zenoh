@@ -1,6 +1,7 @@
-# The AP presets: target architecture
+# Target architecture of the AP presets
 
-Status: design note, 2026-11-28. Survey and design only: nothing in it was built or run for it.
+Status: design, 2026-11-28.
+
 Every figure is either READ from a committed table (named where it is used) or COUNTED from the
 source of this tree and of the pinned upstreams, and says which. It applies to the
 application-processor side what `docs/c-abi-architecture.md` applies to the C ABI library (its
@@ -15,7 +16,8 @@ long-term correct structure, cost not counted.
 The AP side is three presets over one engine today: the zenoh-c drop-in (`wz-capi-c`), the Rust
 API drop-in (`wz-zenoh`, package `zenoh`) and the router (`wz-ap-demo` in its router mode, the
 router pair of the matrix), all on the tokio engine (`wz-capi-core` over `wz-runtime-tokio` over
-`wz-session-core`).
+`wz-session-core`) when this survey was taken; `wz-zenoh` has since gained an `engine-coop` arm
+beside its default `engine-tokio`.
 
 ## 1. What is measured, and what is read
 
@@ -277,7 +279,7 @@ decision D6 of `docs/zenoh-api-on-the-engine.md`.
 |---|---|
 | `wz-capi-c` | the façade alone: handle places, marshals, closures handed to rows; no holder that branches on a mode, no copy of a key |
 | `wz-zenoh` | the façade alone: builders, handlers, futures over the rows' callbacks; no `Engine` enum, no lists for the close (the close walks the session's rows) |
-| `wz-capi-port` | out of every release build (section 5 step 5 of `docs/c-abi-architecture.md`); what of its vocabulary stays (`Refusal`, the ids) is the session core's |
+| `wz-capi-port` | out of every optimised library build (section 5 step 5 of `docs/c-abi-architecture.md`); what of its vocabulary stays (`Refusal`, the ids) is the session core's |
 | `wz-capi-core` | gone: the registry (`faces`) into L3, `drive` into L0, `open_plan` into the one open, `router_node` into nothing (a node is the session at its mode), `engine_port` with the port |
 | `wz-runtime-tokio` `session/` | gone: its tables are L3's rows, its transport is L2, its deferred fires go (P11) |
 | `wz-runtime-tokio` `router_forward` and the modules it computes through | L3's routing, with no runtime in it: its locks are the driver's, its versions the tables' |
@@ -351,7 +353,7 @@ round (the matrix's ratchet); none is moved by hand.
   the delivery marks go. Measured by: `cpu_ns_per_msg` of the `thr` and `fanout` rows, the
   delivery's `allocs_per_op` at 0, the heap peak.
 - **S4. Thin façades (A4).** `wz-capi-c` and `wz-zenoh` call the session's operations, the port
-  leaves the release builds, the marshals lend views for the length of a call, and the C
+  leaves the optimised library builds, the marshals lend views for the length of a call, and the C
   closures are row callbacks written once for both C ABIs (step 5 of
   `docs/c-abi-architecture.md`). Measured by: the façade area against zenoh-c's `src/` with its
   share of `zenoh/src/api`.
@@ -383,7 +385,7 @@ round (the matrix's ratchet); none is moved by hand.
   shortfall at 0.
 - **S10. The tokio engine path goes** (P5 of `docs/c-abi-engine-and-memory.md`). Preconditions:
   S1 to S7, and every AP suite graded on the one engine. `engine-tokio`, `wz-capi-core`, the port
-  in release builds and the tokio-only features go in one change.
+  in optimised library builds and the tokio-only features go in one change.
 
 Order: S0 first. S1 needs nothing else on the AP side. S2 follows S1 and step 4 of the C ABI's
 migration kind by kind; S3 follows S2. S4 follows S1 and goes with the C ABI's step 5. S5 follows

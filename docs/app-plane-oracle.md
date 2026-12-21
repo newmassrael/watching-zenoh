@@ -1,5 +1,7 @@
 # The application-plane oracle lane
 
+Status: reference, 2026-12-16.
+
 `scripts/app-plane-oracle.sh` holds wz's application plane against a deployed peer's own
 build: wz's end-to-end protected frames, the counter rules its receiver judges by, its replay
 answers and the segmented pieces they travel as are exchanged with a program built from the
@@ -12,7 +14,7 @@ The repository holds the lane and wz's side only: the lane script, wz's party
 The deployment's party, its profile documents and every value of its deployment stay outside
 the repository and are named by the environment.
 
-## Running it
+## 1. Running it
 
 ```sh
 WZ_APP_PLANE_ORACLE_DIR=<the deployment's party project> \
@@ -44,7 +46,7 @@ It is a local lane, opt-in by its variables: it needs a deployment's build, whic
 runner has. It is not a layer of `scripts/run-ci.sh`, whose every layer the hosted workflow
 runs. It runs on Linux.
 
-## What a run does
+## 2. What a run does
 
 1. The judge's selftest.
 2. `oracle.py prepare` reads the lane file and writes one check directory per check.
@@ -62,7 +64,7 @@ runs. It runs on Linux.
    `send.err` or `receive.err`, where the party's own line gives only the code.
 6. `oracle.py judge` reads the four transcripts of each check and prints one line per aspect.
 
-## The lane file
+## 3. The lane file
 
 A JSON object. The values below are SYNTHETIC; a deployment states its own.
 
@@ -116,7 +118,7 @@ A JSON object. The values below are SYNTHETIC; a deployment states its own.
 | `suffix` under `e2e` | optional with a `segment`: wz's receiver joins pieces in its replay subscriber, which watches for a cache on the key and this suffix and is answered by none; `/lane-no-cache` by default. A lane file whose `wz.build_env` states `replay-live-before-answer` `hold-back` is refused for such a check, since no round ever releases what it holds |
 | `peer` | any JSON, written to the check directory as `peer.json` for the deployment's party; wz's party does not read it |
 
-## The party contract
+## 4. The party contract
 
 Each side is a program with the same arguments and the same transcript:
 
@@ -189,7 +191,7 @@ A class is what every implementation's receiver can say of a frame:
 | `integrity` | `ZEXT_E2E_INTEGRITY` | the CRC, the identifier or the length failed |
 | `other` | anything else | no verdict of these |
 
-## What the judge holds
+## 5. What the judge holds
 
 For every check:
 
@@ -218,7 +220,7 @@ For a segmented `e2e` check, also **pieces byte for byte**: both senders printed
 every put, a repeat and a corrupted copy each under a transfer number of its own, and they are
 the same bytes.
 
-## Pointing it at a deployment's build
+## 6. Pointing it at a deployment's build
 
 The deployment writes, outside this repository, a CMake project whose build directory holds a
 program named `app-plane-oracle-peer` that speaks the contract above over the deployment's own

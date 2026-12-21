@@ -1,37 +1,19 @@
 # Where the cooperative engine spends CPU per message
 
-The pico C ABI on the cooperative engine (`wz-capi-coop`, the engine the C ABI presets ship on),
+Status: in progress, 2026-12-22.
+
+The pico C ABI on the cooperative engine (`wz-capi-coop`, the engine the C ABI presets run on),
 walked step by step against zenoh-pico 1.10.2 (`vendor/zenoh-pico`) on the two paths the
 performance matrix loses most on: the round trip's answering side (a sample read, handed to the
 subscriber's callback, which puts the answer) and the multicast 8 B throughput path. Each cost
 below names the code that pays it, what pico does in its place, an estimate of what it costs, and
-the fix. Section 5 is what this branch changed.
+the fix. Section 5 is what was changed.
 
-## 1. What the measured table is, and what it is not
+## 1. What the estimates are
 
-The readings of 2026-11-22 (perf gate W over P: 74 of 96 cells not WIN; the system call counts of
-`scripts/pico-compare.sh profile` and `tids`) are of the TOKIO engine, not of this one:
-
-* `wz-capi-pico`'s default features name `engine-tokio`, `serial-drive-own-thread` and
-  `rx-busy-poll` (`crates/wz-capi-pico/Cargo.toml`, `[features] default`), and a build runs its
-  sessions on the tokio engine whenever that engine is in it;
-* `pico-compare.sh` `profile`, `tids`, `rtt` and `thr` build `cargo build --release -p
-  wz-capi-pico` (those defaults), and `scripts/host-bench/perf_matrix.py` builds the reference
-  and arm W from `wz_config.pico_build_features("tokio", ...)`.
-
-So the second thread that sends and waits in `epoll_wait`, the `write`s (an eventfd wake per
-handoff) and the `sched_yield`s belong to `wz-capi-core` and `wz-runtime-tokio`:
-
-| Measured | Where it comes from |
-|---|---|
-| `sched_yield` on the drive thread | the receive busy-poll, which yields after eight empty reads, for up to 50 us a read (`crates/wz-runtime-tokio/src/link_pipeline.rs` `busy_read`, the `std::thread::yield_now()` after `tries > 8`; budget `RX_BUSY_POLL_BUILD_US` in `crates/wz-capi-core/src/drive.rs`) |
-| `sched_yield` on a putting thread | the writer role's spin, which yields after 64 tries (`crates/wz-runtime-tokio/src/writer_queue.rs` `acquire_role`), and the writer's yield before its batching wait (`writer_queue.rs` `Backoff::wait`) |
-| `write` + `sendto` on the drive thread | a frame the producer landed and did not write itself wakes the writer task (`writer_queue.rs` `frame_landed`, `notify_one`), which runs on the drive thread of `serial-drive-own-thread` |
-
-None of these exists in the cooperative engine: it has no drive thread, no eventfd, no yield and
-no writer task on a link. The cooperative engine has not been measured by the matrix; section 6
-says how. The estimates below are therefore costs per message counted from the code, not shares
-of a measured ratio.
+The estimates below are costs per message counted from the code, not shares of a measured ratio;
+section 6 says how the matrix measures this engine. None of the tokio engine's per-message costs (a
+drive thread, an eventfd wake per handoff, `sched_yield`, a writer task on a link) exists here.
 
 ## 2. The round trip's answering side
 
@@ -87,7 +69,7 @@ What is NOT a cost here: a thread handoff per message (none, section 2), a key e
 by string per message on receive (the registry's match memo, `fire_into_memoized` in
 `crates/wz-session-core/src/pubsub.rs`), and `sched_yield` (none in the engine's paths).
 
-## 5. What this branch changed
+## 5. What was changed
 
 * The queue of handed legs carries a flag beside it, written under its lock: a publish that finds
   it clear takes no lock for the queue; a read step still looks under the lock, so a leg a publish
@@ -148,7 +130,6 @@ their waits built each turn) while every face has some.
 
 ## 6. Measuring this engine
 
-The harness takes the engine from the configuration the package ships
-(`configs/profiles/host-peer-ext.conf`, `CONFIG_WZ_ENGINE_COOP=y`) once the harness change lands;
-until then a cooperative library is built by hand with the list `wz_config.py --features pico
---engine coop` prints and run with `PICO_CMP_NO_BUILD=1`.
+The matrix builds arm W on the engine `wz_config.py --bench-engine` resolves
+(`scripts/host-bench/perf_matrix.py`, `reference --engine`), and `scripts/pico-compare.sh` builds
+the zenoh-pico C ABI's one engine (`PICO_CMP_ENGINE`, `coop` when unset).

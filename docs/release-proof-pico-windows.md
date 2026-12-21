@@ -1,10 +1,11 @@
 # Release proof: the pico C ABI Windows DLL against zenoh-pico
 
-Status: a ledger of evidence, held by `scripts/lib/release_proof_ledger_gate.py` (Layer C0). It
-states, for every public function, build switch, example and test of zenoh-pico at the pin, and for
-every door of wz's own, which lane runs it and whether that lane runs the library that is shipped.
-It is not a specification and the atomic store does not parse it. Edit it by hand; the gate says
-when an edit no longer matches the tree.
+Status: reference, 2026-12-20.
+
+A ledger of evidence, held by `scripts/lib/release_proof_ledger_gate.py` (Layer C0). It states, for
+every public function, build switch, example and test of zenoh-pico at the pin, and for every door
+of wz's own, which lane runs it and whether that lane runs the release form (section 1). Edit it by
+hand; the gate says when an edit no longer matches the tree.
 
 ## 1. What is proven, and on what
 
@@ -27,10 +28,10 @@ platforms do not provide (`deploy/wz-config.toml`, the `os_provides` of `windows
   bundle (`configs/zenoh-pico_defconfig`) against zenoh-pico built as the same build, on Linux and
   on Windows; its size (`pico-api-windows-x64` and `pico-api-windows-x86`, `pico-api-coop-nostd`,
   the client and peer cases of `deploy/pico_host_ceiling.json`), every performance cell and
-  memory, measured on the same basis (section 7). The release DLL itself is no case of it: the
+  memory, measured on the same basis (section 7). The release-form DLL itself is no case of it: the
   release profile carries wz's own doors and the behaviours of section 9.1, which zenoh-pico does not have, so the same work is
   compared on the zenoh-pico preset and what each of wz's own features costs is read in the size
-  ledger's per-feature cost table (the owner's delegated ruling of 2026-11-27). The release DLL's
+  ledger's per-feature cost table (the owner's delegated ruling of 2026-11-27). The release-form DLL's
   size rows (`pico-release-windows-x64`, `pico-release-windows-x86`) are a ratchet that only
   refuses growth and no release condition; each extension door is held to a size budget of its own
   for each width, which the owner approves (`docs/upstream-parity.md` D9 rule 10): by the owner's rule
@@ -44,7 +45,7 @@ platforms do not provide (`deploy/wz-config.toml`, the `os_provides` of `windows
 **A row is proven only by a run of the release form.** A lane on Linux, or on Windows with `std`,
 under another profile, or of the release profile built otherwise (the split form, its features over
 the build's default limits and policies, the crate's own tests) is evidence that the code works
-there and is recorded, but its row reads `unproven`: the release DLL is a different build (another
+there and is recorded, but its row reads `unproven`: the release-form DLL is a different build (another
 engine's host, another allocator, another feature list, other limits), and what differs is exactly
 what it has not shown.
 
@@ -55,7 +56,7 @@ The status of a row is one of:
   (`continue-on-error`);
 - `unproven`: lanes run it, none of them on the release form;
 - `none`: no lane runs it;
-- `absent`: the release DLL does not carry it; what to do about it is a decision (W07);
+- `absent`: the release-form DLL does not carry it; what to do about it is a decision (W07);
 - `n/a`: not a zenoh-pico feature on Windows, a test of zenoh-pico's private code, which a
   drop-in does not have, a property of the library's implementation that no program can read
   and no door is to expose (ruled 2026-12-03), which a lane of the library's own code reads, or a
@@ -74,7 +75,7 @@ cited on a row only after that arm was read. Row A28 is where it matters: the pa
 name `zp_spin_once` in their single-threaded arm only, which the package's build never compiles,
 and A28 does not cite them. A row is credited as a whole when one of its names is: `observed`
 on A04 would not say that each of its functions ran. The proof of each function is zenoh-pico's own
-suite run on the release DLL (W03); until then a row says what has run, at its grain. For an
+suite run on the release-form DLL (W03); until then a row says what has run, at its grain. For an
 example or a test row: the lane's programs include that program.
 
 ## 2. Lanes
@@ -82,8 +83,8 @@ example or a test row: the lane's programs include that program.
 A lane is what runs, where it is defined, on which host, against which form, profile, library and
 build, and whether its red fails its run (`gated`: `gate`, `observed`, `manual`, or `declared`, a lane
 written with its host, conditions and command that no runner runs yet and that proves nothing). `library` is what the lane's programs run against:
-`single`, the one library a release ships; `split`, the core and the additional library built
-apart, which no release carries; `crate`, the Rust crate linked into a Rust program (its tests, a
+`single`, the one library of a release profile; `split`, the core and the additional library built
+apart, which no release profile builds; `crate`, the Rust crate linked into a Rust program (its tests, a
 fuzz target), which is no C library a program links. `build` is how the profile reaches it:
 `whole`, the profile's features with its limits and policies, as `wz_config.py --resolve-build`
 resolves them and the packager builds the DLL; `features`, its features alone over the build's
@@ -141,12 +142,12 @@ lane no proof until it runs again. A source `<file>#<job>` names a job of a work
 | L37 | a peer's bytes fuzzed into the release library itself on Windows: the DLL of the release profile linked as the release links it (its release build), under rustc's AddressSanitizer with libFuzzer's coverage, its standard library rebuilt under the sanitizer and the toolset's C runtime its entry, the control of a global read past its end passed first; driven by a C program compiled with MSVC's `/fsanitize=address /fsanitize=fuzzer` that opens a session over its own transport, answers the handshake and hands the fuzzer's bytes in through `zext_transport_received`, x64, from the seeds of the Rust target of the same input; a run passes when the fuzzer ended 0, ran inputs and loaded the DLL's coverage, and records the digest of the build it fuzzed (`pico_windows_fuzz.py --adopt` writes a passing run's record); observed, as a night's crash is a debt item of its own | `crates/wz-fuzz/pico-dll/pico_transport.c` | `.github/workflows/fuzz.yml#fuzz-windows` `scripts/lib/pico_windows_fuzz.py` `scripts/lib/pico_upstream_programs.py` `crates/wz-msvc-runtime/build.rs` | windows | nostd | host-peer-ext-admin | single | instrumented | observed | no |
 
 What the lanes say together, read on the tree of this note: the lanes of the release form are
-L08, the package's examples built as the release DLL is and run on Windows, L10, the package's own
+L08, the package's examples built as the release-form DLL is and run on Windows, L10, the package's own
 regression test on the nostd DLL, whose programs are wz's examples and the package's check program,
-whose red fails the Platform run, L18, the same test of the packages a release attaches, whose red
-fails the release run, L22, zenoh-pico's own tests and examples on that DLL, L26, the
+whose red fails the Platform run, L18, the same test in the `release.yml` workflow, whose red
+fails that run, L22, zenoh-pico's own tests and examples on that DLL, L26, the
 package's programs again under MSVC's AddressSanitizer, L28 and L29, the package test of the
-release's single-threaded library on the Platform lane and in the release, and L30, zenoh-pico's
+single-threaded library of the release profiles on the Platform lane and in `release.yml`, and L30, zenoh-pico's
 own programs of its single-threaded arm on that library; L08, L10, L18, L28 and L29 are gates,
 L22, L26 and L30 observed. L25, the pico ABI crate's own tests in the build the DLL is made from, is
 the crate and not the DLL, so no row reads proven by it. L27 runs the package's check program on
@@ -155,7 +156,7 @@ and session checks were not left out of a build that has them. L22 compiles each
 with zenoh-pico's own counterpart through a zenohd, zenoh-pico first as the control, so its red is
 the library's and not the host's; L23 is the same runner on Linux against the POSIX library without
 `std` of the same profile, run by hand. Every other run of zenoh-pico's own programs (L01 to L04)
-is on Linux with `std`. The release workflow attaches the nostd package of each threading arm and
+is on Linux with `std`. The `release.yml` workflow builds the nostd package of each threading arm and
 width and no other (L18, L29, C05).
 
 To run L22 or L32 by hand on a Windows host (Git Bash, in a checkout of the commit to judge):
@@ -190,7 +191,7 @@ says of each scenario the most seconds its turn can take and the seconds it took
 `scripts/lib/pico_upstream_seconds.json` names; `--record-seconds <log> --source <the run>` rewrites that
 record from the log of a run.
 
-To run the release DLL's own code under AddressSanitizer on a Windows host, with zenoh-pico's tests
+To run the release-form DLL's own code under AddressSanitizer on a Windows host, with zenoh-pico's tests
 against it (C07, W11): the same checkout, submodules, Kconfig interpreter and zenohd as above; the
 nightly `crates/wz-fuzz/rust-toolchain.toml` pins with its `rust-src` (`rustup toolchain install
 <channel> --profile minimal --component rust-src`), whose AddressSanitizer instruments the DLL and
@@ -260,7 +261,7 @@ pattern below it; every name has a row and every pattern takes at least one name
 The population is every `Z_FEATURE_*` switch zenoh-pico's CMake defines
 (`scripts/lib/upstream_switch_map.py`), with its default there. `wz` is the declaration's answer
 for the pico ABI (`[[upstream_switch]]` of `deploy/wz-config.toml`): the crate feature it maps to,
-or `always` and `n/a`. A switch zenoh-pico's Windows port refuses is `n/a`: the release DLL is
+or `always` and `n/a`. A switch zenoh-pico's Windows port refuses is `n/a`: the release-form DLL is
 compared with zenoh-pico on Windows, and there zenoh-pico has no such feature. The column
 `pico on Windows` states the declaration: it reads `no` exactly where the switch's row in
 `deploy/wz-config.toml` names the Windows platforms in `upstream_absent_on`, with the citation of
@@ -312,7 +313,7 @@ zenoh-pico's source in `absent_reason`, and every reference built for Windows ha
 
 Every program of `examples/unix/c11`, `examples/unix/c99` and `examples/windows`. L03 builds the
 C11 set against wz on Linux, each against a real zenoh-pico or zenohd peer, and checks that no
-program compiled to its stub `main`. L22 builds the three sets against the release DLL on Windows
+program compiled to its stub `main`. L22 builds the three sets against the release-form DLL on Windows
 (L23 the C11 and C99 sets against the POSIX library without `std` on Linux), each against
 zenoh-pico's own counterpart built as the same build through a zenohd, and checks the stub both by
 the text it prints and by the executable importing the call its body makes.
@@ -469,7 +470,7 @@ headers), which a drop-in with opaque handles does not have and which the gate r
 ## 7. Criterion (a): no cell where zenoh-pico wins, like for like
 
 The cells compare zenoh-pico's own preset feature bundle with zenoh-pico built as the same build
-(section 1). The release DLL's size is held apart, by a ratchet that only refuses growth, and each
+(section 1). The release-form DLL's size is held apart, by a ratchet that only refuses growth, and each
 door over the like-for-like library by its own budget; neither is a cell of this criterion
 (`docs/upstream-parity.md` D9 rule 10).
 
@@ -500,10 +501,8 @@ The other criteria of the release are read off the release form's lanes.
 | C07 | load, faults, close and reopen, a memory checker, every allocation failing in turn | Layer S on Linux with std; under AddressSanitizer and ThreadSanitizer on Linux, every allocation failing in turn in the crate's test build of the package profile's whole build (L19, L20) and zenoh-pico's tests against the library without std built as the release library is (L35, L36) | L16, L19, L20, L35, L36 | unproven | W11 |
 | C08 | hostile bytes from a peer into the engine, under AddressSanitizer | the cooperative engine's fuzz target on Linux with std (L17); the release library itself on Windows, instrumented, fed a peer's bytes by a C program through the program's transport (L37), of the release form once a passing run's record of the build it fuzzed is adopted into `deploy/release_proof_builds.json` | L17, L37 | unproven | W10 |
 
-The manual a product ships with the library and its translation are the product's: the maker of
-the package makes the manual in its own repository from the reference facts this tree exports
-(`capi_manual.py --export`) at the commit it pins, adds it to the package and judges its
-translation in its own release. The core's packager carries no manual, and no text it stages says
+No manual is made in this tree: it exports the reference facts a manual is made from
+(`capi_manual.py --export`). The core's packager carries no manual, and no text it stages says
 what a revision of the ABI says (`revision_history_findings` of `pico_windows_package.py`).
 
 ## 8. Criterion (c): the doors zenoh-pico does not have
@@ -514,10 +513,10 @@ The doors of `zext_testing.h` (`zext_session_hold_transmit`) have none: they are
 exported only by a build with `testing-doors`, which no release profile turns on, and that header
 is in no package (rule H4 of `docs/design/zext-conventions.md`).
 `release DLL` says whether `host-peer-ext-admin` builds the door's capability; production evidence is
-owed by the doors the release DLL carries. A cell that reads `none` is a gap, and its row names the
+owed by the doors the release-form DLL carries. A cell that reads `none` is a gap, and its row names the
 work item. `tests` names the in-module tests, the integration tests and the C programs that call
 the doors; where they run is the crate's lanes (Layer C1 on Linux, L06 on Windows with the default
-features) and, in the build the release DLL is made from, L25 on Windows, an observed step whose
+features) and, in the build the release-form DLL is made from, L25 on Windows, an observed step whose
 promotion is W13; both run the crate, not the DLL.
 
 <!-- release-proof: ext -->
@@ -605,7 +604,7 @@ are owned by those units and are not this ledger's to touch.
 | W15 | P1 | The `tls/` link read as zenoh-pico reads it. Landed: a locator's TLS keys (`root_ca_certificate`, `enable_mtls`, `connect_private_key`, `connect_certificate`, `verify_name_on_connect` and the rest of the twelve of zenoh-pico's mapping, path and base64 forms alike) merged over the session's, the locator's key standing and the session's filling each it leaves out (`vendor/zenoh-pico/src/link/unicast/tls.c` @ `static _z_config_t _z_tls_merge_config(`), in the one reader the dial and the listen both take (`crates/wz-capi-pico/src/tls_config.rs` @ `tls: resolve(&Keys::of_endpoint(cfg, &own))?,`), each endpoint's dial made of its own merged material and found by the row of the session's endpoints it dials and the text that row holds, so two endpoints that reach one address, or that differ only in their `#` keys and are handed to the engine as one text, each take their own (`crates/wz-capi-coop/src/tls.rs` @ `peer.row() == Some(self.row) && peer.endpoint() == self.endpoint`), and each listener by the address it binds; the server's name verified unless a key reads as zenoh-pico's no, a value opening with `0`, `n`, `N`, `f` or `F` (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `bool verify_name = true;`, `crates/wz-capi-pico/src/tls_config.rs` @ `.is_none_or(opt_is_true),`), the name sent whether checked or not and a check turned off forgiving its mismatch alone (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `uint32_t ignored_flags = verify_name ? 0u : MBEDTLS_X509_BADCERT_CN_MISMATCH;`, `crates/wz-tls-mbedtls/csrc/wz_tls.c` @ `*flags &= ~(uint32_t)MBEDTLS_X509_BADCERT_CN_MISMATCH;`), an address never sent as a name and checked against the certificate's address entries (`crates/wz-tls-mbedtls/csrc/wz_tls.c` @ `static int covers_address(const mbedtls_x509_crt *crt, const unsigned char *address, size_t len)`); and a `tls/` locator that names a host resolved by the platform's resolver, the one resolution point every dial takes with the address reader on or off, and dialled at each address it answers, the certificate checked against the name written (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`), the endpoint carried from the dial's plan to the channel, the session slot's dial included (`crates/wz-runtime-coop/src/stream_link.rs` @ `pub fn host_name(&self) -> Option<&'a str> {`, `crates/wz-tls-mbedtls/src/stream.rs` @ `.map_or(DialName::Address(to.ip()), DialName::Host)`, `crates/wz-session-mcu/src/slot_dial.rs` @ `bind.bind_in_for(to, DialPeer::of(endpoint), out),`); a platform without a resolver refuses a name as its capability (`crates/wz-capi-pico/src/device_requires.rs` @ `this platform has no resolver to turn a host name into an`). Held through the exported doors by `crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs`, which plays the cases of `tls_verify.sh` and of `routed.sh`'s TLS arm against the library's own listener, a name locator, two locators of one address and two that differ only in their keys, and by `crates/wz-tls-mbedtls/tests/stream_policy.rs` against a rustls server, which reads the name each dial sends. What remains: the witnesses' first run on the library, `tls_verify.sh` and `routed.sh`'s TLS arm (L22, L23); and the tokio engine, which no release DLL links, still finds an endpoint's dial by its text (`crates/wz-capi-core/src/drive.rs` @ `async fn open_endpoint(&self, endpoint: &str)`), so of two locators that differ only in their keys the second takes the first's material there | small for the runs; moderate for the tokio engine, whose dial configs and schedule hold each endpoint by its text | `crates/wz-capi-core/src/drive.rs` `crates/wz-platform/src/tls_material.rs` `crates/wz-capi-pico/src/tls_config.rs` |
 
 The order the P0 items depend on each other in: every reading is of the nostd package, which the
-Platform lane gates (L10) and the release attaches (C05); W03 turns most `unproven` rows of sections 3 to 6 into rows of the release
+Platform lane gates (L10) and `release.yml` builds (C05); W03 turns most `unproven` rows of sections 3 to 6 into rows of the release
 form; W04 and W05 are the measurements of criterion (a) still open, each of which can find a loss
 that is engine work of its own (C04, the allocations after open, is proven by L10 and L28). A row moves to `proven` only by a lane of the release form being
 gated: L10 and L18 moved the rows their programs reach, and W03 moves those zenoh-pico's own
@@ -613,14 +612,14 @@ programs reach once L22 is a gate.
 
 ### 9.1 The behaviours of wz's own in the release
 
-By the owner's rule of 2026-12-03, a session of the release DLL behaves as zenoh-pico's does until
-the program states otherwise, and the release DLL carries every capability, the session's document
-or policies turning each behaviour on. A behaviour is `on` in the release when, built in, it changes
+By the owner's rule of 2026-12-03, a session of the release-form DLL behaves as zenoh-pico's does until
+the program states otherwise, and the release-form DLL carries every capability, the session's document
+or policies turning each behaviour on. A behaviour is `on` in the release form when, built in, it changes
 nothing a session does until the program states a config or an endpoint that asks for it, and is
 held apart over the twin as a door is (`RELEASE_DOORS`); it is `carried` when it is in the DLL and
 off until the session's policy of `policy` turns it on at run time, the policy's default (beside
 its name) being what zenoh-pico's session does, and is held apart over the twin by a ratchet row of
-each width (`RELEASE_BEHAVIOURS`, W04); it is `off` when the release leaves it out, for the reason
+each width (`RELEASE_BEHAVIOURS`, W04); it is `off` when the release form leaves it out, for the reason
 `why` gives. `line` is the capability's line in `deploy/wz-config.toml`, whose help states what the
 build without it does; `why` is what the behaviour does once on.
 
@@ -685,7 +684,7 @@ reader it uses, and in the pre-push hook's round-fed gates:
   the row's functions; an example or test row's lane runs that program; an `internal` test reads
   `n/a`; a switch zenoh-pico refuses on Windows reads `n/a`;
 - the gaps: a row short of `proven` names a work item, except `n/a`, which gives its reason; a door
-  the release DLL carries has every evidence cell filled, and a `none` names a work item; every
+  the release-form DLL carries has every evidence cell filled, and a `none` names a work item; every
   work item cited exists, and every work item is cited.
 
 What it does not hold: that a lane's program actually reaches the code a row names (section 1), and
