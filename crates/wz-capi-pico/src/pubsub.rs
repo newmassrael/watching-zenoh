@@ -4980,8 +4980,8 @@ impl WriteSource {
 /// the options' moved values, then a put's payload, so every refusal after them has spent all
 /// three, as pico's doors drop them whatever `_z_write` answered. A set of links or a retry the
 /// door's admission refused is answered next, before the source is read, and nothing is sent; then
-/// the write is sent from its source ([`send_on_session`], [`send_on_publisher`]), a session's
-/// refused first, `Z_EINVAL`, where its options state a level its enum does not name.
+/// the write is sent from its source ([`send_on_session`], [`send_on_publisher`]). Options stating a
+/// level its enum does not name refuse the write, `Z_EINVAL`, before anything is admitted or sent.
 ///
 /// `retry` is what a zext door stated (`DoorRetry::NONE` for none) and `stated` what a door of
 /// `crate::publication` states beside the options (`WriteStatements::none()` for none).
@@ -5012,6 +5012,12 @@ pub(crate) unsafe fn write_family(
             None
         };
         let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
+        // The levels the options state, read once: a value an enum field does not name refuses the
+        // write before anything is admitted or sent.
+        let levels = match parts.levels() {
+            Ok(levels) => levels,
+            Err(code) => return code,
+        };
         let links = match source {
             WriteSource::Session { links, .. } => links,
             WriteSource::Publisher(_) => DoorLinks::NONE,
@@ -5030,12 +5036,6 @@ pub(crate) unsafe fn write_family(
         };
         match source {
             WriteSource::Session { zs, keyexpr, .. } => {
-                // The levels the options state, read once: a value an enum field does not name
-                // refuses the write before anything is sent.
-                let levels = match parts.levels() {
-                    Ok(levels) => levels,
-                    Err(code) => return code,
-                };
                 let mut opts = parts.options(write.kind, levels);
                 #[cfg(feature = "switch-doors")]
                 {
@@ -5043,9 +5043,9 @@ pub(crate) unsafe fn write_family(
                 }
                 send_on_session(zs, keyexpr, payload, &mut opts, retry, stated)
             }
-            WriteSource::Publisher(publisher) => {
-                send_on_publisher(publisher, write.kind, payload, &parts, retry, stated)
-            }
+            WriteSource::Publisher(publisher) => send_on_publisher(
+                publisher, write.kind, payload, &parts, levels, retry, stated,
+            ),
             // The block sends with the options it stamps, carrying what the parts moved in.
             #[cfg(feature = "advanced")]
             WriteSource::Advanced(advanced) => crate::advanced_block::send_on_advanced(
@@ -5158,8 +5158,8 @@ unsafe fn send_on_session<'a>(
 /// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which a put
 /// then sends even where they carry nothing else. A publisher undeclared or dropped is
 /// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
-/// null pointer `Z_ERR_NULL`. The options of a publisher's put and delete state no levels (their facts
-/// lay none, [`SendParts::levels`]): the publisher's own ride, read where it was declared.
+/// null pointer `Z_ERR_NULL`. `levels` is what the options stated ([`SendParts::levels`]): none for
+/// a publisher's own doors, whose levels are its declaration's.
 ///
 /// # Safety
 /// `publisher` must be null or a live loaned publisher.
@@ -5169,6 +5169,7 @@ unsafe fn send_on_publisher<'a>(
     kind: SampleKind,
     payload: &[u8],
     parts: &'a SendParts,
+    levels: Option<QosLevels>,
     retry: Option<wz_session_core::admission_retry::AdmissionRetry>,
     stated: &'a WriteStatements,
 ) -> ZResult {
@@ -5184,7 +5185,7 @@ unsafe fn send_on_publisher<'a>(
     }
     let mut opts =
         (kind == SampleKind::Del || retry.is_some() || stated.states_anything() || parts.carry())
-            .then(|| parts.options(kind, None));
+            .then(|| parts.options(kind, levels));
     #[cfg(feature = "publish-retry")]
     if let Some(opts) = &mut opts {
         opts.admission_retry = retry;
