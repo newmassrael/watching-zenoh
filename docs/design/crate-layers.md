@@ -1,6 +1,8 @@
 # The layers of the workspace and the hooks of its programs
 
-Status: design and gate, 2026-12-10. The table is `deploy/crate_layers.toml`; the gate is
+Status: reference, 2026-12-10.
+
+The table is `deploy/crate_layers.toml`; the gate is
 `scripts/lib/crate_layer_gate.py` (`--check`, `--selftest`, `--hook-of SYMBOL`). Nothing here
 was built; the findings are the gate's reading of the manifests, of `cargo tree` for each form
 and of the sources.
@@ -97,7 +99,7 @@ The items D1 to D6 are debts for the register; T is the tokio exit's.
 ## 5. The last evidence: the built library
 
 The gate reads what will be built. What was built is read by
-`scripts/lib/shipped_names.py --imports`, against `deploy/library_imports.json`: a shipped C
+`scripts/lib/shipped_names.py --imports`, against `deploy/library_imports.json`: a built C
 library leaves its program only the symbols its row states. The two tables meet in the hook
 symbols: a symbol a row leaves to the program is one of a `[[hook]]`'s `symbols`
 (`crate_layer_gate.py --hook-of` names it), and the form of that library states who fills it.
