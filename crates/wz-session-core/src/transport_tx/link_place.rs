@@ -108,7 +108,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
                 self.route.tx.conduits.keeps_batch();
                 return PlaceOffer::Full;
             }
-            sent.unwrap_or(PlaceOffer::Failed)
+            sent.map_or(PlaceOffer::Failed, super::Took::offer)
         }
         #[cfg(feature = "tx-lend-only")]
         {
@@ -1041,7 +1041,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
                 #[cfg(feature = "fragment-pacing")]
                 self.route.hold_paced_due(link, &*driver);
                 return match sent {
-                    Some(offered) => Ok((offered, Led::ByLender)),
+                    Some(took) => Ok((took.offer(), Led::ByLender)),
                     // Only an offered frame is left unbegun.
                     #[cfg(not(wz_link_keeps))]
                     None => Ok((PlaceOffer::Failed, Led::ByLender)),
@@ -1144,7 +1144,7 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         #[cfg(feature = "fragment-pacing")]
         self.route.hold_paced_due(link, &*driver);
         WholeFrame::Handed {
-            offered: sent.unwrap_or(PlaceOffer::Failed),
+            offered: sent.map_or(PlaceOffer::Failed, super::Took::offer),
             len,
         }
     }

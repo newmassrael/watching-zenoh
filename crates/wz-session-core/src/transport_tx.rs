@@ -375,7 +375,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         priority: crate::qos::Priority,
         hand: Handover,
         group: RouteGroup,
-    ) -> Option<crate::send_place::PlaceOffer> {
+    ) -> Option<Took> {
         // ARCHITECTURE section 9.1 — when the caller encoded the frame into a
         // slot THIS link lent (`lent`), the frame IS that slot's bytes, `bytes`
         // is empty, and the slot is handed to the link instead of a copy of it.
@@ -415,7 +415,7 @@ impl<R: SessionRuntime> TransportTx<R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return Some(crate::send_place::PlaceOffer::Failed);
+            return Some(Took::Lost);
         }
         #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
         if link.compresses_batches() {
@@ -470,7 +470,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         group: RouteGroup,
-    ) -> crate::send_place::PlaceOffer {
+    ) -> Took {
         // The keepalive asks whether the LINE spoke in its tick ([`LinkTx::speaks`]).
         #[cfg(feature = "transport-keepalive")]
         if link.speaks(reliability, priority) {
@@ -480,6 +480,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         let _ = (reliability, priority);
         let given_up = group.gives_up_room()
             && outcome == crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoRoom);
+        #[cfg(not(any(feature = "transport-stats", feature = "session-multicast")))]
+        let _ = given_up;
         #[cfg(feature = "transport-stats")]
         if !given_up {
             self.count_wire(link, wire_len, outcome);
@@ -522,7 +524,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         // proof that either arm fires).
         {
             let crate::link::LinkSendOutcome::Dropped(cause) = outcome else {
-                return crate::send_place::PlaceOffer::Sent;
+                return Took::Sent;
             };
             // Every cause is a frame the link did not write, whatever it means for the link.
             #[cfg(feature = "link-loss-count")]
@@ -573,11 +575,11 @@ impl<R: SessionRuntime> TransportTx<R> {
                 crate::link::LinkDropCause::NoRoom => {}
             }
         }
+        #[cfg(feature = "session-multicast")]
         if given_up {
-            crate::send_place::PlaceOffer::NoRoom
-        } else {
-            crate::send_place::PlaceOffer::Failed
+            return Took::GivenUp;
         }
+        Took::Lost
     }
 
     /// Fixed-memory step S4 — the answer of a lend-only send the link took no slot for: the
@@ -1318,6 +1320,36 @@ impl<W: crate::runtime_cell::WordCell> LentRecord<W> {
     }
 }
 
+/// What a send place makes of what a link made of a frame handed to it ([`TransportTx::told`]):
+/// sent, lost to the link, or, on a group's route, given up as one the place found no room for. A
+/// build that sends to no group has no frame given up, so its answer is one of two, as whether the
+/// link took the frame is.
+#[cfg(any(wz_emits_bytes, wz_ring_place))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Took {
+    /// The link took the frame.
+    Sent,
+    /// The link did not, and the frame is lost to it.
+    Lost,
+    /// A group's frame its link let go for want of room ([`RouteGroup::gives_up_room`]).
+    #[cfg(feature = "session-multicast")]
+    GivenUp,
+}
+
+#[cfg(any(wz_data_send, wz_ring_place))]
+impl Took {
+    /// The answer as the place's offer of the frame.
+    #[inline(always)]
+    pub(crate) const fn offer(self) -> crate::send_place::PlaceOffer {
+        match self {
+            Self::Sent => crate::send_place::PlaceOffer::Sent,
+            Self::Lost => crate::send_place::PlaceOffer::Failed,
+            #[cfg(feature = "session-multicast")]
+            Self::GivenUp => crate::send_place::PlaceOffer::NoRoom,
+        }
+    }
+}
+
 /// What a route's frames are to a group: none of a group's (a unicast session's, the default), a
 /// group's sent by its own drive ([`Self::GROUP`]), or a group's message dispatched under its own
 /// place alone, whose link waits for its room in place whatever the runtime's links do
@@ -1462,7 +1494,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
-    ) -> Option<crate::send_place::PlaceOffer> {
+    ) -> Option<Took> {
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
             if link.speaks(reliability, priority) {
@@ -1747,7 +1779,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
-    ) -> Option<crate::send_place::PlaceOffer> {
+    ) -> Option<Took> {
         // R311y205 (transport-multilink IMPL-2b-iii) — reliability-routed data
         // send: an AGGREGATING session (`select_link` -> Some) emits on the
         // reliability-pref link (else first alive = failover) from the shared
@@ -1881,7 +1913,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
             #[cfg(feature = "fragment-pacing")]
             self.hold_own_paced_due();
-            sent == Some(crate::send_place::PlaceOffer::Sent)
+            sent == Some(Took::Sent)
         }
     }
 
@@ -2244,7 +2276,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         parks: bool,
-    ) -> crate::send_place::PlaceOffer {
+    ) -> Took {
         let link = self.own;
         // The compressed copy of a frame has no heap to be built on here: the frame is refused.
         #[cfg(feature = "transport-compression")]
@@ -2257,7 +2289,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return crate::send_place::PlaceOffer::Failed;
+            return Took::Lost;
         }
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
@@ -5264,6 +5296,20 @@ mod group_conduit_tests {
         }
         let groups = cfg!(feature = "session-multicast");
         assert_eq!(core::mem::size_of::<RouteGroup>(), usize::from(groups));
+    }
+
+    /// A send place reads a link's answer as it is: taken as sent, lost as failed, and a group's
+    /// frame given up as one found no room for, which a build that sends to no group has none
+    /// of. Turned red by an answer read as another, or a give-up a build with no group can make.
+    #[cfg(any(wz_data_send, wz_ring_place))]
+    #[test]
+    fn a_links_answer_is_read_as_the_places() {
+        use super::Took;
+        use crate::send_place::PlaceOffer;
+        assert_eq!(Took::Sent.offer(), PlaceOffer::Sent);
+        assert_eq!(Took::Lost.offer(), PlaceOffer::Failed);
+        #[cfg(feature = "session-multicast")]
+        assert_eq!(Took::GivenUp.offer(), PlaceOffer::NoRoom);
     }
 }
 

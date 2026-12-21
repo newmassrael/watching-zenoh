@@ -96,6 +96,7 @@ impl RingLend {
         let reliability = Reliability::from_reliable_bool(reliable);
         wire.route
             .commit_record(&*driver, record, len, reliability, priority, parks)
+            .offer()
     }
 
     /// Reserve the record of the binding's link for a batch of up to `want` bytes opened as
