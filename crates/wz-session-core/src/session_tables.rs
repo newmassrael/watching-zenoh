@@ -1287,6 +1287,15 @@ impl<Key, Len> Clone for KeyexprRow<'_, Key, Len> {
 impl<Key, Len> Copy for KeyexprRow<'_, Key, Len> {}
 
 impl<'a, Key, Len> KeyexprRow<'a, Key, Len> {
+    /// The live row whose slot keeps `head`, as a face of its table handed it, by a pointer that
+    /// reaches the whole slot, for as long as the table is borrowed.
+    fn by_head(head: core::ptr::NonNull<KeyexprHead<Len>>) -> Self {
+        Self {
+            head,
+            row: core::marker::PhantomData,
+        }
+    }
+
     /// The row.
     pub fn row(&self) -> &'a KeyDeclarationRow<Key> {
         // SAFETY: the head of a live row's slot, handed by a face of its table by a pointer that
@@ -1319,13 +1328,7 @@ impl<'a, Key, Len: crate::bounded::KeyLength> KeyexprRow<'a, Key, Len> {
             core::ptr::NonNull<KeyexprHead<Len>>,
         ),
     ) -> (KeyexprHandle, Self) {
-        (
-            handle,
-            Self {
-                head,
-                row: core::marker::PhantomData,
-            },
-        )
+        (handle, Self::by_head(head))
     }
 
     /// The row's slot by its address, as a holder keeps it: the facts it reads there, in a pointer
@@ -4879,10 +4882,7 @@ impl<Key, Len: crate::bounded::KeyLength>
 {
     /// The declaration the entry found, read with its head ([`KeyexprRow`]).
     pub fn declared(&self) -> Option<KeyexprRow<'_, Key, Len>> {
-        self.get().map(|_| KeyexprRow {
-            head: self.head(),
-            row: core::marker::PhantomData,
-        })
+        self.get().map(|_| KeyexprRow::by_head(self.head()))
     }
 }
 
@@ -8526,11 +8526,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.keyexprs.lend_ref(self.keyexprs_lend())
     }
 
-    /// The key expression declaration `handle` names, read with its head in one call
-    /// ([`SlotMap::get_headed_in`]).
+    /// The key expression declaration `handle` names, read by its head in one call
+    /// ([`SlotMap::head_in`]).
     pub fn keyexpr(&self, handle: KeyexprHandle) -> Option<KeyexprRow<'_, P::Key, P::KeyLen>> {
-        let (row, head) = self.keyexprs.get_headed_in(self.keyexprs_lend(), handle)?;
-        Some(KeyexprRow::of((handle, row, head)).1)
+        let head = self.keyexprs.head_in(self.keyexprs_lend(), handle)?;
+        Some(KeyexprRow::by_head(head))
     }
 
     /// The key expression declarations, to change.

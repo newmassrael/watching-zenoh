@@ -2453,22 +2453,19 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
         unsafe { row.cast::<Option<T>>().as_mut() }.as_mut()
     }
 
-    /// The live row `handle` names with the head its slot keeps beside it, `lend` what the table's
-    /// set lends it: [`SlotsRef::get_headed`] of [`Self::lend_ref`] in one call, through the body
-    /// [`Self::get_in`] reads by. Out of line as that is, so each lookup of a table that keeps a
+    /// The head the slot of the live row `handle` names keeps beside it, by a pointer that
+    /// reaches the slot's whole cell, `lend` what the table's set lends it: what
+    /// [`Self::get_in`] finds, answered in one word as that is, the row read back by the head
+    /// ([`RowCell::row_by_head`]). Out of line as that is, so each lookup of a table that keeps a
     /// head is a call of three arguments.
     #[inline(never)]
-    pub fn get_headed_in(
-        &self,
-        lend: SlotsLend<T, N, P, H>,
-        handle: Handle<K>,
-    ) -> Option<(&T, NonNull<H>)> {
+    pub fn head_in(&self, lend: SlotsLend<T, N, P, H>, handle: Handle<K>) -> Option<NonNull<H>> {
         let place = self.cols.find(lend, Self::STRIDE, handle.erase(), false)?;
         // SAFETY: the place of a live row of this table, whose `Option<T>` the table's borrow
         // keeps from change.
-        let row = unsafe { place.cast::<Option<T>>().as_ref() }.as_ref()?;
+        unsafe { place.cast::<Option<T>>().as_ref() }.as_ref()?;
         // SAFETY: the place of a cell of this table, a `RowCell<H, T>`.
-        Some((row, unsafe { RowCell::<H, T>::head_at(place) }))
+        Some(unsafe { RowCell::<H, T>::head_at(place) })
     }
 
     /// Every live row with the head its slot keeps beside it, in slot order, `lend` what the

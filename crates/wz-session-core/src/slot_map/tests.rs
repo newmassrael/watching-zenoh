@@ -3053,11 +3053,8 @@ fn a_slots_head_keeps_its_bytes_through_every_row_it_holds() {
         found.map(|(handle, row, head)| (handle, *row, head)),
         Some((second, 20, at))
     );
-    assert_eq!(
-        map.get_headed_in((), second)
-            .map(|(row, head)| (*row, head)),
-        Some((20, at))
-    );
+    assert_eq!(map.head_in((), second), Some(at));
+    assert_eq!(map.head_in((), first), None, "the slot's last row went");
     let entry = map.lend(()).into_entry(second).expect("its entry");
     assert_eq!(entry.head(), at);
     // SAFETY: the head of the live row the entry found, read while the entry borrows the table.
