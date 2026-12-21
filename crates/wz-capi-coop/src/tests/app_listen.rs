@@ -18,7 +18,7 @@ use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
 use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
-#[cfg(feature = "multicast-beside-unicast")]
+#[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
 use wz_session_core::program_storage::Loose;
 
 use super::client_config;
