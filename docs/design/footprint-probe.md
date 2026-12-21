@@ -45,7 +45,7 @@ compiled where that feature is ON IN THE FACADE, read as the facade's build reso
 The calls are reached from `main` behind a condition the optimizer cannot read (the argument
 count), so they are linked and not run: the measurement is of what links, which is what the
 catalog claims a feature removes. The probe opens a client session over the profile's links,
-and under each consumer feature of `preset-ap-client` makes the one call that feature exposes
+and under each caller-facing feature of `preset-ap-client` makes the one call that feature exposes
 (declare a subscriber, a queryable, a token; put, delete, get; a liveliness get and subscriber;
 reconnect; a matching listener; active scouting). Plumbing features (links, batching, codecs)
 have no call of their own and are reached through the session.
