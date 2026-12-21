@@ -1,7 +1,7 @@
 # The locks of a put and a get whose program steps its sessions, against zenoh-pico's
 
 Kind: structural replacement `program-step-locks`, steps ML-1 to ML-4. Lane: `mt-put-locks-1221`.
-Register rows: `deploy/size-steps/register/ML-1.toml` to `ML-4.toml`.
+Register rows: `deploy/size-steps/register/ML-1.toml` to `ML-3.toml`, `ML-4a.toml` and `ML-4b.toml`.
 
 The form is the one the C library ships to a program that drives its sessions: `app-transport`,
 `time-base`, `session-step`, `config-drive`, `multi-thread`, a session's links the program's
@@ -147,14 +147,21 @@ table owns (rest-3 reads the marks with no lock; the bytes stay under it).
 The plane's eight holds a get are the reads and writes of the query's row in `FinalHolds`, each in a
 hold of its own: `arrive` and `answering` at the arrival, `reply_query` and `reply_behind_owed`'s
 `is_short` at the reply, `keep_final` at the callback's end, and `write_owed`'s `owed_at`,
-`is_short` and `final_left` with the next `owed_at` at the Final's write. Each pair reads the same
-row in two holds one after the other, with nothing between them that another thread is waited for:
-`arrive` hands back the row `answering` reads, `reply_query` the shortness the reply reads, and
-`owed_at` the Final whose shortness is read next.
+`is_short` and `final_left` with the next `owed_at` at the Final's write.
 
-Deletes: the second hold of each pair, the bodies that read one fact in a hold of its own folded
-into the one that reads the row (`FinalHolds::is_short` into `owed_at` and the reply's). Target:
-the plane 8 to 4; a get 51 to 47.
+- **ML-4a**, the Final's write: `owed_at` and `is_short` read the same row one hold after the other,
+  with nothing between them another thread is waited for. `FinalHolds::owed_at_short` reads both in
+  one, and the hold that lets a Final go reads the next one so. The write takes 2 holds, not 3.
+- **ML-4b**, the arrival: `answering` writes the query's QoS and the replies it accepts into the row
+  `arrive` took, after the walk and before the calls. Both are known as the Request is read, so
+  the arrival can write them in its own hold; the arrival is a trait of the session core's
+  (`RequestFinals::arrive`), which then carries them. 2 holds to 1.
+- The reply's two stay. `reply_behind_owed` reads the shortness again as it writes the reply: read
+  with `answer_of` instead, a loss marked between the two would let a reply past it, which
+  `4978fcca67` closed.
+
+Deletes: `write_owed`'s read of `is_short` in a hold of its own (4a), `answering`'s hold (4b).
+Target: the plane 8 to 6; a get 51 to 49.
 
 ## 5. Where the count goes
 
@@ -164,8 +171,8 @@ the plane 8 to 4; a get 51 to 47.
 | ML-1 | 14 | 61 |
 | ML-2 | 12 | 57 |
 | ML-3 | 10 | 51 |
-| ML-4 | 10 | 47 |
-| with the drive lane's rest-1 to rest-3 (P8 to P12; a get's looks and step holds, 14 at most) | **5** | 33 or more |
+| ML-4 | 10 | 49 |
+| with the drive lane's rest-1 to rest-3 (P8 to P12; a get's looks and step holds, 14 at most) | **5** | 35 or more |
 | with PL-4 | 4 | not read |
 
 A put reaches the target of 8 once the drive lane's steps and these three are in, whichever order:

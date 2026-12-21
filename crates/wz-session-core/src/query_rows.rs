@@ -763,6 +763,14 @@ impl<P: Storage> FinalHolds<P> {
             })
     }
 
+    /// The Final owed to place `at` ([`Self::owed_at`]) and whether its query fell short of a reply
+    /// ([`Self::is_short`]), read in one hold: what the writer of a place's owed answers reads
+    /// before it sends a Final.
+    pub fn owed_at_short(&self, at: usize) -> Option<(UnsentFinal, bool)> {
+        let of = self.owed_at(at)?;
+        Some((of, self.is_short(&of)))
+    }
+
     /// The Final `unsent` ([`Self::owed_at`]) left its row: its link took it, or its place holds
     /// another session since, which never asked it. Whether a row owed it.
     pub fn final_left(&mut self, unsent: &UnsentFinal) -> bool {
