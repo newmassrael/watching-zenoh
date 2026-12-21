@@ -3,7 +3,7 @@
 Status: design, 2026-12-12, lane `group1-1212`, on main `d18e3baac2`. A structural size lane
 (owner ruling 2026-11-29): this note fixes the target and what the replacement deletes before any
 code; the branch then builds the new and deletes the old, and is judged at its finished tip. It
-continues `docs/c-abi-migration/group-face.md` (G0 to G7, U5), `group-rows.md` and
+continues `docs/c-abi-migration/group-face.md` (G0 to G7, U5, which carry the group rows lane's R1 to R4) and
 `arch-api-mcast.md`, and applies `docs/c-abi-architecture.md` P1, P2, P5 and section 5.6's
 owner table. Nothing here was built or measured by this lane; every figure names its reading.
 

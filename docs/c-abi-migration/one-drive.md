@@ -12,7 +12,7 @@ with its basis beside it.
 | main's `size_ledger_gate.py --explain` of both cases on `int-1128m` `cd4e64b41a` (schema 6, zenoh-pico `6a881c21dad1`) | every body by symbol, area, owner and source line; the driver area of the twin by owner (section 3) |
 | main's whole-body sizes of 11-29 (the twin's and the client's symbol tables of the later tree) | the read's bodies as they stand after the 11-28 trims (`run_body` 6,008, `link_wait` 3,948, `face_turn` 4,161 in the twin; `face_turn` 3,328, `wait_on_faces` 1,146 in the client) |
 | `twin-budget.md` section 3.0 (branch `twin-budget-1128`) | the ruling this lane builds to |
-| `twin-driver.md`, `twin-sessions.md`, `group-rows.md`, `capi-c-engine.md`, `advanced-as-kind.md`, `entity-machine.md` (each on its lane branch) | what the neighbouring lanes own (section 6) |
+| `twin-driver.md`, `twin-sessions.md`, `capi-c-engine.md`, `advanced-as-kind.md`, `entity-machine.md` (each on its lane branch) | what the neighbouring lanes own (section 6) |
 
 ## 2. zenoh-pico's drive, read by line
 
@@ -95,7 +95,7 @@ is the larger story. The twin's driver area by owner (1128m): `wz_runtime_coop::
    the hand-out written twice), not a second engine; it is step D3 below, behind the group lane's R2,
    which rewrites the group parts of both loops.
 3. **The group's own turn** (`step_group_row`, `GroupRun::step`, `read_awaited`, `poll_groups`,
-   the groups' part of the quiet run): the group lane's R2 (`group-rows.md` 5).
+   the groups' part of the quiet run): the group lane's R2 (`group-face.md`).
 4. **Two tables a face** (`DirectFace`, the read slot's side, and the engine's `Face` record, the
    session's side): kept apart by lock domain, which the concurrency rule of 3.0 asks for (a face's
    receive steps its pump under its own slot, not under the session's lock). Not a duplicate.

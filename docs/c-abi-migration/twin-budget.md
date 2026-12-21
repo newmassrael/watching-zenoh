@@ -47,7 +47,7 @@ named in section 1; every number marked "est." is an estimate with its basis bes
 | main's `pico-compare.sh opprofile` and `subprofile` readings (callgrind Ir, W/P) | open 1.04 to 1.06, get 0.94, put 0.79 to 0.83, declare 0.59 to 0.72, receive tcp 0.79, the zenoh-c family's receive 1.36 to 1.45 (section 5) |
 | the measure branch `sce-0159-1128` (SCE ADR 0159's prototype) as main read it | client -4,693 B, transport -4,860 B, open 46,083 Ir against P 50,684 (section 6) |
 | Layer Q's `qemu-demo` on thumbv7m at `cd4e64b41a` | 26,520 B against the 11-23 row's 24,876 (`scripts/check-footprint.sh`, the `qemu-demo` rows) |
-| the lane designs: `twin-sessions.md`, `twin-doors.md`, `twin-driver.md`, `twin-query.md`, `twin-edge.md`, `client-transport.md`, `open-next.md`, `capi-c-engine.md` (each on its lane branch), `docs/c-abi-architecture.md`, `docs/c-abi-l3-tables.md` | the causes and the priced steps cited below |
+| the lane designs: `twin-sessions.md`, `twin-doors.md`, `twin-driver.md`, `twin-edge.md`, `client-transport.md`, `open-next.md`, `capi-c-engine.md` (each on its lane branch), `docs/c-abi-architecture.md`, `docs/c-abi-l3-tables.md` | the causes and the priced steps cited below |
 
 The explain run reads the client's transport 27,063 and codec 30,114 where main's totals read
 27,069 and 30,108 (the write buffer's halves, ruled R-1, moved 6 B between the two); the tables
@@ -141,7 +141,7 @@ section 3's; the steps (B0 to B19) section 4's.
 |---|---|---:|---|
 | D3's member scope (multicast) | wz-only behaviour, kept by the owner | 3,000 to 5,000 est. | `twin-sessions.md` section 5; the module `multicast_member_scope` alone is 1,333 measured |
 | link admission (peer) | wz-only switch (`link-admission`, C23, C24) | 1,842 measured | `twin-driver.md` P5: `node_is_held` 1,004, `read_node` 611, `owing_waits` 227 |
-| zenoh-pico's codecs in its base (query, queryable, peer) | attribution | 5,065 (query) and up to 1,088 (peer) | `twin-query.md` section 1: zenoh-pico compiles its Request, Response, Reply, Err and ResponseFinal codecs whatever its switches say; the client's codec wins (0.85) partly because wz's client carries none |
+| zenoh-pico's codecs in its base (query, queryable, peer) | attribution | 5,065 (query) and up to 1,088 (peer) | `feat-query.md` section 1: zenoh-pico compiles its Request, Response, Reply, Err and ResponseFinal codecs whatever its switches say; the client's codec wins (0.85) partly because wz's client carries none |
 | zenoh-pico's `strtod` (advanced's time range) | attribution | not measured | `twin-doors.md` section 2: zenoh-pico's `_z_time_range_*` (2,369) calls the C library's `strtod`, which the gate does not count; wz's reader is `decimal_digits` 1,981, `parse_edge` 1,655, `add_secs` 877 |
 | `wz_capi_pico::bytes` in doors (client base) | attribution | up to 5,343 | zenoh-pico's payload bodies (`src/collections/bytes.c` 3,125, `bytes.h` 1,242, `arc_slice.h` 1,228) are counted in its language area; the same question R-1 answered for the write buffer |
 
