@@ -133,7 +133,6 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
         sim.reads_until(&engine, "the declarations to be told", || {
             engine.declarations_synced()
         });
-        sim.rest(&engine);
         router.freeze();
         let (reads, takes) = (
             engine.clock_reads(),
