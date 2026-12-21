@@ -2581,7 +2581,8 @@ fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
 /// which holds no face, owes nothing. CONTROL: a face marked as owing is read so, so the reads that
 /// agree are not two that answer nothing. Turned red by a read off the face that asks another mark
 /// than the look by its place (`owed::OwesMark::owes`, `DirectFace::owes_told`), or one that misses
-/// the Finals the queries' rows keep.
+/// the Finals the queries' rows keep, or by a put's leg that reads another mark off the face its
+/// walk holds than the look by the face's place (`FaceTx::owes_first`).
 #[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
 #[test]
 fn the_walk_reads_what_a_face_owes_as_a_look_by_its_place_does() {

@@ -17237,6 +17237,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let was = face.words.owes.replace(word);
                     ask(face.words.owes.owes(), self.face_owes(face.words.row));
                     ask(face.words.owes.owes(), owing);
+                    // A put's leg reads it off the face the walk holds (`FaceTx::owes_first`).
+                    #[cfg(all(
+                        feature = "push",
+                        wz_face_places,
+                        wz_behind_waiters,
+                        feature = "queryable"
+                    ))]
+                    {
+                        let tx: LinkTxOf<'_, C, L> = FaceTx {
+                            held: Held::Alone {
+                                at: face.words.row,
+                                face: &face.words.end,
+                                owes: &face.words.owes,
+                                wire: None,
+                            },
+                            #[cfg(not(any(feature = "listen", feature = "group")))]
+                            wire: None,
+                        };
+                        ask(tx.owes_first(), self.face_owes(face.words.row));
+                    }
                     face.words.owes.replace(was);
                 }
                 #[cfg(not(wz_told_at_once))]
