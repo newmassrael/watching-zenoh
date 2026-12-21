@@ -12,19 +12,25 @@ safety argument for why no copy escaped. This replacement makes the three one.
 
 `crates/wz-capi-coop/src/session_time.rs` holds the one place the clock is made:
 
-- `MakeLinks<C>`, an `unsafe trait`: what makes a session's links over the clock its timers read.
-  The implementor carries the contract (the clock and its copies stay in the links it answers),
+- `MakeLinks<C>`, an `unsafe trait`: what makes a session's links over the clock its timers read,
+  in two steps: `parts`, every part of them that may be refused, then `links`, the links of those
+  parts, which nothing refuses, so they are made as the engine's argument itself. The implementor
+  carries the contract (the clock and its copies stay in the parts and the links it answers),
   the standard form for a contract the caller of a generic cannot check. Each ABI's existing body
-  that makes its links becomes the trait's `make`; no new link-making body is written.
+  that makes its links becomes the trait's two steps; no new link-making body is written. Where a
+  refusal falls among the links (the zenoh and zenoh-c ABIs) the parts are the links themselves.
 - `TimedLinks { time_base, host, links }`: what an open hands, the time base or none, the host's
-  clock, and the ABI's maker. Nothing is made of it before the engine is assembled.
-- `Session::assemble_timed(time, ..)`: sets aside the word's room first (a heap that refuses it
-  refuses the open before a link is made), then makes the clock by the one `TimeBaseClock::of`
-  (`clock_of`), then the links, made as `Session::assemble`'s argument itself, never a value of
-  the open's frame handed on (the shape the pico ABI's open lands its links in), and gives the
-  config the word. An ABI's maker therefore holds what its links are made of at the assembly:
-  the zenoh ABI takes its certificate material out of the plan (`links::HostPlan`) before the
-  plan becomes the engine's config.
+  clock, and the ABI's maker. `TimedLinks::clocked` makes the clock by the one
+  `TimeBaseClock::of` (`clock_of`) and the parts over it, answering the maker's refusal; its
+  `Clocked` borrows the time base, which holds the clock until the assembly.
+- `Session::assemble_timed(clocked, ..)`: sets aside the word's room (a heap that refuses it
+  answers `OpenError::HeapRefused` before a link is made), makes the links of their parts as
+  `Session::assemble`'s argument itself, never a value of the open's frame handed on (the shape
+  the pico ABI's open lands its links in), and gives the config the word. Its answer is
+  `Session::assemble`'s own, so a build without `time-base` assembles as it did before the
+  opener: no word, no wrapper of the answer, the links built in place. An ABI's maker therefore
+  holds what its links are made of at the assembly: the zenoh ABI takes its certificate material
+  out of the plan (`links::HostPlan`) before the plan becomes the engine's config.
 - `TimedLinks::within_call`: a maker whose links are `()` (a scout's window) runs on the same
   clock within its call, with no word: the borrow of the time base holds it for the call.
 - `scout::scouted::start_on_session_clock`: the one start of a session's scouting, on a copy of
@@ -39,9 +45,9 @@ hands `None` in either build and feature unification cannot split the signature.
 
 | Step | ABI | What it deletes |
 |------|-----|-----------------|
-| ONE-clock-1 | zenoh (`crates/wz-zenoh/src/api/session/coop_engine.rs`) | `session_clock` (both forms), the open's own `unsafe` clock and `clock_moves`, the ABI's `SessionClock` form; `links::made` becomes `links::Made`'s `make`. The zenoh-c ABI's scouting start moves to `start_on_session_clock` here too, so `scouted::start` has no caller outside the opener. |
-| ONE-clock-2 | zenoh-c (`crates/wz-capi-c/src/session/coop_engine.rs`) | its `SessionClock` form, the open's `clock_moves` and `unsafe` clock; its links' body becomes `HostMade`'s `make`. `z_scout`'s window runs through the opener too (`Survey` by `within_call`, whose answer holds no clock), so it runs on the config's time base again. `StartWindow::hold` (every ABI's) counts its window on the session's clock instead of the wall clock, so a router on a time base is held `scouting/delay` of the program's time; the refusal of a router on a time base, whose reason was the tokio node's wall-clock timers, is not brought back. |
-| ONE-clock-3 | pico (`crates/wz-capi-pico/src/session.rs`, `time_base.rs`, `scout.rs`) | `time_base::session_clock`, its `SessionClock` form and `clock_moves` re-export, the open's own word and `unsafe` clock; `LinkSources` becomes the `MakeLinks` impl, which makes the TLS and DTLS halves over the clock it is handed, so `session_links` takes them from its `make`. The scout call's own `unsafe` clock (`scout.rs` `window::clock_of`, both forms) goes: its window (`window::Window`) runs by `within_call`. Every ABI names its clock `SessionClock<host clock>`, so the type does not move with `time-base`'s unification. |
+| ONE-clock-1 | zenoh (`crates/wz-zenoh/src/api/session/coop_engine.rs`) | `session_clock` (both forms), the open's own `unsafe` clock and `clock_moves`, the ABI's `SessionClock` form; `links::made` becomes `links::Made`'s `parts`. The zenoh-c ABI's scouting start moves to `start_on_session_clock` here too, so `scouted::start` has no caller outside the opener. |
+| ONE-clock-2 | zenoh-c (`crates/wz-capi-c/src/session/coop_engine.rs`) | its `SessionClock` form, the open's `clock_moves` and `unsafe` clock; its links' body becomes `HostMade`'s `parts`. `z_scout`'s window runs through the opener too (`Survey` by `within_call`, whose answer holds no clock), so it runs on the config's time base again. `StartWindow::hold` (every ABI's) counts its window on the session's clock instead of the wall clock, so a router on a time base is held `scouting/delay` of the program's time; the refusal of a router on a time base, whose reason was the tokio node's wall-clock timers, is not brought back. |
+| ONE-clock-3 | pico (`crates/wz-capi-pico/src/session.rs`, `time_base.rs`, `scout.rs`) | `time_base::session_clock`, its `SessionClock` form and `clock_moves` re-export, the open's own word and `unsafe` clock; `LinkSources` becomes the `MakeLinks` impl, whose `parts` makes the TLS and DTLS halves over the clock it is handed (`LinkParts`) and whose `links` hands them to `session_links`, built as the assembly's argument. The scout call's own `unsafe` clock (`scout.rs` `window::clock_of`, both forms) goes: its window (`window::Window`) runs by `within_call`. Every ABI names its clock `SessionClock<host clock>`, so the type does not move with `time-base`'s unification. |
 
 ### Wall-clock reads left on the cooperative path
 

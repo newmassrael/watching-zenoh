@@ -175,14 +175,18 @@ mod window {
         pub(super) table: &'a mut HelloTable<'t>,
     }
 
-    // SAFETY: the window reads the clock within `make` alone and answers nothing that holds it.
+    // SAFETY: the window reads the clock within `links` alone and answers nothing that holds it.
     unsafe impl wz_capi_coop::session_time::MakeLinks<Clock> for Window<'_, '_> {
+        type Parts = Self;
         type Links = ();
         type Refused = core::convert::Infallible;
 
-        fn make(self, clock: &Clock) -> Result<(), core::convert::Infallible> {
-            host_window(clock, self.ask, self.leaving, self.table);
-            Ok(())
+        fn parts(self, _clock: &Clock) -> Result<Self, core::convert::Infallible> {
+            Ok(self)
+        }
+
+        fn links(window: Self, clock: &Clock) {
+            host_window(clock, window.ask, window.leaving, window.table);
         }
     }
 

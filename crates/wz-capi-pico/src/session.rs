@@ -5652,7 +5652,7 @@ unsafe fn place_session(
         None
     };
     // The session's links are made over its clock as the engine is assembled (`LinkSources`'s
-    // `make`), once the drive thread is bound. What of them may be refused without the clock is
+    // `parts` and `links`), once the drive thread is bound. What of them may be refused without the clock is
     // made here first, in the order the stage would meet it.
     // The TLS of the `quic/` links, of the material the config's keys name for its `tls/` links:
     // material that cannot make it fails the open, as a `tls/` link's does.
@@ -5748,29 +5748,38 @@ unsafe fn place_session(
     let time_base = cfg.time_base.as_ref();
     #[cfg(not(feature = "time-base"))]
     let time_base = None;
-    let assembled = match Engine::assemble_timed(
-        wz_capi_coop::session_time::TimedLinks {
-            time_base,
-            host: crate::coop_host::clock(),
-            links: LinkSources {
-                limits,
-                #[cfg(any(
-                    feature = "tls-mbedtls",
-                    feature = "transport-link-tls",
-                    feature = "link-dtls"
-                ))]
-                tls: &tls,
-                #[cfg(feature = "transport-link-quic")]
-                quic,
-                policy: &policy,
-                #[cfg(feature = "transport-link-ws")]
-                accept_pending,
-                #[cfg(feature = "app-transport")]
-                app_transport,
-                #[cfg(all(feature = "app-transport", feature = "link-settings"))]
-                both_stacks: stacks == crate::link_settings::SessionStacks::Both,
-            },
+    // The session's clock and the parts of its links made over it, those a config may be refused
+    // for among them: the links themselves are made as the engine is assembled.
+    let clocked = match (wz_capi_coop::session_time::TimedLinks {
+        time_base,
+        host: crate::coop_host::clock(),
+        links: LinkSources {
+            limits,
+            #[cfg(any(
+                feature = "tls-mbedtls",
+                feature = "transport-link-tls",
+                feature = "link-dtls"
+            ))]
+            tls: &tls,
+            #[cfg(feature = "transport-link-quic")]
+            quic,
+            policy: &policy,
+            #[cfg(feature = "transport-link-ws")]
+            accept_pending,
+            #[cfg(feature = "app-transport")]
+            app_transport,
+            #[cfg(all(feature = "app-transport", feature = "link-settings"))]
+            both_stacks: stacks == crate::link_settings::SessionStacks::Both,
         },
+    })
+    .clocked()
+    {
+        Ok(clocked) => clocked,
+        // Material that cannot make a link's channel, refused as its keys' malformed value is.
+        Err(code) => return Err(code),
+    };
+    let assembled = Engine::assemble_timed(
+        clocked,
         entropy,
         wz_capi_coop::open_source::OpenInput {
             // The engine's config, built where the input holds it, which the open moves into the
@@ -5895,11 +5904,7 @@ unsafe fn place_session(
         policy,
         key_ids,
         storage,
-    ) {
-        Ok(assembled) => assembled,
-        // Material that cannot make a link's channel, refused as its keys' malformed value is.
-        Err(code) => return Err(code),
-    };
+    );
     // The config's closed key set, held by the engine before its open installs the session's gate.
     #[cfg(feature = "key-set-closed")]
     let assembled = assembled.inspect(|engine| {
@@ -6161,14 +6166,29 @@ struct LinkSources<'a> {
     both_stacks: bool,
 }
 
+/// The parts of a session's links that may be refused, made over its clock, beside what the rest
+/// of them are made of ([`session_links`]).
+struct LinkParts<'a> {
+    stage: LinkSources<'a>,
+    /// The secure channel of the `tls/` links over the host's streams.
+    #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+    tls: wz_capi_coop::tls::HostTls<crate::coop_host::TcpDial, SessionClockOf>,
+    /// The sessions of the `dtls/` links over the host's UDP sockets.
+    #[cfg(feature = "link-dtls")]
+    dtls: crate::coop_host::HostDtls<SessionClockOf>,
+}
+
 // SAFETY: the clock goes to the `tls/` links' channel and the `dtls/` links' sessions made here,
 // and with them into the links answered alone; the program's transport's links count their waits
 // on a clock of their own (`app_clock`).
-unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSources<'_> {
+unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSources<'a> {
+    type Parts = LinkParts<'a>;
     type Links = PicoLinks;
     type Refused = ZResult;
 
-    fn make(self, clock: &SessionClockOf) -> Result<PicoLinks, ZResult> {
+    // Inlined into the open, its one caller, where these parts were made before.
+    #[inline(always)]
+    fn parts(self, clock: &SessionClockOf) -> Result<LinkParts<'a>, ZResult> {
         // The `tls/` link's secure channel over the host's streams, for the dial and the listen,
         // made from the material the config's keys named. A config whose material cannot make a
         // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
@@ -6192,13 +6212,24 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSource
             feature = "link-dtls"
         )))]
         let _ = clock;
-        Ok(session_links(
-            self,
+        Ok(LinkParts {
+            stage: self,
             #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
             tls,
             #[cfg(feature = "link-dtls")]
             dtls,
-        ))
+        })
+    }
+
+    #[inline(always)]
+    fn links(parts: LinkParts<'a>, _clock: &SessionClockOf) -> PicoLinks {
+        session_links(
+            parts.stage,
+            #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
+            parts.tls,
+            #[cfg(feature = "link-dtls")]
+            parts.dtls,
+        )
     }
 }
 

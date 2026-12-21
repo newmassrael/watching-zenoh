@@ -37,29 +37,40 @@ pub type TimeBaseHold = wz_node_time::time_base::TimeBaseHold;
 #[cfg(not(feature = "time-base"))]
 pub enum TimeBaseHold {}
 
-/// What makes the links of a session over the clock its timers read: each ABI's own links, or a
-/// scout's window, which runs within its call ([`TimedLinks::within_call`]).
+/// What makes the links of a session over the clock its timers read, in two steps: every part of
+/// them that may be refused first ([`Self::parts`]), then the links of those parts, which nothing
+/// refuses ([`Self::links`]), so they are made as the engine's argument itself and never a value
+/// handed on. Each ABI's own links, or a scout's window, which runs within its call
+/// ([`TimedLinks::within_call`]).
 ///
 /// # Safety
 ///
-/// [`Self::make`] keeps the clock it is handed, and every copy of it, in the links it answers alone:
-/// those go to the engine that holds the session's word, and a copy kept anywhere else could read
-/// a time base whose last hold is gone. A maker run within a call answers nothing (`()`), so it
-/// keeps no copy past its `make`.
+/// [`Self::parts`] and [`Self::links`] keep the clock they are handed, and every copy of it, in the
+/// parts and the links they answer alone: the parts go to [`Self::links`] and the links to the
+/// engine that holds the session's word, and a copy kept anywhere else could read a time base whose
+/// last hold is gone. A maker run within a call answers nothing (`()`), so it keeps no copy past
+/// its call.
 pub unsafe trait MakeLinks<C> {
+    /// What the links are made of once every part of them that may be refused is made: the maker
+    /// itself where nothing of them is refused, the links themselves where a refusal may fall among
+    /// them.
+    type Parts;
     /// The links made.
     type Links;
-    /// Why they could not be made, which refuses the open.
+    /// Why a part could not be made, which refuses the open.
     type Refused;
 
-    /// The links of the session, their timers reading `clock`.
-    fn make(self, clock: &C) -> Result<Self::Links, Self::Refused>;
+    /// Every part of the links that may be refused, made over `clock`.
+    fn parts(self, clock: &C) -> Result<Self::Parts, Self::Refused>;
+
+    /// The links of `parts`, their timers reading `clock`.
+    fn links(parts: Self::Parts, clock: &C) -> Self::Links;
 }
 
 /// The time a session's links are made on: the program's time base its open hands, or the host's
 /// clock where it hands none, and what makes the links over that clock. Nothing is made of it
-/// until the engine is assembled ([`Session::assemble_timed`]), whose argument the links are made
-/// as, or a scout's window is run ([`Self::within_call`]).
+/// until its clock is ([`Self::clocked`]), for the engine's assembly
+/// ([`Session::assemble_timed`]) or a scout's window ([`Self::within_call`]).
 pub struct TimedLinks<'t, H, M> {
     /// The program's time base, or `None` for a session on the host's clock.
     pub time_base: Option<&'t TimeBaseHold>,
@@ -67,6 +78,14 @@ pub struct TimedLinks<'t, H, M> {
     pub host: H,
     /// What makes the links over the session's clock.
     pub links: M,
+}
+
+/// A session's clock and the parts of its links made over it, which the engine's assembly is
+/// handed ([`Session::assemble_timed`]). It borrows the time base, which holds the clock until then.
+pub struct Clocked<'t, H, M: MakeLinks<SessionClock<H>>> {
+    time_base: Option<&'t TimeBaseHold>,
+    clock: SessionClock<H>,
+    parts: M::Parts,
 }
 
 /// The clock of a session handed `time_base`, or `host` where it was handed none: the one place a
@@ -97,24 +116,44 @@ unsafe fn clock_of<H>(time_base: Option<&TimeBaseHold>, host: H) -> SessionClock
     host
 }
 
-impl<H, M> TimedLinks<'_, H, M>
+impl<'t, H, M> TimedLinks<'t, H, M>
 where
-    M: MakeLinks<SessionClock<H>, Links = ()>,
+    M: MakeLinks<SessionClock<H>>,
 {
-    /// Run the maker over the session's clock within this call, as a scout's window runs: no word
-    /// is set aside, as the borrow of the time base holds it for the call.
-    // Inlined into its one caller per ABI, a body of its own would only hand its arguments on.
+    /// The session's clock and the parts of its links made over it; `Err` where the maker refused
+    /// a part.
+    // Inlined into each caller, as each of its steps is: a body of its own would hand its values
+    // on through its answer.
     #[inline(always)]
-    pub fn within_call(self) -> Result<(), M::Refused> {
+    pub fn clocked(self) -> Result<Clocked<'t, H, M>, M::Refused> {
         let TimedLinks {
             time_base,
             host,
             links,
         } = self;
-        // SAFETY: the time base is borrowed for this call, and the maker answers nothing that
-        // could keep the clock and keeps no copy past its `make` (`MakeLinks`).
+        // SAFETY: the clock and its copies stay in the `Clocked` answered, which borrows the time
+        // base, and go from it to the links the maker makes (`MakeLinks`) and with them to the
+        // engine that holds the word of the same time base (`Session::assemble_timed`), or to a
+        // window's call, which keeps none past it (`Self::within_call`). A refusal drops them here.
         let clock = unsafe { clock_of(time_base, host) };
-        links.make(&clock)
+        let parts = links.parts(&clock)?;
+        Ok(Clocked {
+            time_base,
+            clock,
+            parts,
+        })
+    }
+
+    /// Run the maker over the session's clock within this call, as a scout's window runs: no word
+    /// is set aside, as the borrow of the time base holds it for the call.
+    #[inline(always)]
+    pub fn within_call(self) -> Result<(), M::Refused>
+    where
+        M: MakeLinks<SessionClock<H>, Links = ()>,
+    {
+        let Clocked { clock, parts, .. } = self.clocked()?;
+        M::links(parts, &clock);
+        Ok(())
     }
 }
 
@@ -124,57 +163,50 @@ where
     SessionClock<H>: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 {
-    /// [`Self::assemble`] on the session's `time`: the word's room set aside first, so a heap that
-    /// refuses it refuses the open before a link is made, then the clock, then the links, made as
-    /// the assembly's argument itself, and the config given the word. The one way a session of
-    /// any C ABI is assembled.
-    ///
-    /// `Err` is the maker's refusal of the links. `Ok` is the engine's answer, as
-    /// [`Self::assemble`] gives it, with a heap that refuses the word's room answered as
-    /// [`OpenError::HeapRefused`]: an ABI reads the engine's answer where it read it before.
+    /// [`Self::assemble`] on the session's `clocked` time: the word's room set aside before a link
+    /// is made, the links made of their parts as the assembly's argument itself, and the config
+    /// given the word. The one way a session of any C ABI is assembled. The answer is the
+    /// engine's, with a heap that refuses the word's room answered as [`OpenError::HeapRefused`].
     // Inlined into its one caller per ABI: a body of its own would only hand its arguments on, a
     // copy of the open's input among them.
     #[inline(always)]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
-        time: TimedLinks<'_, H, M>,
+        clocked: Clocked<'_, H, M>,
         entropy: <L as LinksEntropy>::Source,
         input: OpenInput<'_>,
         policy: SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
-    ) -> Result<Result<EngineHold<Self>, OpenError>, M::Refused>
+    ) -> Result<EngineHold<Self>, OpenError>
     where
         M: MakeLinks<SessionClock<H>, Links = L>,
     {
-        let TimedLinks {
+        let Clocked {
             time_base,
-            host,
-            links,
-        } = time;
+            clock,
+            parts,
+        } = clocked;
         // The word goes into the config the ABI built; a build without `time-base` has none to give.
         #[cfg(feature = "time-base")]
         let mut input = input;
         #[cfg(feature = "time-base")]
         match crate::time_base::clock_moves(time_base) {
             Ok(moves) => input.config.clock_moves = moves,
-            Err(_) => return Ok(Err(OpenError::HeapRefused)),
+            Err(_) => return Err(OpenError::HeapRefused),
         }
-        // SAFETY: the clock goes to the links the maker makes, which keep it there alone
-        // (`MakeLinks`), and with them to the engine assembled here, whose config holds the word of
-        // the same time base, which keeps the contract (`TimeBaseClock::of`). A refusal drops them
-        // within this call, while the caller's borrow of the time base holds it.
-        let clock = unsafe { clock_of(time_base, host) };
-        Ok(Self::assemble(
+        #[cfg(not(feature = "time-base"))]
+        let _ = time_base;
+        Self::assemble(
             // Made as the argument itself, never a value of this frame that is read and then
             // handed on: a value read once is copied where it is handed on by value.
-            links.make(&clock)?,
+            M::links(parts, &clock),
             clock,
             entropy,
             input,
             policy,
             key_ids,
             storage,
-        ))
+        )
     }
 }
 
@@ -200,17 +232,21 @@ mod tests {
         refuse: bool,
     }
 
-    // SAFETY: the clock is read within `make` alone, and nothing is answered.
+    // SAFETY: the clock is read within `links` alone, and nothing is answered.
     unsafe impl<C: ClockSource> MakeLinks<C> for Window<'_> {
+        type Parts = Self;
         type Links = ();
         type Refused = &'static str;
 
-        fn make(self, clock: &C) -> Result<(), &'static str> {
+        fn parts(self, _clock: &C) -> Result<Self, &'static str> {
             if self.refuse {
                 return Err("refused");
             }
-            self.read.set(Some(clock.now_us()));
-            Ok(())
+            Ok(self)
+        }
+
+        fn links(parts: Self, clock: &C) {
+            parts.read.set(Some(clock.now_us()));
         }
     }
 

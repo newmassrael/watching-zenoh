@@ -268,10 +268,17 @@ pub(super) struct Made<'a> {
 // SAFETY: the clock goes to the host's links made here alone (`host_made`); the program's
 // transport's links count their waits on a clock of their own (`time_base::link_clock`).
 unsafe impl wz_capi_coop::session_time::MakeLinks<super::SessionClock> for Made<'_> {
+    // A refusal may fall among the links, at their secure channel or the program's transport's
+    // clock, so they are made whole with their parts.
+    type Parts = Links;
     type Links = Links;
     type Refused = zenoh_result::Error;
 
-    fn make(self, clock: &super::SessionClock) -> ZResult<Links> {
+    fn links(links: Links, _clock: &super::SessionClock) -> Links {
+        links
+    }
+
+    fn parts(self, clock: &super::SessionClock) -> ZResult<Links> {
         #[cfg(feature = "app-transport")]
         if let Some(transport) = self.transport {
             let app = wz_capi_coop::app_link::AppLinks::new(

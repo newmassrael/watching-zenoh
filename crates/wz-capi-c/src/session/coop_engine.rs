@@ -727,19 +727,23 @@ unsafe impl<F> wz_capi_coop::session_time::MakeLinks<SessionClock> for Survey<'_
 where
     F: FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
 {
+    type Parts = Self;
     type Links = ();
     type Refused = core::convert::Infallible;
 
-    fn make(self, clock: &SessionClock) -> Result<(), core::convert::Infallible> {
+    fn parts(self, _clock: &SessionClock) -> Result<Self, core::convert::Infallible> {
+        Ok(self)
+    }
+
+    fn links(survey: Self, clock: &SessionClock) {
         let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
         wz_capi_coop::scout::survey::<host::Multicast, _>(
             clock,
-            self.ask,
-            self.sockets,
+            survey.ask,
+            survey.sockets,
             &mut buffer,
-            self.each,
+            survey.each,
         );
-        Ok(())
     }
 }
 
@@ -1233,10 +1237,17 @@ struct HostMade<'a> {
 // SAFETY: the clock goes to the host's links and their secure channel made here alone; the
 // program's transport's links count their waits on a clock of their own (`time_base::link_clock`).
 unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_> {
+    // A refusal may fall among the links, at their secure channel or the program's transport's
+    // clock, so they are made whole with their parts.
+    type Parts = Links;
     type Links = Links;
     type Refused = NotOpened;
 
-    fn make(self, clock: &SessionClock) -> Result<Links, NotOpened> {
+    fn links(links: Links, _clock: &SessionClock) -> Links {
+        links
+    }
+
+    fn parts(self, clock: &SessionClock) -> Result<Links, NotOpened> {
         let HostMade {
             policy,
             link_socket_buffers,
@@ -1569,7 +1580,7 @@ fn open_planned(
         .map(|join| join.with_endpoint(String::as_str))
         .collect();
     let engine = Engine::assemble_timed(
-        wz_capi_coop::session_time::TimedLinks {
+        (wz_capi_coop::session_time::TimedLinks {
             time_base,
             host: host::clock(),
             links: HostMade {
@@ -1599,7 +1610,8 @@ fn open_planned(
                 #[cfg(all(feature = "app-transport", feature = "time-base"))]
                 time_base,
             },
-        },
+        })
+        .clocked()?,
         host::entropy(),
         wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
             .joining(&group_views),
@@ -1609,7 +1621,7 @@ fn open_planned(
             memory: &HostPages,
             plan: wz_capi_coop::arena::PlanFrom::config(),
         },
-    )?
+    )
     .and_then(|engine| Session::open_assembled_until(engine, until))
     .map_err(NotOpened::Engine)?;
     let drive = Session::into_drive(engine);

@@ -531,7 +531,7 @@ impl CoopSession {
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
         let engine = Session::assemble_timed(
-            TimedLinks {
+            (TimedLinks {
                 time_base,
                 host: host::clock(),
                 links: links::Made {
@@ -545,7 +545,8 @@ impl CoopSession {
                     #[cfg(all(feature = "app-transport", feature = "time-base"))]
                     time_base: app_time,
                 },
-            },
+            })
+            .clocked()?,
             host::entropy(),
             wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
                 .joining(&group_views),
@@ -555,7 +556,7 @@ impl CoopSession {
                 memory: &wz_capi_coop::arena::HostPages,
                 plan: wz_capi_coop::arena::PlanFrom::config(),
             },
-        )?
+        )
         .and_then(|engine| Session::open_assembled_until(engine, until));
         let engine = engine.map_err(|error| open_error(error, scope))?;
         let drive = Session::into_drive(engine);
