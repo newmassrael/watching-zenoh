@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+LC-1 lands: a message chooses its link once and is framed on that link by limits the link itself holds, published by its send door; a class keeps its budget and ring in one 32-bit word so a frame never mixes two lives of a link. Put Ir per message falls by 40 against the base before LC-2.
+'''
+changes = '''
+session-core: dispatch selects the link once and carries it in the route; counts and the Control fence read that choice; TxLimits per link (budget and ring per class in one AtomicU32), settled by the send door with Release/Acquire; FrameEmit carries Reliability; group route compiled only with session-unicast. Deleted: the conduit limit copies, per-message mask_from_res and negotiated_tx_limits_for, the second select_link, the SETTLED bit and unsettle, from_reliable_bool in write and held-wait.
+'''
+verification = '''
+wz-capi-coop --all-features --lib on the merge with main: 2250 passed, 14 known failures, 0 new; land-forms 12 of 12; size nostd +4 (rodata), pdef -92, api -92, ship -32; RAM 0. Measured put Ir 8 B 2,136.7 to 2,096.7, 64 B 2,159.8 to 2,119.9 (d9c30d7c65 base).
+'''
+carry = '''
+Structural replacement link-choice: LC-4 is on lc4-1221 (first pass at the caller, class words indexed by class); LC-5 next.
+'''
