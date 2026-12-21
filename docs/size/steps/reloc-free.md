@@ -287,6 +287,27 @@ at each tip. The replacement is judged when finished: `.data.rel.ro` and `.rela.
 share at zenoh-pico's level, static RAM not grown at any step, no table form kept beside its
 replacement.
 
+### 5.1 What the steps left delete, before they start
+
+Read on the shared library of `pico-api-coop-nostd` (`d9c30d7c65`): a table is `.data.rel.ro`
+there, with a 24 B relocation for each function address it holds, and `.rodata` with no relocation
+in the static images (`nostd`, `pdef`, `api`); the DLL (`ship`) holds it in `.rdata` with a
+base relocation of 2 B for each address. A static image links the tables of the types it uses, so
+its share is at most the column. The new form adds no table: a thin callee is two words, as the
+`&dyn` it replaces is, and its one function is the body the table's method entry pointed to, so the
+estimate counts no new text. Each step's tip is measured (`size-verdict`) and its deltas go to its
+row; a step whose images grow past what this table names is read again before it lands.
+
+| step | bodies deleted | tables | table B | addresses | estimate per image |
+|---|---|---:|---:|---:|---|
+| RL-2 | `trait WireWrite`, its blanket implementation over closures, `impl dyn WireWrite` (`write_body`), the 7 `impl WireWrite for` blocks, every `&dyn WireWrite` parameter (49) | 7 | 224 | 7 to 14 | static -224 at most; shared library -224 and -168 to -336 of `.rela.dyn`; ship -224 and -14 to -28 |
+| RL-9 | every borrowed `&mut dyn FnMut(..)` and `&dyn Fn(..)` parameter of the library's crates (`TableCall` excepted), with each table's `call_once` copy of its closure's body | 13 | 576 | up to 39 | static -576 at most, more where a `call_once` copy is linked; shared library -576 and up to -936 of `.rela.dyn`; ship -576 and up to -78 |
+| RL-8 | the `dyn` places of the 14 traits of 3.6.1 and each trait whose one implementor is its only one | 14 | 784 | up to 62 | static -784 at most; shared library -784 and up to -1,488 of `.rela.dyn`; ship -784 and up to -124 |
+| total | | 34 | 1,584 | up to 115 | static -1,584 at most; shared library -1,584 and up to -2,760 of `.rela.dyn` |
+
+"Addresses" counts a table's function entries: the method or methods and, for a type with drop
+glue, its drop; size and alignment are plain words. No step moves static RAM.
+
 ## 6. Tests
 
 - RL-1: every constant's door reads its id with no schema through `encoding_view`, an owned
