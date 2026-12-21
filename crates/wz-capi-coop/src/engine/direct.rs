@@ -13221,15 +13221,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.takes.input_held.load(Ordering::Relaxed) {
             return true;
         }
+        let unread = self.unread_rows(NONE_LENT);
+        let holds = |face: &DirectFace<L, C, Abi>| {
+            !unread.holds(face.at()) && face.site.facts().read().holds_input
+        };
         #[cfg(any(feature = "listen", feature = "group"))]
         {
-            self.direct
-                .walked()
-                .any(|face| face.site.facts().read().holds_input)
+            self.direct.walked().any(holds)
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
-            self.direct.dial().site.facts().read().holds_input
+            holds(self.direct.dial())
         }
     }
 
