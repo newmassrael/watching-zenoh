@@ -2778,6 +2778,10 @@ enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
         #[cfg(feature = "push")]
         at: usize,
         face: &'a EndFlags,
+        /// What the read of the face owes its link, read off the face the leg holds rather than
+        /// found by its place again (`FaceTx::owes_first`).
+        #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+        owes: &'a owed::OwesMark,
         wire: Option<&'a LinkSession<C, D>>,
     },
     /// A take of the session that holds no face's place: the one that decides a publish and reads
@@ -4473,6 +4477,18 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
             Held::Alone { at, .. } => Some(at),
             Held::Deciding => Some(DECIDING),
         }
+    }
+
+    /// Whether the read of the face a publish's leg holds alone owes its link answers it had no
+    /// room for, which no send that waits for room goes before (`Session::passes_over`): read
+    /// off the face the walk found, so the leg does not find it by its place again.
+    #[cfg(all(feature = "push", wz_face_places))]
+    pub(super) fn owes_first(&self) -> bool {
+        #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+        if let Held::Alone { owes, .. } = self.held {
+            return owes.owes();
+        }
+        false
     }
 
     /// The dial role's face, at the first place, which every leg holds alone.
@@ -15401,6 +15417,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "push")]
                 at,
                 face: &face.words.end,
+                #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+                owes: &face.words.owes,
                 wire,
             },
             #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -16136,9 +16154,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // bits: its words are every row the walk reaches, up to the last made.
         let walked = again.unwrap_or(reached);
         let words = walked.held();
-        let every_to = walked
-            .is_every()
-            .then(|| self.direct.walked_at().last().map_or(0, |(at, _)| at + 1));
+        let every_to = walked.is_every().then(|| {
+            self.direct
+                .walked_at()
+                .last()
+                .map_or(0, |(at, _)| at.wrapping_add(1))
+        });
         let mut first = 0usize;
         loop {
             let mut word = match every_to {
@@ -16148,16 +16169,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 },
                 Some(to) => match to.saturating_sub(first) {
                     0 => break,
-                    left if left < 64 => (1u64 << left) - 1,
+                    left if left < 64 => !u64::MAX.wrapping_shl(left as u32),
                     _ => u64::MAX,
                 },
             };
             let base = first;
-            first += 64;
+            first = first.wrapping_add(64);
             while word != 0 {
-                let at = base + word.trailing_zeros() as usize;
-                word &= word - 1;
-                let Some(face) = self.direct.get(at) else {
+                let at = base.wrapping_add(word.trailing_zeros() as usize);
+                word &= word.wrapping_sub(1);
+                // Read in the walk, not through the store's one out-of-line read of a row: the
+                // walk reads one row a face it sends to.
+                let Some(face) = self.direct.store().get(at) else {
                     continue;
                 };
                 if !face.reached_by(reached, at) {
@@ -16367,6 +16390,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "push")]
                 at,
                 face: &face.words.end,
+                #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+                owes: &face.words.owes,
                 wire: send.tx().and_then(|tx| tx.wire()),
             },
         })))
