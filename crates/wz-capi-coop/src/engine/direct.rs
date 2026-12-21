@@ -9936,6 +9936,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .count(),
             Ordering::Release,
         );
+        // A face whose read left its write to the holder of its place waits on nothing of its link
+        // until that holder tells its reader (`ReadFacts::waits_for_buffer`): a holder that let go
+        // while the owner still owned the face told the owner, so the seat steps the face at once.
+        for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| rows.holds(at)) {
+            if let Some(face) = self.direct.get(at) {
+                if face.site.facts().read().waits_for_buffer {
+                    face.words.read.due.pump.lower(0);
+                }
+            }
+        }
         if let Some(mut own) = self.seat.sit(self) {
             own.lent.give_back(&rows);
             return;
