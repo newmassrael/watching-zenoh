@@ -1,12 +1,8 @@
 # Verdicts are content-addressed actions: bx keys, keeps and reuses them; wz says what a pass means
 
-Status: design, 2026-12-12, branch `verdict-cas-1212`. Owner direction of 2026-12-12, given through
-the coordinator: build the machinery that records verdicts in the structure that is the most correct
-in the long term, textbook and ultimate, whatever it costs. This is phase 1: the inventory, the
-mapping, what bx lacks, the migration order and what retires. No code is written before the
-coordinator approves it. Line citations are at `d30dee948b` (origin/main when this was written)
-unless a commit is named; the queued commits are cited by their own id. The bx documents cited are
-the bx repository's `docs/rfc/` at `2c19b69b`.
+Status: stage 0 (0.1 to 0.4) is built; stages 1 to 6, H and O are open (section 7). The inventory of
+section 4 and its line citations are at `d30dee948b` unless a commit is named; the bx documents
+cited are the bx repository's `docs/rfc/` at `2c19b69b`.
 
 ## 1. Summary
 
@@ -159,7 +155,7 @@ files directly; under bx they read bx's results (section 6, B3).
 | The guarded legs and their in-lane verdict | `scripts/lib/nondefault_test_legs.toml`, `test_legs.py --verdict`; `layer_legs`/`guarded_layers` (`b86f668097:scripts/lib/gate_ledger.py:382`) |
 | Which lane failures block nothing for a while | `deploy/quarantine.json`, `quarantine_gate.active` `scripts/lib/quarantine_gate.py:258` |
 | A lane's class (D, E, S), tier, sample rule | `scripts/lib/lanes.toml:7-21`, `lane_decl.py` |
-| What the shipped DLL is, and so which lanes are its | `derive_inputs.py`, `pico_windows_package` (`dll_lanes.py` module docstring, "The derivation") |
+| What the pico Windows DLL build is, and so which lanes are its | `derive_inputs.py`, `pico_windows_package` (`dll_lanes.py` module docstring, "The derivation") |
 | How a comparison of two commits is counted | `dll_lanes.debt`, `pick` (674, 701) |
 
 ### 4.4 The planner's store breaks "one name, one content" (measured 2026-12-12)
@@ -195,47 +191,17 @@ Not read for this design, and so audited by stage 0.4's selftest rather than nam
 `spaces`, `probes`, and the stores of `commit_verdict.py`, `verdict_ledger.py` and
 `preflight_shapes.py` kept in the same directory.
 
-**The fix (stage 0.4).** The store is split by kind, as Git splits its object store from its refs
-and index, and as bx RFC 0105 4.5 splits products from the realisation records that point at them:
-
-1. **Records** (the content-addressed tree). Name = sha256 of every input, the reader's version
-   among them; bytes = canonical JSON (`sort_keys`, no time, no path, no pid) of a function of those
-   inputs; written once, by rename, never rewritten. An analysis is a record named by (reader, lane,
-   part, entry, commit); a lane's digest one named by (reader, commit, declarations' commit, machine
-   mark, lane), or the whole table written only whole.
-2. **Indexes** (mutable, outside that tree, one clone's): which records of a slot were made last
-   (the carry search of `_carried` reads it, as today's latest-four list), and the per-checkout stat
-   memo of the reader's version, which belongs under the checkout's products directory, not the
-   clone's. An index names records; losing it costs work and changes no result.
-3. **Bookkeeping** (`.usage`, `.lock`, the LRU order): outside the record tree, as files a
-   transfer never carries.
-
-A selftest holds the rule: two processes that plan different commits into one store leave no name
-with two contents, and the record tree holds no file that is not a record.
-
-**Built (stage 0.4).** One thing the plan above left open was settled by reading bx: a command's
-writes to its slot's git directory come back to the tree it was sent from file by file, on
-condition, and only git's locks (`<name>.lock`) are left out (bx `crates/bx-agent/src/history.rs`,
-`own_means`, `is_lock_path`; bx RFC 0029 4.3). An index or a count kept anywhere in the clone's git
+**The fix (stage 0.4, built).** The store is split by kind, as Git splits its object store from its
+refs and index, and as bx RFC 0105 4.5 splits products from the realisation records that point at
+them: records, one name a content, written once; indexes, one checkout's, under its products, where
+no transfer carries them; and bookkeeping (the trim lock, the size a trim counted) outside the record
+tree. The layout is `scripts/lib/plan_store.py`'s module doc. Indexes are a checkout's and not the
+clone's because bx carries a command's writes to its slot's git directory back to the tree it was
+sent from, file by file, leaving out only git's locks (bx `crates/bx-agent/src/history.rs`,
+`own_means`, `is_lock_path`; bx RFC 0029 4.3): an index or a count kept anywhere in the clone's git
 directory would meet another checkout's of one name and other bytes, which is the refusal measured
-above. So:
-
-- records stay in the clone's store, one name a content: `analyses` and `program-keys` by their
-  slot and the commit, `digests` and `explanations` one record a lane, `commit-verdict/prints` one
-  a unit, `preflight-shapes/readings` by the facts a reading read; `verdict-ledger/leg-logs` is
-  named by the job and the code that picks its lines;
-- indexes (a slot's latest commits, the readings' latest, the reader's stat memo) are ONE
-  CHECKOUT's, under its products (`target/wz-plan-store/.index`), where no transfer carries them;
-  the record of the commit asked is found by its name whether or not an index names it, so a new
-  checkout loses only the carry search;
-- the trim lock stays beside the records it guards (`.books/<store>/trim.lock`), and the size a
-  trim counted is the checkout's (`.books` under its products); a record's modification time
-  stays its LRU order, which is no content.
-
-The selftest of `lane_digest.py` runs six processes over one store (plans of other changes, other
-lanes of one commit, the same in another order) and is red on any name with two contents and on
-any file of the shared store that is neither a record nor a lock. An older commit's own reader
-(stage 0.2, `dll_lanes.own_digests`) still writes its own layout under its own version.
+above. The selftest of `lane_digest.py` runs six processes over one store and is red on any name
+with two contents and on any file of the shared store that is neither a record nor a lock.
 
 **Moved out of the git directory.** A judging run on another machine wrote 25,514 records into its
 slot's git directory, and bx, which carries a git directory's files back on condition (bx RFC 0029
@@ -393,9 +359,9 @@ bx RFC 0075 (two weeks, with no "would have answered" whose real run was not a p
 | H | the hosted manifest's K gains the judging code's digest in place of `SCHEMA` (5.8) | adds an input | - |
 | O | the owner retires C4b (bx RFC 0091 4.21) and, after 0091 stage 2, the validator's cache moves to a recorded run | 0091's key is a superset of both | bx RFC 0091 stage 2 |
 
-Stage 0 is worth doing before bx's stages land: it removes the three failures now, and it is the
-target's shape (observation, then judgment) on today's store, so stage 2 changes where the
-observations are kept, not what a verdict means.
+Stage 0 came before bx's stages because it removes the three failures on today's store in the
+target's shape (observation, then judgment), so stage 2 changes where the observations are kept,
+not what a verdict means.
 
 ## 8. What retires, and when
 
@@ -419,9 +385,6 @@ is the rule), `lane_digest` as a predictor, and the hosted manifest as a store.
 
 ## 9. Open points for the coordinator
 
-1. Stage 0 now, or straight to bx's stages: stage 0 costs a few commits in `gate_ledger.py`,
-   `dll_lanes.py`, `postsubmit.py` and `test_sets.py` and removes the three failures before bx
-   moves.
 2. docs/design/derive-content-addressed.md decision 7 keeps a local cache in front of the fleet
    product. Under principle 6 it is a second store; it is a store of a product, not a verdict, so
    this
