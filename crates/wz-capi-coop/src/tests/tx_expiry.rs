@@ -962,3 +962,59 @@ fn a_put_to_a_set_ends_at_the_first_wait_spent() {
         }
     });
 }
+
+/// A client's declaration its one link takes nothing of for the whole wait is refused whole and
+/// its session kept, as a put past its deadline is, as zenoh-pico's client takes back a
+/// subscription its transport refused and answers the failed send
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`). Once
+/// the link takes bytes again the next declaration reaches the peer, and the refused one never
+/// does. Turned red by a refused declaration that ends its session, or one its link sends after
+/// all.
+#[test]
+fn a_declaration_its_stalled_link_refuses_fails_whole_and_the_session_is_kept() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+        let client = publisher(&sim, keeping(None));
+        sim.rest(&client);
+        let declare = |key: &str| {
+            client
+                .declare_entity_on_wire(
+                    key,
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::ListenerAsk::subscriber(
+                        Locality::Any,
+                        wz_capi_port::SubscriberSink::shared(
+                            |_: &wz_session_core::sink::SampleRef<'_>| {},
+                        ),
+                    ),
+                )
+                .map(drop)
+        };
+        sim.withhold_room(STAND_IN_AT);
+        let refused = declare("demo/expiry/stalled");
+        assert!(
+            refused.is_err(),
+            "a declaration its link took nothing of is refused"
+        );
+        assert!(
+            !SessionDrive::is_closed(&*client),
+            "the refused declaration ended the session"
+        );
+        sim.give_room(STAND_IN_AT);
+        let after = declare("demo/expiry/after");
+        sim.rest(&client);
+        assert_eq!(
+            after,
+            Ok(()),
+            "CONTROL: a declaration on a link with room is made"
+        );
+        assert_eq!(
+            peer.seen(|seen| seen.subscribers.len()),
+            1,
+            "the peer is told the declaration made after the stall alone"
+        );
+    });
+}
