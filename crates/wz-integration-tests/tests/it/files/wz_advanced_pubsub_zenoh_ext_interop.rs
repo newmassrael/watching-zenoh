@@ -1181,23 +1181,10 @@ fn requested_sn_ranges(oracle_trace: &str) -> Vec<(u32, Option<u32>)> {
 /// `sub_keyexpr` is the base wz subscribes on. Legs 9 and 10 use the CONCRETE
 /// `demo/example/adv`; leg 9b uses `demo/example/**`.
 ///
-/// R311y544 REMOVED the composition limit this comment used to state. It said:
-/// "in wz the heartbeat trigger and a `**`-tailed base cannot be used together,
-/// and a fixture that ignored it would fail at declare with the trigger never
-/// armed at all." The reason given was that `<base>/@adv/pub/**` for a
-/// `**`-tailed base is refused by wz's R300 outbound gate as a zenoh-pico
-/// SIGABRT shape. It is not that shape. A subprocess probe of the real
-/// `_z_keyexpr_canonize`
-/// (`layer3_keyexpr_canon::canon_derived_adv_keyexprs_do_not_abort_pico`) shows
-/// `demo/example/**/@adv/pub/**` canonizing to itself; only a chunk of length
-/// ONE holds pico's `in_big_wild` window open, and `@adv` is four bytes. The
-/// gate has been narrowed to pico's actual bug window, and leg 9b is the
-/// composition this comment declared impossible.
-///
-/// The corroboration was here the whole time: the paragraph noted that upstream
-/// "emits that keyexpr anyway (the oracle runs `-k demo/example/**` with its own
-/// heartbeat armed)". A real zenoh has been putting it on the wire in this very
-/// fixture, against these very peers, for the whole life of the limit.
+/// A `**`-tailed base derives `<base>/@adv/pub/**`, a key in canon form that a
+/// real `_z_keyexpr_canonize` canonizes to itself
+/// (`layer3_keyexpr_canon::canon_derived_adv_keyexprs_do_not_abort_pico`), so the
+/// heartbeat trigger and such a base are used together, as upstream uses them.
 fn run_heartbeat_trigger_fixture(
     sub_keyexpr: &str,
     heartbeat: bool,
@@ -1641,28 +1628,16 @@ fn zenoh_ext_heartbeat_beacon_drives_a_bounded_wz_recovery_get() {
     );
 }
 
-/// Leg 9b — leg 9 on a `**`-TAILED BASE, which this file's own fixture comment
-/// declared impossible until R311y544.
+/// Leg 9b — leg 9 on a `**`-TAILED BASE.
 ///
 /// `demo/example/**` is upstream `z_advanced_sub.c`'s default keyexpr and the
 /// base every other leg in this file already uses, so this is the COMMON
-/// composition rather than an exotic one. It was unavailable because wz's R300
-/// outbound gate refused the derived `<base>/@adv/pub/**` on the grounds that it
-/// SIGABRTs a real zenoh-pico, and the subscriber degraded the channel SILENTLY
-/// rather than failing — so the argv flag still read back
-/// `recovery_heartbeat=true` while no heartbeat subscriber existed.
-///
-/// Two things had to change and both are load-bearing here. The gate was
-/// narrowed to pico's measured bug window (only a ONE-byte chunk holds
-/// `in_big_wild` open; `@adv` is four), and the declare line now reports
-/// `heartbeat_channel_live=` — the OUTCOME, not the request — which
-/// `spawn_wz_advanced_subscriber` asserts for every leg in this file.
+/// composition rather than an exotic one. The declare line reports
+/// `heartbeat_channel_live=`, what the subscriber holds rather than what was
+/// asked, which `spawn_wz_advanced_subscriber` asserts for every leg in this file.
 ///
 /// The assertion is leg 9's: a BOUNDED `_sn=GAP..GAP` in the FOREIGN oracle's
-/// own trace, which nothing but the heartbeat path emits. On the pre-y544 build
-/// this leg fails at the declare assertion with `heartbeat_channel_live=false`,
-/// naming the degradation instead of timing out on a missing range and reading
-/// like a wire defect.
+/// own trace, which nothing but the heartbeat path emits.
 // wz-proves: ext-pubsub-advanced-recovery zenoh-ext->wz
 #[test]
 #[ignore = "external binaries: zenohd + zenoh-ext examples; run-ci Layer Z"]
@@ -1685,8 +1660,8 @@ fn zenoh_ext_heartbeat_beacon_drives_a_bounded_wz_recovery_get_on_a_double_star_
     // reader does not have to re-derive which keyexpr this leg turns on.
     assert!(
         captured.contains("heartbeat_channel_live=true"),
-        "the subscriber degraded its heartbeat channel on a `**`-tailed base, so \
-         the derived `demo/example/**/@adv/pub/**` is still being refused\n{ctx}"
+        "the subscriber holds no heartbeat subscription on the derived \
+         `demo/example/**/@adv/pub/**`\n{ctx}"
     );
     let expected = GAP_INDEX as u32;
     assert!(

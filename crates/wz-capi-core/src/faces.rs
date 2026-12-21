@@ -119,8 +119,8 @@ use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, Queryab
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, OutboundKeyGate,
-    SessionLinkActions, SessionZid,
+    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
+    SessionZid,
 };
 use wz_runtime_tokio::sink::SampleRef;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
@@ -529,7 +529,7 @@ struct FilterEntry {
     held: Option<KeyexprHandle>,
     /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
     /// that stays where it is while the entries move.
-    words: Box<wz_capi_port::FilterWords>,
+    words: Box<wz_session_core::session_tables::FilterWords>,
     /// The schema the filter's entity was declared with, as given
     /// ([`SharedSession::keep_write_filter_schema`]).
     schema: Option<Box<[u8]>>,
@@ -2279,7 +2279,7 @@ unsafe fn lend_entry_key(
         .and_then(|handle| Some((handle, tables.keyexpr(handle)?)))
         .filter(|(_, row)| !row.links().restriction().is_restricted())
         .filter(|(_, row)| key.as_bytes().starts_with(row.key().as_bytes()))
-        .map(|(handle, row)| (handle, row.head().count()));
+        .map(|(handle, row)| (handle, row.held_at()));
     // SAFETY: the caller's for the loan and the text; the growable table keeps its rows in chunks
     // that are only ever added (`Chunked`), so a row stays where it was put while it stands, and
     // the entry holds the declaration until the entity is retracted.
@@ -3343,9 +3343,6 @@ pub struct SessionResources {
     /// liveliness snapshots and its queryables' replies alike: the dialect of the API it is opened
     /// through, which the ABI states and no configuration moves.
     pub reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
-    /// What the node's local plane holds a key it declares to, as every face of the node does
-    /// (`OpenStance::key_gate`, which the calling ABI states).
-    pub key_gate: OutboundKeyGate,
     /// R3074 -- whether the node gossips: it tells a face it meets which nodes it knows and
     /// where they are, and dials the nodes it is told of. zenoh's peer does by default, its
     /// config's gossip switch being on, and it is what makes two peers that each reached a third
@@ -3516,7 +3513,6 @@ impl SessionResources {
             liveliness_to_self: false,
             initial_interest: false,
             reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
-            key_gate: OutboundKeyGate::Canon,
             #[cfg(feature = "peer")]
             gossip: None,
             auth: None,
@@ -3669,7 +3665,6 @@ impl SharedSession {
                 liveliness_to_self: _,
             initial_interest,
             reply_keys,
-            key_gate,
             #[cfg(feature = "peer")]
             gossip,
             auth,
@@ -3727,7 +3722,6 @@ impl SharedSession {
                 accept: wz_runtime_tokio::accept_bounds::AcceptBounds::default(),
                 policy: session_policy,
                 limits: session_limits,
-                key_gate,
             },
         )?;
         let actions = new_session_actions(driver, params, clock)?;
@@ -6330,7 +6324,7 @@ impl SharedSession {
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
         // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
-        Some(unsafe { KeyHold::taken(declared.handle, declared.count()) })
+        Some(unsafe { KeyHold::taken(declared.handle, declared.at) })
     }
 
     /// Let go of one holder of the declaration in row `row` ([`Self::acquire_keyexpr`]),
@@ -8182,7 +8176,7 @@ impl SharedSession {
         // The text is the entry's heap buffer, which stays where it is when the entries move and
         // goes with the entry.
         let keyexpr: Arc<str> = Arc::from(keyexpr);
-        let words = Box::new(wz_capi_port::FilterWords::new());
+        let words = Box::new(wz_session_core::session_tables::FilterWords::new());
         // SAFETY: the loan is the entry's, lent to no one yet; the text is the entry's heap buffer.
         unsafe { lend_entry_key(&guard.tables, words.key_loan(), &keyexpr, [held, None]) };
         guard.filters.push(FilterEntry {
@@ -8225,39 +8219,16 @@ impl SharedSession {
         }
     }
 
-    /// The words the ABI keeps beside the entity holding write filter `id`
-    /// ([`wz_capi_port::FilterWords`]), read where the entry's box keeps them: the loan of the
-    /// entity's key, then its facts. `None` when no filter is `id`.
-    fn filter_words<T>(
-        &self,
-        id: FilterId,
-        read: impl FnOnce(&wz_capi_port::FilterWords) -> T,
-    ) -> Option<T> {
-        let guard = self.lock();
-        guard
-            .filters
-            .iter()
-            .find(|e| e.id == id)
-            .map(|entry| read(&entry.words))
-    }
-
     /// The words of the loan of the key of the entity holding write filter `id`, where the
-    /// entry's box keeps them; `None` when no filter is `id`.
+    /// entry's box keeps them, the facts the ABI keeps of the entity beside them
+    /// ([`wz_session_core::session_tables::FilterWords`]); `None` when no filter is `id`.
     pub(crate) fn filter_key_loan(
         &self,
         id: FilterId,
     ) -> Option<core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>> {
-        self.filter_words(id, wz_capi_port::FilterWords::loan)
-    }
-
-    /// The words of the facts the ABI keeps of the entity holding write filter `id`, where the
-    /// entry's box keeps them; `None` when no filter is `id`.
-    pub(crate) fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        self.filter_words(id, wz_capi_port::FilterWords::facts)
+        let guard = self.lock();
+        let entry = guard.filters.iter().find(|e| e.id == id)?;
+        Some(entry.words.loan())
     }
 
     /// The schema the entity holding write filter `id` was declared with, where the entry's box
@@ -9660,8 +9631,6 @@ mod matching_aggregate_tests {
     /// (`lent`) or shared between filters (`loan`), or words answered past the filter (`gone`).
     #[test]
     fn the_port_keeps_a_filters_schema_and_words_in_its_entry() {
-        use wz_session_core::session_tables::FILTER_FACTS_WORDS;
-
         let shared = SharedSession::new(
             TokioTime::new(),
             test_zid(),
@@ -9694,8 +9663,6 @@ mod matching_aggregate_tests {
         );
         let loan =
             wz_capi_port::SessionApi::filter_key_loan(&shared, filter).expect("the filter's words");
-        let facts =
-            wz_capi_port::SessionApi::filter_facts(&shared, filter).expect("the filter's facts");
         // SAFETY: the words lie in the entry's box, which stands, and nothing else reads them.
         unsafe {
             assert_eq!(
@@ -9705,8 +9672,8 @@ mod matching_aggregate_tests {
             );
             assert_eq!((*loan.as_ptr())[3], 0, "the owner's word left to the ABI");
             assert_eq!(
-                *facts.as_ptr(),
-                [0; FILTER_FACTS_WORDS],
+                wz_session_core::session_tables::FilterFacts::beside_loan(loan).entity(),
+                0,
                 "zero when declared"
             );
         }
@@ -9718,11 +9685,6 @@ mod matching_aggregate_tests {
         wz_capi_port::SessionApi::undeclare_write_filter(&shared, filter);
         assert_eq!(
             wz_capi_port::SessionApi::filter_key_loan(&shared, filter),
-            None,
-            "gone"
-        );
-        assert_eq!(
-            wz_capi_port::SessionApi::filter_facts(&shared, filter),
             None,
             "gone"
         );
@@ -9825,8 +9787,8 @@ mod matching_aggregate_tests {
     }
 
     /// What the loan at `words` lends, read where [`KeyLoan::lend`](wz_session_core::session_tables::KeyLoan::lend)
-    /// writes it: the text and the address of the count of the declaration it is lent with (`0`
-    /// for none), where its row keeps how many bytes of the key it covers.
+    /// writes it: the text and where the row of the declaration it is lent with lies (`0` for
+    /// none), which keeps how many bytes of the key it covers.
     fn lent_declaration(
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> (&'static str, usize) {
@@ -9838,13 +9800,13 @@ mod matching_aggregate_tests {
         }
     }
 
-    /// The address of the count of the declaration in `row` of `shared`'s tables, `0` for none.
+    /// The address of the row of the declaration `row` names in `shared`'s tables, `0` for none.
     fn count_at(shared: &SharedSession, row: KeyexprHandle) -> usize {
         shared
             .lock()
             .tables
             .keyexpr(row)
-            .map_or(0, |row| core::ptr::from_ref(row.head().count()) as usize)
+            .map_or(0, |row| row.held_at().addr().get())
     }
 
     /// A write filter's entry keeps its key and holds the declaration the key is named by, which the

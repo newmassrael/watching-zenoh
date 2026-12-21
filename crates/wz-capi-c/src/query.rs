@@ -52,7 +52,7 @@ use crate::keyexpr::{keyexpr_str, KeyexprState};
 use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::publisher::{ZC_LOCALITY_ANY, Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DATA};
 use crate::reply_keyexpr::{parameters_has_anyke, reply_keyexpr_is_covered};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::session::{session_handle, SessionHandle};
 use crate::string::view_string_over;
 
@@ -1010,11 +1010,6 @@ pub(crate) unsafe fn declare_queryable_on(
         }) else {
             return Z_ENULL;
         };
-        // The same outbound gate the subscriber path applies, hoisted so the
-        // verdict is uniform whether or not a peer is connected yet.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
-            return Z_EINVAL;
-        }
         // SAFETY: the caller's contract for the options struct.
         let (complete, allowed_origin) = unsafe { queryable_declare_params(options) };
 

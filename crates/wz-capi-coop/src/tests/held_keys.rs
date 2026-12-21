@@ -51,14 +51,14 @@ fn share(engine: &SimEngine, key: &HeldKey) -> HeldKey {
 /// no lock of the session: `None` when the count holds as many as it can, and a hold of nothing for
 /// a declaration no longer held.
 fn copied(hold: &KeyHold) -> Option<KeyHold> {
-    // SAFETY: the engine `hold` was taken of stands for each test that copies it.
-    let Some((row, count)) = hold.row().zip(unsafe { hold.head() }) else {
+    let Some((row, at)) = hold.row().zip(hold.row_address()) else {
         return Some(KeyHold::NONE);
     };
-    match count.retain(row) {
+    // SAFETY: the engine `hold` was taken of stands for each test that copies it.
+    match unsafe { at.as_ref() }.count().retain(row) {
         Ok(_) => {
             // SAFETY: the hold just taken is of a row the engine keeps where it is.
-            Some(unsafe { KeyHold::taken(row, count) })
+            Some(unsafe { KeyHold::taken(row, at) })
         }
         Err(RowHoldRefused::Full) => None,
         Err(RowHoldRefused::Released) => Some(KeyHold::NONE),
@@ -661,12 +661,12 @@ fn a_hold_whose_declaration_went_spares_the_one_that_took_its_id_again() {
             .acquire_keyexpr("demo/held/old")
             .expect("room for a declaration");
         let old = crate::tests::held_mapping(&program);
-        // SAFETY: the count is the program's hold's, at its row, which the engine keeps in place
+        // SAFETY: the place is the program's hold's row's, which the engine keeps in place
         // while it stands, past this declaration's going.
         let outlived = unsafe {
             KeyHold::taken(
                 program.row().expect("a hold the session took"),
-                program.head().expect("the engine places its holds"),
+                program.row_address().expect("the engine places its holds"),
             )
         };
         program.release(&*engine);
@@ -718,7 +718,8 @@ fn a_copy_of_a_placed_hold_counts_at_its_row_with_no_lock_and_no_declaration() {
         let id = crate::tests::held_mapping(&program);
         // SAFETY: the engine stands for the test, and the row while `program` holds it; the count is
         // last read before `program` is released.
-        let count = unsafe { program.head() }.expect("the engine places its holds");
+        let facts = unsafe { program.head() }.expect("the engine places its holds");
+        let count = facts.count();
         let holds = count.holds();
         let locks = engine.takes.core.load(Ordering::SeqCst);
         let copy = copied(&program).expect("room for one more holder");
@@ -772,7 +773,7 @@ fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
             program.row(),
             program.row_address(),
         );
-        assert_ne!(at, 0, "CONTROL: the engine places its holds");
+        assert!(at.is_some(), "CONTROL: the engine places its holds");
         let (kept_row, head) = program.into_parts();
         assert_eq!((kept_row, head), (row, at));
         assert_eq!(
@@ -797,7 +798,7 @@ fn a_hold_kept_apart_as_its_parts_is_the_same_hold_again() {
             "giving it back retracted the declaration"
         );
         // SAFETY: a hold that names no count reads nothing.
-        let none = unsafe { KeyHold::from_parts(None, 0) };
+        let none = unsafe { KeyHold::from_parts(None, None) };
         assert_eq!((crate::tests::held_mapping(&none), none.row()), (0, None));
         none.outlived_its_session();
         other.release(&*engine);
@@ -820,7 +821,8 @@ fn a_copy_of_a_hold_made_after_the_close_holds_no_count() {
             .expect("room for a declaration");
         // SAFETY: the engine stands for the test, and neither the close nor a release after it
         // removes the row.
-        let count = unsafe { program.head() }.expect("the engine places its holds");
+        let facts = unsafe { program.head() }.expect("the engine places its holds");
+        let count = facts.count();
         assert_eq!(
             count.holds(),
             1,
@@ -1662,12 +1664,10 @@ fn a_filtered_declaration_keeps_its_id_and_its_plain_way_in_its_row() {
             .declare_filtered(publisher_request("demo/plain/general", None))
             .expect("a filter with room");
         assert_eq!(engine.filter_key_loan(stated.filter), Some(stated.loan));
-        let facts = engine
-            .filter_facts(stated.filter)
-            .expect("the filter's facts");
-        // SAFETY: the words lie in the filter's row, which stands, and nothing else reads them.
-        let written = unsafe { *facts.as_ptr() };
-        assert_eq!(written, [stated.entity], "the entity's id");
+        // SAFETY: the loan is the filter's row's, which stands.
+        let facts =
+            unsafe { wz_session_core::session_tables::FilterFacts::beside_loan(stated.loan) };
+        assert_eq!(facts.entity(), stated.entity, "the entity's id");
         let kept = |filter: wz_capi_port::FilterId| {
             engine.read_tables(|tables| {
                 core::num::NonZeroU32::new(filter)

@@ -49,7 +49,8 @@ coordinating session. Measured and dropped:
   sees another position; the one reader that keeps its cursor for a second read
   (`read_push_owned`) reads ahead on a copy of its own.
 - `first_interface_in` and `MulticastPeerId::from_wire` are out of line, neither on the path of a
-  put, a get or a received sample.
+  put, a get or a received sample. The second is gone since, with its type: an event names a member
+  by the `SessionZid` its row holds.
 
 Counted against its parent `f02d751022`: a put 2,394.7 and 2,394.7, a sample received 3,500.5 to
 3,502.8, a get sent 13,680.7 to 13,638.9, a get answered 11,636.2 to 11,614.2.

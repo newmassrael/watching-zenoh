@@ -47,7 +47,7 @@ use crate::abi::{
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{write_defaults, Defaults};
-use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
+use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::SampleMarshal;
 use crate::sub::{state_handle, CClosure, SubscriberHolder};
 
@@ -215,11 +215,6 @@ pub(crate) unsafe fn declare_token_on(
             return Z_ENULL;
         };
         let ke = ke.to_owned();
-        // The same outbound canonicity gate the data plane applies, hoisted so the
-        // verdict is uniform whether or not a peer is connected yet.
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
-            return Z_EINVAL;
-        }
         // One declaration through the port, whichever engine holds the session: the registry
         // announces the token on every face and to each that comes up, a node counts it on its
         // own face and tells the faces that asked. Its retraction names it by id alone, as
@@ -412,9 +407,6 @@ pub(crate) unsafe fn declare_subscriber_on(
         }) else {
             return Z_ENULL;
         };
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(ke).is_err() {
-            return Z_EINVAL;
-        }
         // A NULL options pointer is upstream's "defaults", not an error.
         let history = if options.is_null() {
             false
@@ -618,9 +610,6 @@ pub(crate) unsafe fn liveliness_get_on(
             return crate::result::Z_ENULL;
         };
         let ke = ke.to_owned();
-        if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
-            return crate::result::Z_EINVAL;
-        }
         // A NULL options pointer is upstream's "defaults", not an error: the session's
         // `queries_default_timeout`, which upstream's liveliness get starts from
         // (`zenoh/src/api/liveliness.rs` @ `timeout: self.session.queries_default_timeout(),`).

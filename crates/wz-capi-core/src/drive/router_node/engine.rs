@@ -177,7 +177,7 @@ struct FilterRecord {
     listeners: Vec<MatchId>,
     /// The words the ABI keeps of the filter's entity, a loan of its key and its facts, in a box
     /// that stays where it is while the record moves.
-    words: Box<wz_capi_port::FilterWords>,
+    words: Box<wz_session_core::session_tables::FilterWords>,
     /// The schema the filter's entity was declared with, as given.
     schema: Option<Box<[u8]>>,
 }
@@ -261,7 +261,7 @@ impl EngineState {
         // Named whole, as the node names every key: the text its record keeps, at one address
         // until the filter is undeclared.
         let key = LentText::new(keyexpr);
-        let words = Box::new(wz_capi_port::FilterWords::new());
+        let words = Box::new(wz_session_core::session_tables::FilterWords::new());
         // SAFETY: the words are new, lent to no one; the text is the record's own buffer, which
         // stays where it is when the map moves the record and goes with it.
         unsafe { words.key_loan().lend(key.text(), None) };
@@ -591,15 +591,6 @@ impl wz_capi_port::SessionApi for RouterState {
         self.engine.filter_record(id, |record| record.words.loan())
     }
 
-    // As `filter_key_loan`.
-    fn filter_facts(
-        &self,
-        id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        self.engine.filter_record(id, |record| record.words.facts())
-    }
-
     // The record's boxed bytes stay where they are while the record moves.
     fn filter_schema(&self, id: FilterId) -> Option<wz_capi_port::BytesView> {
         self.engine
@@ -763,21 +754,10 @@ impl wz_capi_port::SessionApi for RouterState {
         payload: &[u8],
         write: FilteredWrite<'_>,
     ) -> FilteredPut {
-        // The node's filters hold nothing back and keep no plain way: a bare write goes the
-        // general way by the facts its entity was declared with. A write goes on the key its
+        // The node's filters hold nothing back and keep no plain way. A write goes on the key its
         // filter's record keeps, as it names it; a filter gone has no entity to write for.
-        let kept;
-        let opts = match write {
-            FilteredWrite::Options(opts) => opts,
-            FilteredWrite::Bare(facts) => {
-                kept = facts.options(wz_session_core::sample::SampleKind::Put, &|| {
-                    // SAFETY: the record keeps the schema while the filter stands, which it does
-                    // while its entity writes through it, as this write does.
-                    wz_capi_port::SessionApi::filter_schema(self, filter)
-                        .map(|view| unsafe { view.bytes() })
-                });
-                &kept
-            }
+        let FilteredWrite::Options(opts) = write else {
+            return FilteredPut::NotPlain;
         };
         match self.engine.filter_wire(filter) {
             Some((keyexpr, wire)) => {

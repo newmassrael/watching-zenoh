@@ -4104,8 +4104,7 @@ impl FlowContext {
                 // not a fold.
                 if *is_ack {
                     self.caps = Some(PeerInitCaps::from_init_body(
-                        body.s.map(|s| s.sn_res),
-                        body.s.map(|s| s.batch_size),
+                        body.s.map(|s| (s.sn_res, s.batch_size)),
                     ));
                 }
                 self.phase = if self.negotiated() {
@@ -4139,8 +4138,7 @@ impl FlowContext {
                     &mut self.joined_caps,
                     usize::from(direction == Direction::B),
                 ) = Some(PeerInitCaps::from_join_body(
-                    body.s.as_ref().map(|s| s.sn_res),
-                    body.s.as_ref().map(|s| s.batch_size),
+                    body.s.as_ref().map(|s| (s.sn_res, s.batch_size)),
                 ));
             }
             _ => {}
@@ -4174,10 +4172,7 @@ struct JoinStatement {
 #[cfg(feature = "codec-join")]
 impl JoinStatement {
     fn of(body: &wz_codecs::join::JoinOwned, extensions: &[ExtEntryOwned]) -> Self {
-        let caps = PeerInitCaps::from_join_body(
-            body.s.as_ref().map(|s| s.sn_res),
-            body.s.as_ref().map(|s| s.batch_size),
-        );
+        let caps = PeerInitCaps::from_join_body(body.s.as_ref().map(|s| (s.sn_res, s.batch_size)));
         let wire_zid = body.zid.as_slice();
         let mut zid = [0u8; 16];
         let zid_len = wire_zid.len().min(zid.len());

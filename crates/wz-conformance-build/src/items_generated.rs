@@ -196,6 +196,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("group-own-source-filter", &["core", "pico", "c"]),
     ("group-port-kept", &["core", "pico", "c"]),
     ("group-join-retry", &["core", "pico", "c"]),
+    ("group-answer-resume", &["core", "pico", "c"]),
     ("multicast-loopback", &["core", "pico", "c"]),
     ("multicast-beside-unicast", &["core", "pico"]),
     ("connect-joins-group", &["core", "pico"]),
@@ -219,7 +220,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("congestion-control-check", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
-    ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),
     ("declaration-refusal-excludes", &["core", "pico"]),
     ("get-legs-by-face", &["core", "pico", "c"]),
@@ -1238,12 +1238,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "refuse",
     ),
     (
-        "outbound-key-canon",
-        "WZ_POLICY_OUTBOUND_KEY_CANON",
-        &["off", "on"],
-        "off",
-    ),
-    (
         "tls-material-at-link",
         "WZ_POLICY_TLS_MATERIAL_AT_LINK",
         &["off", "on"],
@@ -1511,7 +1505,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
     ("WZ_POLICY_REPLY_EXT_CHAIN", "zenoh-session-rules"),
-    ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "tls-material-at-link"),
     (
         "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",

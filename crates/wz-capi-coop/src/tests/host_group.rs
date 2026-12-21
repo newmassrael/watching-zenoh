@@ -381,7 +381,7 @@ mod counted_when_lost {
     use wz_session_core::stats_registry::{MetricsQuery, StatsRegistry};
     use wz_session_core::transport_refusal::LinkOpenError;
 
-    use crate::tests::sim::Sim;
+    use crate::tests::sim::{SeededEntropy, Sim};
 
     /// How long after its loss the group is joined again, in milliseconds.
     const REJOIN_MS: u16 = 10_000;
@@ -447,13 +447,13 @@ mod counted_when_lost {
         }
     }
 
-    type InMemoryLinks = <IpLinks<
+    type InMemoryLinks = <<IpLinks<
         host::UdpSocket,
         host::TcpDial,
         NoDial,
         InMemory,
         crate::LinkCount,
-    > as crate::ComposedLinks>::Closed;
+    > as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<SeededEntropy>;
 
     /// The transports `registry` counts as open, and whether it keeps one marked disconnected.
     fn counted(registry: StatsRegistry) -> (String, bool) {
@@ -506,7 +506,8 @@ mod counted_when_lost {
         let links: InMemoryLinks = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(joins.clone())
-            .closed();
+            .closed()
+            .drawing();
         let member: EngineHold<Session<InMemoryLinks, _>> =
             Session::open_stated_under(links, sim.clock(), sim.entropy(), config, policy)
                 .expect("the member joins the group in memory");
@@ -590,7 +591,7 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.12:{port}");
+    let endpoint = format!("udp/239.255.77.12:{port}#iface=lo");
     // Each member hears the other on this one host: the loopback a build lets a session select,
     // the host's own setting otherwise (on, on the hosts that run the test).
     let mut policy = SessionPolicy::defaults();
@@ -651,13 +652,117 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
     SessionDrive::close(&*first);
 }
 
+/// A get one member asks of the host's group is answered by the other's queryable and ended by its
+/// Final, which a build whose every send ends in its call sends with no row of it kept. A reply
+/// whose schema is past the protocol's `u8` length comes as the Err in its place, the Final after
+/// it. The CONTROL is the reply with a schema of that length, which comes whole. The gets' timeout
+/// is past the wait for their end, so it ends none of them. Turned red by a Final or an Err in a
+/// reply's place not sent on the group (`GroupPush::final_taken`, `GroupPush::reply`).
+#[cfg(all(feature = "threads", feature = "query", feature = "queryable"))]
+#[test]
+#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
+fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
+    use wz_capi_port::ReplyCallback;
+    use wz_session_core::query_options::QueryOptions;
+    use wz_session_core::query_sink::AnswerParts;
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
+    use wz_session_core::reply_stage::ReplyParts;
+
+    /// What a get was handed, its callback gone when it is over.
+    type Got = Arc<Mutex<Vec<(ReplyKind, Vec<u8>)>>>;
+
+    if enter_network(
+        "multicast-loopback",
+        &libtest_name!(a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member),
+        &[],
+    ) == NetworkRun::RanInChild
+    {
+        return;
+    }
+    let port = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| probe.local_addr())
+        .expect("a free port")
+        .port();
+    // Pinned, as a build of zenoh-pico's domain joins no group whose endpoint names no interface.
+    let endpoint = format!("udp/239.255.77.17:{port}#iface=lo");
+    let mut policy = SessionPolicy::defaults();
+    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
+    let first = open_member(1, &endpoint, policy);
+    let second = open_member(2, &endpoint, policy);
+    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    for (keyexpr, schema) in [("demo/host-group/fits", 255), ("demo/host-group/past", 256)] {
+        let schema = "s".repeat(schema);
+        second
+            .declare_entity_on_wire(
+                keyexpr,
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&second, move |query, out| {
+                        out.send(AnswerParts::keyed_encoded_parts(
+                            query.keyexpr,
+                            b"answer",
+                            (5 << 1) | 1,
+                            Some(&schema),
+                        ))
+                        .expect("a reply on the query's own key");
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+    }
+    eventually("each member to list the other", || {
+        first.group_member_zids() == [vec![2u8; 4]] && second.group_member_zids() == [vec![1u8; 4]]
+    });
+    let answer_to = |keyexpr: &str| {
+        let got = Got::default();
+        let into = Arc::clone(&got);
+        let mut opts = QueryOptions::get();
+        opts.allowed_destination = Locality::Remote;
+        opts.timeout_ms = 60_000;
+        let issued = first.issue_get(
+            &wz_capi_port::GetOrder::plain(
+                keyexpr,
+                &WireKey::literal(),
+                wz_capi_port::GetOf::Query(&opts.ask()),
+            ),
+            None,
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
+                into.lock()
+                    .unwrap()
+                    .push((view.kind, view.payload.to_vec()));
+            }),
+        );
+        assert_eq!(issued, Ok(1), "one leg: the group");
+        eventually("the get to end", || Arc::strong_count(&got) == 1);
+        let replies = std::mem::take(&mut *got.lock().unwrap());
+        replies
+    };
+    assert_eq!(
+        answer_to("demo/host-group/fits"),
+        [(ReplyKind::Put, b"answer".to_vec())],
+        "CONTROL: a schema the wire carries"
+    );
+    assert_eq!(
+        answer_to("demo/host-group/past"),
+        [(ReplyKind::Err, ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
+        "the Err in the reply's place"
+    );
+    SessionDrive::close(&*second);
+    SessionDrive::close(&*first);
+}
+
 /// A subscriber a member declares is announced on the host's group, as zenoh-pico declares its
 /// entities over a multicast transport (`GroupDeclarations::Entities`), and retracted from it when
 /// it is undeclared: the other member's write filter, which counts what its peers declared, opens
 /// on the announcement and shuts on the retraction. The CONTROL is the filter before any
 /// declaration. Turned red by a retraction the groups are not told (`Replays::retract`'s groups),
 /// which leaves the filter open, or by an announcement they are not told
-/// (`Replays::tell_groups_declared`), which never opens it.
+/// (`Replays::announce`), which never opens it.
 #[cfg(feature = "threads")]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
@@ -674,7 +779,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it() 
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.15:{port}");
+    let endpoint = format!("udp/239.255.77.15:{port}#iface=lo");
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let first = open_member(1, &endpoint, policy);
@@ -719,19 +824,17 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it() 
 type Heard = Arc<Mutex<Vec<Vec<u8>>>>;
 
 /// Two groups on one port no other group of this host is on, on the interface the host's tests
-/// name (`WZ_TEST_GROUP_IFACE`), the host's choice otherwise.
+/// name (`WZ_TEST_GROUP_IFACE`), the loopback otherwise.
 #[cfg(all(feature = "threads", feature = "group-shared-port"))]
 fn groups_on_one_port() -> (String, String) {
     let port = UdpSocket::bind("0.0.0.0:0")
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let iface = std::env::var("WZ_TEST_GROUP_IFACE")
-        .map(|iface| format!("#iface={iface}"))
-        .unwrap_or_default();
+    let iface = std::env::var("WZ_TEST_GROUP_IFACE").unwrap_or_else(|_| "lo".to_owned());
     (
-        format!("udp/239.255.77.51:{port}{iface}"),
-        format!("udp/239.255.77.52:{port}{iface}"),
+        format!("udp/239.255.77.51:{port}#iface={iface}"),
+        format!("udp/239.255.77.52:{port}#iface={iface}"),
     )
 }
 
@@ -925,7 +1028,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.13:{port}");
+    let endpoint = format!("udp/239.255.77.13:{port}#iface=lo");
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let member = |id: u8| {
@@ -1008,7 +1111,7 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.16:{port}");
+    let endpoint = format!("udp/239.255.77.16:{port}#iface=lo");
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let member = |id: u8| {
@@ -1083,7 +1186,7 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
         .and_then(|probe| probe.local_addr())
         .expect("a free port")
         .port();
-    let endpoint = format!("udp/239.255.77.14:{port}");
+    let endpoint = format!("udp/239.255.77.14:{port}#iface=lo");
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     // Beacons a second apart, so the run's deadline is the look's and not the next JOIN's.

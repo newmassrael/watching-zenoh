@@ -1607,10 +1607,10 @@ pub(crate) unsafe fn order_get(
                     &handle.ext.policy
                 ));
             }
-            // SAFETY: the caller's: a live loan or null, whose text the gate reads first.
-            keyexpr = or_answer!(unsafe {
-                crate::keyexpr::outbound_keyexpr(on.keyexpr, handle.ext.key_gate())
-            });
+            // SAFETY: the caller's: a live loan or null.
+            keyexpr =
+                or_answer!(unsafe { crate::keyexpr::keyexpr_str(on.keyexpr) }
+                    .ok_or(crate::result::Z_EINVAL));
             engine = crate::session::engine_held(handle);
             wire = if !tokens {
                 // SAFETY: the caller's: a live loan.

@@ -4,9 +4,8 @@
 //! A key not in canon form is refused with `Z_EINVAL` where it is made, by the checked view
 //! constructor, and every door that declares or sends a key takes the text of an unchecked view as
 //! it is given, through the exported `z_*` symbols: its form is its maker's to answer for, as
-//! upstream zenoh's `keyexpr::from_str_unchecked` leaves it. A session whose `outbound-key-canon`
-//! policy is on, in a build with the gate, refuses it at the door too. The CONTROL of each door is
-//! the same key in canon form, made the same way, so a refusal is the text's and not the view's.
+//! upstream zenoh's `keyexpr::from_str_unchecked` leaves it. The CONTROL of each door is the same
+//! key in canon form, made the same way, so a refusal is the text's and not the view's.
 //!
 //! Each session listens in the simulated world (`crate::world`) over streams of the program's
 //! transport (`crate::streams`): the doors' judgement of the key is the subject, and no socket
@@ -32,11 +31,11 @@ use wz_capi_pico::abi::z_owned_keyexpr_t;
 use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move, z_config_default,
-    z_config_loan_mut, z_config_move, z_declare_keyexpr, z_declare_publisher, z_declare_subscriber,
-    z_delete, z_internal_keyexpr_check, z_keyexpr_drop, z_keyexpr_move, z_loaned_sample_t,
-    z_owned_bytes_t, z_owned_closure_sample_t, z_owned_config_t, z_owned_publisher_t,
-    z_owned_session_t, z_owned_subscriber_t, z_publisher_drop, z_publisher_move, z_put,
-    z_session_loan, z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_config_loan_mut, z_declare_keyexpr, z_declare_publisher, z_declare_subscriber, z_delete,
+    z_internal_keyexpr_check, z_keyexpr_drop, z_keyexpr_move, z_loaned_sample_t, z_owned_bytes_t,
+    z_owned_closure_sample_t, z_owned_config_t, z_owned_publisher_t, z_owned_session_t,
+    z_owned_subscriber_t, z_publisher_drop, z_publisher_move, z_put, z_session_loan,
+    z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str,
     z_view_keyexpr_from_str_unchecked, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert,
     ZResult, Z_CONFIG_MODE_KEY, Z_OK,
 };
@@ -57,15 +56,8 @@ const NOT_CANON: [&CStr; 4] = [
 /// The control: a key in canon form.
 const CANON: &CStr = c"canon/door/a";
 
-/// A peer of `world` that listens on `streams` and is dialled by nobody, under
-/// `outbound-key-canon = canon`: `None` when the build's domain of the policy does not hold the
-/// value. A build without the doors that state a policy opens its sessions under the build's
-/// default alone.
-unsafe fn open_listening(
-    world: &World,
-    streams: &std::sync::Arc<Streams>,
-    canon: bool,
-) -> Option<Node> {
+/// A peer of `world` that listens on `streams` and is dialled by nobody.
+unsafe fn open_listening(world: &World, streams: &std::sync::Arc<Streams>) -> Node {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
@@ -77,20 +69,7 @@ unsafe fn open_listening(
         Z_OK
     );
     streams.carry(&mut cfg);
-    // A build that does not carry the gate has no such policy to state, and `off` alone.
-    #[cfg(all(feature = "config-policy", feature = "outbound-key-canon"))]
-    let stated = wz_capi_pico::config_policy::zext_config_set_policy(
-        z_config_loan_mut(&mut cfg),
-        c"outbound-key-canon".as_ptr(),
-        if canon { c"on" } else { c"off" }.as_ptr(),
-    ) == Z_OK;
-    #[cfg(not(all(feature = "config-policy", feature = "outbound-key-canon")))]
-    let stated = canon == wz_session_core::policy::SessionPolicy::defaults().outbound_key_canon();
-    if !stated {
-        wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
-        return None;
-    }
-    Some(streams.open_listening(world, &mut cfg))
+    streams.open_listening(world, &mut cfg)
 }
 
 /// A view over `text` made without the check, as a program that asserts its key is canon makes
@@ -101,46 +80,31 @@ unsafe fn unchecked(text: &CStr) -> z_view_keyexpr_t {
     view
 }
 
-/// On a session under each value of `outbound-key-canon` the build's domain holds: each key of
-/// [`NOT_CANON`], which the checked view refuses, is refused by `door` with `Z_EINVAL` where the
-/// session holds its keys to the gate (the policy on, in a build with the gate) and taken as given
-/// where it does not; the CONTROL, [`CANON`] made the same way, is taken by both.
-/// `door` answers its code and lets go of whatever it made.
+/// Each key of [`NOT_CANON`], which the checked view refuses, is taken as given by `door` in an
+/// unchecked one; the CONTROL, [`CANON`] made the same way, is taken too. `door` answers its code
+/// and lets go of whatever it made.
 unsafe fn judged_where_it_is_made(
     name: &str,
     door: impl Fn(&z_owned_session_t, &z_view_keyexpr_t) -> ZResult,
 ) {
-    let mut opened = 0;
-    for canon in [false, true] {
-        let world = World::new();
-        let streams = Streams::new();
-        let Some(session) = open_listening(&world, &streams, canon) else {
-            continue;
-        };
-        opened += 1;
-        let gated = canon && cfg!(feature = "outbound-key-canon");
-        for text in NOT_CANON {
-            let refused = if gated { Z_EINVAL } else { Z_OK };
-            let mut checked: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(
-                z_view_keyexpr_from_str(&mut checked, text.as_ptr()),
-                Z_EINVAL,
-                "{text:?}: the checked view refuses it"
-            );
-            assert_eq!(
-                door(&session, &unchecked(text)),
-                refused,
-                "{name}: {text:?}, outbound-key-canon {canon}"
-            );
-        }
+    let world = World::new();
+    let streams = Streams::new();
+    let session = open_listening(&world, &streams);
+    for text in NOT_CANON {
+        let mut checked: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(
-            door(&session, &unchecked(CANON)),
-            Z_OK,
-            "{name}: CONTROL {CANON:?}, outbound-key-canon {canon}"
+            z_view_keyexpr_from_str(&mut checked, text.as_ptr()),
+            Z_EINVAL,
+            "{text:?}: the checked view refuses it"
         );
-        world.close(session);
+        assert_eq!(door(&session, &unchecked(text)), Z_OK, "{name}: {text:?}");
     }
-    assert!(opened >= 1, "the build's default opens");
+    assert_eq!(
+        door(&session, &unchecked(CANON)),
+        Z_OK,
+        "{name}: CONTROL {CANON:?}"
+    );
+    world.close(session);
 }
 
 unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, _context: *mut c_void) {}
@@ -155,9 +119,8 @@ unsafe fn sample_closure() -> z_owned_closure_sample_t {
     closure
 }
 
-/// A keyexpr declaration takes an unchecked view's text as given; under the gate it refuses one not
-/// in canon form and leaves its destination null. Turned red by `z_declare_keyexpr` judging the
-/// text where no gate does, or reading the key without the gate where one does.
+/// A keyexpr declaration takes an unchecked view's text as given. Turned red by
+/// `z_declare_keyexpr` judging the text.
 #[test]
 fn a_keyexpr_declaration_takes_an_unchecked_key_as_given() {
     let _program = crate::programs::admit();
@@ -332,7 +295,7 @@ fn a_get_and_a_querier_take_an_unchecked_key_as_given() {
 }
 
 /// A liveliness token and a liveliness subscriber are declared on an unchecked view's text as
-/// given. Turned red by either door judging the text where no gate does.
+/// given. Turned red by either door judging the text.
 #[cfg(feature = "liveliness")]
 #[test]
 fn a_liveliness_token_and_subscriber_take_an_unchecked_key_as_given() {

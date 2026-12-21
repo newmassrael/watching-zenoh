@@ -667,6 +667,17 @@ and the engine's `RowRecord` and registry go. `ONE-put`, `ONE-query` and `ONE-se
 the same shape: the door's call parts and records go first (they are second copies with no
 counterpart), then the engine's half of the operation, then the core's owner writes the message.
 
+### 6.4 Shapes measured and closed
+
+Each is a delete that made the api image larger, read against the commit before it:
+
+- `TakenGet::more` folded into the take's cursor, which the last take leaves past every row: +16 B.
+  The flag is read once, beside the take; the cursor is written back through its reference.
+- `Session::hand_ended_gets` folded into `Session::end_gets`, out of line, so no caller tests for an
+  ended get: +176 B.
+- the copy of a held reply's runs written in the loop that keeps them: +624 B against the same loop
+  calling one body, as the six turns of the loop are written out.
+
 ## 7. What is not known
 
 - Every "now" byte is a linked byte of 2026-12-18; every "new" byte is an estimate until each

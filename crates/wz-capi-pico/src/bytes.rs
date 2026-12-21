@@ -393,14 +393,35 @@ impl Block {
     /// returns.
     #[cfg(feature = "admin-space")]
     fn lend_room<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
-        let block = Self::with_room(len, 0)?;
-        // SAFETY: a new block, of one holder, with room for `len` bytes of its own, which are
-        // written before they are read and lent only for the call, which the block outlives.
-        let area = unsafe {
-            core::ptr::write_bytes(block.contents(), 0, len);
+        let block = Self::zeroed(len)?;
+        // SAFETY: a new block, of one holder, whose first `len` bytes are written, lent only for
+        // the call, which the block outlives.
+        Some(use_area(unsafe {
             core::slice::from_raw_parts_mut(block.contents(), len)
-        };
-        Some(use_area(area))
+        }))
+    }
+
+    /// A new block whose first `len` bytes are zero; `None` when there is no room for one.
+    #[cfg(any(feature = "admin-space", feature = "connectivity"))]
+    fn zeroed(len: usize) -> Option<Self> {
+        let block = Self::with_room(len, 0)?;
+        // SAFETY: a new block, of one holder, with room for `len` bytes of its own.
+        unsafe { core::ptr::write_bytes(block.contents(), 0, len) };
+        Some(block)
+    }
+
+    /// The share of the block whose own bytes start at `start`: for a value whose layout has a word
+    /// for its bytes and none for their block ([`ByteBuf::into_start`]).
+    ///
+    /// # Safety
+    /// `start` is where a block's own bytes start, of which the caller holds a share the answer
+    /// takes over.
+    #[cfg(feature = "connectivity")]
+    pub(crate) unsafe fn of_start(start: NonNull<u8>) -> Self {
+        Self {
+            // SAFETY: the caller's: the block's head lies right before its contents.
+            head: unsafe { start.sub(HEAD) }.cast::<BlockHead>(),
+        }
     }
 
     /// A block holding the record of the caller's `len` bytes at `start`, which `release` lets
@@ -796,6 +817,23 @@ impl ByteBuf {
         }
     }
 
+    /// The `len` bytes `fill` writes in a block of their own, handed to it zero.
+    #[cfg(feature = "connectivity")]
+    pub(crate) fn filled(len: usize, fill: impl FnOnce(&mut [u8])) -> Result<Self, NoRoom> {
+        let block = Block::zeroed(len).ok_or(NoRoom)?;
+        // SAFETY: a new block, of one holder, whose first `len` bytes are written, lent only for
+        // the call, which the block outlives.
+        fill(unsafe { core::slice::from_raw_parts_mut(block.contents(), len) });
+        Ok(Self::over(block, len))
+    }
+
+    /// Where the bytes of a payload of one piece start, its share of their block kept by that
+    /// address alone until [`Block::of_start`] takes it over.
+    #[cfg(feature = "connectivity")]
+    pub(crate) fn into_start(self) -> NonNull<u8> {
+        core::mem::ManuallyDrop::new(self).start
+    }
+
     /// A payload holding a copy of `bytes` in a block of its own. Never inlined: every door that
     /// copies the caller's bytes into a payload, a slice or a string calls this one body.
     #[inline(never)]
@@ -1119,8 +1157,9 @@ impl ByteBuf {
 
     /// The `len` bytes at `at` in a block of their own, as a payload of one piece: as many of them
     /// as there are, and a string's NUL after them where `terminated`, which the payload does not
-    /// count. The copy an extraction makes (`z_bytes_to_slice`, `z_bytes_to_string`, each in one
-    /// walk of the pieces as zenoh-pico's `_z_bytes_to_buf`), a lent payload's clone and a join.
+    /// count. The copy a constructor makes of the caller's bytes, an extraction
+    /// (`z_bytes_to_slice`, `z_bytes_to_string`, each in one walk of a chain's pieces as
+    /// zenoh-pico's `_z_bytes_to_buf`), a lent payload's clone and a join.
     /// An empty string starts at a terminator of the library's, as [`Self::text_of`]'s does.
     #[inline(never)]
     fn copy_range(&self, at: usize, len: usize, terminated: bool) -> Result<Self, NoRoom> {
@@ -1133,9 +1172,19 @@ impl ByteBuf {
         }
         let room = len.checked_add(usize::from(terminated)).ok_or(NoRoom)?;
         let mut block = Block::with_room(room, 0).ok_or(NoRoom)?;
-        // SAFETY: a new block, of one holder, with room for `len` bytes of its own, apart from
-        // this payload's.
-        let copied = unsafe { self.copy_to(at, block.contents(), len) };
+        let copied = match self.flat() {
+            // The caller's bytes a constructor copies (`slice_from`) are read here for every
+            // message an application makes, and lie in one piece: they ask for no walk.
+            Some(one) => {
+                let rest = one.get(at..).unwrap_or_default();
+                let run = rest.get(..len).unwrap_or(rest);
+                // SAFETY: a new block, of one holder, with room for `len` bytes of its own.
+                unsafe { block.write(0, run) };
+                run.len()
+            }
+            // SAFETY: as above, the room apart from this payload's bytes.
+            None => unsafe { self.copy_to(at, block.contents(), len) },
+        };
         if terminated {
             // SAFETY: as above, the room counted the terminator after the bytes copied.
             unsafe { block.write(copied, &[0]) };
@@ -3109,6 +3158,13 @@ impl Block {
     pub(crate) fn holders(&self) -> usize {
         self.head().refs.load(Ordering::Relaxed)
     }
+
+    /// Count `holders` of this block, whoever holds it, and answer how many were counted: how a
+    /// test reaches the count past which a share is refused.
+    #[cfg(feature = "connectivity")]
+    pub(crate) fn count_holders(&self, holders: usize) -> usize {
+        self.head().refs.swap(holders, Ordering::Relaxed)
+    }
 }
 
 #[cfg(test)]
@@ -3165,7 +3221,7 @@ pub(crate) mod block_tests {
     }
 
     /// Run `f` with every payload block this thread asks for refused.
-    fn blocks_refused<R>(f: impl FnOnce() -> R) -> R {
+    pub(crate) fn blocks_refused<R>(f: impl FnOnce() -> R) -> R {
         with_blocks(Blocks::Refused, f)
     }
 
@@ -4459,6 +4515,49 @@ pub(crate) mod block_tests {
         assert_eq!(joined.as_slice(), b"abcdefgh");
         drop(lent);
         assert_eq!(writer.piece(1), Some(&b"abcdefgh"[..]), "kept copied");
+    }
+
+    /// A copy of a range holds the same bytes whether the payload is one piece or a chain the range
+    /// crosses: from the range's start, as many as there are, none past the end or for no length,
+    /// and a string's NUL after them, which its length leaves out. Turned red by a copy of one
+    /// piece that starts at the piece and not at the range, or that takes the piece's length for
+    /// the range's (`copy_range`).
+    #[test]
+    fn a_range_of_one_piece_and_of_a_chain_is_copied_alike() {
+        let one = ByteBuf::copy_of(b"abcdef").expect("room");
+        let mut writer = ChainWriter::of(ByteBuf::copy_of(b"ab").expect("room"));
+        writer
+            .append(&ByteBuf::copy_of(b"cdef").expect("room"))
+            .expect("room");
+        let chain = writer.finish();
+        assert_eq!((one.pieces(), chain.pieces()), (1, 2), "CONTROL");
+        for (at, len, want) in [
+            (0, 6, &b"abcdef"[..]),
+            (1, 3, b"bcd"),
+            (2, 2, b"cd"),
+            (4, 9, b"ef"),
+            (6, 1, b""),
+            (9, 1, b""),
+            (3, 0, b""),
+        ] {
+            for (buf, terminated) in [(&one, false), (&one, true), (&chain, false), (&chain, true)]
+            {
+                let made = buf.copy_range(at, len, terminated).expect("room");
+                let of = (at, len, buf.pieces(), terminated);
+                assert_eq!(made.as_slice(), want, "{of:?}");
+                if terminated {
+                    // SAFETY: the copy laid a terminator after its bytes, in its own room or the
+                    // library's static, and `made` lives past the read.
+                    let nul = unsafe { *made.start.as_ptr().add(want.len()) };
+                    assert_eq!(nul, 0, "{of:?}");
+                }
+            }
+        }
+        assert_eq!(
+            one.as_slice(),
+            b"abcdef",
+            "the payload copied is left as it was"
+        );
     }
 
     /// A string made of a chain holds the chain's bytes in one piece of a block of its own and a

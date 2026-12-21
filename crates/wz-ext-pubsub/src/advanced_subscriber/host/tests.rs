@@ -523,14 +523,6 @@ impl wz_capi_port::SessionApi for Script {
         None
     }
 
-    fn filter_facts(
-        &self,
-        _id: FilterId,
-    ) -> Option<core::ptr::NonNull<[u32; wz_session_core::session_tables::FILTER_FACTS_WORDS]>>
-    {
-        None
-    }
-
     fn filter_schema(&self, _id: FilterId) -> Option<wz_capi_port::BytesView> {
         None
     }

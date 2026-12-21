@@ -27,7 +27,7 @@
 //! `is_ack: false` arm populates exactly three slots, all pure functions of the
 //! InitSyn body: `remote_peer_zid` (`body.zid`), `peer_whatami`
 //! (`body.whatami()`), and `inbound_peer_init_caps`
-//! (`PeerInitCaps::from_init_body(body.sn_res, body.batch_size)`).
+//! (`PeerInitCaps::from_init_body` of the body's `s` pair).
 //!
 //! ⚠ THE EXTENSION CHAIN IS NOT AMONG THEM, and checking that is what made
 //! this module possible. The `init_syn_ext` / `init_ack_ext` / `open_syn_ext`

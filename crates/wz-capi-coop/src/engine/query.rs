@@ -430,7 +430,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let staged = stage_answer(
             &of,
-            *answer,
+            answer,
             &mut ReplyTo {
                 engine: self,
                 answer: &record,

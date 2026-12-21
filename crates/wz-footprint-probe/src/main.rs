@@ -23,8 +23,8 @@ use wz::runtime_tokio::session::{
     QueryOptions, QueryableOptions, SubscribeOptions, TokioSession,
 };
 use wz::runtime_tokio::session_glue::{
-    drive_session_until_terminal, EntropySource, KeepAliveConf, OsEntropy, OutboundKeyGate,
-    SessionInitParams, SessionTimeouts, SessionZid, SigningKey, TxQueueConf, WhatAmI,
+    drive_session_until_terminal, EntropySource, KeepAliveConf, OsEntropy, SessionInitParams,
+    SessionTimeouts, SessionZid, SigningKey, TxQueueConf, WhatAmI,
 };
 use wz::runtime_tokio::session_open::{
     dial_endpoint, initiate_and_open_session, DialConfig, DEFAULT_OPEN_TICK_MS,
@@ -73,7 +73,6 @@ fn drawn_zid() -> Result<SessionZid, String> {
 fn client_params(zid: SessionZid, policy: SessionPolicy) -> Result<SessionInitParams, String> {
     let limits = wz::runtime_tokio::limits::SessionLimits::BUILD;
     let tx_queue = TxQueueConf::of_snapshot(&policy, &limits);
-    let key_gate = OutboundKeyGate::of_policy(&policy);
     let cookie_signing_key = SigningKey::from_entropy(&mut OsEntropy)
         .map_err(|e| format!("no OS entropy for the cookie signing key: {e}"))?
         .into();
@@ -93,7 +92,7 @@ fn client_params(zid: SessionZid, policy: SessionPolicy) -> Result<SessionInitPa
         limits,
         cookie_signing_key,
         region: None,
-        key_gate,
+        // Every key is sent as the program holds it, judged where it was made.
     })
 }
 
@@ -269,7 +268,7 @@ mod tests {
         );
     }
 
-    /// The probe opens as a client, at the width and under the key gate its policy states.
+    /// The probe opens as a client, at the width its policy states.
     #[test]
     fn a_client_opens_under_the_policy_it_is_given() {
         let policy = SessionPolicy::defaults();
@@ -278,7 +277,6 @@ mod tests {
         assert_eq!(params.whatami, WhatAmI::Client);
         assert_eq!(params.zid, zid);
         assert_eq!(params.seq_num_res, policy.sn_resolution());
-        assert_eq!(params.key_gate, OutboundKeyGate::of_policy(&policy));
         assert!(params.region.is_none());
     }
 }

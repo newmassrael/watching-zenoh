@@ -1476,28 +1476,19 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
             rows.late_publishers = Some(row);
         }
 
-        // The heartbeat subscription, in the place pico declares it, and degraded rather than
-        // failing when its derived key is one the outbound gate refuses.
+        // The heartbeat subscription, in the place pico declares it.
         if recovery.is_some_and(|c| c.heartbeat()) {
             let keyexpr = detection.ok_or(HostError::Declined(Refusal::KeyTooLong))?;
-            if crate::advanced_ke::adv_ke_is_outbound_safe(keyexpr) {
-                let row = declarer.entity(
-                    engine,
-                    keyexpr,
-                    EntityRole::Heartbeat,
-                    EntityOrder::subscriber(
-                        options.allowed_origin,
-                        SampleOf::<E>::column(subscriber, Side::Heartbeat),
-                    ),
-                )?;
-                rows.heartbeat = Some(row);
-            } else {
-                wz_session_core::diag_warn!(
-                    "advanced subscriber on '{base}': heartbeat recovery was REQUESTED \
-                     but its derived keyexpr '{keyexpr}' is refused by the outbound pico-safety \
-                     gate, so the channel is DEGRADED; the live subscription is unaffected"
-                );
-            }
+            let row = declarer.entity(
+                engine,
+                keyexpr,
+                EntityRole::Heartbeat,
+                EntityOrder::subscriber(
+                    options.allowed_origin,
+                    SampleOf::<E>::column(subscriber, Side::Heartbeat),
+                ),
+            )?;
+            rows.heartbeat = Some(row);
         }
 
         // The detection token, last: a subscriber advertises itself once it can receive.
@@ -1531,8 +1522,8 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
         unsafe { wz_session_core::session_tables::KeyLoan::lent_text(loan) }
     }
 
-    /// Whether the heartbeat channel is actually live: a request that the derived key made
-    /// impossible degrades, and this is the outcome.
+    /// Whether the subscriber holds a heartbeat subscription, which it declares where its
+    /// recovery asks for one.
     pub fn heartbeat_channel_is_live(&self) -> bool {
         self.rows.heartbeat.is_some()
     }

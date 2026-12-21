@@ -133,19 +133,32 @@ fn row(plan: &ArenaPlan, part: &str) -> crate::arena::ArenaRow {
 /// The arena is the sum of its rows' spans, and lending every row from it brings its high-water
 /// mark to its size: the plan the open reserves by is exactly what the rows take. The client
 /// dials an endpoint, whose text is a row as every other part is. A session whose tables take
-/// their memory on use reserves no arena (`tests::on_use`).
+/// their memory on use reserves no arena (`tests::on_use`). Every row holds something, but the rows
+/// of the publishes the one-lock form keeps for its other faces on a session that keeps none
+/// (`held-publish-drop = every-face`).
 #[cfg(not(wz_on_use))]
 #[test]
 fn the_reservation_is_the_plan_and_lending_every_row_fills_it() {
-    let plan = ArenaPlan::of(
-        &client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]),
-        &SessionLimits::defaults(),
-    )
-    .expect("the build's limits lay an arena out");
+    let config = client_config().dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
+    let keeps_none = cfg!(all(wz_one_lock, any(feature = "listen", feature = "group")))
+        && crate::engine::resolve_policy(&config).held_publish_drop()
+            == wz_session_core::policy::HeldPublishDrop::EveryFace;
+    let plan = ArenaPlan::of(&config, &SessionLimits::defaults())
+        .expect("the build's limits lay an arena out");
     let reserved = plan.reserved_bytes().expect("within the address space");
-    assert!(
-        plan.rows().all(|row| row.bytes().is_some_and(|b| b > 0)),
-        "every row holds something: {plan:?}"
+    let empty: Vec<&str> = plan
+        .rows()
+        .filter(|row| row.bytes().is_none_or(|bytes| bytes == 0))
+        .map(|row| row.part())
+        .collect();
+    let kept_by_none: &[&str] = if keeps_none {
+        &["handed leg record", "handed leg places", "handed legs"]
+    } else {
+        &[]
+    };
+    assert_eq!(
+        empty, kept_by_none,
+        "every other row holds something: {plan:?}"
     );
     let mut session =
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
@@ -1179,21 +1192,13 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
-/// The rows of a session's arena that hold its group, and their bytes, in the form of one
-/// thread that reads its faces' changes (`--no-default-features --features
-/// std,group-host,connectivity`, a join life of zenoh-pico's with no `group-join-retry`), where
+/// The rows of a session's arena that hold its group, and their bytes, in the one form
+/// `--no-default-features --features std,group-host,connectivity` (`wz_group_bytes`): one thread
+/// that reads its faces' changes, a join life of zenoh-pico's with no `group-join-retry`, where
 /// each change of the declarations is told at once: the line the group's rows, held in one row,
 /// are held to. Turned red by a row of the group that grows or
 /// shrinks, which moves this line with the commit that moves it.
-#[cfg(all(
-    feature = "group-host",
-    feature = "connectivity",
-    not(feature = "threads"),
-    not(feature = "group-join-retry"),
-    not(wz_on_use),
-    target_os = "linux",
-    target_pointer_width = "64"
-))]
+#[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn the_rows_of_a_sessions_group_take_these_bytes() {
     let plan = sim_plan(&client_config().with(|config| CoopConfig {
@@ -1211,39 +1216,32 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
         [
             ("link group receive record", 1, 32),
             ("link group receive buffers", 1, 2_048),
-            ("group rows", 1, 11_000),
+            ("group rows", 1, 10_968),
         ],
         "the rows that hold the group"
     );
     let bytes: usize = rows.iter().map(|(_, count, entry)| count * entry).sum();
-    assert_eq!(bytes, 13_080, "the bytes of the group's rows");
+    assert_eq!(bytes, 13_048, "the bytes of the group's rows");
 }
 
 /// The bytes each holder of a group's state takes over the simulated world's links, in the form of
 /// `the_rows_of_a_sessions_group_take_these_bytes`, the three held apart first, and their sum:
 /// the line the holders, folded into one row, are held to. Turned red by a holder that grows or
 /// shrinks, which moves this line with the commit that moves it.
-#[cfg(all(
-    feature = "group-host",
-    feature = "connectivity",
-    not(feature = "threads"),
-    not(feature = "group-join-retry"),
-    target_os = "linux",
-    target_pointer_width = "64"
-))]
+#[cfg(all(wz_group_bytes, target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn the_holders_of_a_sessions_group_take_these_bytes() {
     let held = crate::Session::<SimLinks, SetClock>::GROUP_HELD_BYTES;
     assert_eq!(
         held,
         [
-            ("group row", 11_000),
+            ("group row", 10_968),
             ("read slot", 64),
-            ("send part", 24),
+            ("send part", 16),
             ("join", 8),
-            ("session place", 144),
-            ("join row", 1_288),
-            ("transmit state", 1_128),
+            ("session place", 136),
+            ("join row", 1_264),
+            ("transmit state", 1_104),
             ("link cell", 16),
             ("join facts", 64),
             ("row cells", 80),
@@ -1254,7 +1252,7 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
         ]
     );
     let apart: usize = held[..3].iter().map(|(_, bytes)| bytes).sum();
-    assert_eq!(apart, 11_088, "the three held apart");
+    assert_eq!(apart, 11_048, "the three held apart");
 }
 
 /// The rows of the ports a session listens on lie in its arena, laid out with the open's holds

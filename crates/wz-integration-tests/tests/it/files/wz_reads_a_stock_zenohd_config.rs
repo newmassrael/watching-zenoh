@@ -89,7 +89,7 @@ use wz_session_core::json5::{self, Json5Value};
 use wz_session_core::lease::lease_from_wire;
 use wz_session_core::policy::{Original, SessionPolicy};
 use wz_session_core::session_init_params::{
-    KeepAliveConf, LinkRxConf, OutboundKeyGate, SessionInitParams, TxQueueConf,
+    KeepAliveConf, LinkRxConf, SessionInitParams, TxQueueConf,
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
@@ -3714,7 +3714,6 @@ fn instrument_init_params(whatami: WhatAmI, zid: &[u8]) -> SessionInitParams {
             .expect("a key of 32 bytes")
             .into(),
         region: None,
-        key_gate: OutboundKeyGate::Canon,
     }
 }
 

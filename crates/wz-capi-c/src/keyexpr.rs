@@ -62,13 +62,10 @@ impl KeyexprState {
             Self::Own(text) => text,
             #[cfg(feature = "os-host")]
             Self::Declared { hold, .. } => {
-                // SAFETY: the hold was taken of `engine`'s session, which the key keeps standing.
-                let count = unsafe { hold.head() };
-                // SAFETY: the count is a row's of a session of the build's engine type, and the hold
-                // counted there is given back only as the key goes.
-                count.map_or("", |count| unsafe {
-                    crate::session::Engine::key_held(count)
-                })
+                // SAFETY: the hold was taken of `engine`'s session, of the build's engine type, which
+                // the key keeps standing, and it is given back only as the key goes.
+                hold.row_address()
+                    .map_or("", |at| unsafe { crate::session::Engine::key_held(at) })
             }
         }
     }
@@ -348,7 +345,7 @@ unsafe fn substr(s: *const c_char, len: usize) -> Option<&'static str> {
 /// reserved character, bare star mid-chunk — where wz's typed errors would
 /// naturally have mapped onto distinct ones. A drop-in that returned `-2`
 /// would break a caller comparing against `Z_EINVAL`.
-fn canonize(text: &str) -> Result<String, ZResult> {
+pub(crate) fn canonize(text: &str) -> Result<String, ZResult> {
     wz_session_core::keyexpr_canon::canonize_keyexpr_in(
         text,
         wz_session_core::keyexpr_canon::KeyexprDialect::ZenohC,
@@ -734,9 +731,14 @@ pub unsafe extern "C" fn z_keyexpr_relation_to(
 ///
 /// NO separator is inserted — that is what distinguishes this from
 /// [`z_keyexpr_join`], and it is why `demo/` + `example` is the caller's job to
-/// spell. The result is canonized, so a concatenation that produces a
-/// non-canonical form is corrected rather than accepted; one that produces an
-/// ungrammatical form is `Z_EPARSE`.
+/// spell. The result is taken only as it is: one in canon form is the key, and
+/// any other text is refused with `Z_EGENERIC`, as zenoh makes a concatenation
+/// with `OwnedKeyExpr::try_from` (`zenoh/src/api/key_expr.rs` @
+/// `key_expr: OwnedKeyExpr::try_from(format!("{self}{s}"))?,`) and zenoh-c
+/// answers each refusal of it. A `*` meeting a `*` at the seam is refused too,
+/// whatever the result is (`zenoh/src/api/key_expr.rs` @
+/// `if self.ends_with('*') && s.starts_with('*') {`). `Z_EINVAL` for bytes that
+/// are not UTF-8, and `Z_ENULL` for an argument that is not there.
 ///
 /// # Safety
 /// `this_` must be valid and writable; `left` must be null or a valid loaned
@@ -754,23 +756,31 @@ pub unsafe extern "C" fn z_keyexpr_concat(
         }
         unsafe { *this_ = z_owned_keyexpr_t::null_value() };
         // SAFETY: the caller's contract.
-        let (Some(a), Some(b)) = (unsafe { keyexpr_str(left) }, unsafe {
-            substr(right_start, right_len)
-        }) else {
+        let Some(a) = (unsafe { keyexpr_str(left) }) else {
             return Z_ENULL;
         };
-        match canonize(&format!("{a}{b}")) {
-            // SAFETY: `this_` is valid and currently a gravestone.
-            Ok(text) => {
-                unsafe { install_owned(this_, text) };
-                Z_OK
-            }
-            Err(code) => code,
+        if right_start.is_null() {
+            return Z_ENULL;
         }
+        // SAFETY: the caller's contract.
+        let Some(b) = (unsafe { substr(right_start, right_len) }) else {
+            return Z_EINVAL;
+        };
+        let text = format!("{a}{b}");
+        if (a.ends_with('*') && b.starts_with('*')) || require_canonical(&text).is_err() {
+            return crate::result::Z_EGENERIC;
+        }
+        // SAFETY: `this_` is valid and currently a gravestone.
+        unsafe { install_owned(this_, text) };
+        Z_OK
     })
 }
 
 /// Join two keyexprs with a `/` (zenoh-c `z_keyexpr_join`).
+///
+/// The joined text is canonized, and one no canonizing makes a key of is `Z_EGENERIC`: zenoh-c
+/// answers every refusal of a join with it, where its constructors answer `Z_EINVAL`
+/// (`src/keyexpr.rs` @ `match left.join(right.as_str()) {`, 1.10.2).
 ///
 /// # Safety
 /// `this_` must be valid and writable; both keyexprs must be null or valid
@@ -797,7 +807,7 @@ pub unsafe extern "C" fn z_keyexpr_join(
                 unsafe { install_owned(this_, text) };
                 Z_OK
             }
-            Err(code) => code,
+            Err(_) => crate::result::Z_EGENERIC,
         }
     })
 }
@@ -1204,6 +1214,7 @@ fn undeclared_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::Z_EGENERIC;
 
     /// The substring constructor stops at `len` rather than at a NUL — the
     /// property `z_get.c` depends on when it points at the middle of a
@@ -1256,6 +1267,92 @@ mod tests {
             // A bitwise copy of a view is as good as the original: nothing in it is owned.
             let copy = std::ptr::read(&view);
             assert_eq!(keyexpr_str(z_view_keyexpr_loan(&copy)), Some("demo/x/b"));
+        }
+    }
+
+    /// A concatenation is taken only as it is, as zenoh-c takes it: a result in canon form is the
+    /// key, and one that is not is refused with `Z_EGENERIC` and the destination left null, never
+    /// rewritten. A `*` meeting a `*` at the seam is refused even where the result is canon, and
+    /// bytes that are not UTF-8 are `Z_EINVAL`. A join canonizes what it makes.
+    /// Turned red by a concatenation that canonizes its result, that keeps one not in canon form,
+    /// or that drops the seam rule, and by a join that refuses what it could canonize.
+    #[test]
+    fn a_concatenation_is_taken_only_as_it_is_and_a_join_is_canonized() {
+        // SAFETY: the views alias literals, each key is a live local, and each key made is dropped
+        // once.
+        unsafe {
+            let concat = |left: &CStr, right: &[u8]| {
+                let mut view = z_view_keyexpr_t::null_value();
+                assert_eq!(z_view_keyexpr_from_str(&mut view, left.as_ptr()), Z_OK);
+                let mut made = z_owned_keyexpr_t::null_value();
+                let rc = z_keyexpr_concat(
+                    &mut made,
+                    z_view_keyexpr_loan(&view),
+                    right.as_ptr().cast(),
+                    right.len(),
+                );
+                let text = keyexpr_str(z_keyexpr_loan(&made)).map(str::to_owned);
+                z_keyexpr_drop((&mut made as *mut z_owned_keyexpr_t).cast());
+                (rc, text)
+            };
+            for (left, right, whole) in [
+                (c"a/b", "c", "a/bc"),
+                (c"a/b", "/c", "a/b/c"),
+                (c"a/*", "/b", "a/*/b"),
+                (c"a/b", "/**/c/*", "a/b/**/c/*"),
+            ] {
+                assert_eq!(
+                    concat(left, right.as_bytes()),
+                    (Z_OK, Some(whole.to_owned())),
+                    "{whole}"
+                );
+            }
+            for (left, right) in [
+                (c"a/**", "/*"),
+                (c"a/b", "/$*"),
+                (c"a/b", "//c"),
+                (c"a/b", "/"),
+                (c"a/*", "*/b"),
+            ] {
+                assert_eq!(
+                    concat(left, right.as_bytes()),
+                    (Z_EGENERIC, None),
+                    "{left:?} and {right}"
+                );
+            }
+            assert_eq!(concat(c"a/b", b"/\xff"), (Z_EINVAL, None));
+
+            let mut left = z_view_keyexpr_t::null_value();
+            let mut right = z_view_keyexpr_t::null_value();
+            assert_eq!(z_view_keyexpr_from_str(&mut left, c"a/**".as_ptr()), Z_OK);
+            assert_eq!(z_view_keyexpr_from_str(&mut right, c"*".as_ptr()), Z_OK);
+            let mut made = z_owned_keyexpr_t::null_value();
+            assert_eq!(
+                z_keyexpr_join(
+                    &mut made,
+                    z_view_keyexpr_loan(&left),
+                    z_view_keyexpr_loan(&right)
+                ),
+                Z_OK
+            );
+            assert_eq!(keyexpr_str(z_keyexpr_loan(&made)), Some("a/*/**"));
+            z_keyexpr_drop((&mut made as *mut z_owned_keyexpr_t).cast());
+
+            // A key no canonizing makes one of, which an unchecked view alone can hold.
+            let mut ill_formed = z_view_keyexpr_t::null_value();
+            z_view_keyexpr_from_str_unchecked(&mut ill_formed, c"a//b".as_ptr());
+            for (left, right) in [(&left, &ill_formed), (&ill_formed, &right)] {
+                let mut made = z_owned_keyexpr_t::null_value();
+                assert_eq!(
+                    z_keyexpr_join(
+                        &mut made,
+                        z_view_keyexpr_loan(left),
+                        z_view_keyexpr_loan(right)
+                    ),
+                    Z_EGENERIC
+                );
+                assert!(!z_internal_keyexpr_check(&made), "nothing is left behind");
+            }
         }
     }
 

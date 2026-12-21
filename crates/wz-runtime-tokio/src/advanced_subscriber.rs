@@ -1238,20 +1238,9 @@ pub struct AdvancedSubscriber<
 
 #[cfg(feature = "ext-pubsub-advanced-recovery")]
 impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
-    /// Whether the heartbeat-driven retransmission channel is actually LIVE.
-    ///
-    /// R311y544. `RecoveryConfig::heartbeat` is a REQUEST; this is the
-    /// OUTCOME. They can differ: [`declare_with_options`](Self::declare_with_options)
-    /// degrades rather than failing when the derived `<base>/@adv/pub/**`
-    /// keyexpr is refused by wz's outbound pico-safety gate, because the live
-    /// subscription is the contract and the recovery channels are an
-    /// enhancement.
-    ///
-    /// Before this accessor existed the degradation was SILENT, and the only
-    /// thing observable about it was an argv flag echoed back into a log line —
-    /// which reads as "heartbeat is on" whether or not any heartbeat subscriber
-    /// exists. Callers that need the enhancement (and every fixture asserting
-    /// it) must read this, not the request.
+    /// Whether this subscriber holds a heartbeat subscription, which
+    /// [`declare_with_options`](Self::declare_with_options) declares where its
+    /// recovery asks for one.
     pub fn heartbeat_channel_is_live(&self) -> bool {
         self._heartbeat_sub.is_some()
     }
@@ -2093,36 +2082,8 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         // 1053-1145). Callback-driven (no task); the GET re-enters Session::query
         // OUTSIDE the state lock, the sample-driven re-entrancy discipline.
         //
-        // R311y543 — and it DEGRADES rather than failing. The derived keyexpr
-        // is `<base>/@adv/pub/**`, so a base ending in `**` — which is upstream
-        // `z_advanced_sub.c`'s own default, `demo/example/**` — produces the
-        // `**` + literal + `*`-shape shape wz's outbound gate refuses because it
-        // SIGABRTs a real zenoh-pico peer (R299 bug #3 / R300). Until now that
-        // refusal came back through `?` and took the LIVE subscription with it:
-        // `SharedSession::declare_advanced_subscriber` swallows a failed declare
-        // with `if let Ok(sub)`, so a C program subscribing on `demo/example/**`
-        // through either ABI got NO subscriber at all and received nothing,
-        // where the real `libzenohc.so` receives every sample. Measured, on the
-        // wire, against a real zenoh-pico advanced publisher.
-        //
-        // R311y544 — "the gate is not the thing to weaken", this comment used to
-        // continue, "the keyexpr it refuses really does crash a pico peer". That
-        // was the unmeasured half. The gate WAS the thing to fix: only a
-        // ONE-byte chunk holds pico's `in_big_wild` window open and `@adv` is
-        // four, so the derived form was never in the bug family. Measured
-        // against a real `_z_keyexpr_canonize` in a subprocess
-        // (`layer3_keyexpr_canon`), and end to end against a live zenoh-pico
-        // peer (`apfull_double_star_adv_keyexpr_does_not_crash_a_real_pico_peer`).
-        //
-        // The evidence was already in the tree: the QUERY emit path carries no
-        // pico-safety check, so the history GET for the same base has been
-        // sending `<base>/@adv/**` to real picos all along, and their cache
-        // queryables have been answering it.
-        //
-        // The degrade path stays as a guard for a future derivation that reopens
-        // the window — but it is no longer SILENT. It warns, and
-        // `heartbeat_channel_is_live` reports the outcome so a caller can tell a
-        // live channel from an amputated one.
+        // Declared whatever the base: `@adv` after a `**`-tailed base is a key like any
+        // other, and the history GET for the same base sends its twin.
         //
         // ⚠ DEFINED HERE AND RUN LATER, after the history query and the
         // late-publisher subscription. zenoh-pico declares the heartbeat
@@ -2132,85 +2093,61 @@ impl<R: SessionRuntime, T: TimeSource> AdvancedSubscriber<R, T> {
         // period, and the GET in flight is gated by its own pending state.
         let declare_heartbeat =
             || -> Result<Option<Held<Subscriber<R>>>, AdvancedSubscribeError> {
-                Ok(
-                    if heartbeat
-                        && crate::advanced_ke::adv_ke_is_outbound_safe(
-                            &crate::advanced_ke::publisher_detection_ke(&base_keyexpr),
-                        )
-                    {
-                        let hb_state = Arc::clone(&state);
-                        let hb_clock = Arc::clone(session.clock());
-                        let hb_pending = Arc::clone(&pending);
-                        let hb_session = session.downgrade();
-                        let hb_base = base_keyexpr.clone();
-                        let hb_keyexpr = crate::advanced_ke::publisher_detection_ke(&base_keyexpr);
-                        let hb_form = form_of(forms.as_ref(), |f| f.heartbeat(&hb_keyexpr));
-                        Some(declare_subscription(
-                            session,
-                            &hb_keyexpr,
-                            &hb_form,
-                            // R311y96 — the heartbeat sub shares the live sub's origin knob.
-                            SubscribeOptions::default().with_allowed_origin(sub_origin),
-                            move |hb_view: &SampleRef<'_>| {
-                                if hb_view.kind != SampleKind::Put {
-                                    return;
-                                }
-                                // R2552 — SEQUENCED ONLY, and here that is INHERENT rather
-                                // than deferred: a heartbeat's payload IS a sequence number
-                                // (`z_deserialize::<u32>` below) and a timestamped
-                                // publisher has none to send, so a `uhlc` token on this
-                                // path would be a beacon with nothing to beacon.
-                                let Some(AdvPublisherSource::Sequenced { zid, eid }) =
-                                    parse_heartbeat_source(
-                                        AdvancedContract::Zenoh,
-                                        hb_view.keyexpr,
-                                    )
-                                else {
-                                    return;
-                                };
-                                let Ok(hb_sn) = z_deserialize::<u32>(hb_view.payload) else {
-                                    return;
-                                };
-                                let request = lock_state(&hb_state).handle_heartbeat(
-                                    &zid,
-                                    eid,
-                                    hb_sn,
-                                    hb_clock.now_monotonic_ms(),
-                                );
-                                if let Some(request) = request {
-                                    if let Some(hb_session) = hb_session.upgrade() {
-                                        issue_recovery_query(
-                                            &hb_session,
-                                            &hb_state,
-                                            &hb_pending,
-                                            &hb_base,
-                                            request,
-                                            dest,
-                                            timeout_ms,
-                                        );
-                                    }
-                                }
-                            },
-                        )?)
-                    } else {
-                        // R311y544 — and it SAYS SO. A degradation nobody can observe is
-                        // indistinguishable from a working channel: the demo's declare log
-                        // reports the argv flag, so `recovery_heartbeat=true` printed
-                        // happily through the whole window in which no heartbeat subscriber
-                        // was ever declared. See [`Self::heartbeat_channel_is_live`].
-                        if heartbeat {
-                            log::warn!(
-                                "advanced subscriber on '{base_keyexpr}': heartbeat recovery was \
-                     REQUESTED but its derived keyexpr '{}' is refused by the outbound \
-                     pico-safety gate, so the channel is DEGRADED — the live \
-                     subscription is unaffected, heartbeat-driven retransmission is not \
-                     available",
-                                crate::advanced_ke::publisher_detection_ke(&base_keyexpr),
+                Ok(if heartbeat {
+                    let hb_state = Arc::clone(&state);
+                    let hb_clock = Arc::clone(session.clock());
+                    let hb_pending = Arc::clone(&pending);
+                    let hb_session = session.downgrade();
+                    let hb_base = base_keyexpr.clone();
+                    let hb_keyexpr = crate::advanced_ke::publisher_detection_ke(&base_keyexpr);
+                    let hb_form = form_of(forms.as_ref(), |f| f.heartbeat(&hb_keyexpr));
+                    Some(declare_subscription(
+                        session,
+                        &hb_keyexpr,
+                        &hb_form,
+                        // R311y96 — the heartbeat sub shares the live sub's origin knob.
+                        SubscribeOptions::default().with_allowed_origin(sub_origin),
+                        move |hb_view: &SampleRef<'_>| {
+                            if hb_view.kind != SampleKind::Put {
+                                return;
+                            }
+                            // R2552 — SEQUENCED ONLY, and here that is INHERENT rather
+                            // than deferred: a heartbeat's payload IS a sequence number
+                            // (`z_deserialize::<u32>` below) and a timestamped
+                            // publisher has none to send, so a `uhlc` token on this
+                            // path would be a beacon with nothing to beacon.
+                            let Some(AdvPublisherSource::Sequenced { zid, eid }) =
+                                parse_heartbeat_source(AdvancedContract::Zenoh, hb_view.keyexpr)
+                            else {
+                                return;
+                            };
+                            let Ok(hb_sn) = z_deserialize::<u32>(hb_view.payload) else {
+                                return;
+                            };
+                            let request = lock_state(&hb_state).handle_heartbeat(
+                                &zid,
+                                eid,
+                                hb_sn,
+                                hb_clock.now_monotonic_ms(),
                             );
-                        }
-                        None
-                    },
-                )
+                            if let Some(request) = request {
+                                if let Some(hb_session) = hb_session.upgrade() {
+                                    issue_recovery_query(
+                                        &hb_session,
+                                        &hb_state,
+                                        &hb_pending,
+                                        &hb_base,
+                                        request,
+                                        dest,
+                                        timeout_ms,
+                                    );
+                                }
+                            }
+                        },
+                    )?)
+                } else {
+                    None
+                })
             };
 
         // R311y86 — the startup history GET: fire it AFTER the live subscriber is

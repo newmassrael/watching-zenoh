@@ -108,7 +108,6 @@ fn unicast_params(
         limits: *limits,
         cookie_signing_key: cookie_signing_key.into(),
         // The host baseline's gate, so both run the scenarios under one key rule.
-        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     })
 }
 

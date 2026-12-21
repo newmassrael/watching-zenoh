@@ -227,11 +227,9 @@ pub struct AdvancedPublisherOptions {
     /// multi-chunk, matching the subscriber side's long-standing shape.
     ///
     /// ⚠ A value makes the derived `@adv` expression depend on caller input, so
-    /// it is validated at declare time: a chunk that would not survive
-    /// canonisation is refused as
-    /// [`AdvancedPublisherError::InvalidAdvKeyexpr`] rather than put on the
-    /// wire. That check already guarded this expression; this field is the
-    /// first thing that gives it a subject.
+    /// it is judged at declare time: a text that is no key expression in canon
+    /// form is refused as [`AdvancedPublisherError::InvalidAdvKeyexpr`] rather
+    /// than put on the wire.
     pub publisher_detection_metadata: Option<String>,
     /// Gate each link that comes up after the declaration on the publisher's cache: the link
     /// takes none of the publisher's puts until the cache's queryable has returned from a query
@@ -415,11 +413,8 @@ pub enum AdvancedPublisherError {
     /// `uhlc` discriminator, so a subscriber de-duplicating on those timestamps
     /// was told they were HLC-quality when they were not.
     TimestampingDisabled,
-    /// R2559 — the derived `@adv` key expression is not safe to put on the
-    /// wire: it either does not parse as a key expression, or it carries the
-    /// R299 bug-3 shape that zenoh-pico's canonizer aborts on (a peer
-    /// application that canonizes or joins the received key, not the receive
-    /// path itself — see the witness test for the measured caller set).
+    /// The derived `@adv` text is no key expression: the base or the caller's
+    /// detection metadata is not one in canon form.
     ///
     /// Upstream cannot reach this state at all. Its suffix is assembled from
     /// already-validated `KeyExpr` values by `Div`
@@ -429,23 +424,12 @@ pub enum AdvancedPublisherError {
     /// itself. wz takes the base as `impl Into<String>`, so the invalid state is
     /// representable here and has to be refused somewhere.
     ///
-    /// ⚠ IT USED TO BE REFUSED ONLY BY A CONFIGURATION ACCIDENT, which is the
-    /// measurement that put this variant here. The DECLARE seam gates what it
-    /// is handed
-    /// (`crates/wz-session-core/src/session_actions.rs` @ `check_outbound_keyexpr_pico_safe(suffix)?;`),
-    /// so the cache queryable and the liveliness token both refused. The beacon
-    /// is a PUSH, and no `send_push_*` seam carries that gate — so with
-    /// detection off and a heartbeat on, the SAME base string declared `Ok`,
-    /// published `Ok`, and answered `true` from
-    /// `PublisherBlock::emit_heartbeat_once`. Two configurations of one
-    /// publisher gave two answers about one string, and the beacon-only arm gave
-    /// the wrong one silently.
-    ///
-    /// ⚠ MEASURED, because the obvious reading is wrong: that beacon publish was
-    /// not failing and having its error dropped. There was no error. A session's
-    /// publish answers `Ok` on an ill-formed keyexpr, so the beacon put a
-    /// non-expression on the wire and no caller could learn it.
-    InvalidAdvKeyexpr(wz_session_core::keyexpr_canon::OutboundKeyexprError),
+    /// Judged for every configuration at once: no send judges a key, so a
+    /// publisher that only beacons would put a text that is no key expression
+    /// on the wire where one with a cache or a token, whose declarations make a
+    /// key of the same text, is refused. A session's publish judges no key, so
+    /// no caller would learn it.
+    InvalidAdvKeyexpr(wz_session_core::keyexpr_canon::KeyexprRefusal),
     /// The host the publisher was declared on could not declare one of its
     /// entities, for a reason of its own — a key table out of ids, say: which
     /// entity, and the result code the host's C ABI gave for it. A runtime
@@ -560,10 +544,11 @@ impl PublisherPlan {
             zid,
             qos,
         };
-        // The declare seam's own predicate, for every configuration at once: the beacon is a push,
-        // which no send seam checks. The entity id is digits and cannot change whether the key
-        // parses, so it is read at id 0 before the publisher that takes the id is declared.
-        wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&plan.adv_keyexpr(0))
+        // The publisher's keys are made here, of the caller's texts, so their form is judged here:
+        // the derived key holds the base and the metadata whole. The entity id is digits and cannot
+        // change whether the key parses, so it is read at id 0 before the publisher that takes the
+        // id is declared.
+        wz_session_core::keyexpr_canon::validate_keyexpr(&plan.adv_keyexpr(0))
             .map_err(AdvancedPublisherError::InvalidAdvKeyexpr)?;
         Ok(plan)
     }

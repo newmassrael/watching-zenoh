@@ -337,7 +337,7 @@ impl ChainRules {
     /// `let (u, ext) = extension::read(reader, "Reply", ext)?;`). Inlined, so a build of one value
     /// asks only the carrier.
     #[inline(always)]
-    const fn refuses_every_entry(self, carrier: ExtCarrier) -> bool {
+    pub(crate) const fn refuses_every_entry(self, carrier: ExtCarrier) -> bool {
         matches!(carrier, ExtCarrier::Zenoh(ZenohBody::Reply))
             && matches!(self.reply.get(), ReplyExtChain::Refuse)
     }

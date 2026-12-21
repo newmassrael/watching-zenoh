@@ -443,9 +443,8 @@ mod test_fixtures;
 // R311fd — the re-export is UNCONDITIONAL (was `#[cfg(feature =
 // "keyexpr-canon")]` per R311cf's intent to gate the canonicalization
 // mirror). That gate became inconsistent and broke composability: the
-// R311o type-ungating cascade made `OutboundKeyexprError` unconditional
-// (it is wrapped by the always-present `LivelinessAliasError::Invalid
-// Keyexpr` variant, and `session.rs` imports it unconditionally), so the
+// refusal of a text that is no key expression is carried by the
+// always-present `LivelinessAliasError::InvalidKeyexpr` variant, so the
 // keyexpr_canon *types* are foundational by signature-stability. The
 // backing module is also always present: wz-runtime-tokio enables
 // `wz-session-core/alloc` unconditionally (Cargo.toml — tokio is AP-only,

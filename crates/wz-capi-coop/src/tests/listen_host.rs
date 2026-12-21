@@ -214,6 +214,15 @@ fn known_kept_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
     filter
 }
 
+/// Wait for `listener`'s reads to have taken `takes` units off their links
+/// (`Takes::pump_reads`): the control of a run of puts, one take a put at least. A step counts
+/// what it took once the callbacks of what it read returned, so a put heard may not be counted yet.
+fn until_taken(listener: &Engine, takes: usize) {
+    until("one take a put at least", || {
+        listener.takes.pump_reads.load(Ordering::SeqCst) >= takes
+    });
+}
+
 /// One put on [`QUIET`] from `peer`.
 fn put(peer: &Engine) {
     put_on(peer, QUIET);
@@ -395,8 +404,7 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
     }
     until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
-    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    until_taken(&listener, takes + PUTS);
     assert!(
         turns * 4 < PUTS,
         "the faces were turned {turns} times for {PUTS} batches"
@@ -446,8 +454,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     }
     until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
-    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    until_taken(&listener, takes + PUTS);
     assert!(
         turns * 4 < PUTS,
         "the face was turned {turns} times for {PUTS} batches"
@@ -537,8 +544,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
     }
     until_pass_ended(&listener);
     let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
-    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
-    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    until_taken(&listener, takes + PUTS);
     assert!(
         turns * 4 < PUTS,
         "the face was turned {turns} times for {PUTS} batches with a chain staged"
@@ -703,6 +709,7 @@ fn seat_waits_over_puts(listen: &str) -> (usize, usize) {
     }
     until_pass_ended(&listener);
     let seat = listener.takes.waits_past_look.load(Ordering::SeqCst) - seat;
+    until_taken(&listener, takes + SEAT_PUTS);
     let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
     (seat, takes)
 }
@@ -811,17 +818,17 @@ fn assert_polls_spent(arrival: &Arrival) {
     );
 }
 
-/// A `udp/` source arriving during a listener's quiet read is taken at once, with no wake of the
-/// port's own: its first datagram comes on the socket the quiet read waits on, which the port and
-/// the quiet face's link share; the face's read takes it into the port's book, and its link then
-/// waits for the port as for a buffer (`SessionDatagramLink::waits_for_buffer`), so the next pass
-/// gives way to one gathered anew, where the port names no wait and is asked. The second face
-/// stands in well under the read's wait bound of 10 s, and no wait spends that bound. A wait a
-/// timer of the faces bounds may end with nothing found meanwhile, so the bound is read off the
-/// time taken, not off the waits that found nothing. CONTROL: the quiet read under way ended at
-/// the socket's readiness. Turned red by a link that does not wait for the source its read sorted
-/// (`StreamFlow::waits_for_buffer`), a port that names its socket meanwhile
-/// (`DatagramPort::input_wait`): the port is then asked only once the bound is spent.
+/// A `udp/` source arriving during a listener's quiet read is taken before that read's bound ends,
+/// with no wake of the port's own: its first datagram comes on the socket the quiet read waits on,
+/// which the port and the quiet face's link share, and the pass that found it asks the port. A
+/// source the face's read sorts into the port's book with the port not asked after it is taken by
+/// the next pass, as the port then names no wait and is asked at each step
+/// (`DatagramPort::asked_when_ready`). The event read is the second client's open: a source left to
+/// the bound, which is longer than that client waits for its answer, has it refused. CONTROL: the
+/// quiet read under way ended at the socket's readiness. Turned red by a pass that asks no port for
+/// its wait's find (`Session::mark_found`) beside a port asked only once its socket is ready while
+/// it holds a source (`DatagramPort::input_wait`, `DatagramPort::asked_when_ready`), each covering
+/// for the other alone.
 // The seat's quiet read of an established face, which no read makes where the team's threads
 // own the faces (`owners`).
 #[cfg(all(feature = "udp-listen", not(wz_owners)))]
@@ -829,32 +836,72 @@ fn assert_polls_spent(arrival: &Arrival) {
 fn a_udp_source_arriving_during_a_quiet_read_is_taken_at_once() {
     let arrival = connection_arriving_during_a_quiet_read("udp/127.0.0.1:0");
     assert!(
-        arrival.took < Duration::from_secs(2),
-        "the second face stood after {:?}, a quiet read's bound of 10 s near",
-        arrival.took
-    );
-    assert_eq!(arrival.bound_ends, 0, "a quiet read spent its bound");
-    assert!(
         arrival.ready > 0,
         "CONTROL: the quiet read under way ended at the socket's readiness"
     );
     assert_polls_spent(&arrival);
 }
 
+/// A read of a quiet face whose link holds input already makes no wait, so it is counted as none
+/// and as no poll: the input is there to be read. A `udp/` port's accept reads the socket its
+/// links share, so a peer's next datagram is held for its link before any wait finds it. The face
+/// is quiet all the while. CONTROL: the face was found quiet and its quiet read was waiting. Turned
+/// red by a pass that notes a wait for a read that found input held (`Session::pump_wait`).
+// The seat's quiet read of an established face, which no read makes where the team's threads
+// own the faces (`owners`).
+#[cfg(not(wz_owners))]
+#[test]
+fn a_read_of_input_held_already_is_no_quiet_wait_and_no_poll() {
+    const READS: usize = 16;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 300;
+        config.lease_ms = 60_000;
+    });
+    let peer = client(&endpoint, 0xc1);
+    until("the client's face", || listener.faces_up() == 1);
+    until("CONTROL: the face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("CONTROL: the quiet read waiting", || {
+        in_quiet_wait(&listener)
+    });
+    let takes = &listener.takes;
+    let load = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let waits = || {
+        (
+            load(&takes.quiet_waits_begun),
+            load(&takes.quiet_zero_waits),
+        )
+    };
+    let held = load(&takes.held_input_reads);
+    takes.input_held.store(true, Ordering::SeqCst);
+    // The wait under way came back once a read after it found the input held.
+    until("a read of the input held", || {
+        load(&takes.held_input_reads) > held
+    });
+    let (before, held) = (waits(), load(&takes.held_input_reads));
+    until("the reads of the input held", || {
+        load(&takes.held_input_reads) >= held + READS
+    });
+    let (after, quiet) = (waits(), listener.quiet_faces());
+    takes.input_held.store(false, Ordering::SeqCst);
+    assert_eq!(quiet, 1, "CONTROL: the face stayed quiet");
+    assert_eq!(
+        after, before,
+        "quiet waits begun, and those bounded at nothing, by {READS} reads of input held already"
+    );
+    drop(peer);
+}
+
 /// What a listener's quiet reads did while a second client dialled it
 /// ([`connection_arriving_during_a_quiet_read`]): the waits that ended with nothing found and
-/// with something, those that spent the read's bound, and the time the second face took to stand.
-/// The bound and the time are read by the `udp/` case alone.
+/// with something, its polls, and its due words found to be read anew.
 #[cfg(not(wz_owners))]
 struct Arrival {
     at_deadline: usize,
     ready: usize,
     polls: usize,
     rearms_read: usize,
-    #[cfg(feature = "udp-listen")]
-    bound_ends: usize,
-    #[cfg(feature = "udp-listen")]
-    took: Duration,
 }
 
 /// A second client dialling a listener on `listen` whose one face is quiet, while the quiet read
@@ -908,10 +955,6 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
         ends(&listener.takes.quiet_zero_waits),
         ends(&listener.takes.rearms_read),
     );
-    #[cfg(feature = "udp-listen")]
-    let bound_ends = ends(&listener.takes.bound_ends);
-    #[cfg(feature = "udp-listen")]
-    let dialled = Instant::now();
     let second = client(&endpoint, 0xc2);
     until("the second client's face", || listener.faces_up() == 2);
     // Read once the read task waits again for a time: the polls bounded at nothing before have
@@ -924,10 +967,6 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
         ready: ends(&listener.takes.quiet_ends_ready) - ready,
         polls: ends(&listener.takes.quiet_zero_waits) - polls,
         rearms_read: ends(&listener.takes.rearms_read) - rearms_read,
-        #[cfg(feature = "udp-listen")]
-        bound_ends: ends(&listener.takes.bound_ends) - bound_ends,
-        #[cfg(feature = "udp-listen")]
-        took: dialled.elapsed(),
     };
     drop(second);
     drop(first);
@@ -1457,9 +1496,8 @@ impl Work {
 /// `return (size_t)send(sock._fd, ptr, len, MSG_NOSIGNAL);`). wz's side makes the one wait, the one
 /// wake, the one read, the one write and the one try of the face's read slot; its takes of the
 /// session's lock are the dispatch of the sample and the put's decision, beside zenoh-pico's takes
-/// of its session's mutex and its transmit mutex, and its wait's on a session that listens, whose
-/// ports' entries the wait reads (`LISTENING_TRIP`): one that holds no port waits with nothing held
-/// (`Session::own_wait`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
+/// of its session's mutex and its transmit mutex, and its wait takes none, on the side that listens too,
+/// whose ports' entries the last wait left in its rows (`ReaderOwn::kept_ms`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
 /// a steady trip repeats the Push kept on its key and is handed with nothing of the session held
 /// (`Session::begin_repeat`). The read
 /// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),
@@ -1475,13 +1513,6 @@ const ONE_TRIP: Work = Work {
     slots: 1,
     turns: 0,
     dues: 0,
-};
-
-#[cfg(all(not(wz_one_lock), not(wz_owners)))]
-/// [`ONE_TRIP`] on the side that listens, whose wait takes the session's lock for its ports.
-const LISTENING_TRIP: Work = Work {
-    takes: ONE_TRIP.takes + 1,
-    ..ONE_TRIP
 };
 
 #[cfg(all(not(wz_one_lock), not(wz_owners)))]
@@ -1516,8 +1547,8 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 #[cfg(not(wz_one_lock))]
 /// A steady round trip costs each side what zenoh-pico's costs it in waits, wakes, reads, writes
 /// and tries of the face's read slot, one each, with no face turned whole and no wait run to its
-/// bound ([`ONE_TRIP`], [`LISTENING_TRIP`]), and after its callback returned the listener's read task
-/// takes the session's lock once, for its next wait (`Session::seat_wait`), and the client's never. A listener answers each
+/// bound ([`ONE_TRIP`]), and after its callback returned neither read task takes the session's lock, its next
+/// wait included (`Session::seat_wait`). A listener answers each
 /// sample on [`PING`] with a put on [`PONG`] from its callback; a client asks and hears the
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
@@ -1615,14 +1646,14 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     for trip in 0..TRIPS {
         let (asked, answered) = round_trip(&ping, &pong, &heard);
         assert_eq!(asked, ONE_TRIP, "trip {trip}: the asking side");
-        assert_eq!(answered, LISTENING_TRIP, "trip {trip}: the answering side");
+        assert_eq!(answered, ONE_TRIP, "trip {trip}: the answering side");
         assert_eq!(
             (
                 ping.takes.core.load(Ordering::SeqCst) - ping_after.load(Ordering::SeqCst),
                 pong.takes.core.load(Ordering::SeqCst) - pong_after.load(Ordering::SeqCst),
             ),
-            (0, 1),
-            "trip {trip}: a read task took the session's lock after its callback returned other than for its ports' wait"
+            (0, 0),
+            "trip {trip}: a read task took the session's lock after its callback returned"
         );
     }
     assert_eq!(
@@ -5068,11 +5099,12 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
 
 /// A get's leg the request's write finds refused while its face keeps its link is taken back by the
 /// write's report alone, by the face's place: no loss of the face clears that place, so only the
-/// report (`GetSend::told`, then `SessionTables::unsent_leg`) lets the get end at the other
+/// report (`GetSend::told`, then `SessionTables::settle_get_issue`) lets the get end at the other
 /// face's Final, long before its deadline; the get counts the other face's leg alone, ends once,
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
-/// red by a refused write left unreported (the get then stands until its deadline, past the wait)
-/// or by a leg counted issued that its link refused.
+/// red by a refused write left unreported (the get then stands until its deadline, past the wait),
+/// by a leg counted issued that its link refused, or, where the row counts its Finals and the build
+/// has groups, by the issue's own leg taken back of a get that asked no group (`asks_groups`).
 // A plan's write, and the request's write after the take under each face's own place, are told
 // no refusal by the test's, so the face keeps its link; the send lock's write reads it as its
 // link's own, which ends the link where a refusal excludes.

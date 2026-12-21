@@ -354,12 +354,7 @@ impl QuerierHandle {
         wz_session_core::wire_id::EntityId,
     )> {
         let engine = self.engine.hold()?;
-        let eid = self.filter.facts(&engine).map_or(0, |words| {
-            // SAFETY: the words lie in the filter's row, which stands while the querier does, and
-            // were written whole at its declaration, before anything could read them.
-            let [eid] = unsafe { words.as_ptr().read() };
-            eid
-        });
+        let eid = self.facts(&engine).map_or(0, FilterFacts::entity);
         Some((engine, eid))
     }
 }

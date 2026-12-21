@@ -882,12 +882,6 @@ unsafe fn declare_advanced_publisher(
         return Z_ENULL;
     };
     let ke = ke.to_owned();
-    // The same outbound canon gate every declare in this crate hoists: the
-    // per-face declare is best-effort, so a per-face reject would be
-    // swallowed and the call would report success for a dead SSOT entry.
-    if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
-        return Z_EINVAL;
-    }
     // A heartbeat mode with a ZERO period is a publisher that would beacon in
     // a tight loop. Rejected before anything is declared, which is what the
     // pico ABI does and what upstream's own advanced publisher does.
@@ -1643,9 +1637,6 @@ unsafe fn declare_subscriber_state(
         return Err(Z_ENULL);
     };
     let ke = ke.to_owned();
-    if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
-        return Err(Z_EINVAL);
-    }
     let miss: MissSlot = Arc::new(ListenerSet::new());
     // SAFETY: the caller's contract.
     let opts = unsafe { advanced_subscriber_options(options) };

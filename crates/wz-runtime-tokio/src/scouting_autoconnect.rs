@@ -217,6 +217,9 @@ pub async fn serve_autoconnect<D, T, F>(
             }
             cycles += 1;
         }
+        let ends = clock
+            .now_monotonic_ms()
+            .saturating_add(window.params().timeout_ms);
         let outcome = drive_scouting_until_resolved(
             driver,
             window,
@@ -257,6 +260,13 @@ pub async fn serve_autoconnect<D, T, F>(
         if ended {
             on_step(AutoconnectStep::LinkLost);
             return;
+        }
+        // A cycle whose Scout could not leave by any socket is over at once, and is waited out
+        // before the next asks, as upstream sleeps its delay whether or not its sends went out
+        // (`zenoh/src/net/runtime/orchestrator.rs` @ `tokio::time::sleep(delay).await;`).
+        let left = ends.saturating_sub(clock.now_monotonic_ms());
+        if left > 0 {
+            clock.sleep(left).await;
         }
     }
 }
@@ -349,6 +359,88 @@ mod tests {
             assert_eq!(
                 autoconnect_verdict(&policy, &hello(&[0xAA], w, &["tcp/10.0.0.7:7447"])),
                 AutoconnectVerdict::PolicyDeclined { whatami: w }
+            );
+        }
+    }
+
+    /// A link whose every send fails at once, as a host with no multicast route answers, and which
+    /// nothing arrives on. It refuses to be asked more often than `allowed`.
+    struct NoRoute {
+        clock: crate::runtime_impl::TokioTime,
+        asked_at: Vec<u64>,
+        allowed: usize,
+    }
+
+    impl LinkDriver for NoRoute {
+        async fn open(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        async fn send(
+            &mut self,
+            _: &wz_session_core::link::TxFrame<'_>,
+            _: wz_session_core::reliability::Reliability,
+        ) -> std::io::Result<()> {
+            self.asked_at.push(self.clock.now_monotonic_ms());
+            assert!(
+                self.asked_at.len() <= self.allowed,
+                "a node whose sends fail asked at {:?}",
+                self.asked_at
+            );
+            Err(std::io::ErrorKind::NetworkUnreachable.into())
+        }
+
+        async fn close(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        async fn poll_event(&mut self) -> wz_session_core::link::LinkEvent {
+            std::future::pending().await
+        }
+    }
+
+    /// A node whose Scouts cannot leave asks once a cycle, as one whose Scouts do: at 0, 1 and 2
+    /// seconds for a cycle of one. Turned red by a loop that opens its next cycle the moment a
+    /// send failed, which asks without end.
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_cannot_send_asks_once_a_cycle() {
+        use crate::scouting_glue::ScoutParams;
+
+        let clock = crate::runtime_impl::TokioTime::new();
+        let mut link = NoRoute {
+            clock,
+            asked_at: Vec::new(),
+            allowed: 3,
+        };
+        let mut window = ScoutWindow::new(ScoutParams {
+            what: 0x03,
+            zid: None,
+            timeout_ms: 1_000,
+            exit_on_first: false,
+        });
+        let mut hellos = HelloList::new();
+        let policy = peer_default(&[0x01]);
+        let (dial_tx, _dial_rx) = tokio::sync::mpsc::unbounded_channel();
+        let served = serve_autoconnect(
+            &mut link,
+            &mut window,
+            &mut hellos,
+            &clock,
+            AutoconnectPlan {
+                policy: &policy,
+                dial_tx: &dial_tx,
+                max_cycles: None,
+                tick_interval_ms: 50,
+            },
+            |_| {},
+        );
+        let ended = tokio::time::timeout(std::time::Duration::from_millis(2_500), served).await;
+        assert!(ended.is_err(), "a failed send does not end the loop");
+        assert_eq!(link.asked_at.len(), 3, "{:?}", link.asked_at);
+        for (asked, due) in link.asked_at.iter().zip([0, 1_000, 2_000]) {
+            assert!(
+                (due..due + 100).contains(asked),
+                "asked at {asked} ms, due at {due}"
             );
         }
     }

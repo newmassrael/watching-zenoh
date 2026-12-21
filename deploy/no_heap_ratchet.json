@@ -994,13 +994,6 @@
     "open-declared": {
       "reason": "the declarations are made inside zext_open and undeclared inside zext_close (crates/wz-capi-pico/src/open_declared.rs:604 and :727), the open and the close of the session, and no door reads them between the two"
     },
-    "outbound-key-canon": {
-      "families": [
-        "behaviours-put",
-        "behaviours-get",
-        "behaviours-subscriber-declare"
-      ]
-    },
     "peer": {
       "families": [
         "subscriber-receive-small"

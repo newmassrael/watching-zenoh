@@ -339,10 +339,10 @@ pub trait ChainStaging<const SLOTS: usize, const CAP: usize> {
 /// group's member table empties its rows as its session ends, and a chain's handle goes with its
 /// row.
 pub trait ReclaimsChains<const SLOTS: usize, const CAP: usize>: ChainStaging<SLOTS, CAP> {
-    /// Take back what the arena still holds for, or counts against, the chains it handed out, none
-    /// of whose handles is left: each was returned ([`ChainStaging::release`]) or dropped with
-    /// the row it lay in. A handle kept past this is the caller's error: it names a place of the
-    /// arena the next chain may hold.
+    /// Take back what the arena still counts against the chains it handed out, none of whose
+    /// handles is left: each was returned ([`ChainStaging::release`]) or dropped with the row it
+    /// lay in, and its buffer with it. A handle kept past this is the caller's error: the arena
+    /// opens its whole count of chains beside it.
     fn reclaim(&mut self);
 }
 
@@ -503,7 +503,8 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for HeapStag
 /// gives it back when it ends, completed, aborted or timed out, so the links of a session share one
 /// table and a buffer is held only while a chain is open in it. A chain is at most as long as a
 /// buffer and as `CAP`. The buffers are as long as the session's bound on a rejoined message, so
-/// the bound is the buffer's and nothing is allocated when a chain starts or grows.
+/// the bound is the buffer's and nothing is allocated when a chain starts or grows. The chain holds
+/// its buffer itself, so a completed one can always be kept ([`ChainStaging::keep`]).
 ///
 /// A chain that finds every buffer of the table held, by this staging's chains or another's, or
 /// this staging's own chains at their count, is refused as pool exhaustion, which the Router
@@ -515,8 +516,8 @@ impl<const SLOTS: usize, const CAP: usize> ChainStaging<SLOTS, CAP> for HeapStag
 pub struct LentStaging<const SLOTS: usize, const CAP: usize, F: CellFlag = Cell<bool>> {
     /// The table a chain claims its buffer from; none for a staging that serves no chain.
     cells: Option<LentByteCells<F>>,
-    /// The buffer each open chain holds, at the chain's index.
-    bufs: [Option<ByteBuf<F>>; SLOTS],
+    /// How many of its chains hold a buffer now.
+    held: usize,
     /// The most chains open at once, at most `SLOTS`.
     chains: usize,
     /// The longest chain: a buffer's length, at most `CAP`.
@@ -525,9 +526,9 @@ pub struct LentStaging<const SLOTS: usize, const CAP: usize, F: CellFlag = Cell<
     refused: u64,
 }
 
-/// One chain's staging in a [`LentStaging`]: which buffer, and how much of it is staged.
-pub struct LentChain {
-    at: usize,
+/// One chain's staging in a [`LentStaging`]: its buffer, and how much of it is staged.
+pub struct LentChain<F: CellFlag = Cell<bool>> {
+    buf: ByteBuf<F>,
     len: usize,
     /// Bytes handed out by the most recent [`ChainStaging::buf`] and not yet resolved by
     /// [`ChainStaging::commit`].
@@ -568,7 +569,7 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
     pub fn over(cells: &LentByteCells<F>, chains: usize) -> Self {
         Self {
             cells: Some(*cells),
-            bufs: core::array::from_fn(|_| None),
+            held: 0,
             chains: chains.min(SLOTS),
             capacity: cells.size().min(CAP),
             refused: 0,
@@ -580,7 +581,7 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
     pub fn none() -> Self {
         Self {
             cells: None,
-            bufs: core::array::from_fn(|_| None),
+            held: 0,
             chains: 0,
             capacity: 0,
             refused: 0,
@@ -600,52 +601,37 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> LentStaging<SLOTS, CAP, 
         self.refused
     }
 
-    /// How many of its chains hold a buffer now.
-    fn held(&self) -> usize {
-        self.bufs.iter().filter(|buf| buf.is_some()).count()
-    }
-
-    /// A buffer of the table for a chain that starts, at a place no open chain holds; `None`
-    /// where the table has none free or the staging's chains are at their count.
-    fn claim(&mut self) -> Option<LentChain> {
-        let cells = self.cells?;
-        // One walk of the places: how many hold a buffer, and the first that does not.
-        let mut held = 0usize;
-        let mut free = None;
-        for (at, buf) in self.bufs.iter_mut().enumerate() {
-            if buf.is_some() {
-                held = held.wrapping_add(1);
-            } else if free.is_none() {
-                free = Some((at, buf));
-            }
-        }
-        if held >= self.chains {
+    /// A buffer of the table for a chain that starts; `None` where the table has none free or the
+    /// staging's chains are at their count.
+    fn claim(&mut self) -> Option<LentChain<F>> {
+        if self.held >= self.chains {
             return None;
         }
-        let (at, slot) = free?;
-        *slot = Some(cells.claim()?);
+        let buf = self.cells?.claim()?;
+        // Below the count, which is at most `SLOTS`.
+        self.held = self.held.wrapping_add(1);
         Some(LentChain {
-            at,
+            buf,
             len: 0,
             reserved: 0,
         })
     }
 }
 
+// A chain dropped with its row gave its buffer back to the table itself: the staging's own count
+// alone is behind.
 impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ReclaimsChains<SLOTS, CAP>
     for LentStaging<SLOTS, CAP, F>
 {
     fn reclaim(&mut self) {
-        for buf in &mut self.bufs {
-            *buf = None;
-        }
+        self.held = 0;
     }
 }
 
 impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
     for LentStaging<SLOTS, CAP, F>
 {
-    type Chain = LentChain;
+    type Chain = LentChain<F>;
     type Flag = F;
 
     fn acquire(&mut self) -> Option<Self::Chain> {
@@ -656,11 +642,10 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
         chain
     }
 
-    fn release(&mut self, chain: Self::Chain) {
-        // Dropped, the buffer is its table's again, for the next chain of any link of the session.
-        if let Some(buf) = self.bufs.get_mut(chain.at) {
-            *buf = None;
-        }
+    /// Dropped, the chain's buffer is its table's again, for the next chain of any link of the
+    /// session.
+    fn release(&mut self, _chain: Self::Chain) {
+        self.held = self.held.saturating_sub(1);
     }
 
     fn append(&mut self, chain: &mut Self::Chain, payload: &[u8]) -> Result<(), StagingError> {
@@ -680,11 +665,10 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
         // as the payload's own length past the staged end, so the copy's length check is one the
         // compiler sees hold, and no panic of a length mismatch (with the formatting of its
         // message) is linked for it.
-        let into = self
-            .bufs
-            .get_mut(chain.at)
-            .and_then(Option::as_mut)
-            .and_then(|buf| buf.as_mut_slice().get_mut(chain.len..))
+        let into = chain
+            .buf
+            .as_mut_slice()
+            .get_mut(chain.len..)
             .and_then(|rest| rest.get_mut(..payload.len()))
             .ok_or(StagingError::ChainCapExceeded)?;
         into.copy_from_slice(payload);
@@ -700,18 +684,12 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
     /// is free for the next chain at once, and the buffer is its table's again when the keeper
     /// drops it, so a chain started meanwhile claims another buffer of the table.
     fn keep(&mut self, chain: Self::Chain) -> Result<KeptBytes<F>, Self::Chain> {
-        match self.bufs.get_mut(chain.at).and_then(Option::take) {
-            Some(buf) => Ok(KeptBytes::of(buf, chain.len)),
-            None => Err(chain),
-        }
+        self.held = self.held.saturating_sub(1);
+        Ok(KeptBytes::of(chain.buf, chain.len))
     }
 
     fn bytes<'a>(&'a self, chain: &'a Self::Chain) -> &'a [u8] {
-        self.bufs
-            .get(chain.at)
-            .and_then(Option::as_ref)
-            .and_then(|buf| buf.as_slice().get(..chain.len))
-            .unwrap_or_default()
+        chain.buf.as_slice().get(..chain.len).unwrap_or_default()
     }
 
     fn fits(&self, chain: &Self::Chain, len: usize) -> bool {
@@ -730,11 +708,10 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
             return Err(StagingError::ChainCapExceeded);
         }
         let end = chain.len.wrapping_add(want);
-        let lent = self
-            .bufs
-            .get_mut(chain.at)
-            .and_then(Option::as_mut)
-            .and_then(|buf| buf.as_mut_slice().get_mut(chain.len..end))
+        let lent = chain
+            .buf
+            .as_mut_slice()
+            .get_mut(chain.len..end)
             .ok_or(StagingError::ChainCapExceeded)?;
         chain.reserved = want;
         Ok(lent)
@@ -755,14 +732,14 @@ impl<const SLOTS: usize, const CAP: usize, F: CellFlag> ChainStaging<SLOTS, CAP>
         let free = self
             .cells
             .map_or(0, |cells| cells.capacity().saturating_sub(cells.in_use()));
-        self.chains.saturating_sub(self.held()).min(free)
+        self.chains.saturating_sub(self.held).min(free)
     }
 
     // Out of line: the reader's question before a fragment's ingest and the face's question
-    // whether its held input is read again both ask it, and each would carry the two walks.
+    // whether its held input is read again both ask it, and each would carry the table's walk.
     #[inline(never)]
     fn has_room(&self) -> bool {
-        self.held() < self.chains && self.cells.is_some_and(|cells| cells.has_free())
+        self.held < self.chains && self.cells.is_some_and(|cells| cells.has_free())
     }
 }
 
