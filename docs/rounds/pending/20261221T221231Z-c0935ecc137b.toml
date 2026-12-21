@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+C4-2 declaration step: the GNU/Linux C library package is laid out by the plan of its own callgrind trace, so lanes C1st and C1sp need valgrind. Declared as a lane need (runci_plan LANE_COMMANDS), the repo's form for a program bx runs; no new job or leg; capi-c-arms already installs valgrind.
+'''
+changes = '''
+scripts/lib/runci_plan.py: C1st needs valgrind; C1sp needs valgrind.
+scripts/lib/apt_package_census.py: valgrind row for capi-c-arms.
+'''
+verification = '''
+runci_plan --selftest rc 0; runci_plan --check rc 0 (through bx).
+apt_package_census --selftest rc 0; --check rc 0.
+'''
+carry = '''
+C4-2 steps b (matrix tool package-plan), a (size gate reads link A) and c (release links its own plan) follow in that order.
+'''
