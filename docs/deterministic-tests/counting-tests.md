@@ -2,9 +2,9 @@
 
 Status: design note, 2026-12-21. It names why two counting tests of `tests::listen_host` fail
 only in a loaded full run, the counting tests that share the cause, the harness they move to,
-the rule for the tests that stay on the host, and the gate that holds the rule. Built: nothing
-of it yet; the harness it names is the simulated world of `docs/deterministic-tests.md`
-section 3, built. Like the other notes under `docs/`, the atomic store does not parse it.
+the rule for the tests that stay on the host, and the gate that holds the rule. Built: steps
+2 and 3 (section 6); the harness it names is the simulated world of
+`docs/deterministic-tests.md` section 3. Like the other notes under `docs/`, the atomic store does not parse it.
 
 The owner's rule (2026-12-10): no flaky test. A flake is designed out by the structure of the
 test, never by a retry, a longer deadline or a settling sleep.
@@ -100,14 +100,20 @@ schedule of the threads a test starts, up to its bound. What the counting tests 
    first test that used it (a joined session's Close). The harness needs `wz_owners` and
    `driven-reader` alone; narrowed to those, it builds in the full form, where the flakes were
    seen.
-2. **The pool reads the host's clock.** `take_stuck` reads `wz_host_sync::monotonic_ns()`. A pool
-   the world drives reads the world's clock: a test-only seam of the pool (the reading of its
-   clock, set by `hand_team`), so a stuck take is a function of the script and its seed, and a
-   test asserts it is never taken in a steady trip.
-3. **A driven read alone.** A session with one reader (`not(wz_owners)`, or its
-   `concurrent-reads` policy off) is handed with its read driven (`Session::arm_driven_reader`)
-   and turned as `hand_team` turns its seat, only when its wait would end, so a wait the test
-   counts is one the session asked for. `Sim::hand` steps a session at every turn and cannot.
+2. **The pool read a second clock.** `take_stuck` read the host's monotonic clock beside the
+   clock the session was opened on: two clocks in one engine. It now judges a turn on the clock
+   of the session the turn is in (`PooledSession::now_us`, the session's `TimeBase`), so a
+   pool the world drives reads the world's clock with no seam of its own and no test-only branch
+   in the product, and a stuck take is a function of the script and its seed.
+3. **A read task's read on the test's thread.** A session with one reader (`not(wz_owners)`,
+   or its `concurrent-reads` policy off) is counted as its read task reads it
+   (`Session::read_as_task`, the task's own path; a driven read takes another and counts
+   otherwise). The world's waits block as a host's (`Sim::waits_block`): a wait of the test's
+   thread turns the world until it finds input or the world rests, and at rest runs the test's
+   hook or spends its bound, never ending early on a turn the schedule deferred.
+   `Sim::read_task_at_each_rest` reads a session so, the other sessions handed to the world,
+   and runs the test's script inside each wait at rest, as a program's thread acts while the read
+   task waits: each wait the test counts is one a read task on a host makes.
 4. **A trip ends at rest.** A trip is: the put on the test's thread, then the world turned with its
    clock still until the answer is heard and every turned party waits with nothing ready. The
    counts read then are the work the message caused, nothing else.
@@ -139,11 +145,12 @@ the first table holds them, each move lowers its row, and the table ends empty.
 ## 6. Steps
 
 1. This note.
-2. The harness: `hand_team`'s `cfg` narrowed (3.1), the pool's clock seam (3.2), the driven read
-   alone (3.3), each with a test of the world that holds it.
+2. The harness: `hand_team`'s `cfg` narrowed (3.1), the pool on its session's clock (3.2), the
+   read task's read on the test's thread (3.3), each with a test that holds it. Built.
 3. `listen_host`'s three counting tests moved into the world, beside the world tests of
    `tests::listen`, and deleted from the host module: the owned round trip (`:3986`), the round
-   trip of one reader (`:1581`), and the one reader's lock takes over its messages (`:2082`).
+   trip of one reader (`:1581`, each side read in a world of its own), and the one reader's
+   lock takes over its messages (`:2082`). Built.
 4. `two_faces_are_processed_in_parallel` and `a_read_teams_threads_run_two_peers_callbacks_at_once`
    to the barrier form (4.2).
 5. The host guard module and the ratchet table (section 5).
