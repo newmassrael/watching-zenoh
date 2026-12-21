@@ -1,4 +1,6 @@
-# The Windows packages of the pico C ABI library
+# The Windows packages of the zenoh-pico C ABI library
+
+Status: reference, 2026-12-22.
 
 `scripts/lib/pico_windows_package.py` builds the pico C ABI library for Windows and stages it as a zip
 with a manifest; the composite action `.github/actions/pico-windows-package` builds a package and then
