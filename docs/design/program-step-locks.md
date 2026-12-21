@@ -346,3 +346,9 @@ take the transport's own mutexes:
 Target: 16 to 4 with the drive's rows, 12 to 4 without them; what each row deletes is the hold it
 names.
 
+SL-1, the first row taken: a get reads whether a driven session holds a transport in the hold
+that takes it (`Session::unlinked_under`, the one body `write_unlinked` reads too), and the
+hold of its own ahead of the walk goes. A query no link is up for now meets the refusals of its
+statement (a set of links the session honours none of) before the count, as they need no hold.
+Measured: a get 52 to 51 (A 51 to 50).
+
