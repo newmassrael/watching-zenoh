@@ -1638,6 +1638,9 @@ pub struct AppLinkTable {
     next: LinkHandle,
     /// The order the next link a listener accepts is given.
     accepted_order: u64,
+    /// How many sessions bound the transport's drive thread ([`Self::bind_drive`]): the binding
+    /// goes with the last of them.
+    drive_binders: usize,
     /// What the program hands with every group datagram ([`Self::state_datagram_facts`]).
     facts: DatagramFacts,
     /// Group datagrams handed with a destination no open group link keeps, since this was last
@@ -1662,6 +1665,7 @@ impl AppLinkTable {
             rows: Rows::new(),
             next: 1,
             accepted_order: 0,
+            drive_binders: 0,
             facts: DatagramFacts(0),
             for_no_link: 0,
             owed: Owed::NONE,
@@ -1685,6 +1689,37 @@ impl AppLinkTable {
     /// the last take, counted anew from here.
     pub fn take_datagrams_for_no_link(&mut self) -> u32 {
         core::mem::take(&mut self.for_no_link)
+    }
+
+    /// Bind the thread the program is called on to `word`, the ABI's word for the calling thread,
+    /// for one more session, the transport's calls bound to the thread `bound` names (0: to none):
+    /// the word they are bound to after. Refused for a word of 0 (no thread named) and while
+    /// another thread holds the binding.
+    pub fn bind_drive(&mut self, bound: usize, word: usize) -> Result<usize, DriveRefused> {
+        if word == 0 {
+            return Err(DriveRefused::NoThread);
+        }
+        if bound != 0 && bound != word {
+            return Err(DriveRefused::OtherThread);
+        }
+        self.drive_binders = self.drive_binders.saturating_add(1);
+        Ok(word)
+    }
+
+    /// One session that bound `word` lets its binding go, the transport's calls bound to the
+    /// thread `bound` names: the word they are bound to after, 0 once the last binder let go, when
+    /// any thread may call the program again. A word that does not hold the binding changes
+    /// nothing.
+    pub fn release_drive(&mut self, bound: usize, word: usize) -> usize {
+        if word == 0 || word != bound {
+            return bound;
+        }
+        self.drive_binders = self.drive_binders.saturating_sub(1);
+        if self.drive_binders == 0 {
+            0
+        } else {
+            bound
+        }
     }
 
     /// Whether a call into the program is due (a close or a drained), which a thread that may not
@@ -5050,6 +5085,28 @@ mod tests {
         assert!(table.owes_calls(), "the close is still due");
         assert!(matches!(table.next_due(), Some(Due::Close(link)) if link == released));
         assert!(!table.owes_calls());
+    }
+
+    /// The drive binding is one thread's: refused to a word of 0 and to another thread while held,
+    /// kept while any binder holds it, and gone with the last, after which any thread may call.
+    /// Turned red by a binding a second thread takes over, or one let go while a binder holds it.
+    #[test]
+    fn the_drive_binding_is_one_threads_until_its_last_binder_lets_it_go() {
+        let mut table = AppLinkTable::new();
+        assert_eq!(table.bind_drive(0, 0), Err(DriveRefused::NoThread));
+        let bound = table.bind_drive(0, 7).expect("unbound: any thread binds");
+        assert_eq!(bound, 7);
+        let bound = table
+            .bind_drive(bound, 7)
+            .expect("a second session on the same thread");
+        assert_eq!(table.bind_drive(bound, 9), Err(DriveRefused::OtherThread));
+        let bound = table.release_drive(bound, 9);
+        assert_eq!(bound, 7, "a word that holds nothing lets nothing go");
+        let bound = table.release_drive(bound, 7);
+        assert_eq!(bound, 7, "one binder still holds it");
+        let bound = table.release_drive(bound, 7);
+        assert_eq!(bound, 0, "the last binder let it go");
+        assert_eq!(table.bind_drive(bound, 9), Ok(9));
     }
 
     /// A send is not let through while the open the program reported up from inside it is still

@@ -135,22 +135,15 @@ pub struct AppTransport {
     sends_not_made: AtomicU32,
     /// The word of the thread inside a call into the program, 0 for none ([`CallMark`]).
     calling: AtomicUsize,
-    /// What a thread reads of the table with no hold of it ([`TableWords`]).
-    words: TableWords,
-}
-
-/// The table's words that a thread reads with no hold of the table: the drive's binding and the
-/// marks of its links. They lie beside the table and not in it, in the transport's own
-/// memory, which stands for as long as the table: a hold reaches the table as its one reach of
-/// every byte of it, so a word in it read with no hold would be read through a reach the next hold
-/// ended. Each is written in a hold of the table alone, so the holds keep their order.
-struct TableWords {
-    /// The thread every call into the program is made on, as the ABI's word for it; 0 while no
-    /// session bound one, when any thread may call the program.
+    /// The ABI's word for the thread every call into the program is made on, 0 while no session
+    /// bound one, when any thread may call the program: written in the hold of the table that
+    /// counts its binders ([`AppLinkTable::bind_drive`]), read with none, as each step looks at
+    /// it and a reader acts on what it read once a hold would have been let go of anyway.
     drive: AtomicUsize,
-    /// How many sessions bound `drive`: the binding goes with the last of them.
-    binders: AtomicU32,
-    /// The word every link of the table is marked in ([`AppLinkTable::mark_in`]).
+    /// The word every link of the table is marked in ([`AppLinkTable::mark_in`]), read with no hold
+    /// of the table. It lies beside the table and not in it: a hold reaches the table as its one
+    /// reach of every byte of it, so a word in it read with no hold would be read through a reach
+    /// the next hold ended. It is written in a hold of the table alone.
     ready: ReadyWord,
 }
 
@@ -174,11 +167,8 @@ impl AppTransport {
             calls_owed: AtomicBool::new(false),
             sends_not_made: AtomicU32::new(0),
             calling: AtomicUsize::new(0),
-            words: TableWords {
-                drive: AtomicUsize::new(0),
-                binders: AtomicU32::new(0),
-                ready: ReadyWord::new(),
-            },
+            drive: AtomicUsize::new(0),
+            ready: ReadyWord::new(),
         }
     }
 
@@ -199,58 +189,33 @@ impl AppTransport {
     /// Refused for a transport given no reader, and while another thread holds the binding.
     pub fn bind_drive(&self) -> Result<usize, DriveRefused> {
         let word = self.caller();
-        self.bind_drive_to(word).map(|()| word)
-    }
-
-    /// Bind the thread the program is called on to `word`, the ABI's word for a thread, for one
-    /// more session. Refused for a word of 0 (no thread named) and while another thread holds the
-    /// binding.
-    pub fn bind_drive_to(&self, word: usize) -> Result<(), DriveRefused> {
-        if word == 0 {
-            return Err(DriveRefused::NoThread);
-        }
-        let words = &self.words;
-        self.with(|_| {
-            let drive = words.drive.load(Ordering::Relaxed);
-            if drive != 0 && drive != word {
-                return Err(DriveRefused::OtherThread);
-            }
-            let binders = words.binders.load(Ordering::Relaxed);
-            words
-                .binders
-                .store(binders.saturating_add(1), Ordering::Relaxed);
-            words.drive.store(word, Ordering::Release);
-            Ok(())
+        self.with(|table| {
+            let bound = table.bind_drive(self.drive.load(Ordering::Relaxed), word)?;
+            self.drive.store(bound, Ordering::Release);
+            Ok(word)
         })
     }
 
     /// One session bound by `word` lets its binding go. Once the last has, the calls the other
     /// threads left due are performed on this one, any thread now being allowed to make them.
     pub fn release_drive(&self, word: usize) {
-        let words = &self.words;
-        self.with(|_| {
-            if word == 0 || word != words.drive.load(Ordering::Relaxed) {
-                return;
-            }
-            let binders = words.binders.load(Ordering::Relaxed).saturating_sub(1);
-            words.binders.store(binders, Ordering::Relaxed);
-            if binders == 0 {
-                words.drive.store(0, Ordering::Release);
-            }
+        self.with(|table| {
+            let bound = table.release_drive(self.drive.load(Ordering::Relaxed), word);
+            self.drive.store(bound, Ordering::Release);
         });
         self.settle();
     }
 
-    /// Whether a session bound the transport to a drive thread, read with no hold of the table.
+    /// Whether a session bound the transport to a drive thread.
     pub fn is_bound(&self) -> bool {
-        self.words.drive.load(Ordering::Acquire) != 0
+        self.drive.load(Ordering::Acquire) != 0
     }
 
     /// Whether the thread whose word is `word` may call the program now: any thread while no
     /// session bound one, else the bound thread alone.
     fn may_call_as(&self, word: usize) -> bool {
-        let drive = self.words.drive.load(Ordering::Acquire);
-        drive == 0 || drive == word
+        let bound = self.drive.load(Ordering::Acquire);
+        bound == 0 || bound == word
     }
 
     /// Make `f`'s call into the program. On a transport that can be bound the call is marked as
@@ -270,7 +235,6 @@ impl AppTransport {
             return false;
         }
         let word = self.caller();
-        // The mark is read first, so a step outside every call takes no hold.
         word != 0 && self.calling.load(Ordering::Relaxed) == word && self.is_bound()
     }
 
@@ -339,7 +303,7 @@ impl AppTransport {
     /// Run `f` on the table with the lock held, and hand back what it returns, which is released
     /// after the lock is.
     pub fn with<R>(&self, f: impl FnOnce(&mut AppLinkTable) -> R) -> R {
-        let ready = NonNull::from(&self.words.ready);
+        let ready = NonNull::from(&self.ready);
         self.table.with(|table| {
             // Where the transport is now, which the waits' looks read from.
             table.mark_in(ready);
@@ -629,7 +593,7 @@ impl AppTransport {
     /// with none, so one seen and not read is seen again; a link that shares the word's last bit
     /// with others is always marked, and the table is asked for it.
     pub fn marked(&self, handle: LinkHandle) -> bool {
-        self.words.ready.marked(handle)
+        self.ready.marked(handle)
     }
 }
 
@@ -1104,7 +1068,7 @@ mod tests {
         let link = session
             .begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447")
             .expect("a row of the heap");
-        let word = core::ptr::addr_of!(transport.words.ready) as usize;
+        let word = core::ptr::addr_of!(transport.ready) as usize;
         let (table, bytes) = transport.with(|table| {
             (
                 table as *mut AppLinkTable as usize,
@@ -1153,38 +1117,6 @@ mod tests {
         });
         transport.release_drive(word);
         assert!(!transport.is_bound(), "CONTROL: the binder let it go");
-    }
-
-    /// The drive binding is one thread's: refused to a word of 0 and to another thread while held,
-    /// kept while any binder holds it, and gone with the last, after which any thread may call.
-    /// Turned red by a binding a second thread takes over, or one let go while a binder holds it.
-    #[test]
-    fn the_drive_binding_is_one_threads_until_its_last_binder_lets_it_go() {
-        let (_, transport) = transport();
-        assert!(
-            transport.may_call_as(7) && transport.may_call_as(9),
-            "unbound: any thread"
-        );
-        assert_eq!(transport.bind_drive_to(0), Err(DriveRefused::NoThread));
-        assert_eq!(transport.bind_drive_to(7), Ok(()));
-        assert_eq!(
-            transport.bind_drive_to(7),
-            Ok(()),
-            "a second session on the same thread"
-        );
-        assert_eq!(transport.bind_drive_to(9), Err(DriveRefused::OtherThread));
-        assert!(transport.may_call_as(7));
-        assert!(!transport.may_call_as(9));
-        transport.release_drive(9);
-        assert!(
-            !transport.may_call_as(9),
-            "a word that holds nothing lets nothing go"
-        );
-        transport.release_drive(7);
-        assert!(!transport.may_call_as(9), "one binder still holds it");
-        transport.release_drive(7);
-        assert!(transport.may_call_as(9), "the last binder let it go");
-        assert_eq!(transport.bind_drive_to(9), Ok(()));
     }
 
     /// A locator past the build's `MAX_LOCATOR_LEN` is refused at the transport, the port never
