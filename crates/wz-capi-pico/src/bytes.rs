@@ -2762,7 +2762,10 @@ pub unsafe extern "C" fn z_bytes_from_str(
 /// exists precisely so a caller can distinguish "I can read this in place" from
 /// "I must gather it", and returning a view over a copy would answer the
 /// question wrongly while looking like it worked. An empty payload's view
-/// starts at null, and a refused call leaves `view` as it was.
+/// starts at null. A payload of more than one slice is refused with `view`
+/// left as it was, as zenoh-pico refuses it; a null payload pointer, which
+/// zenoh-pico reads unchecked, is refused with `view` emptied, so a caller
+/// that reads the view after the refusal reads no bytes.
 ///
 /// # Safety
 /// `bytes` must be null or a live loaned payload; `view` must be valid and
@@ -2777,11 +2780,15 @@ pub unsafe extern "C" fn z_bytes_get_contiguous_view(
         if view.is_null() {
             return Z_ERR_NULL;
         }
-        // A refusal leaves the view as the caller had it, as zenoh-pico writes it only on its
-        // answers of one slice and of none.
         let Some(buf) = bytes_read(bytes) else {
+            // zenoh-pico has no answer to a null payload, so the view is not left as a caller may
+            // never have written it.
+            z_view_slice_empty(view);
             return Z_ERR_NULL;
         };
+        // A payload of more than one slice leaves the view as the caller had it, as zenoh-pico's
+        // refusal writes nothing (`vendor/zenoh-pico/src/api/api.c` @
+        // `_Z_ERROR_RETURN(_Z_ERR_INVALID);`).
         let Some(bytes) = buf.flat() else {
             return crate::result::Z_EINVAL;
         };
@@ -4264,10 +4271,10 @@ pub(crate) mod block_tests {
         }
     }
 
-    /// A refused contiguous view leaves the view as the caller had it, as zenoh-pico's refusal of a
-    /// payload of more than one slice writes nothing: a chain is refused with `Z_EINVAL` and a
-    /// null payload pointer with `Z_ERR_NULL`, the view's start and length untouched. Turned red
-    /// by the view emptied before the refusals (`z_view_slice_empty` first).
+    /// A contiguous view refused for a payload of more than one slice leaves the view as the caller
+    /// had it, as zenoh-pico's refusal writes nothing: a chain is refused with `Z_EINVAL`, the
+    /// view's start and length untouched. Turned red by the view emptied before that refusal
+    /// (`z_view_slice_empty` first).
     #[cfg(feature = "unstable-api")]
     #[test]
     fn a_refused_contiguous_view_leaves_the_view_as_it_was() {
@@ -4290,17 +4297,31 @@ pub(crate) mod block_tests {
                 crate::result::Z_EINVAL
             );
             assert_eq!((view._start, view._len), (mark.as_ptr(), 7), "a chain");
-            assert_eq!(
-                z_bytes_get_contiguous_view(core::ptr::null(), &mut view),
-                Z_ERR_NULL
-            );
-            assert_eq!(
-                (view._start, view._len),
-                (mark.as_ptr(), 7),
-                "a null pointer"
-            );
             z_bytes_drop(z_bytes_move(&mut owned));
         }
+    }
+
+    /// A contiguous view refused for a null payload pointer is emptied, so a caller that reads the
+    /// view after the refusal reads no bytes where its view held a stale or unwritten slice; the
+    /// CONTROL is the refusal itself, `Z_ERR_NULL`. Turned red by the view left as the caller had
+    /// it on that refusal (no `z_view_slice_empty` before the `Z_ERR_NULL`).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_contiguous_view_refused_for_a_null_payload_is_emptied() {
+        let mark = b"x";
+        let mut view = z_view_slice_t {
+            _start: mark.as_ptr(),
+            _len: 7,
+            _pad: [5; 2],
+        };
+        // SAFETY: a view of this frame, and a null payload pointer, which the door refuses.
+        let answer = unsafe { z_bytes_get_contiguous_view(core::ptr::null(), &mut view) };
+        assert_eq!(answer, Z_ERR_NULL, "CONTROL: a null payload is refused");
+        assert_eq!(
+            (view._start, view._len, view._pad),
+            (core::ptr::null(), 0, [0; 2]),
+            "the refused view is emptied"
+        );
     }
 
     /// A null payload, one never made or moved from, reads as an empty one to every door that only
