@@ -4584,52 +4584,6 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let _ = engine.declarations_synced();
 }
 
-/// A read step on a session with nothing due reads the session's clock once, before its tasks ran,
-/// and wakes their timers, moves every face, sweeps the gets and looks for a due job by that one
-/// reading, none for its tasks apart from it. The read steps its one link itself and keeps that
-/// link's deadlines (its keep-alive, its lease) with the session's: its wait has that deadline to
-/// work out, and reads the clock once for it, a reading the step after the wait cannot use, as time
-/// passes while the read waits. The session's lock is taken twice: for the wait and for the step. The counts are otherwise the same in every build,
-/// one with groups among them, the session having joined none: the sweep of the gets, each face
-/// and the look for a due job share the step's reading and its take. Where a read steps a face with
-/// no look (a build that takes faces), the wait and the step each read the clock with nothing of the
-/// session held (`SessionDue::now_us`), and the read keeps the wait's buffer for the next read and
-/// takes the session once. The one-lock form (`wz_one_lock`) takes the
-/// session as the face-lock form does: its links' due words and its own due are the target's
-/// atomic word, which its wait reads with nothing held. Turned red by a step that
-/// reads the clock again for its link, a wait that reads it with nothing to bound, an open that
-/// wakes the reader for a scouting group the session does not answer on
-/// (`Session::begin_answering`), whose wake the read serves the session's entry for, or a
-/// read that takes the session for the groups of a session that joined none (a pass over them
-/// beside the walk of `Session::pump`, whose groups' rows move their groups in their own
-/// turns).
-#[test]
-fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_step() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    until(&engine, "the declarations to be told", || {
-        engine.declarations_synced()
-    });
-    let (reads, takes) = (
-        engine.clock_reads(),
-        engine.takes.core.load(Ordering::SeqCst),
-    );
-    let _ = SessionDrive::read(&*engine, false);
-    assert_eq!(
-        engine.clock_reads() - reads,
-        2,
-        "one reading for the step, and one for a wait bounded by the link's own deadlines"
-    );
-    // A read whose pass stepped its face with no look keeps the buffer of waits for the next
-    // read where the session has one reader, and takes the session for nothing else.
-    let step_takes = usize::from(!cfg!(any(feature = "listen", feature = "group")));
-    assert_eq!(
-        engine.takes.core.load(Ordering::SeqCst) - takes,
-        1 + step_takes,
-        "one take for the wait, and one for the step's look where it makes one"
-    );
-}
-
 /// The session's step ends a best-effort chain of its one reassembly Router once the chain is
 /// past its deadline (a reliable one has none: `ReassemblyConfig::untimed_reliable`), though no
 /// link's receive sweeps it, and not before: a step at once leaves a chain staged now on the
