@@ -4415,12 +4415,7 @@ impl Sim {
         feature = "listen",
         feature = "query",
         feature = "queryable",
-        feature = "threads",
-        any(
-            all(not(wz_one_lock), not(wz_owners)),
-            all(wz_leaders, any(wz_owners, not(feature = "read-team"))),
-            all(wz_owners, feature = "driven-reader")
-        )
+        feature = "threads"
     ))]
     pub(super) fn read_task_at_each_rest(
         &self,

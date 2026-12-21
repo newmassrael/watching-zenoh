@@ -8141,6 +8141,16 @@ mod put_targets;
     feature = "threads"
 ))]
 mod listen;
+// What a listener's read task counts of itself while its faces are quiet, the task's read made on
+// the test's thread in the simulated world.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+mod quiet_read;
 // What a session does with a message its link's step does not take, read on the wire of its
 // streams.
 #[cfg(all(

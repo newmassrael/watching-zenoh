@@ -183,4 +183,12 @@ move lowers its row, and the table ends empty.
    Interests read while a place is held), a step's thread a publish waits behind, the read task's
    wait on a real socket, a team the system gives too few threads, a read task's stop at its
    deadline. Counted by the match but counting no work: the matching listeners of a filter, the
-   places an open lends from its arena.
+   places an open lends from its arena. `listen_host`'s counts of a quiet read moved to a world
+   module of their own (`tests::quiet_read`), the read task's read made on the test's thread with
+   each put or get made inside one of its waits at rest: the faces' turns over a run of puts from
+   one and from two clients and over a run of gets, the waits past a look over a run on a `tcp/`
+   and a `udp/` port, the readings of the faces' dues, and the look a step owes a link that ends.
+   The harness's read as a task (`Sim::read_task_at_each_rest`) is built wherever the read is,
+   the one-lock form among them. Read and left on the host: a chain staged in a face's Router
+   beside the read, which reaches the face's slot from a second thread, and the tests whose subject
+   is the team's threads, the owners, a lead and its followers, or a place held while a read runs.
