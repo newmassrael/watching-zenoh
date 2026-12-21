@@ -11640,6 +11640,53 @@ fn a_retracted_declarations_hold_spares_every_later_declaration_of_its_row() {
     );
 }
 
+/// A hold kept past its declaration's retraction is given back at its row's count from another
+/// thread, with no lock of the session, while the table puts later declarations in the row and
+/// retracts them: the count is written only atomically, by the table and by the holder alike, so
+/// the give-back races no write of the row, and lets go of nothing each time.
+///
+/// # Control
+///
+/// A count kept in the row's value, which the table writes whole as it puts each later declaration
+/// in the row, reds the run under the interpreter as a data race on the count.
+#[test]
+fn a_stale_hold_given_back_on_another_thread_races_no_declaration_of_its_row() {
+    /// The stale hold's count, handed to the thread that gives it back.
+    struct Stale(*const KeyexprCount);
+    // SAFETY: the count is atomic, and its row lies where it was put while the tables stand, which
+    // outlive the thread.
+    unsafe impl Send for Stale {}
+    let mut tables = of_build::<Calls>();
+    let first = tables.declare_keyexpr("demo/race/first").unwrap();
+    let stale = Stale(tables.keyexprs().get(first.handle).unwrap().head().count());
+    assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+    let rounds = if cfg!(miri) { 8 } else { 256 };
+    std::thread::scope(|scope| {
+        let giver = scope.spawn(move || {
+            let stale = stale;
+            // SAFETY: as `Stale` states.
+            let count = unsafe { &*stale.0 };
+            (0..rounds)
+                .filter(|_| count.release_shared(first.handle))
+                .count()
+        });
+        for _ in 0..rounds {
+            let again = tables.declare_keyexpr("demo/race/again").unwrap();
+            assert_eq!(
+                again.handle.place(),
+                first.handle.place(),
+                "each later declaration takes the stale hold's row"
+            );
+            assert!(tables.retract_keyexpr(again.handle).is_some());
+        }
+        assert_eq!(
+            giver.join().ok(),
+            Some(0),
+            "the stale hold lets go of nothing"
+        );
+    });
+}
+
 /// A declaration's row keeps its key's length in the integer of its table's policy: on a bounded
 /// policy the narrowest the build's bound on a key's length fits, so the row's head is as small as
 /// its fields allow, and on the growable one `u32`, which takes every key the wire can name. The
