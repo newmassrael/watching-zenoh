@@ -8,5 +8,8 @@ families = ["open-close"]
 cases = ["*"]
 owner = "hosted-red-1221"
 # Step 1 of ONE-clock. Judged with the replacement, at ONE-clock.
+# Measured with the branch it sits on, against the merge base df0be70ac4 (the verdict has no base
+# of its own choosing): nostd -48, pdef -16, api +0, ship +16 (wz_capi_pico::door::declare), RAM
+# +0 on all four. The step reaches no pico body, so the pico deltas are the commits under it.
 estimate = [0, 100]
 deletes = ["coop_engine::session_clock"]

@@ -10,4 +10,4 @@ owner = "hosted-red-1221"
 # one unsafe clock in the tree, no ABI's own, every image at or below the base, RAM +0.
 estimate = [0, 200]
 deletes = ["coop_engine::session_clock", "time_base::session_clock"]
-after = ["ONE-clock-1"]
+after = ["ONE-clock-1", "ONE-clock-2"]

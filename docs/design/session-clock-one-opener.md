@@ -33,8 +33,18 @@ hands `None` in either build and feature unification cannot split the signature.
 | Step | ABI | What it deletes |
 |------|-----|-----------------|
 | ONE-clock-1 | zenoh (`crates/wz-zenoh/src/api/session/coop_engine.rs`) | `session_clock` (both forms), the open's own `unsafe` clock and `clock_moves`, the ABI's `SessionClock` form; `links::made` becomes `links::Made`'s `make`. The zenoh-c ABI's scouting start moves to `start_on_session_clock` here too, so `scouted::start` has no caller outside the opener. |
-| ONE-clock-2 | zenoh-c (`crates/wz-capi-c/src/session/coop_engine.rs`) | its `SessionClock` form, the open's `clock_moves` and `unsafe` clock; its links' body becomes a `MakeLinks` impl. |
+| ONE-clock-2 | zenoh-c (`crates/wz-capi-c/src/session/coop_engine.rs`) | its `SessionClock` form, the open's `clock_moves` and `unsafe` clock; its links' body becomes `HostMade`'s `make`. `z_scout`'s window is made by the opener too (`Survey`, whose answer holds no clock), so it runs on the config's time base again. `StartWindow::hold` (every ABI's) counts its window on the session's clock instead of the wall clock, so a router on a time base is held `scouting/delay` of the program's time; the refusal of a router on a time base, whose reason was the tokio node's wall-clock timers, is not brought back. |
 | ONE-clock-3 | pico (`crates/wz-capi-pico/src/session.rs`, `time_base.rs`) | `time_base::session_clock`, its `SessionClock`, the open's `clock_moves` and clock; the links' body becomes a `MakeLinks` impl. The scout call's clock (`scout.rs`) is call-scoped and holds no word; it is read in that step. |
+
+### Wall-clock reads left on the cooperative path
+
+Read by grep of `Instant::now`, `SystemTime::now`, `host::clock()` and `thread::sleep` over
+`wz-capi-coop`, `wz-capi-c`, `wz-runtime-coop`, `wz-runtime-posix` and `wz-router-core`, tests
+left out. Moved onto the session's clock by step 2: `start_window.rs` (the start window and a
+router's hold) and `wz-capi-c`'s scout survey. Left on the wall clock, as wall time and not a
+timer: `wz-capi-c/src/fetching.rs` `ntp64_now` (a timestamp) and `wz-capi-c/src/zenoh_ext.rs`
+(the now of a time range's parameters). `wz-runtime-posix/src/scouting.rs` `group_socket_reads`
+reads the wall clock for a datagram window; only its tests call it.
 
 ## 3. The verdict
 
