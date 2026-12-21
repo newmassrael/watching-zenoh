@@ -1,0 +1,12 @@
+title = "a handshake's extension chain read where it lies: no owned copy for its readers"
+design = "docs/size/steps/handshake-chain-in-place.md"
+section = "4"
+status = "branch"
+branch = "ext-inplace-1222"
+change = "I2f749bdbc51922f29b2a490c72f6806ce1dc1c99"
+families = ["heap"]
+cases = ["*"]
+owner = "red-b9a0-1219"
+# 0 B in the four images, which carry none of the seven extensions' features (section 5).
+estimate = [-600, 200]
+deletes = ["ExtChainRead::held", "ExtChainRead::Held", "ReadChain::held", "HeldChain::held", "drive::owned_chain", "AuthDispatch::demux Vec<ExtEntryOwned>", "ext_chain::decode_ext_chain", "AuthSubExt::from_body"]
