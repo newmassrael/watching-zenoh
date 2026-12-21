@@ -170,4 +170,17 @@ move lowers its row, and the table ends empty.
    `STALL` and `until`, which `listen_host` takes from it now; the gate holds the ratchet
    (`CLOCK_TABLE`, `HARNESS`) with its own selftest cases, and the table's first rows are every
    lib test module's count at this step.
-6. The other modules of section 2, the ones with the most counting tests first.
+6. The other modules of section 2, the ones with the most counting tests first. Under way:
+   `group`'s eight that need no thread of the host moved onto the group world's turns (`Turns`),
+   the queryable a member answers by and the get it is asked declared as they are; `tests.rs`'s
+   ten moved, eight to a world module of their own (`tests::work_counts`, the read's clock
+   readings among them: counted right after the declarations came, as a read after the world
+   rested finds its wait's entries kept and takes nothing for them), the frame of Interests to
+   `tests::peer_interests`, and the stepped client's round trip into its world twin in
+   `tests::step`, which takes its asserts of the router's identity. Read and left on the host,
+   their subject the host's: a thread that holds a group's or a face's place while a read runs
+   (`group`'s beacon, join, declaration and Final held behind the place; `tests.rs`'s four
+   Interests read while a place is held), a step's thread a publish waits behind, the read task's
+   wait on a real socket, a team the system gives too few threads, a read task's stop at its
+   deadline. Counted by the match but counting no work: the matching listeners of a filter, the
+   places an open lends from its arena.
