@@ -651,6 +651,11 @@ def reference_form(target: str, without: Iterable[str] = ()) -> tuple[tuple[str,
     return tuple(link), cflags
 
 
+#: The name a plan a library's link is laid out by is kept under (`kept_by_content`, `laid_out_args`), which
+#: a reader of its linker arguments knows it by.
+PLAN_NAME = re.compile(r"run-text-[0-9a-f]{16}\.ld")
+
+
 def kept_by_content(text: str, out_dir: pathlib.Path, suffix: str) -> pathlib.Path:
     """`text` in a file of `out_dir` named by its content, so a link whose arguments name it is made again
     when the content moves, and only then."""
