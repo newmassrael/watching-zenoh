@@ -62,8 +62,9 @@ const PUTS: usize = 8;
 /// The most turns a put waits to be heard.
 const TURNS: usize = 64;
 
-/// The most holds one put may cost its sender, read off this test in the forms its legs build.
-const MOST_PER_PUT: usize = 1_000;
+/// The most holds one put may cost its sender: what it costs in every form the legs build this file
+/// in. A change that takes a hold off the path lowers it; one that adds a hold is red here.
+const MOST_PER_PUT: usize = 16;
 
 std::thread_local! {
     /// Whether the holds let go of on this thread are the sender's, to count.
