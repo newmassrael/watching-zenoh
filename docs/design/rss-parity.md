@@ -688,6 +688,8 @@ the state row.
 | the record's one body (`f45e5aa87d`) | +288 | +16 | +352 | +368 |
 | the plan's sums in 32 bits (`064b2cd815`, the tip) | +288 | -128 | +208 | +224 |
 | the transport's tables inline in the open (spike, dropped) | +176 | -128 | +384 | +260 |
+| S6a: the transport's records by one loop over shapes (spike, `b008d2226f`) | +176 | -128 | +1008 | +1084 |
+| S6b: an ABI place's record by the same loop (spike, `cebdd3dc4a`) | +776 | -128 | +1200 | +1216 |
 
 At the tip, what C1 deleted (a) and what it added (b), in bytes linked:
 
@@ -711,13 +713,33 @@ What is left, and what each would delete; estimates, not measured:
 |---|---|---|---|---|---|
 | S4: every place an offset from the arena's first byte, the plan laid out twice so the body starts past the head | `At`'s body bit and the choice of base at each place read (12 in the api image), `Laid`'s second base, the open's check of head plus body | -20 to -40 | -20 | -110 to -165 | -110 to -165 |
 | S5: an ABI table's record in the slot of its row | the record cursor `PlaceRow::lend` steps, `CellsAt` | -40 to -60 | 0 | -30 to -50 | -30 to -50 |
-| S6: every record written by one loop over the shapes the plan keeps | the record writes of `TransportRows::laid` and `PlaceRow::lend`, `Laid::cells_record` | not estimated | | | |
 
-With S4 and S5 the api and ship images come to about -7 to +68 and +9 to +84, and nostd to about
-+190 to +230. The proof does not close: nostd needs S6, or another deletion of about 230 bytes, to
-come to 0, and api and ship need the upper end of both estimates. A step of a structural replacement
-starts on a completion proof that closes in all four images, so no step starts on these estimates;
-S6's spike is read first, then this table again.
+S6, every record written by one loop over the shapes the plan keeps, was measured as a spike in two
+commits, kept on the branch `rss-s6-1221` and not on this one. It deleted what it named: the
+record writes of `TransportRows::laid` (nostd -202, api -146 against the tip), the per-table
+places of the plan, and at its second commit `Laid::cells_record` and the lend that wrote its own
+record. What it added is larger in every image but pdef, for two reasons the code cannot avoid in
+this form:
+
+- The shapes are data in the plan, twelve bytes a table, so every region's plan carries them:
+  `PRESET_REGIONS` +288 in api and ship, and +280 in nostd once the loop no longer folds there.
+  Before, the plan's fields became immediates of the code that read them.
+- The loop's trip counts are constants of its callers (the transport's slots, an ABI's one row),
+  so the compiler unrolls it to the longest: `Laid::lay_records` 67 bytes in nostd with one caller,
+  430 with two, 634 to 930 in api and ship. Rolled, its body is about 130 bytes, still above the
+  76 of `cells_record`, as it reads each shape from memory.
+
+| image | S6b's `lay_records` | its regions | `PlaceRow::lend` | the open | verdict |
+|---|---|---|---|---|---|
+| nostd | 430 | +280 | 108 | +37 | +776 |
+| api | 898 | +288 | 83 | +188 | +1200 |
+| ship | 930 | +288 | | +161 | +1216 |
+
+Rolled, the loop would bring nostd, api and ship each to about +450 to +500. S6 does not
+close the proof in any form measured or estimated here, and S4 and S5 do not close it without it:
+with them api and ship come to about -7 to +68 and +9 to +84, and nostd to about +190 to +230. A
+step of a structural replacement starts on a completion proof that closes in all four images, so
+no further step of C1 starts on this table.
 
 ## 11. The code a run executes, together whatever the build (C4)
 

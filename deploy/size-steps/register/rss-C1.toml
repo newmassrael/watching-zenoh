@@ -15,5 +15,6 @@ owner = "rss-c1-1221"
 # +64, +16, +800, +840. Step 3 writes a record in one body out of line and keeps the plan's sums
 # in 32 bits. Measured at 064b2cd815 against the merge base d9c30d7c65, RAM +0 in all four; the
 # completion proof is the design's section 10.5, and it does not close: nostd stays above 0.
+# Its spike of one record loop over shapes (branch rss-s6-1221) grew every image but pdef.
 deletes = ["ArenaRow::record", "ArenaPart::record"]
 measured = ["nostd=+288", "pdef=-128", "api=+208", "ship=+224"]
