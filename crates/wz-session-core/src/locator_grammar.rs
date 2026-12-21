@@ -976,12 +976,26 @@ impl LinkKey {
         row: &mut LinkConfigRow,
         value: &'a str,
     ) -> Option<Result<(), BadStreamBuffer<'a>>> {
+        // A key the build does not read is answered by no reader, so a build that reads none of the
+        // four compiles none of them.
         match self {
-            Self::SoSndbuf => Some(read_so_sndbuf(row, value)),
-            Self::SoRcvbuf => Some(read_so_rcvbuf(row, value)),
-            Self::BatchSize => Some(read_batch_size(row, value)),
-            Self::Batching => Some(read_batching(row, value)),
-            Self::Tout
+            Self::SoSndbuf if const { Self::SoSndbuf.read_by_the_build() } => {
+                Some(read_so_sndbuf(row, value))
+            }
+            Self::SoRcvbuf if const { Self::SoRcvbuf.read_by_the_build() } => {
+                Some(read_so_rcvbuf(row, value))
+            }
+            Self::BatchSize if const { Self::BatchSize.read_by_the_build() } => {
+                Some(read_batch_size(row, value))
+            }
+            Self::Batching if const { Self::Batching.read_by_the_build() } => {
+                Some(read_batching(row, value))
+            }
+            Self::SoSndbuf
+            | Self::SoRcvbuf
+            | Self::BatchSize
+            | Self::Batching
+            | Self::Tout
             | Self::Iface
             | Self::Join
             | Self::Ttl
@@ -1384,11 +1398,19 @@ pub fn read_link_config(config: &str, keys: LinkKeys, rule: PairRule) -> LinkCon
         if stops {
             (value, rest) = split_once_byte(value, PAIR_SEPARATOR).unwrap_or((value, ""));
         }
+        // Each name is cut out of the one text where the one before it ended, the table walked in
+        // its order.
+        let mut from: usize = 0;
         let Some((_, word)) = LinkKey::TABLE
             .iter()
-            .enumerate()
+            .zip(&KEY_NAME_ENDS)
             .zip(&mut read.words.0)
-            .find(|((at, row), _)| keys.has(**row) && key_name_at(*at) == key)
+            .find(|((row, end), _)| {
+                let end = usize::from(**end);
+                let name = KEY_NAME_BYTES.get(from..end);
+                from = end.wrapping_add(1);
+                keys.has(**row) && name == Some(key.as_bytes())
+            })
         else {
             read.left = true;
             if stops {
