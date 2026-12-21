@@ -1,9 +1,9 @@
-# Can the whole zenoh wire be written as SCE codec documents?
+# The zenoh wire as SCE codec documents
 
-The question, asked by the SCE side as the first input to a new ADR: can every
-zenoh frame be written as an SCE positional codec document (SCE_FORGE.md §4.6,
-`sce:bit-size="vle"` included), and if the extension chain blocks it, where
-exactly?
+Status: reference, 2026-11-14.
+
+The question, asked by the SCE side as the first input to a new ADR: can every zenoh frame be written as an SCE
+positional codec document (SCE_FORGE.md §4.6, `sce:bit-size="vle"` included), and if not, where exactly?
 
 wz already generates its zenoh codecs from `sources/codecs/*.scxml`
 (`out/wz-codecs`). This document starts from that, classifies every wire
@@ -347,7 +347,7 @@ L3 is the cause of no (B) row: it shows on the encode side of 21 (A) rows
 
 ### 6.2 Where the language blocks
 
-#### 6.2.1 L1: a body chosen by the extension's identity
+### 6.2.1 L1: a body chosen by the extension's identity
 
 Upstream tells one extension from another by its identity, the header without
 the continuation flag (`commons/zenoh-protocol/src/common/extension.rs` @
@@ -390,7 +390,7 @@ typed bodies themselves need nothing new except L4, L6 and L7: a z64 body with
 sub-fields is a flags carrier over a VLE, and a zbuf body is a length then an
 embed scoped by it (`sce:length-from`).
 
-#### 6.2.2 L2: refusing
+### 6.2.2 L2: refusing
 
 A variant without `<sce:default>` must cover its tag's whole domain
 (`sce-build/src/forge/parser.rs:5873`), and the runtime has no unknown-tag
@@ -409,7 +409,7 @@ because the analyzer must show a message the participant refuses
 (`ext_admit.rs:31`). The language element should therefore let one document
 serve both builds, the way an arm's build feature already does.
 
-#### 6.2.3 L3: a fixed bit range
+### 6.2.3 L3: a fixed bit range
 
 `<sce:flag value=>` sets only the carrier's `Default` (xsd:1501), and ADR 0058
 makes every element the encoder does not derive a presented one, header bits
@@ -424,7 +424,7 @@ checking the id (`out/wz-codecs/push.rs:225-230`). The builders write the id
 a codec header, so the count is an upper bound, and the derived flags these
 sites still spell are redundant rather than wrong.
 
-#### 6.2.4 L4: a chain that may be empty
+### 6.2.4 L4: a chain that may be empty
 
 The authentication extension's body is a list of method entries, read while
 bytes remain and then until an entry's Z is clear
@@ -433,7 +433,7 @@ An entry-flag chain holds one entry or more (`SCE_FORGE.md:1436`, pin 1328),
 so an empty body fails it; an exhaust-or-depth chain reads the empty body but
 ignores Z, and so reads past an entry upstream ends on.
 
-#### 6.2.5 L5: a list that ends at a byte it does not know
+### 6.2.5 L5: a list that ends at a byte it does not know
 
 A Frame's network messages run until one fails to decode, and the reader then
 rewinds and hands the rest of the batch to the transport loop
@@ -451,7 +451,7 @@ way: upstream's transport loop fails on it (`io/zenoh-transport/src/unicast/univ
 @ `let msg: TransportMessage = batch`), which is this document's reading and was
 not run.
 
-#### 6.2.6 L6 and L7, minor
+### 6.2.6 L6 and L7, minor
 
 Upstream refuses a few values that are layouts in every other respect: an
 all-zero timestamp id (`commons/zenoh-codec/src/core/timestamp.rs` @
