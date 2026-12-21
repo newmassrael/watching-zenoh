@@ -365,7 +365,7 @@ reading of this tree.
    DS-5; DR-4. DR-4 built (`a03559fd9c`); OU-1 built (`c3b51a94b4`); OU-3 held for its
    disassembly and OU-2 not started (3.3); DS-5 waits on base-sd, which edits
    `wz-capi-pico/src/bytes.rs`.
-3. SS-10 (T-ROWS), then SS-3 with t-decl's F6, then SS-4 with `docs/c-abi-migration/arch-put.md`.
+3. SS-10 (T-ROWS), then SS-3 with t-decl's F6, then SS-4 with `docs/c-abi-migration/arch-engine-own.md` section 6.
 4. SS-11 and DR-2 after 6b-6; SS-7 with F7.
 5. TS-1 after the SCE ADR and the pin move; TS-5; SS-9 last, after TS-1 and SS-11.
 6. The ledger rules SS-8b, SS-9 and DS-8: **D9 ruling** (owner-delegated to main, 2026-11-28, on

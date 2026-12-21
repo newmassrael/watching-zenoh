@@ -9,7 +9,7 @@ document after the merge.
 
 The explain document of `pico-client-coop-nostd` (`wz-capi-pico-lib`, `os-host,link-udp`,
 profile `capi-nostd`) dated 2026-11-27 (schema 5, pin `6a881c21dad1`), read on `main` with the
-put lane (`arch-put.md`) landed: the case is 205,921 against zenoh-pico's 170,500 (1.21), and the
+put lane (`arch-engine-own.md` section 6) landed: the case is 205,921 against zenoh-pico's 170,500 (1.21), and the
 sessions area is **61,712 against 27,508 (+34,204, 2.24)**. Bytes are each body's bytes in this area
 (the area rule of `deploy/size_ledger.json`: every line of `wz_capi_coop` and `wz_session_core`,
 and pico's `src/net`, `src/session` and their headers). Generic copies are 312 bytes in all
