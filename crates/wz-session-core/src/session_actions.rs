@@ -6028,6 +6028,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
     }
 
+    /// This end closes its link first, with a Close of `reason` from `at`
+    /// ([`Self::note_close_sent`]): a link that reached its session keeps it as why the link ended,
+    /// unless a cause was told before, so the peer's answer or the link's end that follows is not
+    /// read as the peer's close. A handshake's end keeps its own reading ([`Self::handshake_loss`]).
+    #[cfg(feature = "codec-close")]
+    #[inline(always)]
+    fn close_here(&self, at: &str, reason: u8) {
+        self.note_close_sent(at, reason);
+        if self.link.reached_session() {
+            self.note_end_cause(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::ClosedHere,
+                0,
+            ));
+        }
+        self.write_close_on_this_link(reason);
+    }
+
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
     /// application's ([`Self::send_close_with_reason`]) and the session machine's
     /// (`send_close_frame_with_reason`) alike, as zenoh-pico has one (`_z_unicast_send_close`).
@@ -18397,8 +18414,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // worker emit) must take the same pre-drain.
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
-            self.note_close_sent("the session's own ask", reason as u8);
-            self.write_close_on_this_link(reason as u8);
+            self.close_here("the session's own ask", reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
@@ -18424,8 +18440,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.flush_open_batch();
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
-            self.note_close_sent("the link's end told from outside the machine", reason as u8);
-            self.write_close_on_this_link(reason as u8);
+            self.close_here("the link's end told from outside the machine", reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
         let _ = reason;
@@ -20560,12 +20575,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             if self.inner.ends_establishment_silently() {
                 return;
             }
-            self.inner
-                .note_close_sent("the machine's Closing", staged.unwrap_or_default() as u8);
             // The close rides the link whose drive loop reached Closing, and its scope follows
             // that: the sibling `release_link` action removes only this link.
             self.inner
-                .write_close_on_this_link(staged.unwrap_or_default() as u8);
+                .close_here("the machine's Closing", staged.unwrap_or_default() as u8);
         }
     }
 

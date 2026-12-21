@@ -40,13 +40,16 @@ pub enum LinkCauseKind {
     /// link had no room for, made by a sender that could not wait for it, is told by the replay
     /// of the next link instead.
     Resync = 6,
+    /// This side ended the link in order: its session sent the peer its Close first, for a
+    /// reason of its own, and the link's end followed.
+    ClosedHere = 7,
     /// Another failure; its number says which.
     Other = 255,
 }
 
 impl LinkCauseKind {
     /// Every kind, in the order of their numbers.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Unstated,
         Self::Refused,
         Self::Reset,
@@ -54,6 +57,7 @@ impl LinkCauseKind {
         Self::Unreachable,
         Self::ClosedByPeer,
         Self::Resync,
+        Self::ClosedHere,
         Self::Other,
     ];
 
@@ -72,6 +76,7 @@ impl LinkCauseKind {
             4 => Self::Unreachable,
             5 => Self::ClosedByPeer,
             6 => Self::Resync,
+            7 => Self::ClosedHere,
             255 => Self::Other,
             _ => return None,
         })
@@ -87,6 +92,7 @@ impl LinkCauseKind {
             Self::Unreachable => "unreachable",
             Self::ClosedByPeer => "closed by the peer",
             Self::Resync => "ended to tell the peer again",
+            Self::ClosedHere => "closed here",
             Self::Other => "other",
         }
     }
@@ -227,12 +233,12 @@ mod tests {
     /// Turned red by a kind renumbered.
     #[test]
     fn each_kind_keeps_the_abis_number() {
-        let codes: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 255];
+        let codes: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 255];
         for (kind, code) in LinkCauseKind::ALL.into_iter().zip(codes) {
             assert_eq!(kind.code(), code);
             assert_eq!(LinkCauseKind::from_code(code), Some(kind));
         }
-        assert_eq!(LinkCauseKind::from_code(7), None);
+        assert_eq!(LinkCauseKind::from_code(8), None);
         assert!(!LinkCause::UNSTATED.is_stated());
         assert_eq!(LinkCause::default(), LinkCause::UNSTATED);
     }
