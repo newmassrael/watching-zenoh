@@ -725,7 +725,10 @@
 
 # The engine's suite where one thread steps the session (no `threads`): the links, the handshake,
 # the reassembly and the waits a build with a read task states beside it. Scope `lane`: its tests
-# ran 112 s beside other runs on a 32-core host (2026-12-14).
+# ran 112 s beside other runs on a 32-core host (2026-12-14). With `time-base`: a session on the
+# program's time base, its word and its links' clock over the program's transport, the one coop
+# form a change's forms take that holds `std` and `app-transport` beside it, so the tests under
+# `time-base` compile in a form a change is checked in.
 "wz-capi-coop:*:329fc648" = "wz-capi-coop|lane||"
 "wz-capi-coop:*:329fc648 -default" = ""
 "wz-capi-coop:*:329fc648 accept-cookie" = ""
@@ -765,6 +768,7 @@
 "wz-capi-coop:*:329fc648 serial-host" = ""
 "wz-capi-coop:*:329fc648 session-extqos" = ""
 "wz-capi-coop:*:329fc648 std" = ""
+"wz-capi-coop:*:329fc648 time-base" = ""
 "wz-capi-coop:*:329fc648 transport-closed-whole" = ""
 "wz-capi-coop:*:329fc648 transport-compression" = ""
 "wz-capi-coop:*:329fc648 transport-lowlatency" = ""
