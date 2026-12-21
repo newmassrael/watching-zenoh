@@ -13041,8 +13041,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its dues are that step's, and a wait bounded by them would end at once, again and again,
     /// while the step holds the face. The same walk brings `due_us` down to the earliest of the
     /// rows' dues (`Self::row_due_us`), each link's word read anew first where its link left it so,
-    /// and sets `dials` where a face gives no entry and the stack's dials name their answers: its
-    /// dial may be under way, whose entry the session's half puts (`Timing::own_waits`). It sets
+    /// and sets `dials` where a face that does not rest gives no entry and the stack's dials name
+    /// their answers: its dial may be under way, whose entry the session's half puts
+    /// (`Timing::own_waits`). It sets
     /// `owes` where the next pass may owe a face a turn whatever the wait finds, read off the entry
     /// the face gives: none from one that does not rest, as its link waits for another's buffer or
     /// it has none up, or one waited on for its room, as its link owes its stack a write; or where
@@ -13070,14 +13071,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(any(feature = "listen", feature = "group"))]
                 {
                     use wz_runtime_coop::faces::FaceEntry;
-                    *owes |= match &entry {
-                        Some(FaceEntry::Wait { on, .. }) => on.room,
-                        _ => !face.words.read.marks.rests(),
-                    } || Self::look_unwaited(face);
-                }
-                #[cfg(any(feature = "listen", feature = "group"))]
-                {
-                    *dials |= Self::DIALS_ANSWER && entry.is_none();
+                    let (room, unrested) = match &entry {
+                        Some(FaceEntry::Wait { on, .. }) => (on.room, false),
+                        _ => (false, !face.words.read.marks.rests()),
+                    };
+                    *owes |= room || unrested || Self::look_unwaited(face);
+                    // A face at rest holds no dial: its look reads a dial under way as no rest
+                    // (`Self::look`).
+                    *dials |= Self::DIALS_ANSWER && entry.is_none() && unrested;
                 }
                 entry
             })
