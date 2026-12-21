@@ -838,6 +838,154 @@ pub struct LinkTx<R: SessionRuntime> {
     /// ([`Self::framed_data_lost_this_life`]).
     #[cfg(feature = "link-loss-detail")]
     framed_data_lost: R::Word,
+    /// The limits the link's frames are cut and numbered by ([`TxLimits`]): written where the
+    /// link is settled, and read by each send through the link it leaves by ([`TxRoute::own`]).
+    #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+    pub(crate) limits: TxLimits,
+}
+
+/// The limits one link's frames are cut and numbered by: the frame budget of each reliability
+/// class, the sequence number ring and the longest chain this side reassembles. A link's own, as
+/// its batch and its peer's ring are: settled when the link is established (a group's when it is
+/// made), and read by every send that leaves by the link with no lock, so a session of several
+/// links frames each send by the link it leaves by, and a link that goes takes its limits with it.
+///
+/// A class's word holds its budget in bits 0-15 (at most 65535: the batch advertisements are
+/// `u16`), the ring in bits 16-22 as the count of high bits of [`crate::sn::Sn`] its mask leaves
+/// clear (a ring mask is every bit below its width), and the settled bit (`SETTLED`). The three are
+/// stored and loaded as one word, so a reader never sees a budget of one establishment with the
+/// ring of another. The settled bit says whether [`Self::get`] answers: every budget and ring is a
+/// value a settled word can hold. The reassembly bound is the host's, set apart from any
+/// establishment. A build that sends no data holds the bound alone.
+#[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+#[derive(Debug)]
+pub(crate) struct TxLimits {
+    #[cfg(wz_data_send)]
+    reliable: core::sync::atomic::AtomicU32,
+    #[cfg(wz_data_send)]
+    best_effort: core::sync::atomic::AtomicU32,
+    #[cfg(feature = "transport-fragmentation")]
+    reassembly: core::sync::atomic::AtomicUsize,
+}
+
+#[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+impl TxLimits {
+    /// Limits not settled, no chain refused.
+    const fn new() -> Self {
+        Self {
+            #[cfg(wz_data_send)]
+            reliable: core::sync::atomic::AtomicU32::new(0),
+            #[cfg(wz_data_send)]
+            best_effort: core::sync::atomic::AtomicU32::new(0),
+            #[cfg(feature = "transport-fragmentation")]
+            reassembly: core::sync::atomic::AtomicUsize::new(usize::MAX),
+        }
+    }
+
+    /// Refuse a chain longer than `bytes` from now on: the longest message this side reassembles.
+    #[cfg(feature = "transport-fragmentation")]
+    pub(crate) fn set_reassembly(&self, bytes: usize) {
+        self.reassembly
+            .store(bytes, core::sync::atomic::Ordering::Release);
+    }
+
+    /// The longest chain a send of the link may cut, `usize::MAX` where none is refused.
+    #[inline]
+    pub(crate) fn reassembly(&self) -> usize {
+        #[cfg(feature = "transport-fragmentation")]
+        {
+            self.reassembly.load(core::sync::atomic::Ordering::Acquire)
+        }
+        #[cfg(not(feature = "transport-fragmentation"))]
+        {
+            usize::MAX
+        }
+    }
+}
+
+#[cfg(wz_data_send)]
+impl TxLimits {
+    /// The bit of a class word that says the class was settled.
+    const SETTLED: u32 = 1 << 31;
+    /// Where the ring sits in a class word.
+    const RING_SHIFT: u32 = 16;
+
+    fn word(&self, class: crate::reliability::Reliability) -> &core::sync::atomic::AtomicU32 {
+        match class {
+            crate::reliability::Reliability::Reliable => &self.reliable,
+            crate::reliability::Reliability::BestEffort => &self.best_effort,
+        }
+    }
+
+    /// Settle `class` at `budget` bytes a frame, its frames numbered on the ring `mask`.
+    pub(crate) fn settle(
+        &self,
+        class: crate::reliability::Reliability,
+        budget: usize,
+        mask: crate::sn::Sn,
+    ) {
+        debug_assert!(
+            (mask & mask.wrapping_add(1)) == 0,
+            "a ring mask is every bit below its width"
+        );
+        let budget = u32::from(u16::try_from(budget).unwrap_or(u16::MAX));
+        self.word(class).store(
+            Self::SETTLED | (mask.leading_zeros() << Self::RING_SHIFT) | budget,
+            core::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Withdraw both classes: the link is being opened again, and its next establishment settles
+    /// them anew. Their budget and ring stay in the word: a send its gate let through before the
+    /// reopen closed it frames by what the link last settled, never by a budget of nothing.
+    #[cfg(feature = "session-reconnect")]
+    pub(crate) fn unsettle(&self) {
+        use core::sync::atomic::Ordering;
+        for word in [&self.reliable, &self.best_effort] {
+            word.store(
+                word.load(Ordering::Relaxed) & !Self::SETTLED,
+                Ordering::Release,
+            );
+        }
+    }
+
+    /// The settled `(budget, ring mask)` of `class`, `None` while it is not settled.
+    pub(crate) fn get(
+        &self,
+        class: crate::reliability::Reliability,
+    ) -> Option<(usize, crate::sn::Sn)> {
+        let word = self.word(class).load(core::sync::atomic::Ordering::Acquire);
+        ((word & Self::SETTLED) != 0).then(|| Self::unpack(word))
+    }
+
+    /// The `(budget, ring mask)` a frame of `class` is cut and numbered by, read by a send its
+    /// link's gate let through, which opens only once the link is settled.
+    #[inline]
+    pub(crate) fn frame(&self, class: crate::reliability::Reliability) -> (usize, crate::sn::Sn) {
+        Self::unpack(self.word(class).load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[inline]
+    fn unpack(word: u32) -> (usize, crate::sn::Sn) {
+        let clear = (word >> Self::RING_SHIFT) & 0x7F;
+        (
+            (word & 0xFFFF) as usize,
+            crate::sn::Sn::MAX.checked_shr(clear).unwrap_or(0),
+        )
+    }
+
+    /// Settle every class as a group's `limits` frame it: a group has no handshake, so its
+    /// limits are its own from the start.
+    fn settle_group(&self, limits: &GroupTxLimits) {
+        #[cfg(feature = "transport-fragmentation")]
+        self.set_reassembly(limits.max_reassembly_bytes);
+        for class in [
+            crate::reliability::Reliability::Reliable,
+            crate::reliability::Reliability::BestEffort,
+        ] {
+            self.settle(class, limits.frame_budget, limits.sn_mask);
+        }
+    }
 }
 
 /// What a link keeps as a sender of shared memory ([`LinkTx::shm_handoff`]).
@@ -914,6 +1062,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             lost_messages: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
+            #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+            limits: TxLimits::new(),
         }
     }
 
@@ -2571,9 +2721,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = held;
             false
         };
+        // Framed by the limits of the link the conduit routes to, settled on it once: the place
+        // is the conduit's, which the links of an aggregated session share.
+        let class = crate::reliability::Reliability::from_reliable_bool(emit.reliable);
+        let (budget, ring, reassembly) = self.with_conduit_link(class, priority, |link| {
+            let (budget, ring) = link.limits.frame(class);
+            (budget, ring, link.limits.reassembly())
+        });
         let place = &mut batch.place;
-        place.frame_by(emit.mtu, emit.sn_mask, emit.max_reassembly_bytes);
-        place.numbers_mut().on_ring(emit.sn_mask);
+        place.frame_by(budget, ring, reassembly);
+        place.numbers_mut().on_ring(ring);
         #[cfg(not(feature = "tx-lend-only"))]
         place.lend_mut().size_next_frame(emit.worst_case_payload);
         let wire = LinkWire::new(self);
@@ -3112,6 +3269,8 @@ impl<R: SessionRuntime> GroupTx<R> {
         );
         #[cfg(feature = "transport-compression")]
         link.settle_compression(limits.compresses);
+        #[cfg(wz_data_send)]
+        link.limits.settle_group(&limits);
         link.transport_available.open();
         Self {
             tx: TransportTx::new(
@@ -3365,9 +3524,6 @@ impl<R: SessionRuntime> GroupTx<R> {
             },
             FrameEmit {
                 reliable: message.conduit.reliable,
-                mtu: self.limits.frame_budget,
-                sn_mask: self.limits.sn_mask,
-                max_reassembly_bytes: self.limits.max_reassembly_bytes,
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload: message.size,
@@ -5021,22 +5177,15 @@ pub(crate) enum Pushed {
 }
 
 /// What a sender states with each message its conduit's place writes ([`TxRoute::write`]): the
-/// channel, the limits its frames are cut and numbered by, the deadline it waits within and the
-/// bound of its body. Resolved together before the conduit's lock is taken, by a link's dispatch
-/// and a group's send alike. All `Copy`, so the grouping is free.
+/// channel, the deadline it waits within and the bound of its body. The limits its frames are cut
+/// and numbered by are the link's ([`TxLimits`]), which the place reads off the link the send
+/// leaves by. Resolved together before the conduit's lock is taken, by a link's dispatch and a
+/// group's send alike. All `Copy`, so the grouping is free.
 #[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub(crate) struct FrameEmit {
-    /// Reliable vs best-effort — selects the channel and the frame's R flag.
+    /// Reliable vs best-effort — selects the channel, the frame's R flag and the class's budget.
     pub(crate) reliable: bool,
-    /// The outbound budget one frame may occupy; over it, the message
-    /// fragments (or is refused where fragmentation is compiled out).
-    pub(crate) mtu: usize,
-    /// The negotiated SN ring the conduit's frames are numbered on.
-    pub(crate) sn_mask: crate::sn::Sn,
-    /// This profile's reassembly cap — a chain longer than this is refused,
-    /// because no same-profile peer could rejoin it. `usize::MAX` = no cap.
-    pub(crate) max_reassembly_bytes: usize,
     /// R2926 — the message's congestion deadline, what is left of it after the
     /// ask for the first frame's room: a fragment chain asks again before each
     /// further fragment, against the same deadline.
@@ -5243,6 +5392,104 @@ mod window_join_tests {
             !window_joins(WINDOW_DRAINING, true),
             "a drain is no window to join"
         );
+    }
+}
+
+#[cfg(all(test, wz_data_send))]
+mod tx_limits_tests {
+    use super::{GroupTxLimits, TxLimits};
+    use crate::reliability::Reliability::{BestEffort, Reliable};
+    use crate::sn::{mask_from_res, SN_RES_WIDEST};
+
+    /// Each class settles apart, and a settled class answers the budget and ring it was settled
+    /// at, for every ring the build runs, the budget held to a batch advertisement's width.
+    /// Turned red by a word that packs the ring or the budget into bits the other reads, or a
+    /// settle of one class that answers for the other.
+    #[test]
+    fn a_class_answers_the_budget_and_ring_it_was_settled_at() {
+        let limits = TxLimits::new();
+        assert_eq!(limits.get(Reliable), None, "nothing settled at first");
+        assert_eq!(limits.get(BestEffort), None);
+        for code in 0..=SN_RES_WIDEST {
+            let ring = mask_from_res(code);
+            limits.settle(Reliable, 1000, ring);
+            assert_eq!(limits.get(Reliable), Some((1000, ring)), "ring code {code}");
+            assert_eq!(limits.frame(Reliable), (1000, ring), "ring code {code}");
+            assert_eq!(
+                limits.get(BestEffort),
+                None,
+                "the other class is not settled"
+            );
+        }
+        limits.settle(BestEffort, 70_000, mask_from_res(0));
+        assert_eq!(
+            limits.get(BestEffort),
+            Some((usize::from(u16::MAX), mask_from_res(0)))
+        );
+        assert_eq!(
+            limits.get(Reliable),
+            Some((1000, mask_from_res(SN_RES_WIDEST))),
+            "settling one class leaves the other as it was"
+        );
+    }
+
+    /// A reopen withdraws both classes, and a send already let through frames by what the link
+    /// last settled. Turned red by an unsettle that leaves a class answering, or one that clears
+    /// the budget a send in flight reads.
+    #[cfg(feature = "session-reconnect")]
+    #[test]
+    fn a_withdrawn_class_does_not_answer_and_keeps_its_frame() {
+        let limits = TxLimits::new();
+        limits.settle(Reliable, 512, mask_from_res(1));
+        limits.settle(BestEffort, 256, mask_from_res(1));
+        limits.unsettle();
+        assert_eq!(limits.get(Reliable), None);
+        assert_eq!(limits.get(BestEffort), None);
+        assert_eq!(limits.frame(Reliable), (512, mask_from_res(1)));
+        assert_eq!(limits.frame(BestEffort), (256, mask_from_res(1)));
+        limits.settle(Reliable, 128, mask_from_res(2));
+        assert_eq!(limits.get(Reliable), Some((128, mask_from_res(2))));
+        assert_eq!(
+            limits.get(BestEffort),
+            None,
+            "settled again one class at a time"
+        );
+    }
+
+    /// A group's limits are its link's from the start, both classes at the group's budget and
+    /// ring, and its reassembly bound the link's. Turned red by a group link left unsettled, or
+    /// one class settled at another budget.
+    #[test]
+    fn a_group_settles_its_link_at_its_own_limits() {
+        let limits = TxLimits::new();
+        limits.settle_group(&GroupTxLimits {
+            frame_budget: 900,
+            sn_mask: mask_from_res(2),
+            max_reassembly_bytes: 4096,
+            qos: false,
+            compresses: false,
+        });
+        assert_eq!(limits.get(Reliable), Some((900, mask_from_res(2))));
+        assert_eq!(limits.get(BestEffort), Some((900, mask_from_res(2))));
+        #[cfg(feature = "transport-fragmentation")]
+        assert_eq!(limits.reassembly(), 4096);
+        #[cfg(not(feature = "transport-fragmentation"))]
+        assert_eq!(
+            limits.reassembly(),
+            usize::MAX,
+            "nothing fragments, so nothing is refused"
+        );
+    }
+
+    /// The reassembly bound refuses nothing until the host sets one, and then the one it set.
+    /// Turned red by a bound that starts anywhere but `usize::MAX`, or a set that is not read.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn the_reassembly_bound_is_none_until_the_host_sets_it() {
+        let limits = TxLimits::new();
+        assert_eq!(limits.reassembly(), usize::MAX);
+        limits.set_reassembly(100);
+        assert_eq!(limits.reassembly(), 100);
     }
 }
 

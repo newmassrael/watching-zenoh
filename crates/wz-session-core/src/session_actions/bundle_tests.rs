@@ -13143,9 +13143,6 @@ mod group_tx_tests {
                 },
                 FrameEmit {
                     reliable: true,
-                    mtu: limits().frame_budget,
-                    sn_mask: limits().sn_mask,
-                    max_reassembly_bytes: usize::MAX,
                     deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
                 },
@@ -17696,9 +17693,6 @@ mod ring_lend {
             },
             FrameEmit {
                 reliable,
-                mtu: 1024,
-                sn_mask: crate::sn::mask_from_res(2),
-                max_reassembly_bytes: usize::MAX,
                 deadline: PushDeadline::new(false, &tx_queue()),
             },
             &Put { value },
