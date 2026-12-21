@@ -1741,8 +1741,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 ### 7.39 Integration j merged in, and the D12 client's budget set from its reading
 
 - `2437f25819` merges `origin/main` (`39fd76b09c`, integration j, which carries this lane at
-  `3d8b5368d9`) into the lane, not a rebase (`docs/c-abi-migration/int-j-merges.md` records
-  main's side). Two files needed a decision:
+  `3d8b5368d9`) into the lane, not a rebase (the merge commit records main's side). Two files needed a decision:
   - `crates/wz-capi-coop/src/arena.rs`: main imports `RowCount` and `RowCounts` under
     `wz_lent` (the registry's described row bytes, `registry_row_bytes`, `registry_bytes`); the
     lane moved `TableLender` under `not(wz_on_use)` and added `HeapByteCells` under

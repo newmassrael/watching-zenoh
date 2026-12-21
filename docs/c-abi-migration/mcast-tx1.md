@@ -1642,7 +1642,7 @@ whichever holds the partition).
 
 ### 20.16 The lane onto main after integration j
 
-Main landed the lane at 8794590753 in integration j (`int-j-merges.md`); the lane's later
+Main landed the lane at 8794590753 in integration j; the lane's later
 commits were brought onto main by a merge (fd223f83f9), not a rebase. Main's resolutions are the
 ground truth; where the lane and main met, the result reads as follows.
 

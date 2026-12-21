@@ -1126,7 +1126,7 @@ pico-compare cases do not move.
 
 Main landed integration j (`39fd76b09c`), which carries this lane at `673db8c8f7` with
 peer-prop's description walk, heap-native's policy cfgs (`wz_lent`, `wz_on_use`), base-td's
-typed links and the fixes in `int-j-merges.md`. The switch and the fixes after it were merged over
+typed links and the fixes of that merge. The switch and the fixes after it were merged over
 it (a merge, not a rebase). Each conflict keeps what the switch does in main's structure:
 
 - The faces' legs are described, not lent by a call of their own. peer-prop lends a set by one
