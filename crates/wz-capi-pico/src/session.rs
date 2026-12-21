@@ -5743,7 +5743,9 @@ unsafe fn place_session(
     #[cfg(not(feature = "time-base"))]
     let time_base = None;
     // The session's clock and the parts of its links made over it, those a config may be refused
-    // for among them: the links themselves are made as the engine is assembled.
+    // for among them, kept at `parts` until the links themselves are made of them as the engine
+    // is assembled.
+    let mut parts = core::mem::MaybeUninit::uninit();
     let clocked = match (wz_capi_coop::session_time::TimedLinks {
         time_base,
         host: crate::coop_host::clock(),
@@ -5766,7 +5768,7 @@ unsafe fn place_session(
             both_stacks: stacks == crate::link_settings::SessionStacks::Both,
         },
     })
-    .clocked()
+    .clocked(&mut parts)
     {
         Ok(clocked) => clocked,
         // Material that cannot make a link's channel, refused as its keys' malformed value is.
@@ -6177,9 +6179,14 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
     type Links = PicoLinks;
     type Refused = ZResult;
 
-    // Inlined into the open, its one caller, where these parts were made before.
+    // Inlined into the open, its one caller, where these parts were made before: they are written
+    // at the place the open keeps them.
     #[inline(always)]
-    fn parts(self, clock: &SessionClockOf) -> Result<LinkParts<'a>, ZResult> {
+    fn parts(
+        self,
+        clock: &SessionClockOf,
+        place: &mut core::mem::MaybeUninit<LinkParts<'a>>,
+    ) -> Result<(), ZResult> {
         // The `tls/` link's secure channel over the host's streams, for the dial and the listen,
         // made from the material the config's keys named. A config whose material cannot make a
         // channel (half a listener, a key that is not its chain's) fails the open, as a malformed
@@ -6203,13 +6210,14 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
             feature = "link-dtls"
         )))]
         let _ = clock;
-        Ok(LinkParts {
+        place.write(LinkParts {
             stage: self,
             #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
             tls,
             #[cfg(feature = "link-dtls")]
             dtls,
-        })
+        });
+        Ok(())
     }
 
     #[inline(always)]
