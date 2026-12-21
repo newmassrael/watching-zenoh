@@ -16,9 +16,8 @@
 //! The scout leg is the same assertion of `z_scout`'s window, which a config's time base times as
 //! it times the session opened from that config.
 //!
-//! The node leg is the refusal: a node that forwards between its faces is not timed by a time
-//! base, so its open from a config that names one is refused, and the same config without one
-//! opens.
+//! The node leg is the router's open, held `scouting/delay` of the program's time: a router on a
+//! time base is timed by it as every session of the cooperative engine is.
 
 #![cfg(feature = "time-base")]
 
@@ -266,25 +265,34 @@ fn ends_only_when_the_programs_time_passes(
     waiting.join().expect("the waiting thread")
 }
 
-/// A node that forwards between its faces is not timed by a time base: its open from a config that
-/// names one is refused, and the same config without one opens.
+/// A router on a time base is timed by it: its open is held `scouting/delay` of the program's
+/// time, so the open does not end while that time stands still, though the wall clock runs three
+/// delays past it, and ends once the time passes the delay and the program says so. CONTROL: the
+/// same router without a time base opens on the wall clock.
 #[cfg(feature = "router-node")]
 #[test]
-fn a_router_on_a_time_base_is_refused_and_opens_without_one() {
-    use wz_capi_c::result::Z_EINVAL;
+fn a_router_on_a_time_base_holds_its_open_for_a_delay_of_the_programs_time() {
     use wz_host_test_support::free_port;
 
     let entries = |port: u16| {
         [
             ("mode", String::from("\"router\"")),
             ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
+            ("scouting/delay", BUDGET.as_millis().to_string()),
         ]
     };
-    let mut time_base = time_base_over(program_time());
+    let time = program_time();
+    let mut time_base = time_base_over(time);
     // SAFETY: the time base is live.
-    let (rc, refused) = open(unsafe { config_with(&entries(free_port()), Some(&time_base)) });
-    assert_eq!(rc, Z_EINVAL, "a router was opened on a time base");
-    close(refused);
+    let handed = Handed(unsafe { config_with(&entries(free_port()), Some(&time_base)) });
+    let opening = std::thread::spawn(move || {
+        let (rc, router) = open(handed.into_config());
+        close(router);
+        rc
+    });
+    let rc =
+        ends_only_when_the_programs_time_passes(time, &time_base, opening, "the router's open");
+    assert_eq!(rc, Z_OK);
     // SAFETY: no time base is named.
     let (rc, router) = open(unsafe { config_with(&entries(free_port()), None) });
     assert_eq!(

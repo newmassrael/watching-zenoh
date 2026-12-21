@@ -229,8 +229,49 @@ Steps, the deletable first:
   QoS and the build's flags of it), not a whole sample: the sample of a repeat is written once from
   those, as a sample made anew is, and each kept Push holds a sample's room less. Deletes the kept
   sample (`RepeatedPush::sample`'s field) and `standing`, which wrote it.
-- RX-5'c: the call on a row begun once for the repeats of a lend, not of a frame, read on the
-  measurement of RX-5'a and RX-5'b.
+- RX-5'c: withdrawn on the line reading below.
+
+#### RX-5'c read against zenoh-pico's hand-out
+
+zenoh-pico in its default form (no `Z_FEATURE_RX_CACHE`), one subscriber matched:
+
+| where | what | atomic read-modify-writes |
+|---|---|---|
+| `vendor/zenoh-pico/src/session/subscription.c` @ `_Z_CLEAN_RETURN_IF_ERR(_z_session_mutex_lock_if_open(zn), _z_keyexpr_clear(&out->ke));` | the session's mutex taken for the look-up alone | 1 |
+| `vendor/zenoh-pico/src/session/subscription.c` @ `*sub_infos = _z_subscription_rc_svec_rc_new_undefined();` | a counted vector made for this message | 0, one allocation |
+| `vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_rc_t sub_clone = _z_subscription_rc_clone(sub);` | each matched subscription held by its count | 1 a subscriber |
+| `vendor/zenoh-pico/src/session/subscription.c` @ `_z_session_mutex_unlock(zn);` | the mutex let go before any callback | 1 |
+| `vendor/zenoh-pico/src/session/subscription.c` @ `sub_info->_callback(&sample, sub_info->_arg);` | each callback called with no lock, its subscription held | 0 |
+| `vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_cache_data_clear(&sub_infos);` | each subscription's count and the vector's let go | 1 a subscriber, 1 |
+| `vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_rc_drop(sub);` | an undeclaration takes the subscription off the list under the mutex and drops its own count; a callback running holds the last | 1 |
+
+wz's repeat, per frame of Pushes on one row:
+
+| where | what | atomic read-modify-writes |
+|---|---|---|
+| `crates/wz-capi-coop/src/engine/push/repeats.rs` @ `let reading = self.rows_moved.read();` | the read counted in, so no row told gone after it is let go before it leaves | 1 |
+| `crates/wz-capi-coop/src/engine/push/repeats.rs` @ `let call = unsafe { row.as_ref() }.begin();` | the row's call counted on its latch | 1 |
+| `crates/wz-capi-coop/src/engine/push/repeats.rs` @ `drop(reading);` | the read counted out | 1 |
+| `PushRun::end`, `finish` | the call counted out; the last of a retired row lets it go | 1 |
+| `crates/wz-session-core/src/session_tables.rs` @ `self.published.withdrawn(handle.place());` | an undeclaration moves the count and waits for the reads counted in, then retires the latch; a call running keeps the row | 0 |
+
+The two keep one meaning: a callback runs on a subscriber that cannot go before it returns, and
+nothing of the session is held while it runs. zenoh-pico keeps it by the subscription's count,
+taken under the mutex; wz by the row's latch, begun inside the reads' count. They match pair for
+pair, the mutex's two against the reads' count in and out, the subscription's count against the
+latch, and wz does it once a frame where zenoh-pico does it, with an allocation, once a message.
+The reads' count cannot go: a declaration writes a whole row into a let-go slot with no atomic
+write (`crates/wz-session-core/src/session_tables.rs` @ `let (handle, row) = vacant.insert(SubscriberRow {`),
+so a latch begun before the count is read could meet that write. A call held across the frames of
+a lend saves nothing where a lend carries one frame, the measured case, and holds an undeclaration
+for as long as no Push comes. Of the about 85 counted to the marshal in the table above, the
+closure that walks the stretch is 59; the marshal's own work, `viewing` and `write_cell`, is
+about 30, against zenoh-pico's `_z_sample_steal_data` and the C sample it is read through.
+RX-5'c deletes nothing that zenoh-pico does not do as well, so it is withdrawn.
+
+The twin's hand-out of a Push is level: `DirectSink::walk_lent` 925 inclusive a message against
+`_z_trigger_subscriptions_impl` with its key look-up 918. The receive cell (6,393 against 3,669)
+is lost outside the hand-out, in the steps that drive it, which are the drive lane's.
 
 The marshal and its cell stay (section 6); the delivery's mark stays, as the let-go a callback
 defers is run at its end.

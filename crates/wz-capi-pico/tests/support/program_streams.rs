@@ -14,6 +14,7 @@
 //! never called with the table's lock held, since a call may call the program back.
 #![allow(dead_code)]
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
@@ -32,6 +33,18 @@ use wz_capi_pico::{
 };
 
 use crate::world::{Node, World};
+
+std::thread_local! {
+    /// Whether the thread is in a call of the streams into the session at the other end of a
+    /// stream, handing it what its peer sent.
+    static DELIVERING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the calling thread is handing a session what its peer sent, inside the peer's send:
+/// the receiving session's work, which a test that counts what one session costs leaves out.
+pub(crate) fn delivering() -> bool {
+    DELIVERING.with(Cell::get)
+}
 
 /// One end of a stream: the transport it is a link of, by its index, and the link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,16 +373,19 @@ impl Streams {
         let Some(to) = self.carried().peer_of(from) else {
             return ZEXT_LINK_CLOSED;
         };
+        let loan = self.loan(to.transport);
+        DELIVERING.with(|delivering| delivering.set(true));
         // SAFETY: a loan of a transport of the streams, and bytes valid for the call.
         let taken = unsafe {
             zext_transport_received(
-                self.loan(to.transport),
+                loan,
                 to.link,
                 bytes.as_ptr(),
                 bytes.len(),
                 core::ptr::null(),
             )
         };
+        DELIVERING.with(|delivering| delivering.set(false));
         match taken {
             Z_OK => {
                 self.carried().note(from, Handed::Bytes(bytes.to_vec()));

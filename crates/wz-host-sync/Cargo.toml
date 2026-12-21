@@ -95,6 +95,12 @@ model = ["std-thread"]
 # the engine's own threads (`spawn_as`, `std_thread::spawn`) carry the name of theirs.
 std-thread = []
 
+# `count-takes`: each release of a hold of the host's lock (`RawLock`) calls what a test named
+# (`takes::tell`), so a test counts the holds an operation costs on the thread that made them, as
+# a counting allocator counts its allocations. A crate's tests turn it on; no library a program
+# links carries it.
+count-takes = []
+
 # The POSIX hosts' calls: the futex (`syscall`), the threads and `nanosleep`, and on a host with
 # no wait on an address the pthread mutex and condition variable its words sleep on. No `std` feature: `libc` is the C library's own names.
 [target.'cfg(unix)'.dependencies]

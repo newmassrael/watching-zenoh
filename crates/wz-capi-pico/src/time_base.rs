@@ -351,24 +351,6 @@ pub(crate) unsafe fn now_ms64_into(
     Z_OK
 }
 
-/// The clock a session of the cooperative engine runs on: the host's, or the time base the
-/// program supplies (`wz_capi_coop::time_base`, which every C ABI over the engine shares).
-pub(crate) type SessionClock = wz_capi_coop::time_base::TimeBaseClock<crate::coop_host::Clock>;
-
-/// The clock of a cooperative session the config gave `time_base`, or the host's when it gave
-/// none.
-///
-/// # Safety
-///
-/// As `TimeBaseClock::of`.
-pub(crate) unsafe fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
-    // SAFETY: the caller's.
-    unsafe { SessionClock::of(time_base, crate::coop_host::clock()) }
-}
-
-/// What tells a read of a cooperative session on a time base that its clock moved on.
-pub(crate) use wz_capi_coop::time_base::clock_moves;
-
 /// The clock the links over the program's transport of a cooperative session on a time base count
 /// their waits on: the engine's, which every C ABI over it opens such a session with.
 #[cfg(feature = "app-transport")]
@@ -377,7 +359,6 @@ pub(crate) use wz_capi_coop::time_base::link_clock;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prelude::Box;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::abi::z_owned_config_t;
@@ -836,7 +817,8 @@ mod tests {
             let waker = core::task::Waker::from(second.clone());
             let mut cx = core::task::Context::from_waker(&waker);
             // SAFETY: the sleep is polled and dropped here, while `time_base` stands.
-            let mut sleep = Box::pin(unsafe { time_base.time() }.sleep_until(u64::MAX));
+            let mut sleep =
+                crate::prelude::Box::pin(unsafe { time_base.time() }.sleep_until(u64::MAX));
             assert!(core::future::Future::poll(sleep.as_mut(), &mut cx).is_pending());
         });
         assert!(boxed > 0, "CONTROL: a sleep made for an open takes memory");

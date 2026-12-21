@@ -247,9 +247,7 @@ impl Drop for DriveThread {
 /// own.
 #[cfg(feature = "app-transport")]
 pub(crate) fn refuses_library_drive(transport: &AppTransport) -> Option<ZResult> {
-    transport
-        .with(|table| table.is_bound())
-        .then_some(ZEXT_ERR_NOT_DRIVE_THREAD)
+    transport.is_bound().then_some(ZEXT_ERR_NOT_DRIVE_THREAD)
 }
 
 #[cfg(all(test, feature = "config-drive"))]

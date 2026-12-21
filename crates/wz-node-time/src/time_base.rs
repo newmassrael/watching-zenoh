@@ -251,30 +251,32 @@ impl Drop for WakeBatch {
 ///
 /// A build without `threads` calls the time base from one thread at a time, so no other thread
 /// can hold a batch, and the section is nothing.
+///
+/// The section is a word: a thread enters by an exchange of 0 for its number and leaves by a store
+/// of 0, so a word told with no other thread in the section takes no lock for it. A thread that
+/// finds another in it waits on `left`, counted in `waiting` under `parked`, and the thread that
+/// leaves takes `parked` to wake it only where one is counted.
 #[cfg(feature = "threads")]
 struct WakeSection {
-    state: Mutex<Waking>,
+    /// The thread in the section, 0 for none, which no thread's number is.
+    thread: AtomicUsize,
+    /// How deep the thread in the section is: written by that thread alone.
+    depth: AtomicUsize,
+    /// How many threads wait to enter.
+    waiting: AtomicUsize,
+    /// What a wait to enter checks the section under, so a leave never wakes before it waits.
+    parked: Mutex<()>,
     left: Condvar,
-}
-
-/// Who is in a [`WakeSection`]: the thread (0 for none, which no thread's number is), how deep, and
-/// how many threads wait to enter.
-#[cfg(feature = "threads")]
-struct Waking {
-    thread: usize,
-    depth: usize,
-    waiting: usize,
 }
 
 #[cfg(feature = "threads")]
 impl WakeSection {
     const fn new() -> Self {
         Self {
-            state: Mutex::new(Waking {
-                thread: 0,
-                depth: 0,
-                waiting: 0,
-            }),
+            thread: AtomicUsize::new(0),
+            depth: AtomicUsize::new(0),
+            waiting: AtomicUsize::new(0),
+            parked: Mutex::new(()),
             left: Condvar::new(),
         }
     }
@@ -283,17 +285,34 @@ impl WakeSection {
     /// waker unwinds.
     fn enter(&self) -> InWake<'_> {
         let me = wz_host_sync::current_thread();
-        let mut state = locked(&self.state);
-        if state.depth != 0 && state.thread != me {
-            state.waiting += 1;
-            while state.depth != 0 {
-                state = self.left.wait(state);
-            }
-            state.waiting -= 1;
+        // A thread that reads its own number is in the section: no other writes it.
+        if self.thread.load(Ordering::Relaxed) != me
+            && self
+                .thread
+                .compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+        {
+            self.wait_to_enter(me);
         }
-        state.thread = me;
-        state.depth += 1;
+        self.depth.fetch_add(1, Ordering::Relaxed);
         InWake { section: self }
+    }
+
+    /// Enter the section another thread is in, once it has left. The count rises before the
+    /// section is looked at again, and a leave stores 0 before it reads the count (both in one
+    /// order of all threads), so a leave either is seen here or sees this wait and wakes it.
+    #[cold]
+    fn wait_to_enter(&self, me: usize) {
+        let mut parked = locked(&self.parked);
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        while self
+            .thread
+            .compare_exchange(0, me, Ordering::SeqCst, Ordering::Relaxed)
+            .is_err()
+        {
+            parked = self.left.wait(parked);
+        }
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// Wait until no other thread is in the section: what a batch it is waking holds is let go of.
@@ -311,14 +330,17 @@ struct InWake<'a> {
 #[cfg(feature = "threads")]
 impl Drop for InWake<'_> {
     fn drop(&mut self) {
-        let mut state = locked(&self.section.state);
-        state.depth -= 1;
-        if state.depth == 0 {
-            state.thread = 0;
-            if state.waiting != 0 {
-                drop(state);
-                self.section.left.notify_all();
-            }
+        let section = self.section;
+        if section.depth.fetch_sub(1, Ordering::Relaxed) != 1 {
+            return;
+        }
+        // What the batch woken in the section held is let go of before the next thread enters.
+        section.thread.store(0, Ordering::SeqCst);
+        if section.waiting.load(Ordering::SeqCst) != 0 {
+            // Taken and let go of so a wait that looked at the section before the store is in
+            // `left`'s wait by the time it is woken.
+            drop(locked(&section.parked));
+            section.left.notify_all();
         }
     }
 }
@@ -1826,6 +1848,36 @@ mod tests {
             .expect("a thread of the model")
         }
 
+        /// Two threads in the wake section one at a time, the second waiting for the first to leave:
+        /// none is in it beside another, and none waits forever, under every schedule of the enter,
+        /// the wait and the leave. Turned red by a leave that reads the count of waiters before it
+        /// frees the section (a wait it missed is never woken, which the search finds as threads
+        /// that never end), or an enter that takes the section another thread is in.
+        #[test]
+        fn the_wake_section_holds_one_thread_and_wakes_the_one_that_waits() {
+            let runs = check_with(Search::default(), || {
+                let section = Arc::new(WakeSection::new());
+                let inside = Arc::new(wz_host_sync::atomic::AtomicUsize::new(0));
+                let enters = || {
+                    let (section, inside) = (Arc::clone(&section), Arc::clone(&inside));
+                    spawn_fn(move || {
+                        let _in = section.enter();
+                        assert_eq!(
+                            inside.fetch_add(1, Ordering::SeqCst),
+                            0,
+                            "two threads in the section"
+                        );
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                    })
+                    .expect("a thread of the model")
+                };
+                [enters(), enters()]
+                    .into_iter()
+                    .for_each(wz_host_sync::Thread::join);
+            });
+            assert!(runs > 1, "the search reached one schedule only");
+        }
+
         /// The program's read goes only at the last hold's drop, whichever thread's that is, so a
         /// reading made under a hold never finds it gone. Turned red by a hold taken for a thread
         /// that is not counted (`TimeBase::hold_again`), which lets the program go while that
@@ -2048,7 +2100,7 @@ mod tests {
                 kept
             })
         };
-        while !returned.load(Ordering::SeqCst) && locked(&base.waking.state).waiting == 0 {
+        while !returned.load(Ordering::SeqCst) && base.waking.waiting.load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
         }
         go.send(()).unwrap();
