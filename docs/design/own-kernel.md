@@ -21,10 +21,9 @@ commands named, byte figures from the size ledger's explain reports of that day 
    (`self.0.taken.set(false)`) freed the place the first holder still wrote; the next claim then
    handed the same `UnsafeCell` bytes to a second holder (two `&mut` to one buffer).
 
-Lane preset-wire fixed both (`fix(kept): Make no holder of a value a refused reach did not count`,
-Change-Id `I93cf52c474ee1d260517916754d3bb4f16cccb16`, and `fix(session-mcu): Free a group's send
-place only from its holder`, Change-Id `Ifcd1673155206ddb5f9f8138c864f944034f18ab`, in the landing
-queue on 2026-12-17): the holder is made under `if taken`, `Kept::release` became a
+Both are fixed on main (`fix(kept): Make no holder of a value a refused reach did not count` and
+`fix(session-mcu): Free a group's send place only from its holder`): the holder is made under
+`if taken`, `Kept::release` became a
 compare-and-swap of `checked_sub(1)` that leaves a count at 0 where it is (a test build stops there,
 a release build does nothing), and a test holds the count to a one-integer model over 64 seeded
 orders of 256 takes and releases. This note builds on that fix and does not touch it.
@@ -140,11 +139,9 @@ on its own; the defect of section 1 was in the most carefully written of them.
 | `SizedIn`, `SizedOut` | `wz-capi-c/src/sized.rs`, `wz-capi-pico/src/sized_in.rs`, `sized.rs` | a C struct's bytes are of the Rust type (door class) | about 56 and 42 in each crate |
 | `SafePolicy`, `ResideInShm` | `wz-zenoh-shm` | upstream's, kept as the preset has them | 4, 1 |
 
-`ZeroEmpty` is the largest hand-written promise of the class. Lane session-open-s1c-1216 has a
-checked way to make it (`zero_empty!`, every field named, each field itself `ZeroEmpty`, so a
-`NonZero`, `NonNull`, reference or forgotten field does not compile) on branch
-`oi2-zero-check-1217` (`refactor(core): Implement ZeroEmpty only by naming every field`, Change-Id
-`I82467ba87ec0aa104dd7eebb562d6dcbdb580f38`); about 70 hand-written `unsafe impl ZeroEmpty` remain in
+`ZeroEmpty` is the largest hand-written promise of the class. `zero_empty!` is the checked way to
+make it (every field named, each field itself `ZeroEmpty`, so a `NonZero`, `NonNull`, reference or
+forgotten field does not compile); at the reading about 70 hand-written `unsafe impl ZeroEmpty` remain in
 `wz-session-core`, `wz-capi-coop` and `wz-ext-pubsub` (`bounded.rs` 25, `slot_map.rs` 5,
 `advanced_subscriber/host.rs` 4, `session_tables.rs` 3, `on_use.rs` 3, two each in ten more modules).
 The kernel takes the trait and the macro (step OK-4b): `ZeroEmpty` becomes a kernel trait whose only
@@ -182,7 +179,7 @@ A crate of its own, `crates/wz-own`, layer `sys` (rank 0 of `docs/design/crate-l
 atomics and, for its own tests under `cfg(loom)`, loom (a dev-dependency, so no other workspace's
 lock file carries it). Every atomic of the kernel goes through one module, `sync`, which is
 `core`'s (or the polyfill's) in every build and loom's in a test build with `--cfg loom`: the
-interleavings loom searches are those of the code the images build, not of a copy (coordinator's ruling,
+interleavings loom searches are those of the code the images build, not of a copy (ruling 1,
 section 8). A crate and not a module of `wz-runtime-coop`, because the
 counts of section 2.3 lie in crates below the runtime (`wz-session-core` at rank 3, `wz-capi-port`
 and `wz-node-time` at rank 4) and beside it, and because a crate is the unit every verifier of
@@ -394,9 +391,8 @@ interprets, which neither of the others models; the type removes the defect clas
 runs; mutation testing measures whether the tests would notice a change, which is how a result-only
 test (section 1) is found by machine.
 
-loom, not the house model checker of `wz-host-sync`: a test build with `--cfg loom` makes every
-atomic of the kernel loom's through the one `sync` module, so the searched code is the built
-code; loom 0.7.2 is in the workspace lock already. The house checker keeps its own share, the locks
+loom, not the house model checker of `wz-host-sync` (3.1; loom 0.7.2 is in the workspace lock
+already). The house checker keeps its own share, the locks
 and condition variables of `wz-host-sync` and the scenarios of the runtime's `model` feature; the
 counts of `kept` leave its scenarios, which now see the kernel's `core` atomics as plain accesses,
 and are searched by loom instead.
@@ -528,9 +524,9 @@ judged. Targets for the finished replacement [estimate]:
 | OK-7b | the `proofs::` harnesses of I1, I3, I5, I6, I7, I10 and the contracts of every `unsafe fn` of the kernel; the `kani` leg of `Kown` | 4 | none | no image |
 | OK-8 | after L5 lands: `PlaceLock<K, T>` and `FaceSite`'s hand-off word (its `leave`, `after_let_go` and the `SeqCst` fence pair) move into the kernel's `place` module over its `sync`, so loom reaches them; `wz-runtime-coop` keeps the face's bits and what each makes; the loom scenarios of I13 | 3.1, 4 | the copy in `wz-runtime-coop`'s `sync.rs` and `faces.rs` (moved, not duplicated) | 0 (a move) |
 
-OK-1 is built on the preset-wire fix once it lands: the fix and the step change the same lines, and
-the step makes the fixed form the only one that compiles. OK-3a..c and OK-4a are independent of
-each other after OK-1; OK-4b follows the `zero_empty!` branch's landing; OK-5 may land at any point
+OK-1 is built on the fix of section 1: the fix and the step change the same lines, and the step
+makes the fixed form the only one that compiles. OK-3a..c and OK-4a are independent of each other
+after OK-1; OK-4b may go at any point; OK-5 may land at any point
 and freezes the counts it finds; OK-6 follows OK-1; OK-7a may go at any point, OK-7b follows OK-6 and OK-7a; OK-8 follows OK-1 and the read-life lane's L5. The steps with no image
 (OK-5..7b) have no register row: the register is the size work's, and they move no byte.
 
@@ -541,13 +537,7 @@ green with every leg, presubmit.
 
 ## 8. The coordinator's rulings (2026-12-17)
 
-1. loom, not the house model checker: a `sync` module of the kernel becomes loom's atomics under
-   `cfg(loom)`, and every atomic operation of the kernel goes through it. Atomic orders are
-   loom's to prove, bounded states Kani's, undefined behaviour Miri's: each its own share.
-2. At 0, the release traps (`fatal::trap`), on three conditions: the trap is not a panic (no
-   unwinding, no formatting, no string, nothing the no-panic rule P6 reads), it is the one fatal
-   statement of the repository and `unsafe_inventory_gate` knows its location, and OK-2 changes
-   `checked_sub` to the trap only after OK-1's types make the branch unreachable.
-3. The `_z_rc_*` doors keep zenoh-pico's bound (the promise layer) and gain no trap.
-4. A child that lies in its parent's places reads the parent without counting it, through the
-   kernel's `Under` (3.2, I12); no second definition stands outside the kernel.
+1. loom for the atomic orders, Kani for bounded states, Miri for undefined behaviour (3.1, 4).
+2. At 0 the release traps, on the three conditions of 3.3.
+3. The `_z_rc_*` doors keep zenoh-pico's bound and gain no trap (3.3).
+4. A child reads its parent through the kernel's `Under` alone (3.2, I12).
