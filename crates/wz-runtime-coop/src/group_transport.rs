@@ -1930,8 +1930,8 @@ mod tests {
     #[test]
     fn a_piped_links_group_frames_in_its_pipeline() {
         use crate::link_storage::{BufferSource, PipelineBuffers};
-        use wz_session_core::link::TxLane;
-        use wz_session_core::priority::Priority;
+        use wz_session_core::link::records::TxLane;
+        use wz_session_core::qos::Priority;
 
         let links = PipelineBuffers::<core::cell::Cell<bool>>::sized(16);
         let ring = links

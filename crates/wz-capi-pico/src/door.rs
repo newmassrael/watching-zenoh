@@ -486,6 +486,51 @@ unsafe fn declare_entity(
             return Err(code);
         }
     };
+    // SAFETY: the caller's, for the facts' kind; `keyexpr` is a live loan.
+    unsafe {
+        declare_read(
+            facts,
+            handle,
+            key,
+            crate::keyexpr::declared_of(keyexpr),
+            (links, node),
+            callback,
+            options,
+            encoding.as_ref().map(OwnedEncoding::view),
+            out,
+            background,
+            #[cfg(feature = "publisher-metadata")]
+            stated,
+        )
+    }
+}
+
+/// The declaration of an entity of `facts`' kind on the session `handle` once its door read the
+/// session and the key `key` (`existing` when the caller's key is already a declaration), limited
+/// to `links` and addressed to `node`: the kind's order adopted from `callback`, or its ask made
+/// from `options` and `encoding`, then the entity declared ([`declare_by`]) and its handle written
+/// into `out`, none for a background door. A composite declares each publisher it keeps by it, on
+/// the set it took for its own key, as zenoh-pico's advanced publisher declares each by
+/// `z_declare_publisher`.
+///
+/// # Safety
+/// As [`declare`]'s, for a closure and options of the facts' kind.
+// Out of line where an advanced publisher declares the publishers it keeps by it beside the doors.
+#[cfg_attr(feature = "advanced", inline(never))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn declare_read(
+    facts: &EntityFacts,
+    handle: &PicoSessionHandle,
+    key: &str,
+    existing: Option<&DeclaredKeyexpr>,
+    (links, node): (EntityLinks, Option<SessionZid>),
+    callback: *mut c_void,
+    options: *const c_void,
+    encoding: Option<EncodingRef<'_>>,
+    out: *mut c_void,
+    background: bool,
+    #[cfg(feature = "publisher-metadata")] stated: Stated,
+) -> Result<(), ZResult> {
     let engine = crate::session::engine_held(handle);
     // A listener's order lies here until the engine takes it, and a refusal leaves it, let go of as
     // this call ends.
@@ -498,14 +543,7 @@ unsafe fn declare_entity(
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's, for the facts' kind.
-        AskOf::Filter { ask: ask_of, .. } => unsafe {
-            ask_of(
-                options,
-                encoding.as_ref().map(OwnedEncoding::view),
-                handle,
-                node,
-            )
-        }?,
+        AskOf::Filter { ask: ask_of, .. } => unsafe { ask_of(options, encoding, handle, node) }?,
     };
     let keys = handle.ext.entity_keys();
     let declared = declare_by(
@@ -514,8 +552,7 @@ unsafe fn declare_entity(
         keys,
         Some(crate::write_filter::session_mode(handle)),
         key,
-        // SAFETY: the caller's: `keyexpr` is a live loan.
-        unsafe { crate::keyexpr::declared_of(keyexpr) },
+        existing,
         facts.announced_on_callers(keys),
         ask,
         links,

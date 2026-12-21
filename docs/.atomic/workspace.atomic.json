@@ -8260,6 +8260,51 @@
       "carry_forward_bullets": [
         "Defect fix in tooling; no image changes."
       ]
+    },
+    "Round 6726": {
+      "decision_summary": "A batch carried apart waits behind its headroom, and a group pipeline test names its lane by the real paths.",
+      "changes_bullets": [
+        "runtime-coop holds a carried batch until its headroom frees; the test's use lines name link::records::TxLane and qos::Priority; main merged in."
+      ],
+      "verification_bullets": [
+        "clippy of wz-runtime-coop in the form that failed at the queue rc 0; cargo test -p wz-capi-coop --all-features --lib 2224 passed, 14 known, 0 new, at 9ed18443b0; forms 3/3 pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Defect fixes; the test path was a red already on main."
+      ]
+    },
+    "Round 6727": {
+      "decision_summary": "Step 3b of ONE-decl-body: an entity row keeps its facts as its ask made them, and an advanced publisher declares through its door's one body.",
+      "changes_bullets": [
+        "Entity row facts are the ask's own; the advanced publisher's second declaration body is gone; the step file records 3b; main merged in."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2223 passed, 15 known, 0 new, at 54fd8586ff; forms 6/6 pass; gates 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "On ca3c7aec2e against main: nostd -292, pdef -136, api -180, ship -144 B, RAM +0."
+      ]
+    },
+    "Round 6728": {
+      "decision_summary": "Observation for the Windows link drop: a link this side closes says so, and a declaration change that ends a link warns first.",
+      "changes_bullets": [
+        "LostCause::ClosedHere and a debug log on the send shutdown; a warning before the two aborts of a declaration change; main and item 3295 merged in."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2224 passed, 14 known, 0 new, at be79394902; 5 unit(s): 5 pass, 0 fail, 0 not measured, 0 skipped."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Observation only; the deterministic test and the fix in pico's form follow on the red lane."
+      ]
     }
   },
   "inventory_entries": {
