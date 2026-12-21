@@ -3919,8 +3919,9 @@ mod watched {
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::link::LinkKind;
 
+    use super::super::sim::each_seed;
     use super::{
-        eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
+        eventually, member_config, open_member, until_members_know_each_other, Network, Turns,
         GROUP,
     };
 
@@ -4095,8 +4096,11 @@ mod watched {
             .count()
     }
 
-    /// A watcher of `engine`'s faces, and what it is told.
-    fn watch(engine: &Engine) -> Arc<Told> {
+    /// A watcher of `engine`'s faces, a member on the host's clock or on the world's, and what it
+    /// is told.
+    fn watch<L: crate::CoopLinks + 'static, C: wz_runtime_coop::ClockSource + Clone + 'static>(
+        engine: &crate::Session<L, C>,
+    ) -> Arc<Told> {
         let told = Arc::new(Told::default());
         let into = Arc::clone(&told);
         engine
@@ -4167,42 +4171,55 @@ mod watched {
     /// of them and the last, while the history reads both as they were announced, in their order,
     /// until it ends and the departure is told. Turned red by a walk that counts a row that does
     /// not stand as it is asked for, or that reads a history's row as it stands
-    /// (`Telling::read_row`).
+    /// (`Telling::read_row`). Run under each seed of `SEEDS`, the members stepped by the test's
+    /// turns.
     #[test]
     fn a_cursor_counts_the_members_that_stand_as_they_are_asked_for() {
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        let told = watch(&first);
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let third = open_member(&network, 3, member_config(3, GROUP)).expect("the third joins");
-        SessionDrive::start_read_task(&*third).expect("the third's read task starts");
-        told.wait_for(FaceEventKind::Up, 3, 1);
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        told.wait_for(FaceEventKind::Up, 2, 1);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let first = turns
+                .open(&network, 1, member_config(1, GROUP))
+                .expect("the first joins");
+            let told = watch(&first);
+            let third = turns
+                .open(&network, 3, member_config(3, GROUP))
+                .expect("the third joins");
+            turns.until("the third to be told up", || {
+                told.times(FaceEventKind::Up, 3) >= 1
+            });
+            let second = turns
+                .open(&network, 2, member_config(2, GROUP))
+                .expect("the second joins");
+            turns.until("the second to be told up", || {
+                told.times(FaceEventKind::Up, 2) >= 1
+            });
 
-        let standing = || {
-            (0..)
-                .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
-                .map(|(row, _)| row.zid[0])
-                .collect::<Vec<u8>>()
-        };
-        let announced = || {
-            (0..)
-                .map_while(|at| first.announced_face_link_at(at))
-                .map(|told| told.row.zid[0])
-                .collect::<Vec<u8>>()
-        };
-        let _ = first.begin_face_history();
-        SessionDrive::close(&*third);
-        eventually("the third to go", || standing() == [2]);
-        assert_eq!(announced(), [3, 2], "the history's faces, as announced");
-        first.end_face_history();
-        told.wait_for(FaceEventKind::Down, 3, 1);
-        assert_eq!(announced(), [2], "the departure told, the second alone");
+            let standing = || {
+                (0..)
+                    .map_while(|at| wz_capi_port::SessionApi::face_link_at(&*first, at))
+                    .map(|(row, _)| row.zid[0])
+                    .collect::<Vec<u8>>()
+            };
+            let announced = || {
+                (0..)
+                    .map_while(|at| first.announced_face_link_at(at))
+                    .map(|told| told.row.zid[0])
+                    .collect::<Vec<u8>>()
+            };
+            let _ = first.begin_face_history();
+            SessionDrive::close(&*third);
+            turns.until("the third to go", || standing() == [2]);
+            assert_eq!(announced(), [3, 2], "the history's faces, as announced");
+            first.end_face_history();
+            turns.until("the third's departure to be told", || {
+                told.times(FaceEventKind::Down, 3) >= 1
+            });
+            assert_eq!(announced(), [2], "the departure told, the second alone");
 
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// Each member's departure is told once: the member that left on its own, as it left, and the
