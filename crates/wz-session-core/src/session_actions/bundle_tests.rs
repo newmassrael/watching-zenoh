@@ -7966,21 +7966,25 @@ mod facts_lock {
     }
 
     /// A wait for room stated for the link is the one its senders read, none read as the
-    /// session's, and a reopen keeps it. Turned red by `wait_before_close` read off the session's
-    /// parameters alone, or a reopen that clears the stated wait.
+    /// session's, and a reopen keeps it; a sender that holds its message waits it whole, and one
+    /// that waits inside its call within what the lease leaves the KeepAlive. Turned red by
+    /// `wait_before_close` read off the session's parameters alone or bounded by the lease, or a
+    /// reopen that clears the stated wait.
     #[cfg(all(feature = "alloc", feature = "codec-open-body", feature = "link-times"))]
     #[test]
     fn a_stated_send_wait_is_the_links_and_kept_by_a_reopen() {
         let (actions, _link) = bundle();
-        // The session's, within what its lease leaves the link's KeepAlive.
-        let session = core::time::Duration::from_micros(
-            super::params()
-                .tx_queue
-                .wait_before_close_us
-                .min(actions.lease_left_us()),
+        let session_us = super::params().tx_queue.wait_before_close_us;
+        assert!(
+            actions.lease_left_us() < session_us,
+            "CONTROL: the lease leaves less than the session's wait"
         );
         assert_eq!(actions.stated_send_wait_us(), None, "the session's");
-        assert_eq!(actions.wait_before_close(), session);
+        assert_eq!(
+            actions.wait_before_close(),
+            core::time::Duration::from_micros(session_us)
+        );
+        assert_eq!(actions.blocking_wait_us(), actions.lease_left_us());
         actions.state_send_wait(150_000);
         assert_eq!(actions.stated_send_wait_us(), Some(150_000));
         assert_eq!(
@@ -8194,8 +8198,7 @@ mod facts_lock {
                     wait_us > held_us - 2 * interval_us,
                     "CONTROL: {value:?}: {advertised}"
                 );
-                let waited_us = u64::try_from(actions.wait_before_close().as_micros())
-                    .expect("a wait in range");
+                let waited_us = actions.blocking_wait_us();
                 let silent_us = 2 * interval_us - 1 + waited_us;
                 assert!(
                     silent_us < held_us,

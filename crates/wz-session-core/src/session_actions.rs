@@ -10604,22 +10604,27 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// How long a message that may not be dropped waits for room on this session's link before
     /// the session is closed as unresponsive (`transport/link/tx/queue/congestion_control/
     /// wait_before_close`, R2924). A sender that holds such messages itself, in place of
-    /// waiting inside the send, owes the same deadline.
+    /// waiting inside the send, owes the same deadline: it holds nothing of the session while it
+    /// waits, so the link's KeepAlive does not wait behind it.
     pub fn wait_before_close(&self) -> core::time::Duration {
-        core::time::Duration::from_micros(self.blocking_wait_us())
+        core::time::Duration::from_micros(self.close_wait_us())
+    }
+
+    /// How long a send that waits for room inside its call, holding what the link's KeepAlive is
+    /// written under, waits: [`Self::wait_before_close`], never past what the lease the peer holds
+    /// the link for leaves its KeepAlive ([`Self::lease_left_us`]).
+    pub fn blocking_wait_us(&self) -> u64 {
+        self.close_wait_us().min(self.lease_left_us())
     }
 
     /// [`Self::wait_before_close`] in microseconds: the wait this link's statement states where it
-    /// states one, else the session's, and never past what the lease the peer holds the link for
-    /// leaves its KeepAlive ([`Self::lease_left_us`]).
-    pub fn blocking_wait_us(&self) -> u64 {
+    /// states one, else the session's.
+    fn close_wait_us(&self) -> u64 {
         #[cfg(feature = "link-times")]
-        let wait_us = self
-            .stated_send_wait_us()
-            .unwrap_or(self.params.tx_queue.wait_before_close_us);
-        #[cfg(not(feature = "link-times"))]
-        let wait_us = self.params.tx_queue.wait_before_close_us;
-        wait_us.min(self.lease_left_us())
+        if let Some(wait_us) = self.stated_send_wait_us() {
+            return wait_us;
+        }
+        self.params.tx_queue.wait_before_close_us
     }
 
     /// R2923 — take the congestion close request, if one is standing.
