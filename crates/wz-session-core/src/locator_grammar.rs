@@ -1934,6 +1934,27 @@ mod tests {
         }
     }
 
+    /// The names of the keys the build reads are one text, each after the one before and a NUL,
+    /// in the order of its table, so the table holds no address of a name. Turned red by a name
+    /// read from a text of its own, or out of the table's order.
+    #[test]
+    fn the_names_of_the_keys_are_cut_from_one_text_in_the_order_of_the_table() {
+        use super::LinkKey;
+        let mut next: Option<*const u8> = None;
+        for (key, built) in LinkKey::DECLARED {
+            if !built {
+                continue;
+            }
+            let name = key.written();
+            assert_eq!(name, key.name());
+            if let Some(at) = next {
+                assert_eq!(name.as_ptr(), at, "{name}");
+            }
+            next = Some(name.as_ptr().wrapping_add(name.len() + 1));
+        }
+        assert!(next.is_some(), "the build reads no key");
+    }
+
     /// A build with none of the capabilities that read keys beyond zenoh-pico's reads the keys of
     /// pico's `tcp/` and `udp/` links and, where it reads a group's, those alone; a pair of any
     /// other key is one no link reads, which ends a walk by zenoh-pico's rule and is passed over by
