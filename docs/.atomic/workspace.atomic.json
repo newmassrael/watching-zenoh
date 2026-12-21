@@ -8744,6 +8744,51 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6756": {
+      "decision_summary": "A look with nothing to find takes no lock in the pico forms too: the table's own rows are marked in a word a look reads.",
+      "changes_bullets": [
+        "Rows::heap_ready marks the first 32 heap rows; a session's waits carry it beside its lent rows' word; Found::pending reads the words when every entry is covered and falls back to the table hold otherwise."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-coop --all-features --lib 2241 passed, 14 known, 0 new, at 85a32d5185; 4 unit(s): 4 pass, 0 fail, 0 not measured, 0 skipped; size +0, +0, +0, +0 B (nostd, pdef, api, ship), RAM 0, 0, 0, 0 B."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Structural replacement step-at-rest, step 3 of 3 (register row rest-3)."
+      ]
+    },
+    "Round 6757": {
+      "decision_summary": "The receive's step RX-5'c is withdrawn: wz's per-frame reads and latch pair one for one with zenoh-pico's mutex and reference count, so nothing would be deleted.",
+      "changes_bullets": [
+        "rx-per-message.md 4.5' records the line-by-line reading and why the reads count and the per-frame latch stay; the receive gap is placed in the drive steps."
+      ],
+      "verification_bullets": [
+        "Documentation only; commit hook, reason_citation, prose_dep_graph and prose_feature gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Closes RX-5'c with its reason; no register row."
+      ]
+    },
+    "Round 6758": {
+      "decision_summary": "The stack's paths are read against zenoh-pico frame by frame, and the replacement that brings each path under it is set out in three steps.",
+      "changes_bullets": [
+        "stack-paths.md tables four paths and the top ten frames beside pico's; register rows ST-1 to ST-3 are opened, not started."
+      ],
+      "verification_bullets": [
+        "Documentation and register rows only; 14 static gates and 4 wz-verify gates rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Opens structural replacement stack-paths (register rows ST-1, ST-2, ST-3)."
+      ]
     }
   },
   "inventory_entries": {
