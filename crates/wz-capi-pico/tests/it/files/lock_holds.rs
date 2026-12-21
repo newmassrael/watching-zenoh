@@ -381,7 +381,7 @@ mod get {
     /// The most holds one get may cost the two sessions: what it costs in every form the legs
     /// build this file in. A change that takes a hold off the path lowers it; one that adds a
     /// hold is red here.
-    pub(super) const MOST_PER_GET: usize = 53;
+    pub(super) const MOST_PER_GET: usize = 52;
 
     /// The key the queryable answers on and the get asks.
     const KEY: &CStr = c"demo/get/holds";

@@ -182,7 +182,7 @@ pub(super) struct Answer {
     pub(super) at: usize,
     /// Whether a reply of the query told as sent was lost, so it takes no other
     /// (`RowAnswer::short`).
-    #[cfg(wz_holds_in_call)]
+    #[cfg(any(wz_holds_in_call, wz_owes_answers))]
     pub(super) short: bool,
     /// Whether the turn holds the link's replies: raised by an earlier reply of the call the reply
     /// joins, or by this one, which the turn's end lets go of.
@@ -420,7 +420,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             accept: found.accept,
             qos: found.qos,
             at: found.at,
-            #[cfg(wz_holds_in_call)]
+            #[cfg(any(wz_holds_in_call, wz_owes_answers))]
             short: found.short,
             raised: Cell::new(found.in_call && found.raised),
         };

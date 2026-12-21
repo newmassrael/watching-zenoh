@@ -256,6 +256,12 @@ cost to be read before it is built: the word takes the 4 bytes of `holds`, `keep
 so no row grows by it; the free list's index is 2 bytes a row, which the row's padding takes or the
 row grows by.
 
+ML-5a, the first step: a reply reads whether its query fell short in the hold that reads what it is
+built from (`answer_of`, whose `RowAnswer::short` every form now has), and a write of it on a later
+pass reads it again; `reply_behind_owed`'s own hold goes. A loss between the two reads of one
+reply is another thread's, which no order puts before the reply. Measured: a get 53 to 52 (51 in
+A).
+
 ### 8.2 ML-6: the watches walked in the section a word wakes in
 
 `zext_time_base_advanced` took the lock of the time base's waits and watches (`TimeBase::wake`,

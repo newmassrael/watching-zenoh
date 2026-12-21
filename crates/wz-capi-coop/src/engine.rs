@@ -20914,6 +20914,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owes_answers)]
         let to =
             wz_session_core::query_plane::UnsentFinal::of(generation, answer.rid, at, answer.qos);
+        // A reply after one its program was told went and that was lost is refused: the first
+        // write reads the loss as the reply read its row (`RowAnswer::short`), and a write again,
+        // on a later pass, reads it again.
+        #[cfg(wz_owes_answers)]
+        let first = core::cell::Cell::new(true);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {
             // A reply the link had no room for is written again by the write's next pass once it
             // has (`Self::answer_after_take`): the hold an earlier try raised stands, and is not
@@ -20922,7 +20927,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 held.set(actions.hold_replies());
             }
             #[cfg(wz_owes_answers)]
-            let went = self.reply_behind_owed(actions, to, parts, reads);
+            let went = !(if first.replace(false) {
+                answer.short
+            } else {
+                self.plane.with_holds(|holds| holds.is_short(&to))
+            }) && self.reply_behind_owed(actions, to, parts, reads);
             // A reply after one told as sent was lost is refused, as the answer is not whole any more.
             #[cfg(wz_holds_in_call)]
             let whole = !answer.short && !actions.replies_lost();
