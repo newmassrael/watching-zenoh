@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 128,
+ "revision": 129,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2639,7 +2639,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 128",
+  "ZEXT_ABI_REVISION": "= 129",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2824,6 +2824,7 @@
   "ZEXT_CAP_UNHELD_TOKEN_RETRACTION": "= 150",
   "ZEXT_CAP_UNKNOWN_RETRACTION_COUNT": "= 186",
   "ZEXT_CAP_UNSTABLE_API": "= 26",
+  "ZEXT_CAP_ZENOH_SESSION_RULES": "= 189",
   "ZEXT_CHANNEL_FULL_DROP_OLDEST": "= 1",
   "ZEXT_CHANNEL_FULL_REFUSE": "= 0",
   "ZEXT_CLOCK_HOLDOVER_EXPIRED": "= 2",
@@ -3130,6 +3131,7 @@
   "ZEXT_FEATURE_UDP_LISTEN": "= 0",
   "ZEXT_FEATURE_UNHELD_TOKEN_RETRACTION": "= 0",
   "ZEXT_FEATURE_UNKNOWN_RETRACTION_COUNT": "= 0",
+  "ZEXT_FEATURE_ZENOH_SESSION_RULES": "= 0",
   "ZEXT_GET_ANSWERED": "= 0",
   "ZEXT_GET_CANCELLED": "= 2",
   "ZEXT_GET_CLOSED": "= 3",
