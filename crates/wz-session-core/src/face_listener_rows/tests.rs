@@ -26,6 +26,9 @@ impl<L> RowsAt<L> {
     }
 }
 
+/// Where a listener finds its own row once it is declared: the rows and its id, written after.
+type RowOnceDeclared<L> = Arc<StdMutex<Option<(RowsAt<L>, usize)>>>;
+
 impl<L> Clone for RowsAt<L> {
     fn clone(&self) -> Self {
         *self
@@ -64,7 +67,7 @@ struct Heard {
     transport: Option<([u8; 16], bool)>,
     name: &'static str,
     log: Arc<Log>,
-    undeclares: Arc<StdMutex<Option<(RowsAt<Heard>, usize)>>>,
+    undeclares: RowOnceDeclared<Heard>,
 }
 
 impl FaceListener for Heard {
@@ -256,7 +259,7 @@ fn a_listener_undeclared_inside_its_call_ends_as_the_call_returns() {
 /// `inside` says so.
 struct LooksAtGate {
     log: Arc<Log>,
-    at: Arc<StdMutex<Option<(RowsAt<LooksAtGate>, usize)>>>,
+    at: RowOnceDeclared<LooksAtGate>,
     inside: bool,
 }
 
