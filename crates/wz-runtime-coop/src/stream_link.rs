@@ -4622,7 +4622,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             );
             LostCause::CloseExpired
         } else {
-            LostCause::PeerClosed
+            LostCause::ClosedHere
         };
         self.end(cause);
         self.discard(&tx);
@@ -8649,6 +8649,7 @@ mod tests {
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
             LostCause::CloseExpired,
+            LostCause::ClosedHere,
             LostCause::Unreadable,
             LostCause::Stated(wz_session_core::link::LinkCause::new(
                 wz_session_core::link::LinkCauseKind::Refused,
@@ -8862,7 +8863,7 @@ mod tests {
         let link = link();
         link.close(wz_session_core::link::CloseWait::Room);
         assert!(link.pipe().shut.get());
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::ClosedHere));
     }
 
     /// The ring of a test's link is free: it lends two frames of the longest, the whole of its 64
@@ -9959,7 +9960,7 @@ mod tests {
             "no wait for the stream's room"
         );
         assert!(link.pipe().shut.get());
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::ClosedHere));
         assert!(!link.owes());
         let one = link.tx_lend(16, Priority::DEFAULT).expect("a slot is back");
         let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
@@ -11455,7 +11456,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
             assert_eq!(
                 pipe(&link).shutdowns.get(),
@@ -11549,7 +11550,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
             assert_eq!(
                 pipe(&link).shutdowns.get(),
@@ -11668,7 +11669,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed),
+                Some(wz_session_core::link::LostCause::ClosedHere),
                 "a close that waits for no end gives up on none"
             );
 
@@ -11694,7 +11695,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
         }
 
@@ -11796,7 +11797,7 @@ mod tests {
             assert_eq!(pipe(&link).reads.get(), reads, "no read at the close");
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
 
             let drained = CoopRuntime::try_new(Stopped).expect("the heap has room");
@@ -11812,7 +11813,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
         }
 
