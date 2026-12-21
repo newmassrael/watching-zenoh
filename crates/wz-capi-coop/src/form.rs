@@ -207,7 +207,9 @@ impl LockForm for OneThread {
 /// A value behind the lock of the engine's form.
 pub(crate) type StateLock<T> = <CoopForm as LockForm>::Lock<T>;
 
-/// A hold of a [`StateLock`].
+/// A hold of a [`StateLock`]. A build of threads whose one reader lends each slot under its seat
+/// holds none in its release form.
+#[cfg(any(not(feature = "threads"), wz_leaders, test, debug_assertions))]
 pub(crate) type StateGuard<'a, T> = <CoopForm as LockForm>::Guard<'a, T>;
 
 /// The mark of a take of a lock of the form at `rank` that waits for its holder
