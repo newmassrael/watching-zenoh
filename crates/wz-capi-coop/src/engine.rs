@@ -3044,8 +3044,9 @@ pub struct Session<
     #[cfg(wz_leaders)]
     returned: leader_seat::ReturnedRows,
     /// Whether a turn of the session made beside the seat (`Session::serve_stepped`) found what
-    /// the entries of the reader's wait name moved, since the read that leads last asked: its next
-    /// wait puts them anew (`direct::ReaderOwn::kept_ms`).
+    /// the entries of the reader's wait name moved, or a step of a face took a new source off a
+    /// port's socket, since the read that leads last asked: its next wait puts them anew
+    /// (`direct::ReaderOwn::kept_ms`).
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     waits_moved: AtomicBool,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
@@ -18677,8 +18678,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The request `send` of a get written to each face of `to` once the take that decided it is
     /// let go of, where each face has a send place of its own: by passes (`Self::until_room`) within
     /// a blocking message's wait, each face's place held alone, as a put's leg is sent there
-    /// (`Self::legs_unheld`). A pass goes to the faces whose place is free first and then waits for
-    /// each of the others', so one face another send holds delays no other. A face owed changes of
+    /// (`Self::legs_unheld`). A pass goes to the faces whose place is free first, tries the others
+    /// again while two or more are held, and waits for the last alone, so one face another send
+    /// holds delays no other. A face owed changes of
     /// the declarations is written them first, as a plan's leg is, and one another send's wait
     /// stands ahead on is passed over (`Self::passes_over`). Each face is told what came of it
     /// (`RequestLeg`), and one whose link refused the request leaves the view as at a plan's write
@@ -18704,8 +18706,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wz_session_core::face_send::FaceSend::Probe
                 };
                 let mut turn = *again.map_or(to, Again::faces);
-                let mut held = DroppedOn::none(to.as_of());
-                for waits in [false, true] {
+                let (mut waits, mut looked) = (false, false);
+                loop {
+                    let mut held = DroppedOn::none(to.as_of());
                     let mut from = 0;
                     while let Some(at) = turn.next_from(from) {
                         from = at.saturating_add(1);
@@ -18733,6 +18736,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             direct::DirectRow::lend_actions(face, step)
                                 .map_or(Lend::Empty, Lend::Lent)
                         } else {
+                            #[cfg(all(test, any(feature = "push", feature = "listen")))]
+                            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
                             direct::DirectRow::try_lend_actions(face, step)
                         };
                         let fate = match lent {
@@ -18761,6 +18766,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                     if held.is_empty() {
                         break;
+                    }
+                    // A place is waited for only once it is the last one held: while another is
+                    // held too, each is tried again, so the face whose place comes free first is
+                    // written first, whichever comes first in the table. A hold as brief as a
+                    // step's is tried again at once, one that lasts at each look.
+                    waits = held.only().is_some();
+                    if !waits {
+                        if core::mem::replace(&mut looked, true) {
+                            os::pause_us(
+                                u32::try_from(wz_runtime_coop::session_drive::LOOK_US)
+                                    .unwrap_or(u32::MAX),
+                            );
+                        } else {
+                            wz_host_sync::spin_loop();
+                        }
                     }
                     turn = held;
                 }

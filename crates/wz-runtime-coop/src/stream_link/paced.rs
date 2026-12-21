@@ -24,6 +24,17 @@ use crate::udp_link::SERVICE_WAIT_MS;
 /// queue and a sender waits for room only while the ring is full (`fragment-pacing`).
 pub const PACED_FRAMES: usize = wz_session_core::tx_ring::RING_RECORDS;
 
+/// Where in the ring the record `ahead` places past `from` lies, for `from` in the ring and
+/// `ahead` at most its length: the count wraps at the ring's end. Written without a remainder,
+/// which a build whose ring holds one record would take of one.
+const fn ring_index(from: usize, ahead: usize) -> usize {
+    let at = from.wrapping_add(ahead);
+    match at.checked_sub(PACED_FRAMES) {
+        Some(wrapped) => wrapped,
+        None => at,
+    }
+}
+
 /// A frame the link keeps: the slot it lies in and where in it.
 #[derive(Clone, Copy)]
 struct KeptFrame {
@@ -126,8 +137,7 @@ impl Paced {
         if let Some(cell) = self.kept.get(self.first.get()) {
             cell.set(None);
         }
-        self.first
-            .set(self.first.get().wrapping_add(1) % PACED_FRAMES);
+        self.first.set(ring_index(self.first.get(), 1));
         self.count.set(self.count.get().saturating_sub(1));
     }
 
@@ -137,10 +147,7 @@ impl Paced {
         if count >= PACED_FRAMES {
             return false;
         }
-        if let Some(cell) = self
-            .kept
-            .get(self.first.get().wrapping_add(count) % PACED_FRAMES)
-        {
+        if let Some(cell) = self.kept.get(ring_index(self.first.get(), count)) {
             cell.set(Some(frame));
         }
         self.count.set(count.saturating_add(1));
@@ -413,5 +420,34 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             .told_us
             .set(peer.paced.told_us.get().saturating_add(took_us));
         waited_us.saturating_add(took_us)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ring_index, PACED_FRAMES};
+
+    /// Red if the ring's index skips a record, runs past the ring's end or does not wrap there:
+    /// from each record, each step ahead is the next record in turn, and a whole turn ends where
+    /// it began, in a ring of one record as in a longer one.
+    #[test]
+    fn a_ring_index_steps_each_record_in_turn_and_wraps_at_the_end() {
+        for from in 0..PACED_FRAMES {
+            let mut at = from;
+            for ahead in 0..=PACED_FRAMES {
+                assert_eq!(ring_index(from, ahead), at, "{ahead} ahead of {from}");
+                assert!(
+                    at < PACED_FRAMES,
+                    "{ahead} ahead of {from} lies past the ring"
+                );
+                let next = at.wrapping_add(1);
+                at = if next == PACED_FRAMES { 0 } else { next };
+            }
+            assert_eq!(
+                ring_index(from, PACED_FRAMES),
+                from,
+                "a whole turn from {from}"
+            );
+        }
     }
 }

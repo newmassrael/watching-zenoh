@@ -1705,6 +1705,15 @@
 "wz-capi-coop:tests::app_listen:::d0f00013 std" = ""
 "wz-capi-coop:tests::app_listen:::d0f00013 threads" = ""
 
+# And the same retry in the engine's default form, where each face keeps its own send place
+# (`face-send-places`): a group's join refused after the open, or under way past the open's
+# timeout, joined again at the open's pace. The leg above builds the module under the send lock.
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e" = "wz-capi-coop|hook|tests::app_listen::under_way::a_group_join_|"
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e app-transport" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e group" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e group-join-retry" = ""
+"wz-capi-coop:tests::app_listen::under_way::a_group_join_:a1ef5d6e listen" = ""
+
 # A port and a group refused after the open, each tried again at the waits its own endpoint states
 # (`link-times`): the port under `listen-in-background`, the group with `group-join-retry`. No
 # other leg of the module builds either retry beside those waits.
