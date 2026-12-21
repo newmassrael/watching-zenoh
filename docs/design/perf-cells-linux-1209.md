@@ -130,8 +130,8 @@ through a group, which C1's structure leaves on the take (section 3.1).
 decides the put, looks up the filter's row and its plan, lets the session go and sends each face's leg under
 the send lock (`Session::fan_out_unheld`, `Session::fan_out_after_take`);
 zenoh-pico's is a counted reference, the filter's flag, the transmit mutex and the encode
-(`docs/batch-tx-cost.md` section 1). **M**: whether C1's structure, built on the landing candidate
-(`perf-1209-land`), removes the 306 ns and the 93 to 121 ns (M4 of section 6).
+(`docs/batch-tx-cost.md` section 1). **M**: whether C1's structure removes the 306 ns and the 93 to 121 ns (M4 of
+section 6).
 
 **The put by stage, counted (E).** `pico-compare.sh opprofile` at a65c97f3d8 (8 B over tcp, one send a put;
 the run `opprofile-runs/host-20261209T140137-2745300` of its tree, `per-op.tsv` and `put-*-{2000,12000}`):
@@ -173,15 +173,8 @@ negotiate the same batch size (`BATCH_UNICAST_SIZE`, **R**). The W publisher's p
 CPU's worth of time where P's spends one (user and kernel 11.0 s against 9.5 s at 8 B, **L**): a second thread
 of W's is busy beside the one that puts.
 
-Two readings fit and the run cannot tell them apart: W sends a batch before it is full (more sends a put, and
-more receives a message on the other side), or W's sends find the stream full more often and pay for it in
-calls P does not make. The code favours the second (section 4.1, **R**): W writes a full batch from the thread
-that filled it, but through a non-blocking send, and when the stream is full both the waiting sender and the
-link's reader wait for its room and write what the link owes; P blocks in one send. **M**: the calls of each kind
-a batched put costs, their failures and the thread that makes them (M2: `PICO_CMP_BATCH=1
-scripts/pico-compare.sh profile` and `tids`).
-
-M2 refutes both (**L**, tree 43a41d1ddc, `strace -f -c` of the publisher, 3 s):
+Two readings fit the run: W sends a batch before it is full, or W's sends find the stream full
+and pay for it in calls P does not make (section 4.1). M2 refutes both (**L**, tree 43a41d1ddc, `strace -f -c` of the publisher, 3 s):
 
 | put | P `sendto` | W `sendto` | errors | P wait calls | W wait calls | late slots P, W |
 |---|---:|---:|---:|---:|---:|---|
@@ -298,10 +291,8 @@ sends to the faces the keeping take reached). It is platform-free: it removes th
 look-up and the plan's check from each put of a declared publisher whose word stands. A put through a group goes
 by the take as before; the multicast throughput cells, which W wins, are not its cells.
 
-**As first built, it missed the compared build.** It was built where each face's leg is sent apart
-(`wz_face_places`). The compared build is the send-lock form (2.1), which compiles none of it: the opprofile of
-the lane's tip counted 4,065.8 instructions a put against the base's 4,065.4, and no call of `put_prepared` in
-its tree. The measurement looked at the right put; the build carried no part of the structure.
+Built first where each face's leg is sent apart (`wz_face_places`) alone, it carried nothing to the
+compared build, which is the send-lock form (2.1): so it is one structure for both forms.
 
 **In the send-lock form.** One structure for both forms of the send places, the form's difference in one narrow
 step (`Session::send_prepared`):
@@ -353,9 +344,8 @@ taken C1's part, and in which functions (a callgrind profile of the pong, L-M1 o
 
 ### 3.4 C3: what a group's reader does between two datagrams
 
-The structure this note first named here, a reader that waits in the group's receive and not in a readiness
-wait before it, is already the engine's (section 4.2). The candidates that remain, and the readings that choose
-between them, are section 4.2.
+A reader that waits in the group's receive and not in a readiness wait before it is already the engine's;
+the candidates that remain, and the readings that choose between them, are section 4.2.
 
 ### 3.5 C4: the library's text, the arena, the ping's pages
 
@@ -385,11 +375,8 @@ process).
 
 The three send-path steps are the send path's (`opcost-1209`). The engine's step, aa81433ed8 to a4e6855fb4,
 is the functions `put_on_faces` (+93), its pass closures (+172, one old closure -70) and `LinkRooms::behind`
-(45 to 90). Of the ten commits between the two, those that touch a put's pass are four: the first sends a
-droppable put through the wait of a send with nothing held (`until_room`, its `SendWait`, a sender named for
-each put, a kept chain read before and after each face's send, and the pass's ask for room, so its first pass
-asks `passes_over` on each face as well as `BehindWaiters::drops`); the next two give that wait its
-no-progress window; the fourth tells it a leg taken from a link that is down. C1 took the closures and
+(45 to 90): the wait of a droppable put's send with nothing held (`until_room`), whose pass asks for room
+on each face. C1 took the closures and
 `put_on_faces` off the bare put; `LinkRooms::behind` it did not: 90 a put at C1's tip, the table's lock taken
 twice for each face, by the drop's ask and by the pass's, to answer that no send waits there.
 
@@ -474,62 +461,20 @@ P makes one call a batch on one thread; W makes a short or refused `send`, a `po
 return on the reader, and a second `send` from one of them, and wakes a second thread. That fits each figure
 of 2.2: kernel time a put 10 and 2.3 times P's, and the publisher's process above one CPU.
 
-**The target.** A full stream has one writer, the sender that owes it, and that writer waits in its send:
+**The design, and why it is dropped.** The target was one writer for a full stream, waiting in its send:
+while a sender waits for a link's room, the reader waits for that link's input alone and leaves the owed tail
+to the sender (a `room_awaited` word in the link's row, the reader still writing a tail no sender waits for),
+and the waiting write is one blocking send bounded by `SO_SNDTIMEO` at the wait's own bound, every call that
+must not wait passing `MSG_DONTWAIT`, as a group's receive does already (`make_receive_wait`). The reader
+never blocks on a write: a peer that writes to us while we write to it would then stall both ends. Windows has
+no per-call `MSG_DONTWAIT` and was outside it.
 
-- **Room has one waiter.** While a sender waits for a link's room, the link's reader waits for that link's input
-  alone and its step leaves the owed tail to the sender. A word in the link's row (`room_awaited`, set by
-  `look_for_room` before its wait and cleared after the write that follows it) is what the reader's gather
-  reads to choose `LinkWait::input` over `input_or_room`. The reader still writes what is owed where no sender
-  waits (a window that closed with a tail and no further put), so nothing is left unwritten. One reader per
-  link and each face's own send place both stand: the reader reads, and the sender writes under its face's
-  place, as now.
-- **The waiting write is one blocking send.** On a POSIX host the stream's descriptor is made blocking once the
-  link is up, with `SO_SNDTIMEO` bounding a send at the wait's own bound (`SendWait`'s deadline,
-  `room_wait.rs` 25-60). Every call that must not wait passes `MSG_DONTWAIT`: the reader's receive, the
-  write of a send that may not wait, the write of a reply made on the reader's thread. Only the sender that
-  owes the stream and waits for it sends without the flag. This is the mirror of what a group's receive does
-  already (`make_receive_wait`, `crates/wz-runtime-posix/src/net/multicast.rs` 284: a blocking socket with
-  `SO_RCVTIMEO`, the receive that must not wait passing `MSG_DONTWAIT`). The reader must never block on a
-  write: a peer that writes to us while we write to it would then stall both ends, the stall zenoh-pico's
-  single blocking thread can reach and wz's rule that nothing waits under the session's lock forbids.
-- Windows has no per-call `MSG_DONTWAIT` for Winsock; it keeps today's form and is outside this step.
-
-**Steps.**
-
-1. M2 (read, 2.2): the calls a batched put costs, by kind, their failures and their thread.
-2. Dropped, by what M2 decided below. Room has one waiter (`wz-runtime-coop` `faces.rs`, `wz-capi-coop` `room_wait.rs`). Tests: a link that owes a
-   write gathers `input_or_room` with no sender waiting and `input` with one; a tail left with no sender is
-   written by the reader's next step; a sender's wait that ends writes the tail.
-3. Dropped, by the same. The waiting write is one blocking send (`wz-runtime-posix` `stream.rs`, the stream's descriptor at link up).
-   Tests: a send that waits returns once the peer read, with the whole batch taken; a send that must not wait
-   on a full stream returns nothing at once; the reader's receive never waits on a blocking descriptor; a send
-   past its bound returns the part taken.
-4. Read `tcp/on/thr/8` and `/64` again (M4's cells), with C1.
-
-**Estimate.** The batched put's kernel time to P's (from 21 and 113 ns to about 2 and 50), the subscriber's
-extra 18 and 29 ns with it if they come from the shorter writes, and the publisher's process at one CPU. With
-C1's user time (2.1), W's put at 8 and 64 B lands at P's cost (about 215 and 262 ns against 216 and 262): a TIE,
-not a WIN. A WIN needs what P does not do; that is not this design.
-
-**What refutes it.**
-
-- Before step 2, M2: W's publisher makes about P's `sendto` calls a put, `strace -c` counts no `sendto`
-  errors, and its second thread (`tids`) makes no `sendto` or `poll`. Then the stream is not full and C1k is
-  not this; the kernel time is the subscriber's receive, read next by `subprofile` (`PICO_CMP_BATCH` there
-  too).
-- After step 2: the reader's thread still writes during a sender's wait, or the publisher stays above one CPU.
-- After step 3: the publisher makes more than one `sendto` a batch while the stream is full, or the kernel
-  time a put stays above P's by more than a tenth.
-
-**What M2 decided (L).** The first test held: the same `sendto` calls a put, none failing, and the reader's
-thread made no `sendto` and 27 `poll` calls in 2.6 s, its idle cadence, not one a batch. The stream was not
-full in the measured cells, so C1k is not the cause of 2.2's kernel time and the estimate above does not
-apply. Steps 2 and 3 are dropped: with the stream never full, neither one waiter of a link's room nor a blocking
-send changes a call the cells make, so neither has a gain to read, and step 2 would add a count to each link's
-row and a second wake of the reader for it. What step 2 was for besides, two threads woken by one `POLLOUT` to
-write one link, costs a wake where a stream does fill (a slow peer, a link slower than the puts) and writes
-nothing wrong; both steps are read again by a cell that fills the stream, not taken for the structure alone. The
-kernel time goes to the subscriber's side next (M7).
+M2 (2.2) found the stream never full in the measured cells: the same `sendto` calls a put, none failing, and
+the reader's thread made no `sendto` and 27 `poll` calls in 2.6 s, its idle cadence. So C1k is not the cause of
+2.2's kernel time, and both steps are dropped: neither changes a call the cells make, and the one waiter would
+add a count to each link's row and a second wake of the reader. What it was for besides, two threads woken by
+one `POLLOUT` to write one link, costs a wake only where a stream does fill (a slow peer); it is read again by a
+cell that fills the stream. The kernel time goes to the subscriber's side next (M7).
 
 ### 4.2 C3: what a group's reader does between two datagrams
 
@@ -621,9 +566,8 @@ From the repository root, through `bx` on the host of section 1, `D` that host's
 - **M1, where a cell's time goes, the resident set by part**: `PERF_SMAPS=1 PICO_CMP_PERF_TRANSPORTS=tcp,multicast
   scripts/pico-compare.sh perf 3 8,64,1024`, then `perf_matrix.py phases` of its `perf.json` and
   `perf_matrix.py resident-text` of it with `$D/perf/lib-W/libwz_capi_pico.so W` and
-  `$D/perf/lib-P/libzenohpico.so P`. Decides C4; its tcp cells are M4's base. Its first run named
-  `PICO_CMP_PERF_ONLY_DEBTS=$L`, a file the measuring tree does not hold, and was refused; it runs again
-  without it. Its rss rows count only under M0's list.
+  `$D/perf/lib-P/libzenohpico.so P`. Decides C4; its tcp cells are M4's base. Its rss rows count only
+  under M0's list.
 - **M2, the calls of a batched put** (read, 2.2): `PICO_CMP_BATCH=1 scripts/pico-compare.sh profile 8 2000000`,
   the same at 64 B and 1,000,000, and `PICO_CMP_BATCH=1 scripts/pico-compare.sh tids 8 2000000`.
 - **M3, a stream's round trip a side**: the measuring host refuses trace events (`perf stat` of
@@ -633,7 +577,7 @@ From the repository root, through `bx` on the host of section 1, `D` that host's
   rtt`, and the calls of each kind by `PICO_CMP_RTT_TOOL=strace scripts/pico-compare.sh rtt` (`strace -f -c`,
   rows of calls a round trip, no latency). Decides what of C2 is the receive: the calls and context switches a
   round trip of each side, P's and W's.
-- **M4, C1 on Linux**: on `perf-1209-land`, `PICO_CMP_PERF_TRANSPORTS=tcp PICO_CMP_PERF_WORKLOADS=rtt,thr
+- **M4, C1 on Linux**: `PICO_CMP_PERF_TRANSPORTS=tcp PICO_CMP_PERF_WORKLOADS=rtt,thr
   scripts/pico-compare.sh perf 3 8,64` (that tree selects by axes), each W over P against M1's same cells.
 - **M5, the cells' length**: M1 again with `PICO_CMP_PERF_WINDOW_S=2 PICO_CMP_PERF_WARMUP_MS=1000`, then
   `perf_matrix.py lengths` of M1 and M5: whether the rows of 1.02 to 1.05 hold at a shorter length.
@@ -669,7 +613,7 @@ From the repository root, through `bx` on the host of section 1, `D` that host's
 
 - No figure here is a run of this lane's; section 1's are one run of three repetitions, and section 2's splits
   of CPU into user and kernel parts take each side's whole-run seconds, which include its open and close.
-- No structure of section 3 is measured, and none is claimed to make a cell WIN. C1's is built (on
-  `perf-1209-land`) and measured on neither platform yet.
+- No structure of section 3 is measured, and none is claimed to make a cell WIN. C1's is built and
+  measured on neither platform yet.
 - C2's receive and C3 are candidates until M3 and M6 read them, and the kernel time of 2.2 until M7 does; the
   reading of 2.4 is two hypotheses the run fits, not a cause found, and M2 refuted both of 2.2's.
