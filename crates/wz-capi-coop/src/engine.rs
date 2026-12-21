@@ -24045,7 +24045,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let set = core.engine.entity_links(links);
             let mut evicted = None;
             let declared = key_step(core, |tables, usable, _| {
-                tables.declare_own(keyexpr, set, usable, &mut evicted)
+                tables.declare_keyexpr_on(keyexpr, set, false, usable, Some(&mut evicted))
             });
             if let Some(evicted) = evicted.as_ref().filter(|_| RETIRES) {
                 core.tell_key_gone(evicted, legs);
