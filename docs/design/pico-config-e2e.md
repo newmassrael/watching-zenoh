@@ -77,7 +77,7 @@ milliseconds from the open; every subscriber the sample reaches reads that one v
 the session's record of the sample (`SampleRef::verdict`, `sample-verdict` of `wz-session-core`),
 asked of the session's judge at the engine's one hand-out point (`call_pinned` of
 `wz-capi-coop`). The judge is a field of the session's config, absent without the capability, so a
-build without it pays nothing.. The closure gets the sample as it arrived, the frame
+build without it pays nothing. The closure gets the sample as it arrived, the frame
 whole, as a zenoh-pico peer would hand it, and reads the verdict with a new door:
 
 ```c
@@ -152,12 +152,12 @@ receiver's state.
 The `config-e2e` family of `deploy/no_heap_ratchet.json` reads what a put and a judged reception
 of a pair opened from such a document allocate after the open.
 
-**Decision D4** (taken): one capability `config-e2e`. The release profiles
+**Decision D4** (taken): one capability `config-e2e`. The size-held host profiles
 (`host-peer-ext-admin`, its single-threaded arm and `host-peer-ext`) leave it off: a landing may
-not grow the release library (owner, 2026-12-07), so the capability joins them in the step that
-pays its bytes back, with its row of `RELEASE_DOORS`, its rows of
-`deploy/pico_host_ceiling.json`, the reading of its no-heap family and a C example the package's
-test runs. Until then the `host-peer-all` profiles carry it.
+not grow their library (owner, 2026-12-07), so the capability joins them in the step that pays its
+bytes back, with its row of `RELEASE_DOORS`, its rows of `deploy/pico_host_ceiling.json`, the
+reading of its no-heap family and a C example run by the profile's test. Until then the
+`host-peer-all` profiles carry it.
 
 ## 5. Where the code is
 

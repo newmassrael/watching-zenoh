@@ -83,7 +83,7 @@ defconfig alone. The two differ only in these lines:
 | Kconfig line | zenoh-pico preset | twin (`host-peer`) | whose switch |
 |---|---|---|---|
 | role | `CONFIG_WZ_ROLE_CLIENT=y` | `CONFIG_WZ_ROLE_PEER=y` | zenoh-pico's (its `mode`) |
-| table memory | `CONFIG_WZ_TABLE_MEMORY_ON_USE=y` | `CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y` | wz's form, the release library's (D12) |
+| table memory | `CONFIG_WZ_TABLE_MEMORY_ON_USE=y` | `CONFIG_WZ_TABLE_MEMORY_AT_OPEN=y` | wz's form (D12) |
 | engine | cooperative, the build's default | `CONFIG_WZ_ENGINE_COOP=y`, the same | none |
 | `CONFIG_WZ_CAP_ADVANCED` | `n` | `y` | zenoh-pico's |
 | `CONFIG_WZ_CAP_UNSTABLE_API` | `n` | `y` | zenoh-pico's |
@@ -105,32 +105,21 @@ doors of both, G3 to G5 in the open and the declarations of both.
 
 ## Total
 
-G1 and G2 were estimated at about 4,000 to 7,000 B of the 593,571 B the size ledger counts for
-this reading. That estimate is the cost of the null tests, and the tests are in the trap form too,
-since it was not to read through null: it branched to the trap where the value form answers. So
-the trap form took no bytes out of the twin. Built both ways at `bbb477a3a5` (the twin's features
-above, with and without `abi/null-as-value`, `size -A` of `libwz_capi_pico.so`):
+G1 and G2 are about 4,000 to 7,000 B of the 593,571 B the size ledger counts for this reading: the
+cost of the null tests, which the retired trap form (note 1) carried too, since it branched to the
+trap where the value form answers. Built both ways at `bbb477a3a5` (the twin's features above,
+with and without `abi/null-as-value`, `size -A` of `libwz_capi_pico.so`):
 
 | twin | `.text` | `.text.run` | `.rodata` | Total |
 |---|---|---|---|---|
 | value | 597,580 | 6,608 | 11,652 | 702,845 |
 | trap | 597,596 | 7,031 | 11,652 | 703,284 |
 
-The trap form was 439 B larger (941 B of symbols by `nm`). The value form carries 757 B of code
-the trap form did not (the deferred copy of a query's marshal and its binding, 586 B with their
-drop; the config value reader, 171 B). The trap form was larger in 265 symbols: 250 doors by 1 to
-11 B each, where a branch to the out-of-line trap is a longer instruction than the near return of
-a value, and 15 by 12 to 332 B, led by `z_open` (332 B), the get door (149 B) and a query's copy
-(117 B), which test several pointers; it was smaller in 48 symbols by 1 to 47 B. Eight of those
-doors were the connectivity values' loans, which tested a pointer zenoh-pico does not read through
-(`&obj->_val`, an address); they now hand back the owned pointer
-(`crates/wz-capi-pico/src/connectivity.rs` @ `const _: () = assert!(core::mem::offset_of!($owned, _val) == 0);`).
-Built again after that fix, the value form was byte for byte the image above and the trap form
-703,268 B (`.text` 597,580, `.text.run` 7,031), still 423 B larger: the 88 B of the eight loans'
-symbols are 16 B of the image once the doors' alignment is counted. With the switch retired the
-twin is 702,685 B (`.text` 597,436, `.text.run` 6,592), 160 B under the value form above: the
-null tests the switch had put in front of bodies that already answer a null went with it (141 B
-of symbols: the advanced subscriber's declare 103 B, four undeclarations 8 B each).
+The trap form was 439 B larger: 250 doors grew by 1 to 11 B each, a branch to the out-of-line trap
+being a longer instruction than the near return of a value, and 15 by 12 to 332 B, led by `z_open`.
+With the switch retired the twin is 702,685 B (`.text` 597,436, `.text.run` 6,592), 160 B under the
+value form above: the null tests the switch had put in front of bodies that already answer a null
+went with it.
 
 G3, the stated exception of the key type, is about 500 B. G4 and G5, stated exceptions, are
 under 300 B together.
