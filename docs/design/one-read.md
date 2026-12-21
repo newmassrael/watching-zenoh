@@ -1,10 +1,12 @@
-# one-read: one turn and one read, as zenoh-pico's read task and its call chain
+# One turn and one read, as zenoh-pico's read task and its call chain
 
-Kind: structural replacement `one-read`, five steps (section 6). Made: step 1, the seat of
+Status: in progress, 2026-12-21.
+
+Structural replacement `one-read`, five steps (section 6). Made: step 1, the seat of
 step 2 (2a, 3.6), the step that finds nothing (2b-1, 3.7), one thread's due word (2c-1, 3.8), the
 row's mark as its state (2c-2, 3.9) and the sole reader's rows under its seat (2b-2, 3.10).
 Step 3 was built and taken back (section 1).
-Lane: `one-drive-1220`. Register row: `deploy/size-steps/register/one-read.toml`. It follows
+Register row: `deploy/size-steps/register/one-read.toml`. It follows
 `docs/design/one-drive.md`, whose section 2 reads zenoh-pico's read line by line, and takes over
 what that note's steps 3 and 4 leave and the rows PC-2, PC-3 and PC-4 of
 `docs/design/pass-cost.md`.

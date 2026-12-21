@@ -1,7 +1,9 @@
-# one-drive: the read stepped by one body, with no ledger beside it
+# The read stepped by one body, with no ledger beside it
 
-Kind: structural replacement `one-drive`, step 0 of 5 (this note and its register row; no code).
-Lane: `one-drive-1219`. Register row: `deploy/size-steps/register/one-drive.toml`.
+Status: in progress, 2026-12-21.
+
+Structural replacement `one-drive`; its register rows are `deploy/size-steps/register/one-drive*.toml`,
+and the steps of section 5 they name are landed.
 
 The drive part of the API twin is the largest axis of the entity image: wz 131,030 B against
 zenoh-pico's 44,948 B. This note reads zenoh-pico's read line by line with its bytes, lists every
@@ -18,7 +20,7 @@ build, GCC 13.3.0. A body's bytes are the bytes of its out-of-line symbol in the
 parts and entities by the rules of `scripts/lib/entity_image_gate.py` (`SHAPE`: wz's engine
 layer `wz-capi-coop` and runtime layer `wz-runtime-coop` are the drive part; zenoh-pico's
 `src/transport`, `src/link` and `src/runtime` are). A line's bytes are the line table's address
-ranges given to that line. File and line citations of wz are of `e4e36427fe`; this branch's base
+ranges given to that line. File and line citations of wz are of `e4e36427fe`; the base
 `88695c4b12` moved `engine.rs` by 330 lines and `direct.rs` by 45, so a line cited here is the
 line as measured, not as on the base.
 
@@ -453,7 +455,7 @@ It has three forms by cfg, set in `crates/wz-capi-coop/build.rs`:
   that form are `pump_wait` 234, `walk_rows` 179, `turn_rows` 85, `pass_reading` 73, `pump` 72,
   `rest_groups_on_their_input` 72, `mark_found` 66, `settle_timers` 55, `end_pass` 34,
   `session_came` 10.
-- `wz_leaders` (`concurrent-reads` without the one lock: the shipped DLL): reads from several
+- `wz_leaders` (`concurrent-reads` without the one lock: the Windows DLL's form): reads from several
   threads lead and follow each other on the reader's seat (`lead_read`, direct.rs:8447, and
   `src/engine/leader_seat.rs`, 438 lines). None of the three measured images carries it.
 
@@ -1012,7 +1014,7 @@ this note.
   each a row's due word after step 3, and the wait's timeout is the least of them. A row that
   moved and did not write its word again in the same step is a lease that never expires or a
   read that never sleeps. The lease, open-timeout and get-timeout tests run on steps 1 and 3.
-- **The leading reader and the driver.** `wz_leaders` (`concurrent-reads`, in the shipped DLL)
+- **The leading reader and the driver.** `wz_leaders` (`concurrent-reads`, in the Windows DLL)
   and `driven-reader` keep their own read: `lead_read` and `leader_seat.rs`, which call
   `IdleWait` too (direct.rs:9696). Steps 1 to 4 leave those forms as they are, so the ship image
   does not grow, and the bodies they still call stay in the ship until those forms are ruled on:
