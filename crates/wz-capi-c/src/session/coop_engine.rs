@@ -1554,7 +1554,7 @@ fn open_planned(
     let scouting_policy = policy;
     // The time base the config names, which the session's clock reads and its word is watched
     // from: the links are made over that clock as the engine is assembled, and material that
-    // cannot make a channel refuses the open there, as a heap that refuses the word's room does.
+    // cannot make a channel refuses the open there.
     #[cfg(feature = "time-base")]
     let time_base = time_base.as_ref();
     #[cfg(not(feature = "time-base"))]

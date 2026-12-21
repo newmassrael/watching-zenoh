@@ -1,0 +1,15 @@
+title = "an advanced publisher's publishers declared by the door's one body, and a row keeping its ask's facts"
+design = "docs/design/one-decl-body.md"
+section = "5.5"
+status = "branch"
+branch = "decl-pubdoor-1221"
+change = "Idc13ff8477a958c2c9d28ffc7b2e74886a2503ba"
+families = ["declare"]
+cases = ["*"]
+owner = "decl-ult-1218"
+# Step 3b of ONE-decl-body. The row's facts whole are Ide782453c9371a588bd75b629581f5d23834e6e3.
+# Measured at a53dd3948e over 081f9042d0 with step 3: nostd -292, pdef -136, api -180, ship -144.
+# 3b alone, against 3a19477866. RAM +0 in all four.
+deletes = ["door::declare_entity's own body", "declare_publisher_part's own body", "SubscriberRow's copied facts"]
+measured = ["nostd=-272", "pdef=-224", "api=-112", "ship=-224"]
+after = ["ONE-decl-body-3"]

@@ -127,7 +127,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if change.untold.is_some() && kind != ListenerKind::Samples {
             return Err(ChangeRefused::NotOfKind);
         }
-        let (origin, complete) = (found.origin.get(), found.complete.get());
+        let (origin, complete) = (found.stated.origin.get(), found.stated.complete.get());
         let untold = untold_entity(found);
         let now_origin = change.origin.unwrap_or(origin);
         let now_complete = change.complete.unwrap_or(complete);
@@ -151,10 +151,10 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         } else {
             ToldChange::Same
         };
-        found.origin.set(now_origin);
-        found.complete.set(now_complete);
+        found.stated.origin.set(now_origin);
+        found.stated.complete.set(now_complete);
         #[cfg(feature = "declaration-aggregation")]
-        found.untold.set(now_untold);
+        found.stated.untold.set(now_untold);
         let (id, links) = (found.id, found.links);
         if kind == ListenerKind::Samples {
             self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);

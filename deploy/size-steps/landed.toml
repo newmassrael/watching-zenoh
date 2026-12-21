@@ -1569,3 +1569,15 @@ change = "If092fb9527b3f7311962a1a0c96939e4120668ed"
 [[landed]]
 step = "OP-S1"
 change = "I218032bae98a995220d128c8f014c235e03752d7"
+
+[[landed]]
+step = "ONE-decl-body-3b"
+change = "Idc13ff8477a958c2c9d28ffc7b2e74886a2503ba"
+
+[[landed]]
+step = "one-read-2c-2"
+change = "If525bc7e005325a926ff27d79767d1f7efd01e8c"
+
+[[landed]]
+step = "LNK-2b"
+change = "Iaf728b3bb76f321069f822d88fc1baa32f294ebe"

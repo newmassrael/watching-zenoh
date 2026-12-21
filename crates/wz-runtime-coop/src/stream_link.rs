@@ -2207,7 +2207,7 @@ pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     tx: TxHalf<C>,
     /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
     /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
-    /// still holds, and ends the link once it holds nothing more (`Self::end_for_failed_write`).
+    /// still holds, and ends the link once it holds nothing more (`Self::receive`).
     /// A datagram socket's failure, of a receive or of a send after which it sends no more, is
     /// kept here alike, and its link's loss read from it (`Self::lost`).
     error: FirstError<SocketFault>,
@@ -3651,18 +3651,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                 continue;
                             }
                         }
-                        // Nothing was added to the part of a batch the front found. A stream that
-                        // failed a write has handed over all it holds, and the link ends.
-                        Ok(None) => {
-                            if self.error.held() {
-                                self.end_for_failed_write();
-                                break None;
+                        // Nothing was added to the part of a batch the front found, or the read
+                        // failed. A stream that failed a write has handed over all it holds, and
+                        // the link ends for its first failure, as it does for a failed read.
+                        read => {
+                            if let Err(e) = read {
+                                self.error.set(e);
                             }
-                            break Some(unit);
-                        }
-                        Err(e) => {
-                            self.error.set(e);
-                            self.end(e.cause());
+                            let Some(first) = self.error.get() else {
+                                break Some(unit);
+                            };
+                            self.end(first.cause());
                             break None;
                         }
                     }
@@ -4001,29 +4000,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
     /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
-    /// once its receive has read what the stream still holds (`Self::end_for_failed_write`).
+    /// once its receive has read what the stream still holds (`Self::receive`).
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
         self.error.set(error);
         self.discard(tx);
     }
 
     /// Whether the link's stream failed a write and the link stands: its receive has yet to hand
-    /// over what the stream holds and end it (`Self::end_for_failed_write`). A failed read ends
+    /// over what the stream holds and end it (`Self::receive`). A failed read ends
     /// the link where it fails, so this is a write's failure.
     #[cfg(feature = "keeps-rest")]
     fn owes_its_end(&self) -> bool {
         self.stream()
             .is_some_and(|state| self.error.held() && !state.lost.gone())
-    }
-
-    /// End the link for the write its stream failed: asked by the receive once the stream holds
-    /// nothing more for it. Out of line and cold: a link meets it once, at its end.
-    #[cold]
-    #[inline(never)]
-    fn end_for_failed_write(&self) {
-        if let Some(first) = self.error.get() {
-            self.end(first.cause());
-        }
     }
 
     // A sender that asks for room is answered past the frames the link promised
@@ -4622,7 +4611,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             );
             LostCause::CloseExpired
         } else {
-            LostCause::PeerClosed
+            LostCause::ClosedHere
         };
         self.end(cause);
         self.discard(&tx);
@@ -4817,7 +4806,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             state.keep_waits(&shape.pipeline);
         }
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
-        self.tx.hold().region().shape(&shape, frame);
+        {
+            // A frame carried apart counts no length in its batch (`Self::batch_length_prefixed_for`)
+            // and is still lent behind the headroom a stream frame's length takes
+            // (`Self::room_apart`), so its block holds that headroom past the batch. Best-effort
+            // frames go apart wherever any do.
+            #[cfg(feature = "quic")]
+            let frame = if self.carries_apart(Reliability::BestEffort) {
+                frame.map(|frame| frame.saturating_add(self.framing().headroom()))
+            } else {
+                frame
+            };
+            self.tx.hold().region().shape(&shape, frame);
+        }
     }
 
     // A link whose receive buffer is its pipeline's keeps the session's pool, each buffer a frame
@@ -5514,6 +5515,10 @@ mod tests {
             not(feature = "session-slot")
         ))]
         unread: Cell<bool>,
+        /// The connection carries every frame apart, each at most this long, as a QUIC connection
+        /// of datagrams alone does; `None` carries them on the stream.
+        #[cfg(feature = "quic")]
+        apart_only: Cell<Option<usize>>,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5547,6 +5552,22 @@ mod tests {
                 local,
                 peer,
             }
+        }
+
+        #[cfg(feature = "quic")]
+        fn apart_mtu(&self) -> Option<usize> {
+            self.apart_only.get()
+        }
+
+        #[cfg(feature = "quic")]
+        fn apart_only(&self) -> bool {
+            self.apart_only.get().is_some()
+        }
+
+        #[cfg(feature = "quic")]
+        fn send_apart(&self, frame: &[u8]) -> Result<bool, Broken> {
+            self.writes.borrow_mut().push(frame.to_vec());
+            Ok(true)
         }
 
         fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
@@ -6251,6 +6272,35 @@ mod tests {
             LinkSendOutcome::Sent
         );
         assert_eq!(*link.pipe().writes.borrow(), [batch(b"abc")]);
+    }
+
+    /// A link whose records are lanes, over a connection that carries every frame apart with no
+    /// length before it, lends a frame of the whole batch it was shaped to behind the headroom it
+    /// lends every frame with, as that batch counts no length for such a frame. Turned red by a
+    /// block of the batch alone (`StreamFlow::shape_tx_queue`), which lends the headroom less: a
+    /// frame of the batch then finds no slot in a build that sends only from lent slots.
+    #[cfg(all(
+        feature = "quic",
+        feature = "link-pipeline",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_piped_link_that_carries_its_frames_apart_lends_a_whole_batch_behind_its_headroom() {
+        let link = piped(256);
+        link.pipe().apart_only.set(Some(64));
+        link.shape_tx_queue(shaped_queue(false));
+        let wait = RoomWait::Drop { wait_us: 0 };
+        for class in [Reliability::Reliable, Reliability::BestEffort] {
+            let (room, lent) = link.wait_for_room_lent(class, Priority::Data, wait);
+            assert!(matches!(room.room, LinkRoom::Free), "{class:?}");
+            let lent = lent.expect("a block for the frame carried apart");
+            assert_eq!(
+                lent.len - lent.grant.headroom,
+                64,
+                "{class:?}: the whole batch behind the headroom"
+            );
+            link.tx_slot_abort(lent.grant.slot);
+        }
     }
 
     /// The Close a link writes last leaves behind a frame its session holds lent, whichever lane
@@ -8588,6 +8638,7 @@ mod tests {
             LostCause::UnknownPriority,
             LostCause::ReliableGap,
             LostCause::CloseExpired,
+            LostCause::ClosedHere,
             LostCause::Unreadable,
             LostCause::Stated(wz_session_core::link::LinkCause::new(
                 wz_session_core::link::LinkCauseKind::Refused,
@@ -8801,7 +8852,7 @@ mod tests {
         let link = link();
         link.close(wz_session_core::link::CloseWait::Room);
         assert!(link.pipe().shut.get());
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::ClosedHere));
     }
 
     /// The ring of a test's link is free: it lends two frames of the longest, the whole of its 64
@@ -9898,7 +9949,7 @@ mod tests {
             "no wait for the stream's room"
         );
         assert!(link.pipe().shut.get());
-        assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+        assert_eq!(link.lost(), Some(LostCause::ClosedHere));
         assert!(!link.owes());
         let one = link.tx_lend(16, Priority::DEFAULT).expect("a slot is back");
         let two = link.tx_lend(16, Priority::DEFAULT).expect("and the other");
@@ -11394,7 +11445,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
             assert_eq!(
                 pipe(&link).shutdowns.get(),
@@ -11488,7 +11539,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
             assert_eq!(
                 pipe(&link).shutdowns.get(),
@@ -11607,7 +11658,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed),
+                Some(wz_session_core::link::LostCause::ClosedHere),
                 "a close that waits for no end gives up on none"
             );
 
@@ -11633,7 +11684,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
         }
 
@@ -11735,7 +11786,7 @@ mod tests {
             assert_eq!(pipe(&link).reads.get(), reads, "no read at the close");
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
 
             let drained = CoopRuntime::try_new(Stopped).expect("the heap has room");
@@ -11751,7 +11802,7 @@ mod tests {
             );
             assert_eq!(
                 link.lost(),
-                Some(wz_session_core::link::LostCause::PeerClosed)
+                Some(wz_session_core::link::LostCause::ClosedHere)
             );
         }
 

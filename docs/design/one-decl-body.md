@@ -263,6 +263,34 @@ their own rows name, which `an_advanced_publisher_and_every_part_of_it_take_the_
 holds; the publisher's door reads the row of the key it is handed. So the part goes only with a
 decision on that rule.
 
+### 5.5 Step 3b, measured
+
+The rule stays: the parts follow the set of the publisher's own row, so a heartbeat goes on the
+links its data goes on. The publisher's door is one body below the reading of its arguments
+(`door::declare_read`), handed the session, the key and the set; the door hands it the set its key's
+row names, and an advanced publisher hands it the set it took for its own key, for its own publisher
+and its heartbeat's. The heartbeat's options are made as zenoh-pico makes them and read by that body,
+so its levels and its congestion are read once. `declare_publisher_part` is the call of that body
+and no second one.
+
+A row of the one table of entities held its ask's facts copied field by field into fields of its
+own. It keeps the ask's facts whole now (`SubscriberRow::stated`); its kind is read off its
+callback, and its links are handed beside the facts.
+
+a53dd3948e against main 081f9042d0, steps 3 and 3b (`scripts/size-verdict.sh`), and 3b alone
+against 3a19477866:
+
+| image | steps 3 and 3b | 3b alone | RAM |
+|---|---:|---:|---:|
+| nostd | -292 | -272 | 0 |
+| pdef | -136 | -224 | 0 |
+| api | -180 | -112 | 0 |
+| ship | -144 | -224 | 0 |
+
+On api, against main: `door::declare` -493 and `door::declare_read` +648, the part -279 (178 left,
+the body's call), `declare_advanced_in` -157, `detect_publishers_on` -43, `declare_by` +24: -300
+of step 1's 461. On nostd the declaration's take -175 and `door::declare_entity` -98.
+
 ## 6. Targets
 
 Each target is an estimate, not a measurement. The bodies of section 1 but the key expression's

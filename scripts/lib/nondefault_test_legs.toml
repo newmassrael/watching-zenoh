@@ -1981,6 +1981,7 @@
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d listen" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d push" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d query" = ""
+"wz-capi-coop:tests::ends_in_the_call:::34d2097d query-replies-with-final" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d queryable" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d std" = ""
 "wz-capi-coop:tests::ends_in_the_call:::34d2097d threads" = ""

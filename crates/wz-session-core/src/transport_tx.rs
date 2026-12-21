@@ -1738,28 +1738,70 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         any(feature = "transport-keepalive", feature = "codec-close")
     ))]
     pub(crate) fn send_unframed(&self, bytes: &[u8], message: Unframed) -> bool {
-        let (reliability, priority, hand) = match message {
+        let (reliability, priority) = match message {
             #[cfg(feature = "transport-keepalive")]
-            Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control, Handover::Urgent),
+            Unframed::KeepAlive(class) => (class, crate::qos::Priority::Control),
             #[cfg(feature = "codec-close")]
             Unframed::Close => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Background,
-                Handover::Last,
             ),
             #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
             Unframed::CloseAtOnce => (
                 crate::reliability::Reliability::Reliable,
                 crate::qos::Priority::Control,
-                Handover::LastAtOnce,
             ),
         };
-        #[cfg(feature = "fragment-pacing")]
-        self.tell_own_time();
-        let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
-        #[cfg(feature = "fragment-pacing")]
-        self.hold_own_paced_due();
-        sent == Some(true)
+        // Where the link lends its ring's record for every frame, its own messages are written in
+        // that record and committed from it as every frame is, as zenoh-pico encodes each transport
+        // message into its one write buffer and sends it from there
+        // (`vendor/zenoh-pico/src/transport/common/tx.c` @
+        // `static z_result_t _z_transport_tx_send_t_msg_inner(`). Not where the link paces its
+        // fragments, which writes what it kept before a Close, nor where a Close the record has no
+        // room for is kept by the link for its close (`carries-close-tells-peers`).
+        #[cfg(all(
+            wz_ring_place,
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+            not(feature = "fragment-pacing"),
+            not(feature = "carries-close-tells-peers")
+        ))]
+        {
+            let write = lent_write(|room: &mut [u8]| {
+                let to = room
+                    .get_mut(..bytes.len())
+                    .ok_or(sce_forge_runtime::codec::CodecError::BufferOverflow)?;
+                to.copy_from_slice(bytes);
+                Ok(bytes.len())
+            });
+            matches!(
+                self.send_lent_on(self.own, reliability, priority, bytes.len(), &write),
+                Lend::Sent
+            )
+        }
+        #[cfg(not(all(
+            wz_ring_place,
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+            not(feature = "fragment-pacing"),
+            not(feature = "carries-close-tells-peers")
+        )))]
+        {
+            let hand = match message {
+                #[cfg(feature = "transport-keepalive")]
+                Unframed::KeepAlive(_) => Handover::Urgent,
+                #[cfg(feature = "codec-close")]
+                Unframed::Close => Handover::Last,
+                #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
+                Unframed::CloseAtOnce => Handover::LastAtOnce,
+            };
+            #[cfg(feature = "fragment-pacing")]
+            self.tell_own_time();
+            let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
+            #[cfg(feature = "fragment-pacing")]
+            self.hold_own_paced_due();
+            sent == Some(true)
+        }
     }
 
     /// R2923 — run `f` on the link a `(reliability, priority)` conduit's frames
@@ -2014,7 +2056,8 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     /// the slot asked for ([`Self::lease_on`]), `write` putting the message into it, and the
     /// slot sent through `TransportTx::emit_on_link`. A link that lent no slot is `Lend::NoSlot`; a
     /// message `write` refused, a slot too short for it among the reasons, is `Lend::Refused`,
-    /// and the lease's drop gives the slot back unsent.
+    /// and the lease's drop gives the slot back unsent. A record of the link's ring the link let go
+    /// of unwritten is `Lend::Dropped`.
     ///
     /// Out of line, with the message's writer a trait object: every such send is this one body,
     /// and none carries the lend, the refusal and the emit again.
@@ -2054,16 +2097,16 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 return Lend::NoSlot;
             }
             match write.write_lent(crate::send_place::BatchBytes::bytes(&mut record)) {
-                Ok(len) => {
-                    crate::send_place::BatchLend::offer(
-                        &mut record,
-                        &wire,
-                        len,
-                        priority,
-                        reliable,
-                    );
-                    Lend::Sent
-                }
+                Ok(len) => match crate::send_place::BatchLend::offer(
+                    &mut record,
+                    &wire,
+                    len,
+                    priority,
+                    reliable,
+                ) {
+                    crate::send_place::PlaceOffer::Sent => Lend::Sent,
+                    _ => Lend::Dropped,
+                },
                 Err(why) => {
                     crate::send_place::BatchLend::release(&mut record, &wire);
                     Lend::Refused(why)
@@ -2687,8 +2730,8 @@ pub struct OutboundMessage<'a> {
     pub outbound: Outbound,
     /// What the counters take of it once it is pushed.
     pub count: TxCount,
-    /// Whether its sender is told that its link failed it: a publication's, a query's and that of
-    /// an interest asked once, for what is declared now. A declaration, and an interest that
+    /// Whether its sender is told that its link failed it: a publication's, a query's, a reply's and
+    /// that of an interest asked once, for what is declared now. A declaration, and an interest that
     /// stands, is the session's, which keeps it for the link that comes next, and no other message
     /// has a caller that waits for its answer.
     pub told: bool,
@@ -2754,7 +2797,7 @@ impl<'a> OutboundMessage<'a> {
         class: crate::stats::NetworkStatsClass,
         body: &'a (dyn crate::tx_buf::WireWrite + 'a),
     ) -> Self {
-        Self::new(Outbound::own_band(qos, reliable, size), class, body)
+        Self::new(Outbound::own_band(qos, reliable, size), class, body).telling(true)
     }
 
     /// The final of a query's replies, on the band of the query's QoS as its replies ride: a pure
@@ -2817,13 +2860,6 @@ impl<'a> OutboundMessage<'a> {
             crate::stats::NetworkStatsClass::control(crate::stats::MessageLabel::Oam),
             body,
         )
-    }
-
-    /// The message on `conduit` instead of the one its kind names: a transport that holds a
-    /// conduit's frame open for a reason of its own (a face's held replies) marks it so.
-    pub fn on(mut self, conduit: Conduit) -> Self {
-        self.outbound.conduit = conduit;
-        self
     }
 }
 
@@ -3536,6 +3572,10 @@ impl FrameLendCounts {
 pub(crate) enum Lend<E> {
     /// Sent as the slot.
     Sent,
+    /// Written in the record its link lent, which the link let go of unwritten: a build whose
+    /// lends are its link's ring records alone.
+    #[cfg(wz_ring_place)]
+    Dropped,
     /// No slot was lent.
     NoSlot,
     /// A slot was lent and given back unsent, for this reason.
@@ -3649,10 +3689,18 @@ pub(crate) const WINDOW_REPLIES: u64 = 1 << 2;
 /// so a build without it raises no hold and its replies' conduits are never held.
 #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
 pub(crate) const REPLIES_HOLD: bool = cfg!(feature = "query-replies-with-final");
+/// A link let go of a frame while the face held its replies, or of what the hold left open as it
+/// ended, so a reply told as sent may be on no wire: no window, a mark beside them, raised by the
+/// send that learns it and taken by the hold's end (`SessionLinkActions::release_replies`).
+#[cfg(all(
+    feature = "transport-batching",
+    any(feature = "session-unicast", wz_data_send)
+))]
+pub(crate) const REPLIES_LOST: u64 = 1 << 3;
 /// One drain under way of a window just closed, counted above the window bits: while one is, a
 /// frame the window left open may still stand in a conduit the drain has not reached.
 #[cfg(feature = "transport-batching")]
-const WINDOW_DRAINING: u64 = 1 << 3;
+const WINDOW_DRAINING: u64 = 1 << 4;
 
 /// Whether a message joins its conduit's open frame under `windows` (one read of the word):
 /// inside the caller's or the link's window, or, for a `reply`, inside the hold of the replies.
@@ -3821,8 +3869,8 @@ impl Drop for PacedWake {
 pub struct TxConduits<R: SessionRuntime> {
     /// The face's send windows, a bit each in one word, so a message's send reads every one of
     /// them with one load: the caller's ([`WINDOW_CALLER`]), the link's writer's
-    /// (`WINDOW_LINK`) and the hold of the replies (`WINDOW_REPLIES`), with the drains under
-    /// way of a window just closed counted above them ([`WINDOW_DRAINING`]). The runtime's word
+    /// (`WINDOW_LINK`) and the hold of the replies (`WINDOW_REPLIES`), with the mark of a held
+    /// frame lost (`REPLIES_LOST`) and the drains under way of a window just closed above them ([`WINDOW_DRAINING`]). The runtime's word
     /// rather than a field of a conduit, because a window spans every conduit and no conduit's
     /// lock may stand for the others.
     #[cfg(feature = "transport-batching")]
@@ -4382,8 +4430,9 @@ impl<R: SessionRuntime> TxConduits<R> {
         crate::runtime_cell::FlagCell::load(&self.paced.owed, core::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Whether the face's read holds its replies ([`WINDOW_REPLIES`]). Gated as the conduit of a
-    /// reply that reads it (`SessionLinkActions::reply_conduit`).
+    /// Whether the face's read holds its replies ([`WINDOW_REPLIES`]). Gated as its readers: the
+    /// conduit of a reply (`SessionLinkActions::dispatch_answer`), and the settle of a frame lost
+    /// for room while the replies are held (`SessionLinkActions::settle_lost`).
     #[cfg(all(
         feature = "transport-batching",
         feature = "session-unicast",
@@ -4392,11 +4441,18 @@ impl<R: SessionRuntime> TxConduits<R> {
             all(
                 feature = "codec-response",
                 any(feature = "storage-profile", feature = "alloc")
-            )
+            ),
+            all(feature = "query-replies-with-final", wz_data_send)
         )
     ))]
     pub(crate) fn replies_held(&self) -> bool {
         self.windows() & WINDOW_REPLIES != 0
+    }
+
+    /// Whether a link let go of a frame of the replies the face holds ([`REPLIES_LOST`]).
+    #[cfg(all(feature = "transport-batching", feature = "session-unicast"))]
+    pub(crate) fn replies_lost(&self) -> bool {
+        self.windows() & REPLIES_LOST != 0
     }
 
     /// The caller's window alone (`zp_batch_start` .. `zp_batch_stop`), without the link's.
@@ -5183,11 +5239,6 @@ mod outbound_message_tests {
             put.outbound,
             Outbound::publication(Priority::Background, false, qos, none)
         );
-        let moved = put.on(super::Conduit::new(Priority::Control, true));
-        assert_eq!(
-            moved.outbound.conduit,
-            super::Conduit::new(Priority::Control, true)
-        );
-        assert_eq!(*moved.count.class(), data);
+        assert_eq!(*put.count.class(), data);
     }
 }

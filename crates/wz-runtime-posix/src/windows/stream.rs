@@ -766,6 +766,14 @@ impl StreamSocket for WindowsTcpSocket {
     // connection whose receiving half is shut while input is queued on it or arrives after
     // (`SD_RECEIVE`), and a reset throws away what the stream had still to send.
     fn shutdown(&self) {
+        // Told as a close is (`close_as`): the peer reads this as the end of the stream, so a
+        // link lost on both ends is traced to the end whose close shut it.
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "a link's close: socket {:#x} shut for sending on thread {}",
+            self.socket,
+            thread_id()
+        );
         // SAFETY: value arguments on this socket's own handle. A stream already shut is not an
         // error worth reporting here: the link is ending either way.
         unsafe { ws::shutdown(self.socket, ws::SD_SEND) };

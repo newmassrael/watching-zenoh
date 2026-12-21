@@ -496,11 +496,33 @@ fn a_step_report_reads_its_due_and_its_links_with_no_hold_of_their_own() {
     assert_eq!(links, None, "a closed session reads no links");
 }
 
+/// A step's report of a session whose link holds input its read took is due at once, with no hold
+/// of the session and the same links told. The CONTROL is the report before the link held any and
+/// once it was read. Turned red by a report that reads the rows' dues alone, which a program
+/// sleeps for with input unread (`Session::rows_due_us`).
+#[cfg(feature = "listen")]
+#[test]
+fn a_step_report_is_due_at_once_while_a_link_holds_input() {
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::Held);
+    let engine = sim.open(sim.config());
+    sim.steps_until(&engine, 0, "the link to come up", || engine.faces_up() == 1);
+    sim.rest(&engine);
+    for holds_input in [false, true, false] {
+        engine.tell_input_held(holds_input);
+        let held = engine.takes.core.load(Ordering::SeqCst);
+        let (due_ms, links) = engine.report_read(0);
+        assert_eq!(engine.takes.core.load(Ordering::SeqCst) - held, 0);
+        assert_eq!(due_ms == 0, holds_input, "due in {due_ms} ms");
+        assert_eq!(links, Some(1));
+    }
+}
+
 /// A step with nothing to do, its report among it, takes the session not once and reads the clock
 /// once; one that waits reads it once more, after its wait. The CONTROL is the link up, and the
-/// waits each step made. Turned red by a step that takes the session to ask its dials
-/// (`Session::ask_dials_at_step`) or for its report (`Session::report_read`), and by a pass or a
-/// report that reads the clock again where the step did not wait (`Session::pump_wait`).
+/// waits each step made. Turned red by a step that takes the session for its report
+/// (`Session::report_read`), and by a pass or a report that reads the clock again where the step
+/// did not wait (`Session::pump_wait`).
 #[cfg(feature = "listen")]
 #[test]
 fn a_step_with_nothing_to_do_takes_no_hold_and_reads_the_clock_once() {

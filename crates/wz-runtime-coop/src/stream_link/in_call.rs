@@ -117,9 +117,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// Write every record the ring has published up to the first the session still writes, each
     /// whole; what was published is dropped on a link that has ended, and behind a frame the stream
-    /// took nothing of.
-    #[inline(never)]
+    /// took nothing of. A ring of one record owes nothing past a call: the frame it holds is written
+    /// whole in the call that hands it over, or dropped there.
+    #[cfg_attr(wz_many_records, inline(never))]
     pub(super) fn write_owed(&self, tx: &TxHold<'_, C>) -> Wrote {
+        if !MANY {
+            return Wrote {
+                done: true,
+                took: false,
+            };
+        }
         let region = tx.region();
         region.unpark();
         let mut took = false;
