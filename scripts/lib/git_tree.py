@@ -36,6 +36,8 @@ Interface (stable; the modules above and the receipt store of stage M2 call it):
                                own objects, so what was written is read inside the scope alone
     objects_beside(root, dir)  the same scope over `dir`, kept after it: objects made to be read
                                again (a projection, `derive_inputs.py`) that no ref names
+    scope_env(root)            the object variables of the open scope, for a caller's own environment
+    object_dirs_env(w, reads)  the variables of any such scope: git writes in `w`, reads `reads` after
     links_beside(top, tree)    `tree` made a work tree of links to the checkout at `top`, where a
                                git run writes what it writes where it runs (a driver's files)
     Declaration(content, presence)
@@ -53,6 +55,7 @@ repository before it runs anything: a hook exports them, and a selftest that com
 temporary repository from inside a hook would otherwise write into the repository being pushed.
 
   python3 scripts/lib/git_tree.py --selftest
+  python3 scripts/lib/git_tree.py --scratch <root> -- <command>...   (a shell's scratch_objects)
 """
 
 from __future__ import annotations
@@ -116,24 +119,51 @@ def clean_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in _LOCATING}
 
 
-#: Per repository (its real path), the object directory of the open `scratch_objects` scope and
-#: the repository's own object directory, which the scope reads as an alternate.
-_SCRATCH: dict[str, tuple[str, str]] = {}
+class _Scope(NamedTuple):
+    """An open object scope of one repository: where git writes (`writes`), what it reads after
+    that in order (`reads`), and the repository's own object directory (`home`)."""
+    writes: str
+    reads: tuple[str, ...]
+    home: str
+
+
+#: Per repository (its real path), its open object scope.
+_SCRATCH: dict[str, _Scope] = {}
 #: The repositories whose open scope is an `objects_beside` one, which a scratch scope nests in.
 _BESIDE: set[str] = set()
+
+#: The name git gives a quarantine directory of its own objects directory (`tmp_objdir`), which
+#: `git gc` removes once it is older than `gc.pruneExpire`: a scope of a process that was killed
+#: leaves nothing that lasts.
+SCRATCH_PREFIX = "tmp_objdir-wz-scratch-"
 
 
 def _repo_key(root: Path) -> str:
     return os.path.realpath(root)
 
 
+def object_dirs_env(writes: str | Path, reads: Iterable[str | Path]) -> dict[str, str]:
+    """The variables that have git write every object in `writes` and look one up there first,
+    then in each of `reads` in order: git's own quarantine of objects no ref will name."""
+    return {"GIT_OBJECT_DIRECTORY": str(writes),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": os.pathsep.join(str(r) for r in reads)}
+
+
+def env_alternates(env: dict[str, str]) -> list[str]:
+    """The object directories `env` names as alternates, in order."""
+    return [d for d in env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", "").split(os.pathsep) if d]
+
+
+def scope_env(root: Path) -> dict[str, str]:
+    """The object variables of the open scope of `root` (`object_dirs_env`), for a caller that
+    builds its own environment; none outside a scope."""
+    scope = _SCRATCH.get(_repo_key(root))
+    return object_dirs_env(scope.writes, scope.reads) if scope is not None else {}
+
+
 def repo_env(root: Path) -> dict[str, str]:
     """`clean_env`, and in a `scratch_objects` scope of `root` the scope's object directories."""
-    env = clean_env()
-    scratch = _SCRATCH.get(_repo_key(root))
-    if scratch is not None:
-        env["GIT_OBJECT_DIRECTORY"], env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = scratch
-    return env
+    return {**clean_env(), **scope_env(root)}
 
 
 def _drop_readers(key: str) -> None:
@@ -146,27 +176,44 @@ def _drop_readers(key: str) -> None:
         reader.proc.wait()
 
 
+def _own_objects(root: Path) -> str:
+    return git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+
+
+def _scratch_dir(home: str) -> str:
+    """A new directory of this process for a scope's objects: in the repository's own objects
+    directory under git's quarantine name, or in the system's temporary directory when that one
+    cannot be written (a clone mounted read-only is still judged)."""
+    try:
+        return tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=home)
+    except OSError:
+        return tempfile.mkdtemp(prefix="wz-scratch-objects-")
+
+
 @contextlib.contextmanager
 def scratch_objects(root: Path) -> Iterator[None]:
     """A scope in which every object git writes for `root` (through `git`, `GitTree`, or a command
-    run with `repo_env(root)`) lands in a temporary directory of this process, read before the
-    repository's own objects and deleted when the scope ends: a commit made only to be read, which
-    no ref names, never reaches the repository's object store, where nothing would remove it. An
-    object id taken out of the scope names nothing there. A scope inside a scope of the same
-    repository is the outer one; inside an `objects_beside` scope it is a scope of its own, which
-    reads the outer one's objects, so what is made only to be read is not kept there."""
+    run with `repo_env(root)` or `scope_env(root)`) lands in a temporary directory of this process,
+    read before the repository's own objects and deleted when the scope ends, an exception included:
+    a commit made only to be read, which no ref names, never reaches the repository's object store,
+    where it would be a loose object nothing reaches. An object id taken out of the scope names
+    nothing there. A scope inside a scope of the same repository is the outer one; inside an
+    `objects_beside` scope it is a scope of its own, which reads the outer one's objects, so what is
+    made only to be read is not kept there."""
     key = _repo_key(root)
     outer = _SCRATCH.get(key)
     if outer is not None and key not in _BESIDE:
         yield
         return
     if outer is None:
-        reads = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+        home = _own_objects(root)
+        reads: tuple[str, ...] = (home,)
     else:
-        reads = os.pathsep.join(outer)
-    with tempfile.TemporaryDirectory(prefix="wz-scratch-objects-") as tmp:
+        home, reads = outer.home, (outer.writes, *outer.reads)
+    tmp = _scratch_dir(home)
+    try:
         _drop_readers(key)
-        _SCRATCH[key] = (tmp, reads)
+        _SCRATCH[key] = _Scope(tmp, reads, home)
         _BESIDE.discard(key)
         try:
             yield
@@ -177,6 +224,8 @@ def scratch_objects(root: Path) -> Iterator[None]:
                 _SCRATCH[key] = outer
                 _BESIDE.add(key)
             _drop_readers(key)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 @contextlib.contextmanager
@@ -189,11 +238,11 @@ def objects_beside(root: Path, directory: Path, alternates: tuple[Path, ...] = (
     key = _repo_key(root)
     if key in _SCRATCH:
         raise ValueError(f"an object scope of {root} is open already")
-    objects = git(root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+    objects = _own_objects(root)
     for sub in ("info", "pack"):
         (Path(directory) / sub).mkdir(parents=True, exist_ok=True)
     _drop_readers(key)
-    _SCRATCH[key] = (str(directory), os.pathsep.join([objects, *(str(a) for a in alternates)]))
+    _SCRATCH[key] = _Scope(str(directory), (objects, *(str(a) for a in alternates)), objects)
     _BESIDE.add(key)
     try:
         yield
@@ -1370,6 +1419,36 @@ def selftest() -> int:
                     pass
             expect("an object written in a scope is gone after it", gone and not in_scratch(fx.root))
             expect("a reader is the repository's again after the scope", t1.text("a/one.txt") == "1\n")
+            home = git(fx.root, "rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+            met = ""
+            try:
+                with scratch_objects(fx.root):
+                    met = scope_env(fx.root)["GIT_OBJECT_DIRECTORY"]
+                    raise KeyError("ended inside the scope")
+            except KeyError:
+                pass
+            # Red if a scope's directory is not git's quarantine of the repository's own objects, or
+            # outlives a scope an exception ended.
+            expect("a scope writes in a quarantine of the repository's objects, gone after an exception",
+                   Path(met).parent == Path(home) and Path(met).name.startswith(SCRATCH_PREFIX)
+                   and not Path(met).exists() and not in_scratch(fx.root) and scope_env(fx.root) == {}, met)
+            env = object_dirs_env("/w", ["/a", "/b"])
+            # Red if the alternates of a scope's environment lose their order.
+            expect("a scope's environment names where git writes and what it reads after, in order",
+                   env["GIT_OBJECT_DIRECTORY"] == "/w" and env_alternates(env) == ["/a", "/b"]
+                   and env_alternates({}) == [], env)
+            before = loose()
+            ran = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--scratch", str(fx.root), "--",
+                                  "git", "-C", str(fx.root), "hash-object", "-w", "--stdin"], input=b"through the door\n",
+                                 env=clean_env(), capture_output=True, check=False)
+            failed = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--scratch", str(fx.root), "--",
+                                     "git", "-C", str(fx.root), "cat-file", "-e", "0" * 40], env=clean_env(),
+                                    capture_output=True, check=False)
+            # Red if a shell's write through --scratch reaches the repository, or its status is lost.
+            expect("--scratch runs a command in a scope of its own and gives back its status",
+                   ran.returncode == 0 and len(ran.stdout.strip()) == 40 and loose() == before
+                   and failed.returncode not in (0, 2) and not any(Path(home).glob(SCRATCH_PREFIX + "*")),
+                   (ran, failed.returncode, loose(), before))
     finally:
         if saved is None:
             os.environ.pop("GIT_DIR", None)
@@ -1522,10 +1601,20 @@ def selftest() -> int:
     return 0
 
 
+def run_in_scratch(root: Path, argv: list[str]) -> int:
+    """The status of `argv` run with this process's environment and the object variables of a
+    `scratch_objects` scope of `root`: the scope of a shell script, which keeps its own index and
+    repository variables."""
+    with scratch_objects(root):
+        return subprocess.run(argv, env={**os.environ, **scope_env(root)}, check=False).returncode
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--selftest"]:
         return selftest()
-    print("usage: git_tree.py --selftest", file=sys.stderr)
+    if len(argv) >= 4 and argv[0] == "--scratch" and argv[2] == "--":
+        return run_in_scratch(Path(argv[1]), argv[3:])
+    print("usage: git_tree.py --selftest | --scratch <root> -- <command>...", file=sys.stderr)
     return 2
 
 
