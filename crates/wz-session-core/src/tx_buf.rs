@@ -15,7 +15,7 @@
 //!   an array on the stack) and refuses with
 //!   [`CodecError::BufferOverflow`] one that does not fit.
 //! * `over_vec` appends what is laid out to a heap vector, which never refuses.
-//! * [`WireWrite`] lays out one message, as the writer a send hands its
+//! * [`WireWriter`] lays out one message, as the writer a send hands its
 //!   dispatch. It is the codec's, in a submodule of its own that the size ledger
 //!   places with the codec, and is re-exported here.
 //! * [`TxBuf`] is the frame of a slot a link lent, as its holder fills it
@@ -28,7 +28,7 @@
 //! [`TxBuf`]: crate::tx_buf::TxBuf
 //! [`Layout`]: crate::tx_buf::Layout
 //! [`over_slice`]: crate::tx_buf::over_slice
-//! [`WireWrite`]: crate::tx_buf::WireWrite
+//! [`WireWriter`]: crate::tx_buf::WireWriter
 //! [`CodecError::BufferOverflow`]: sce_forge_runtime::codec::CodecError::BufferOverflow
 
 use sce_forge_runtime::codec::CodecError;
@@ -36,7 +36,7 @@ use sce_forge_runtime::codec::CodecError;
 mod encode;
 
 pub use crate::lent_layout::Layout;
-pub use encode::{encoded_len, kept_body, try_encoded_len, write_body_into, WireWrite};
+pub use encode::{encoded_len, kept_body, try_encoded_len, write_body_into, WireWriter};
 
 /// The frame of a lent slot as its holder fills it.
 pub trait TxBuf {

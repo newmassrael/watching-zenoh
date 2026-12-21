@@ -2925,7 +2925,7 @@ struct PushWire<'a> {
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-impl crate::tx_buf::WireWrite for PushWire<'_> {
+impl PushWire<'_> {
     fn write_wire(
         &self,
         out: &mut crate::tx_buf::Layout<'_>,
@@ -3581,9 +3581,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // length), and the link lends a slot of this size. A reply the writer refuses is refused
         // by the encode below too.
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
+        let write = |out: &mut crate::tx_buf::Layout<'_>| writer.write_wire(out);
         let sent = self.dispatch_answer(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::reply(qos, true, size, class, &writer),
+            crate::transport_tx::OutboundMessage::reply(
+                qos,
+                true,
+                size,
+                class,
+                crate::tx_buf::WireWriter::new(&write),
+            ),
         );
         // A refusal of the reply's own bytes is the reply's; any other is the link's.
         if matches!(sent, Err(SendWireError::Codec(_))) {
@@ -5302,7 +5309,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         qos: crate::sample::QosLevel,
         worst_case_payload: usize,
         count: crate::transport_tx::TxCount,
-        encode_body: &dyn crate::tx_buf::WireWrite,
+        encode_body: crate::tx_buf::WireWriter<'_>,
     ) -> Result<bool, sce_forge_runtime::codec::CodecError> {
         let Conduit {
             priority: route,
@@ -5333,7 +5340,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
-        let encoded = crate::tx_buf::over_vec(&mut body, |out| encode_body.write_body(out));
+        let encoded = crate::tx_buf::over_vec(&mut body, |out| encode_body.call(out));
         if let Err(refused) = encoded {
             // The body refused its message: the slot taken for it goes back, and the caller
             // answers the refusal as a send it made itself would.
@@ -5392,7 +5399,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
-                body: &crate::tx_buf::kept_body(&body),
+                body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
         let class = crate::reliability::Reliability::from_reliable_bool(reliable);
@@ -5468,7 +5475,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let crate::transport_tx::Outbound { conduit, qos, size } = message.outbound;
             let count = message.count;
             let mut body = Vec::with_capacity(size);
-            crate::tx_buf::over_vec(&mut body, |out| message.body.write_body(out))?;
+            crate::tx_buf::over_vec(&mut body, |out| message.body.call(out))?;
             sends.defer(send_deferral::DeferredSend {
                 conduit,
                 qos,
@@ -5529,7 +5536,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 },
                 count,
                 told: false,
-                body: &crate::tx_buf::kept_body(&body),
+                body: crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(&body)),
             },
         );
     }
@@ -13063,10 +13070,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 encoded.qos(),
                 crate::transport_tx::size_hint(|| push.encoded_len()),
                 class,
-                &|out: &mut crate::tx_buf::Layout<'_>| {
+                crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
                     let Ok(()) = push.write(out);
                     Ok(())
-                },
+                }),
             ),
         );
         match ended {
@@ -13275,7 +13282,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Ok(1);
             };
             let body = crate::frame_encode::push_body(push);
-            match self.frames_of_body(&body, reliable) {
+            match self.frames_of_body(crate::tx_buf::WireWriter::new(&body), reliable) {
                 // A body the codec cannot write is refused by the send itself; one frame is asked.
                 Err(SendWireError::Codec(_)) => Ok(1),
                 frames => frames,
@@ -13297,7 +13304,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn frames_of_body(
         &self,
-        body: &dyn crate::tx_buf::WireWrite,
+        body: crate::tx_buf::WireWriter<'_>,
         reliable: bool,
     ) -> Result<usize, SendWireError> {
         let body_len = crate::tx_buf::try_encoded_len(body).map_err(SendWireError::Codec)?;
@@ -13350,7 +13357,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 qos: push_qos(parts.meta.qos),
                 form,
             };
-            self.frames_of_body(&write, send.reliable)
+            self.frames_of_body(
+                crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
+                    write.write_wire(out)
+                }),
+                send.reliable,
+            )
         };
         // Without the fragmentation no message is cut.
         #[cfg(not(feature = "transport-fragmentation"))]
@@ -13996,7 +14008,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 written.qos(),
                 true,
                 crate::transport_tx::size_hint(|| written.encoded_len()),
-                &written,
+                crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
+                    written.write_wire(out)
+                }),
             ),
         )
         .map(|_| ())
@@ -14070,7 +14084,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 oam.qos(),
                 reliable,
                 crate::transport_tx::size_hint(|| oam.encoded_len()),
-                &encode,
+                crate::tx_buf::WireWriter::new(&encode),
             ),
         )
         .map(|_| ())
@@ -14253,15 +14267,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         interest: &crate::lent_control::LentInterest<'_>,
         qos: crate::sample::QosLevel,
     ) -> Result<(), SendWireError> {
-        let encode = crate::lent_control::InterestOf(interest);
+        let interest_of = crate::lent_control::InterestOf(interest);
+        let write = |out: &mut crate::tx_buf::Layout<'_>| interest_of.write_wire(out);
+        let encode = crate::tx_buf::WireWriter::new(&write);
         self.dispatch_network_message_at(
             DispatchStage::Fresh,
             crate::transport_tx::OutboundMessage::interest(
                 qos,
                 true,
                 crate::interest_build::asked_once(interest.header()),
-                crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(&encode)),
-                &encode,
+                crate::transport_tx::size_hint(|| crate::tx_buf::encoded_len(encode)),
+                encode,
             ),
         )
         .map(|_| ())
@@ -14680,13 +14696,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
-        let write = PushWire {
+        let push_wire = PushWire {
             named: (mapping_id, suffix),
             value,
             qos,
             form,
         };
-        let encode: &dyn crate::tx_buf::WireWrite = &write;
+        let write = |out: &mut crate::tx_buf::Layout<'_>| push_wire.write_wire(out);
+        let encode = crate::tx_buf::WireWriter::new(&write);
         // The Push's own size, worked out from its parts where they say it: a Push has no size
         // constant (its payload's bound is a u32 length), and the link lends a slot of this size,
         // which the writer above fills in its one pass. A Push the writer refuses is zero, and the
@@ -14930,11 +14947,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::lent_push::literal_put_len(keyexpr_suffix, value)
                     }),
                     class,
-                    &|out: &mut crate::tx_buf::Layout<'_>| {
+                    crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
                         let Ok(()) =
                             crate::lent_push::literal_put(keyexpr_suffix, value)?.encode(out);
                         Ok(())
-                    },
+                    }),
                 ),
             )
             .map(|_| ())
@@ -15229,10 +15246,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         crate::lent_push::literal_del_len(keyexpr_suffix)
                     }),
                     crate::stats::NetworkStatsClass::unread(),
-                    &|out: &mut crate::tx_buf::Layout<'_>| {
+                    crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
                         let Ok(()) = crate::lent_push::literal_del(keyexpr_suffix)?.encode(out);
                         Ok(())
-                    },
+                    }),
                 ),
             )
             .map(|_| ())
@@ -17596,7 +17613,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let size = crate::transport_tx::size_hint(|| writer.encoded_len().unwrap_or(0));
         let ended = self.dispatch_network_message_at(
             DispatchStage::Fresh,
-            crate::transport_tx::OutboundMessage::query(qos, true, size, class, &writer),
+            crate::transport_tx::OutboundMessage::query(
+                qos,
+                true,
+                size,
+                class,
+                crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
+                    writer.write_wire(out)
+                }),
+            ),
         )?;
         #[cfg(feature = "transport-batching")]
         if qos.is_express() && ended == Dispatched::Sent {
@@ -17715,7 +17740,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     qos,
                     true,
                     len,
-                    &response_final,
+                    crate::tx_buf::WireWriter::new(&|out: &mut crate::tx_buf::Layout<'_>| {
+                        response_final.write_wire(out)
+                    }),
                 ),
             );
         }
@@ -17791,9 +17818,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         );
         #[cfg(not(feature = "transport-stats"))]
         let class = crate::stats::NetworkStatsClass::unread();
-        let Ok(len) = crate::tx_buf::over_slice(out, |out| {
-            crate::tx_buf::WireWrite::write_wire(&writer, out)
-        }) else {
+        let Ok(len) = crate::tx_buf::over_slice(out, |out| writer.write_wire(out)) else {
             return Ok(None);
         };
         Ok(Some(WrittenReply { len, qos, class }))
@@ -17821,7 +17846,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     true,
                     size,
                     written.class,
-                    &crate::tx_buf::kept_body(bytes),
+                    crate::tx_buf::WireWriter::new(&crate::tx_buf::kept_body(bytes)),
                 ),
             )
             .map(|_| ());
@@ -20755,7 +20780,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 #[cfg(all(test, feature = "liveliness-token"))]
 mod lent_declaration_tests {
     use crate::lent_control::LentDeclaration;
-    use crate::tx_buf::{over_slice, WireWrite};
+    use crate::tx_buf::over_slice;
 
     /// A token reply is written as the declaration of its own kind and leaves at the declare QoS
     /// its envelope states, as the final reply after it does. Turned red by a `TokenReply` arm

@@ -411,7 +411,7 @@ pub(crate) fn push_body(
 pub(crate) fn push_capacity_hint(push: &PushOwned) -> usize {
     #[cfg(feature = "tx-lend-only")]
     {
-        crate::tx_buf::encoded_len(&push_body(push))
+        crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&push_body(push)))
     }
     #[cfg(not(feature = "tx-lend-only"))]
     {
@@ -1175,15 +1175,16 @@ pub enum FragmentBody<'a> {
     /// Not yet bytes: the encoder that writes it. Each fragment runs it once
     /// and keeps only the bytes inside its own range, so the message is never
     /// written out whole anywhere (ARCHITECTURE section 9.1).
-    Encoded(&'a BodyEncoder<'a>),
+    Encoded(BodyEncoder<'a>),
 }
 
-/// The body encoder a lent chain re-runs per fragment, as a trait object so a
-/// chain over any message type is one function and not one per message type.
+/// The body encoder a lent chain re-runs per fragment, a writer handed over by its address
+/// (`tx_buf::WireWriter`), so a chain over any message type is one function and not one per
+/// message type.
 /// Named in every build: a group's lent push (`transport_tx::OutboundMessage`) carries one
 /// whether or not its build lends slots or cuts chains.
 #[cfg(any(feature = "alloc", feature = "transport-fragmentation"))]
-pub type BodyEncoder<'f> = dyn crate::tx_buf::WireWrite + 'f;
+pub type BodyEncoder<'f> = crate::tx_buf::WireWriter<'f>;
 
 /// Lay ONE fragment of `body` (the range `span` names) out next in `out`: the header
 /// `write_fragment_head` writes, then the payload. The one producer of a
@@ -1240,7 +1241,7 @@ pub fn write_fragment(
                 Ok(())
             };
             let mut message = Layout::in_turn(&mut part);
-            encode.write_body(&mut message)?;
+            encode.call(&mut message)?;
             message.counted()
         }
     };
@@ -1734,7 +1735,7 @@ mod tests {
             build_push_del_literal("demo/x").unwrap(),
         ] {
             assert_eq!(
-                encoded_len(&push_body(&push)),
+                encoded_len(crate::tx_buf::WireWriter::new(&push_body(&push))),
                 wz_codecs::push::PushWire::measure(&push).len()
             );
         }
@@ -1742,10 +1743,10 @@ mod tests {
         {
             let declare = fx::stamped(fx::declare(fx::decl_kexpr(7, "demo/test")));
             assert_eq!(
-                encoded_len(&|out: &mut Layout<'_>| {
+                encoded_len(crate::tx_buf::WireWriter::new(&|out: &mut Layout<'_>| {
                     let Ok(()) = declare.encode(out);
                     Ok(())
-                }),
+                })),
                 wz_codecs::declare::DeclareWire::measure(&declare).len()
             );
         }
@@ -1757,10 +1758,10 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                encoded_len(&|out: &mut Layout<'_>| {
+                encoded_len(crate::tx_buf::WireWriter::new(&|out: &mut Layout<'_>| {
                     let Ok(()) = request.encode(out);
                     Ok(())
-                }),
+                })),
                 wz_codecs::request::RequestWire::measure(&request).len()
             );
         }
@@ -1773,10 +1774,10 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                encoded_len(&|out: &mut Layout<'_>| {
+                encoded_len(crate::tx_buf::WireWriter::new(&|out: &mut Layout<'_>| {
                     let Ok(()) = response.encode(out);
                     Ok(())
-                }),
+                })),
                 wz_codecs::response::ResponseWire::measure(&response).len()
             );
         }
@@ -1784,10 +1785,10 @@ mod tests {
         {
             let response_final = build_response_final(42, crate::sample::QosLevel::DEFAULT);
             assert_eq!(
-                encoded_len(&|out: &mut Layout<'_>| {
+                encoded_len(crate::tx_buf::WireWriter::new(&|out: &mut Layout<'_>| {
                     let Ok(()) = response_final.encode(out);
                     Ok(())
-                }),
+                })),
                 wz_codecs::response_final::ResponseFinalWire::measure(&response_final).len()
             );
         }
@@ -3011,7 +3012,7 @@ mod qos_wire_tests {
                     }
                     Ok(())
                 };
-                let encode: &BodyEncoder<'_> = &encode;
+                let encode: BodyEncoder<'_> = crate::tx_buf::WireWriter::new(&encode);
                 assert_eq!(crate::tx_buf::try_encoded_len(encode), Ok(len));
                 let heap: Vec<Vec<u8>> =
                     FragmentChain::new(&body, true, mtu, 9, mask, ext_qos).collect();
@@ -3059,7 +3060,7 @@ mod qos_wire_tests {
                 }
                 Ok(())
             };
-            let encode: &BodyEncoder<'_> = &encode;
+            let encode: BodyEncoder<'_> = crate::tx_buf::WireWriter::new(&encode);
             assert_eq!(crate::tx_buf::try_encoded_len(encode), Ok(len));
             let heap: Vec<Vec<u8>> = FragmentChain::new(&body, true, mtu, 9, mask, None).collect();
             let mut plan = FragmentPlan::new(len, mtu, 9, mask, None);
@@ -3087,7 +3088,7 @@ mod qos_wire_tests {
             out.bytes(&body);
             Ok(())
         };
-        let encode: &BodyEncoder<'_> = &encode;
+        let encode: BodyEncoder<'_> = crate::tx_buf::WireWriter::new(&encode);
         let mut plan = FragmentPlan::new(body.len(), 40, 0, crate::sn::mask_from_res(0x02), None);
         let span = plan.next_span().expect("a first fragment");
         let want = FragmentChain::new(&body, true, 40, 0, crate::sn::mask_from_res(0x02), None)
@@ -3131,7 +3132,7 @@ mod qos_wire_tests {
                     out.bytes(&body);
                     Ok(())
                 };
-                let encode: &BodyEncoder<'_> = &encode;
+                let encode: BodyEncoder<'_> = crate::tx_buf::WireWriter::new(&encode);
                 for form in [FragmentBody::Bytes(&body), FragmentBody::Encoded(encode)] {
                     let mut known = FragmentPlan::new(len, mtu, 9, mask, ext_qos);
                     let mut measured = FragmentPlan::measured_by_first(mtu, 9, mask, ext_qos);

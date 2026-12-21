@@ -31,7 +31,6 @@ use crate::query_mode::TARGET_EXT_ID;
 use crate::query_parts::{GetParts, QueryParts};
 use crate::request_routing_context::TIMEOUT_EXT_ID;
 use crate::sample::QosLevel;
-use crate::tx_buf::WireWrite;
 
 /// `_Z_MID_N_REQUEST` with `M`: the key's id is in the sender's mapping, as the owned builder's
 /// `Local` arm states it. The writer sets `N` from the key and `Z` from the chain.
@@ -106,7 +105,7 @@ impl<'a> RequestWriter<'a> {
     }
 }
 
-impl WireWrite for RequestWriter<'_> {
+impl RequestWriter<'_> {
     /// The get's bytes into `out`, each extension written from the field that states it: the
     /// envelope (its key, then the QoS, the target, the timeout and the timestamp stack, in the
     /// owned builder's order) and the Query (its consolidation, its parameters, then the value,
@@ -117,7 +116,7 @@ impl WireWrite for RequestWriter<'_> {
     /// so no caller holds a copy of it. Written by hand until the codec writes typed extensions
     /// (module doc); the codec's writer replaces it then.
     #[inline(never)]
-    fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
+    pub fn write_wire(&self, out: &mut Layout<'_>) -> Result<(), CodecError> {
         let GetParts { rid, key, query } = self.parts;
         // Every refusal comes before the first byte, so a sink in turn holds nothing of a refused get.
         let suffix = key.suffix();
@@ -683,7 +682,7 @@ mod tests {
     /// out, or by a layout that keeps a message past its room (`tx_buf::over_slice`).
     #[test]
     fn a_get_is_stored_by_the_transmit_path_as_it_is_written_in_turn() {
-        use crate::tx_buf::{over_slice, over_vec, WireWrite as _};
+        use crate::tx_buf::{over_slice, over_vec};
         let short = SourceInfo::new(&[1], 0, 0);
         let queries = [
             QueryParts::PLAIN,

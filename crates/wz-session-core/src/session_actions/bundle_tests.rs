@@ -1930,13 +1930,11 @@ fn a_final_sent_blocking_waits_for_its_held_conduit_where_one_that_drops_is_drop
                     let blocking = QosLevel::DEFAULT.with_congestion(CongestionControl::Block);
                     let holding = |out: &mut crate::tx_buf::Layout<'_>| {
                         switch_point();
-                        crate::tx_buf::WireWrite::write_wire(
-                            &crate::lent_control::ResponseFinalOf {
-                                request_id: 9,
-                                qos: blocking,
-                            },
-                            out,
-                        )
+                        crate::lent_control::ResponseFinalOf {
+                            request_id: 9,
+                            qos: blocking,
+                        }
+                        .write_wire(out)
                     };
                     let len = crate::transport_tx::size_hint(|| {
                         crate::lent_control::response_final_len(9, blocking)
@@ -13797,8 +13795,11 @@ mod room_ask {
             out.bytes(&[0xAA, 0xBB]);
             Ok::<(), sce_forge_runtime::codec::CodecError>(())
         };
-        let message =
-            OutboundMessage::new(outbound, crate::stats::NetworkStatsClass::unread(), &body);
+        let message = OutboundMessage::new(
+            outbound,
+            crate::stats::NetworkStatsClass::unread(),
+            crate::tx_buf::WireWriter::new(&body),
+        );
         for keeps in [true, false] {
             for at_once in [false, true] {
                 let (link, actions) = untaken(keeps);
@@ -17745,7 +17746,7 @@ mod ring_lend {
         value: &'a [u8],
     }
 
-    impl crate::tx_buf::WireWrite for Put<'_> {
+    impl Put<'_> {
         fn write_wire(
             &self,
             out: &mut crate::tx_buf::Layout<'_>,
