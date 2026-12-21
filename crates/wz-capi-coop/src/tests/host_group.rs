@@ -611,8 +611,9 @@ mod counted_when_lost {
     }
 
     /// A group lost and joined again is handed the port its first join kept in the session's row
-    /// of the group, and the first join is handed none. The CONTROL is that the group was joined a
-    /// second time. Turned red by a row that keeps no port (`Groups::joined_at`), a join handed
+    /// of the group, and the first join is handed none; a build whose joiners keep no port
+    /// (no `group-port-kept`, no program's transport) hands each join none. The CONTROL is that
+    /// the group was joined a second time. Turned red by a row that keeps no port (`Groups::joined_at`), a join handed
     /// another row's port or none, or a keep the first join's port is not read back from.
     #[test]
     fn a_group_joined_again_is_handed_the_port_its_row_kept() {
@@ -634,9 +635,12 @@ mod counted_when_lost {
             step();
         }
         assert_eq!(joins.0.lock().unwrap().len(), 2, "CONTROL: joined again");
+        // A build whose joiners keep no port holds none in its rows, and hands each join none.
+        let again =
+            cfg!(any(feature = "group-port-kept", feature = "app-transport")).then_some(GIVEN_PORT);
         assert_eq!(
             *joins.2.lock().unwrap(),
-            [None, Some(GIVEN_PORT)],
+            [None, again],
             "the join again is handed the port the first kept"
         );
         wz_capi_port::SessionDrive::close(&*member);

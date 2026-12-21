@@ -240,7 +240,9 @@ pub(super) struct GroupSlot<
     /// endpoint names no group.
     join: ReadJoin,
     /// The port the group's first join was joined on, kept for every join after it
-    /// ([`JoinedGroup`]); `None` before the first join the stack kept.
+    /// ([`JoinedGroup`]); `None` before the first join the stack kept. A build whose joiners
+    /// keep no port (no `group-port-kept`, no program's transport) holds none.
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
     port: Cell<Option<u16>>,
 }
 
@@ -274,6 +276,7 @@ impl<
                 .write(core::cell::UnsafeCell::new(GroupStats::default()));
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).join).write(join);
+            #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
             core::ptr::addr_of_mut!((*at).port).write(Cell::new(None));
             MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
@@ -292,6 +295,7 @@ impl<
 
     /// The UDP group the row's endpoint names, as the open read it; `None` for an endpoint of
     /// another kind or one that names no group.
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
     fn udp(&self) -> Option<&wz_session_core::group_locator::UdpGroup> {
         self.join.endpoint.as_ref().ok()?.locator().udp()
     }
@@ -846,6 +850,7 @@ impl<
     /// UDP group a join was kept of, by its endpoint as the open read it, with the port kept in its
     /// row, and the place in `row`'s row its first join keeps its port in; `None` past the rows.
     /// The session holds a row for each group it joins, so the stack needs no table of its own.
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
     pub(super) fn joined_at(self, row: usize) -> Option<JoinedGroup<'a>> {
         let slot = self.row(row)?;
         let kept = (0..self.rows())
@@ -1728,13 +1733,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
         // The group's row of the session's table of groups, made at the open for each group the
         // config states up to the build's task cells, which a join of the group again finds as the
         // join before left it; the group as the open was handed it, which no join copies; and the
-        // plan the group's joins are opened from, read once at the open ([`read_joins`]); and what
-        // the rows say of the group, where the stack keeps its first join's port.
-        let (Some(slot), Some(group), Some(plan), Some(joined)) = (
+        // plan the group's joins are opened from, read once at the open ([`read_joins`]).
+        let (Some(slot), Some(group), Some(plan)) = (
             super::groups_of(&self.faces).slot(row),
             super::groups_of(&self.faces).join(row),
             super::groups_of(&self.faces).plan(row),
-            super::groups_of(&self.faces).joined_at(row),
         ) else {
             return Err(TransportRefusal::NoTask(
                 wz_runtime_core::error::SpawnRefusal::NoTaskCell,
@@ -1756,6 +1759,19 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 Refusal::Link(why),
             ))
         };
+        // What the rows say of the group, where the stack keeps its first join's port; a build
+        // whose joiners keep none hands a reading of nothing, kept nowhere.
+        #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+        let joined =
+            super::groups_of(&self.faces)
+                .joined_at(row)
+                .ok_or(TransportRefusal::NoTask(
+                    wz_runtime_core::error::SpawnRefusal::NoTaskCell,
+                ))?;
+        #[cfg(not(any(feature = "group-port-kept", feature = "app-transport")))]
+        let kept_nowhere = Cell::new(None);
+        #[cfg(not(any(feature = "group-port-kept", feature = "app-transport")))]
+        let joined = JoinedGroup::read(None, &kept_nowhere, []);
         let halves = self
             .engine
             .transport
