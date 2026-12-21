@@ -1,0 +1,13 @@
+title = "session lock 2: a held reply's row marked free where it lies, given back with no hold"
+design = "docs/design/program-step-locks.md"
+section = "9"
+status = "branch"
+branch = "mt-put-locks-1221"
+change = "Ifbe99ff6e7588b5fec0b82813ac7ea37b3bb89a4"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "mt-put-locks-1221"
+# Judged on the holds of a put and a get (note section 5); bytes measured with the step.
+estimate = [-100, 100]
+deletes = ["HeldReplies.free and the free rows' chain", "retire_gets_by's hold to give a lent chain back", "SessionTables::give_held_back"]
+after = ["SL-1"]
