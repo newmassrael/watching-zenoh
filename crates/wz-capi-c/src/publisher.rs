@@ -59,10 +59,15 @@ use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_O
 use crate::session::session_handle;
 use crate::statement::PublishStatement;
 // The engine is its own type and answers the port's calls by the traits: the session's id
-// `z_publisher_id` reads, and what the tests ask of it.
+// `z_publisher_id` reads, the links a stated declaration keeps (`PublisherState::stated`), and
+// what the tests ask of it.
 #[cfg(all(
     feature = "os-host",
-    any(test, not(feature = "zenoh-c-no-unstable-api"))
+    any(
+        test,
+        not(feature = "zenoh-c-no-unstable-api"),
+        feature = "switch-doors"
+    )
 ))]
 use wz_capi_port::SessionApi;
 

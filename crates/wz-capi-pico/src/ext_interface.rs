@@ -367,7 +367,7 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
         let Some(written) = runtime_facts_written((*out).struct_size) else {
             return Z_EINVAL;
         };
-        let rows = wz_session_core::process_limits::snapshot::take();
+        let rows = wz_session_core::process_limits::taken_rows();
         let facts = zext_runtime_facts_t {
             struct_size: written,
             message_catalog_entries: rows.message_catalog_entries,
@@ -629,7 +629,7 @@ mod tests {
         };
         // SAFETY: a local the door may write.
         assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::snapshot::held();
+        let rows = wz_session_core::process_limits::held_rows();
         assert_eq!(
             facts,
             zext_runtime_facts_t {
@@ -661,7 +661,7 @@ mod tests {
         };
         // SAFETY: a local the door may write, larger than the bytes its size states.
         assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::snapshot::held();
+        let rows = wz_session_core::process_limits::held_rows();
         assert_eq!(
             facts,
             zext_runtime_facts_t {
@@ -693,7 +693,7 @@ mod tests {
         };
         // SAFETY: a local the door may write, larger than the bytes its size states.
         assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
-        let rows = wz_session_core::process_limits::snapshot::held();
+        let rows = wz_session_core::process_limits::held_rows();
         assert_eq!(
             facts,
             zext_runtime_facts_t {
