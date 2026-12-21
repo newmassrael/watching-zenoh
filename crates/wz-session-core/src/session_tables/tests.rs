@@ -78,7 +78,7 @@ fn held_by<F: RowCallbacks, P: crate::bounded::Storage>(
     tables: &mut SessionTables<F, P>,
     get: PendingGetHandle,
 ) -> Vec<(std::string::String, Vec<u8>)> {
-    let Some(chain) = tables.kept_pending_get(get).map(|row| row.held) else {
+    let Some(chain) = tables.kept_pending_get(get).map(|row| row.held.get()) else {
         return Vec::new();
     };
     let lend = tables.held_lend();
