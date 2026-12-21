@@ -4926,7 +4926,7 @@ impl Laid {
         #[cfg(debug_assertions)]
         {
             let room = if at.is_body() {
-                self.bytes - self.head
+                self.bytes.saturating_sub(self.head)
             } else {
                 self.head
             };
