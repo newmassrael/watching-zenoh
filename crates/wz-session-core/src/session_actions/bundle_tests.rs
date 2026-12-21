@@ -11500,7 +11500,8 @@ mod unicast_transport {
     }
 
     /// A session that sends its Close first keeps its link's end as closed here, whichever of its
-    /// closes sends it (the machine's Closing, the session's own ask), and the peer's Close or
+    /// closes sends it (the machine's Closing, the session's own ask, the take-down of a session
+    /// its node does not hold), and the peer's Close or
     /// the link's end that follows does not read as the peer's; a cause told before the Close
     /// keeps its place, and a handshake this end gives up keeps its own reading. Turned red by a
     /// Close of this end left unnoted (`close_here`), a note made before the session was reached,
@@ -11545,6 +11546,14 @@ mod unicast_transport {
         let _machine = engine(&actions, OPEN);
         actions.send_close_with_reason(CloseReason::Generic);
         assert_eq!(actions.end_cause(), here, "the session's own ask");
+
+        #[cfg(feature = "transport-keepalive")]
+        {
+            let (actions, _link) = bundle();
+            let _machine = engine(&actions, OPEN);
+            actions.close_for_capacity();
+            assert_eq!(actions.end_cause(), here, "a take-down");
+        }
 
         let (actions, _link) = bundle();
         let mut machine = engine(&actions, OPEN);

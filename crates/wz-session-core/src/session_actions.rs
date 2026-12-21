@@ -6038,13 +6038,21 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     fn close_here(&self, at: &str, reason: u8) {
         self.note_close_sent(at, reason);
+        self.note_closed_here();
+        self.write_close_on_this_link(reason);
+    }
+
+    /// This end sends its link's Close first: a link that reached its session keeps it as why
+    /// the link ended, unless a cause was told before ([`Self::close_here`]).
+    #[cfg(feature = "codec-close")]
+    #[inline]
+    fn note_closed_here(&self) {
         if self.link.reached_session() {
             self.note_end_cause(crate::link::LinkCause::new(
                 crate::link::LinkCauseKind::ClosedHere,
                 0,
             ));
         }
-        self.write_close_on_this_link(reason);
     }
 
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
@@ -10699,6 +10707,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 "the take-down of a session its node does not hold",
                 reason as u8,
             );
+            self.note_closed_here();
             self.hand_close(reason as u8, crate::transport_tx::Unframed::CloseAtOnce);
         }
         #[cfg(not(all(feature = "codec-close", feature = "transport-keepalive")))]
