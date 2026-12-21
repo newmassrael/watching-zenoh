@@ -816,8 +816,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
   R1b's switch, so every test compiled only there is in its population and claimed only by a leg
   of `tables-on-use` whose filter, `on_use`, its path names. One was not:
   `engine::state_places::tests::an_own_vacant_allocation_holds_nothing_until_it_is_filled` (3a),
-  now `an_on_use_vacant_allocation_holds_nothing_until_it_is_filled` (`c4105747a2`; its record
-  in `docs/c-abi-migration/sz-open.md` renamed with it). The new tests carry `on_use` in their names, and the
+  now `an_on_use_vacant_allocation_holds_nothing_until_it_is_filled` (`c4105747a2`). The new tests carry `on_use` in their names, and the
   admission's test, compiled with `link-admission` alone, has a leg of its own
   (`link-admission,tables-on-use|on_use`). The public surface census
   (`feature_public_surface_census.py`) reads `#[cfg(feature = ...)]` sites on public items in the
@@ -1741,8 +1740,7 @@ pinned, each dropped once. Red if `Chunked`'s drop skips a written row or drops 
 ### 7.39 Integration j merged in, and the D12 client's budget set from its reading
 
 - `2437f25819` merges `origin/main` (`39fd76b09c`, integration j, which carries this lane at
-  `3d8b5368d9`) into the lane, not a rebase (`docs/c-abi-migration/int-j-merges.md` records
-  main's side). Two files needed a decision:
+  `3d8b5368d9`) into the lane, not a rebase (the merge commit records main's side). Two files needed a decision:
   - `crates/wz-capi-coop/src/arena.rs`: main imports `RowCount` and `RowCounts` under
     `wz_lent` (the registry's described row bytes, `registry_row_bytes`, `registry_bytes`); the
     lane moved `TableLender` under `not(wz_on_use)` and added `HeapByteCells` under

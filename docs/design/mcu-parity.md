@@ -1,10 +1,11 @@
 # MCU parity: stack, static RAM and flash text against zenoh-pico on every MCU preset
 
-Status: design, 2026-11-30, on the integration base `def2719abe` (int-1130a). It reads every MCU cell
+Status: design, 2026-12-10.
+
+Read on `def2719abe`. It reads every MCU cell
 the parity matrix and the gates hold, says what the structural lanes in flight do to each one that is
 not a WIN or has no reading, lays out the structures no lane owns yet as numbered commit-sized steps,
-and names the one measurement batch that refreshes every cell. Nothing here was built, booted or
-measured by this lane: every figure is a committed reading (its file, date and tree named) or an
+and names the one measurement batch that refreshes every cell. Every figure is a committed reading (its file, date and tree named) or an
 estimate named as one. The owner's form of the target is decision D1 of `docs/upstream-parity.md`
 (only WIN counts), held by the ratchet and debt loop of D5, D8 and D10.
 

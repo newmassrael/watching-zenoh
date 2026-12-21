@@ -1,7 +1,8 @@
 # One rule for the CPUs a host measurement runs on
 
-Status: design, 2026-12-09, on `a65c97f3d8`. Nothing here was measured by this lane: the rule is
-judged by its selftest over made-up `/sys` trees, and the first run on each host is what shows the
+Status: reference, 2026-12-10.
+
+The rule is judged by its selftest over made-up `/sys` trees, and the first run on each host is what shows the
 layout it derives.
 
 ## 1. What is wrong now

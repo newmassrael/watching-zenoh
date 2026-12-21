@@ -1,10 +1,10 @@
 # Verdicts in the fleet
 
-Where this tree's full gate gives its verdict, and the order in which it moves
-there. Decided 2026-11-05 under the owner's instruction to choose the most
-correct long-term structure regardless of cost.
+Status: in progress, 2026-12-20.
 
-## The defect
+Where this tree's full gate gives its verdict, and the order in which it moves there.
+
+## 1. The defect
 
 Hosted CI was the only place the full gate ran, and it gave almost no verdicts.
 
@@ -27,7 +27,7 @@ repository queued the same way. The deprecation is still real. Brownouts start
 2027-03-23 and the image retires 2027-04-17. Stage 2 below removes the
 dependency.
 
-## The structure
+## 2. The structure
 
 **Every commit `main` points at was judged, before it got there, on its own
 tree, by the whole gate.** This is the Not Rocket Science Rule (G. Hoare,
@@ -54,7 +54,7 @@ Hosted CI keeps what the fleet cannot judge: the macOS and Windows legs
 (`platform.yml`). It also runs a scheduled clean-room run of the same image,
 which checks the image's hermeticity rather than judging a commit.
 
-## Stages
+## 3. Stages
 
 Each stage is its own round and lands on its own.
 
@@ -129,7 +129,7 @@ Each stage is its own round and lands on its own.
 5. **Hosted CI narrowed.** The per-push Linux jobs of `ci.yml` give way to the
    scheduled clean-room run. `platform.yml` stays.
 
-## Hosted runs on main until stage 5
+## 4. Hosted runs on main until stage 5
 
 Measured 2026-11-27 (UTC), because the five newest `CI` runs on `main` had all
 ended `cancelled` and the question was whether the workflow cancels them.
@@ -188,7 +188,7 @@ How it is read and held.
   landing, not the hosted group's: how many hosted runners this tree gets is
   decided outside it.
 
-## One push in six slots (measured 2026-12-07)
+## 5. One push in six slots (measured 2026-12-07)
 
 The owner decided on 2026-12-06 that there is no paid plan and no runner of this tree's own. So a
 push to `main` has to fit in what the account's twenty concurrent jobs leave beside the other
@@ -255,7 +255,7 @@ the night takes is the second, hosted judgement on main.
 | `gate-provenance` | push | the static gates of Layer C0, this one with them |
 | `feature-gates-peel-2` | push | clippy `-D warnings` over the workspace (C2), with C1bo, C1cj |
 | `feature-gates-peel-4` | push | C4, C4b, C1i, peeled off `feature-gates-peel-2` at 97% of its budget; it waits for `nightly-verdict` and takes the runner that job leaves, so a push still holds six |
-| `pico-dll-windows` | push | the x64 DLL packages of `host-peer-all` (every pico extension on) in both threading arms, built and given their regression test on Windows, and zenoh-pico's programs on them without the control; observed until two consecutive main runs read both packages green (owner, 2026-12-07: the Windows DLL is kept ready ahead of its size and speed); the night's package rows had stood red a week |
+| `pico-dll-windows` | push | the x64 DLL packages of `host-peer-all` (every pico extension on) in both threading arms, built and given their regression test on Windows, and zenoh-pico's programs on them without the control; observed until two consecutive main runs read both packages green (owner, 2026-12-07: the Windows DLL's correctness comes before its size and speed); the night's package rows had stood red a week |
 | `nightly-verdict` | push | prints the nights' reds on the push run |
 | `capture-shard` | nightly | C1cap; the other crates' tests run in C1 (`ci`) |
 | `codegen-verify` | nightly | B, B2, Bc; the generated code is built and tested with the workspace (C1) and linted (C2) |
@@ -264,7 +264,7 @@ the night takes is the second, hosted judgement on main.
 | `pico-client-only`, `pico-i686` | nightly | C1co, S, C1nh, C1p32; the pico DLL builds on the push (`pico-dll-windows`) |
 | `fuzz-regress` | nightly | Fzl, the fuzz workspace through clippy (presubmit: the fleet runs it at a landing); Fz, the replay of the seeds and reproducers; `fuzz.yml` fuzzes once a day as well |
 | `footprint` (4 shards) | nightly | F, the codec footprint |
-| `capability-cost` (2 shards) | nightly | C1cs, the sizes of the C ABI builds; it gave its runners to the release DLL, which the owner puts ahead of size, so a size red is learned the next night |
+| `capability-cost` (2 shards) | nightly | C1cs, the sizes of the C ABI builds; it gave its runners to `pico-dll-windows`, which the owner puts ahead of size, so a size red is learned the next night |
 | `interop`, `cross-mcu`, `zephyr-mcu`, `zephyr-admin` | nightly | the cross-implementation proofs, the MCU builds and QEMU, the Zephyr images: a push builds for the host only |
 | `feature-gates`, `feature-gates-peel`, `routing-adminspace`, `adminspace-lanes`, `transport-modes`, `isolated-crates`, `tokio-matrices` | nightly | each feature set, transport mode and isolated crate; the defaults run in C1 and C2 |
 | `allfeat-clippy` (6 shards) | nightly | C1bf, clippy at each crate's largest sets; clippy at the defaults stays on the push (C2) |
@@ -310,7 +310,7 @@ are 7. Each
 workspace now checks its own members (24 s for all of them on a workstation), and a tracked
 source no member holds is checked by path as before.
 
-## What the landing judge already judges, and where each check runs once
+## 6. What the landing judge already judges, and where each check runs once
 
 The local tier (docs/design/two-tier-verification.md, section 11) is judged before a landing
 reaches main. A push run does not run it again, except where the row says so:
@@ -328,7 +328,7 @@ reaches main. A push run does not run it again, except where the row says so:
 | no pending ABI record on main | pre-push gate 1b | not run (C0 runs `abi_register.py --check`, the register's consistency, which is another check) |
 | SSOT, `validate-workspace` | pre-commit, then pre-push gate 2 on the landed tree | run again by Layer A (`validate-codegen`), 5 s: kept, because the mnemosyne-cli install it would save (163 s) is needed by A3, A4 and C0i in the same job |
 
-## What this does not decide
+## 7. What this does not decide
 
 - How the account's hosted slots are shared between repositories. Once stage 5
   lands, this tree no longer needs them for its verdict.

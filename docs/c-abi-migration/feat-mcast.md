@@ -1,21 +1,15 @@
-# Feature lane feat-mcast: what `multicast-transport` costs, beside zenoh-pico
+# The `multicast-transport` feature against zenoh-pico
 
-Status: the reading of the feature, the pairing of its work with zenoh-pico's, the steps that take
-out what is shape, and the owner's decision items for what is work; step F1 landed beside this note,
-and steps F2a and F8a and the decisions of section 4.1 land after it. Step F4 landed on 2026-11-28
-(section 7), which takes the gate layer of F3 with it; what F2b, F3, F5 to F8b stand on in the code
-of that day is section 7.2. Steps F3, F5's Router, F6 and F9 landed after it on the same day, and
-the share section 2.1 left unplaced is placed in section 8. Steps F4, F5 and F7 (the
-group's shell and its transmit pipeline) and the decision item D2 they keep are the transmit lane's;
-F3 follows F4, as the one sink it leaves is read by the group face F4 makes (section 3.1 reads why
-from the code). D2 is not taken with them: the first step of F7 (`mcast-tx1.md` T3) does not hold
-against the code as designed (`mcast-tx1.md` section 7); `mcast-tx1.md` section 9 designs F7 again
-as one transmit component a link and a group hold, and D2 as its group driver's answer.
-Nothing here was built or measured by this lane: every byte figure is **read** from the libraries
-the size ledger's `--per-feature` run kept (section 1), or is an **estimate** from the code, and
-says which. It extends `docs/c-abi-architecture.md` and the lanes beside it
-(`docs/c-abi-migration/arch-mono.md`, `arch-engine-own.md`, `arch-l0-driver.md`) and changes
-none of them.
+Status: in progress, 2026-12-22.
+
+What the feature costs wz beside zenoh-pico, read from the libraries the size ledger's
+`--per-feature` run kept (section 1), its work paired with zenoh-pico's row by row (section 2), the
+steps that take out what is shape (sections 3, 5, 7 and 8: F1, F2a, F3, F4, F5's Router, F6, F8a
+and F9 landed) and the owner's decision items for what is work (section 4.1; its rows are
+`contract-switches.md` C10 to C13). F5's rest, F7 and the decision item D2 are the transmit lane's:
+`mcast-tx1.md` section 9 designs F7 again as one transmit component a link and a group hold, and D2
+as its group driver's answer. A byte figure is **read** from those libraries or is an **estimate**
+from the code, and says which.
 
 ## 1. The reading
 
@@ -149,7 +143,7 @@ The ruling: what zenoh-pico does not do is a capability of its own, behaviour by
 the zenoh-pico preset (`deploy/wz-config.toml`, `upstream_off = ["zenoh-pico"]`, as
 `tx-probe` and `tx-stream-owed` are). A capability of a behaviour, not of a door, stays on in the
 host profiles (`host-peer`, `host-peer-ext`, `host-peer-raweth`), as the send's behaviours do,
-so the release keeps what it had; its bytes are read on a build of the zenoh-pico defconfig with
+so those profiles keep what they had; its bytes are read on a build of the zenoh-pico defconfig with
 the multicast transport, not on `pico-api-coop-nostd`, which reads `host-peer`.
 
 | item | decision | why | bytes, estimate, in the zenoh-pico preset |
@@ -174,73 +168,13 @@ elsewhere the owned decoder, as before. zenoh-pico reads an Init and an Open on 
 nothing with them (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `case _Z_MID_T_INIT:`), and
 so does the walk: what changed is which reader says where they end.
 
-## 6. Verification (the main session's)
+## 6. Verification
 
-- Build and clippy of `wz-session-core` with the group's set in its three forms: with
-  `session-unicast` (the reader's form), without it (the decoder's form), and the slot profile
-  without `alloc`; each with and without `codec-init-body` and `codec-open-body`.
-- `cargo test -p wz-session-core --lib --features
-  session-multicast,codec-join,codec-frame,codec-close,codec-init-body,codec-open-body,session-unicast,rx-lent-control
-  control_extent_tests`: 7 tests (4 that were, 3 new); the same without `session-unicast`, 7.
-- `inbound::control_read_tests` in the reader's form, unchanged.
-- Layer C1cs: `pico-client-coop-nostd` unchanged to the byte; `pico-api-coop-nostd` lower by F1's
-  range, with none of `inbound::parse_unit`, `parse_unit_into`, `parse_init`, `parse_open`,
-  `parse_close`, `decode_keep_alive`, `decode_oam`, `ext_chain::collect_walk`,
-  `keep_handshake_entry` and the drop glue of `InboundFrame` in its library (`nm -C -S`).
-- The perf matrix's receive Ir of `pico-client-coop-nostd` as its last reading.
-- For F3 to F8: `python3 scripts/lib/size_ledger_gate.py --explain pico-api-coop-nostd` once
-  `size-per-feature` lands, the line reading of the bodies of section 2.
-- F2a: `cargo test -p wz-session-core --lib --features
-  session-multicast,codec-frame,storage-profile,codec-push,codec-declare,codec-response,codec-response-final
-  an_item_and_a_reply_count_for_what_the_codec_measures`: 1 test; the same with `tx-lend-only`
-  added, 1. Build and clippy of `wz-session-core` with the group's set with and without
-  `tx-lend-only`, and without `codec-push`. In `pico-api-coop-nostd`'s library no
-  `write_source` of the declaration, response, interest, request or final encoder over
-  `CountSink` (`nm -C -S`); `pico-client-coop-nostd` unchanged to the byte.
-- D1: `cargo test -p wz-session-core --lib group_locator` with the crate's defaults, and the
-  same without `multicast-locator-keys` (the row `nondefault-tests-gate.sh` adds:
-  `a_build_without_the_locator_keys_refuses_them_by_name` in place of
-  `every_key_is_read_into_its_field`); build and clippy of `wz-capi-coop` with `group-host`
-  with and without `multicast-locator-keys`; `wz_config.py --check` after
-  `wz_config.py --write` regenerates `crates/wz-conformance-build/statement_vectors.json` for the
-  new capability, which this lane could not run.
-- F8a: `cargo test -p wz-session-core --lib --features session-multicast,codec-declare
-  multicast_member_scope`, and the same with the lent group's set
-  (`session-unicast,rx-lent-control` added); the dispatcher's departure tests
-  (`multicast_dispatch`), and `wz-capi-coop`'s group tests
-  (`two_members_declarations_of_one_id_read_in_place_stay_apart`,
-  `a_member_that_leaves_takes_its_keyexprs_and_the_other_keeps_its_own`). In
-  `pico-api-coop-nostd`'s library no `BTreeSet<u64>` body and no
-  `Vec<Retraction>::extend_trusted`.
-- F4: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features
-  std,group,app-transport place_tests`: 3 tests, all new
-  (`a_session_in_its_place_beacons_at_its_first_step_and_an_asked_join_and_is_built_again_there`,
-  `a_session_let_go_of_lets_its_transport_go_and_its_empty_place_steps_nothing`,
-  `a_stopped_session_sends_its_close_and_a_link_not_opened_or_gone_ends_it`); the engine's group
-  tests unchanged (`tests::group`, and `tests::one_thread`'s count of the places a group's joins
-  made, `group_places_made`); `cargo test --manifest-path crates/Cargo.toml -p wz-session-mcu
-  --lib --features transport-multicast,codec-push group_drive`, two tests fewer than before (they
-  moved to `place_tests` with the place). Build and clippy of `wz-capi-coop` with `group`; with
-  `group,transport-stats,resource-snapshot`; with `group,query,queryable,liveliness,connectivity`;
-  and the round's form (`WZ_COOP_VALUE_LOCKS=off`, `std,threads,group`), where the group is the
-  MCU image's task as before. Clippy of `wz-session-mcu` with `transport-multicast,codec-push`
-  and with its defaults. In `pico-api-coop-nostd`'s library (`nm -C -S`) no
-  `MulticastSessionPlace`, `HeldSession`, `MulticastPump` or `GatedEvents` body, one
-  `GroupRun::step`; `pico-client-coop-nostd` unchanged to the byte.
-
-- F3, F5, F6, F9: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-coop --lib --features
-  std,group,app-transport place_tests`: 4 tests (1 new,
-  `each_session_built_in_its_place_writes_its_router_there_with_the_groups_bound`); the same
-  features with `tests::group`, and with `query,queryable,liveliness,connectivity` added;
-  `cargo test --manifest-path crates/Cargo.toml -p wz-runtime-coop --lib --features reassembly,alloc
-  a_router_built_in_its_place_is_the_one_built_as_a_value`: 1 test, new. Build and clippy of
-  `wz-capi-coop` with `group`; with `group,threads` (the hand that lets the session's lock go);
-  with `group,query,queryable,liveliness,connectivity`; and the round's form
-  (`WZ_COOP_VALUE_LOCKS=off`, `std,threads,group`), where `GroupShared` is shared with the
-  group's task; clippy of `wz-runtime-coop` with `reassembly`. In `pico-api-coop-nostd`'s
-  library one `announce_to_groups` and one `retract_from_groups` body, and
-  `Core::announce_subscriber_to_groups` and `Core::announce_queryable_to_groups` out of line;
-  `pico-client-coop-nostd` unchanged to the byte.
+Each landed step's commands are in its commit. The line reading of section 2's bodies is
+`python3 scripts/lib/size_ledger_gate.py --explain pico-api-coop-nostd`; a step is judged by the
+size gate's preset cases (`pico-client-coop-nostd` unchanged to the byte, `pico-api-coop-nostd`
+lower by the step's range, the bodies it removes absent from `nm -C -S`) and by the perf matrix's
+receive Ir of `pico-client-coop-nostd`.
 
 ## 7. Step F4, as landed
 

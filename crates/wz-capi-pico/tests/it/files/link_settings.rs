@@ -897,7 +897,8 @@ mod cooperative {
         use wz_capi_pico::app_transport::{
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
-            zext_transport_new, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
+            zext_transport_new, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
+            ZEXT_LINK_GROUP, ZEXT_LINK_OK,
         };
         use wz_capi_pico::group_binding::{zext_group_binding_from_locator, zext_group_binding_t};
         use wz_capi_pico::link_settings::zext_link_settings_t;
@@ -981,7 +982,14 @@ mod cooperative {
                     reserved: 0,
                 };
                 let mut transport: zext_owned_transport_t = std::mem::zeroed();
-                assert_eq!(zext_transport_new(&mut transport, &calls), Z_OK);
+                assert_eq!(
+                    zext_transport_new(
+                        &mut transport,
+                        Box::leak(Box::new(zext_transport_storage_t::new())),
+                        &calls
+                    ),
+                    Z_OK
+                );
                 let mut cfg =
                     config_of(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, GROUP)]);
                 assert_eq!(
@@ -1145,8 +1153,8 @@ mod cooperative {
             zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_loaned_transport_t, zext_owned_transport_t, zext_transport_drop,
             zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
-            zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
-            ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
+            zext_transport_received, zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED,
+            ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
         };
         use wz_capi_pico::link_settings::{zext_link_carrier_t, ZEXT_LINK_CARRIER_SYSTEM};
         use wz_capi_pico::result::ZEXT_ERR_LINK_FULL;
@@ -1400,7 +1408,14 @@ mod cooperative {
                 };
                 let transport: *mut zext_owned_transport_t =
                     Box::into_raw(Box::new(std::mem::zeroed()));
-                assert_eq!(zext_transport_new(transport, &calls), Z_OK);
+                assert_eq!(
+                    zext_transport_new(
+                        transport,
+                        Box::leak(Box::new(zext_transport_storage_t::new())),
+                        &calls
+                    ),
+                    Z_OK
+                );
                 bridge
                     .loan
                     .store(zext_transport_loan(transport) as usize, Ordering::SeqCst);

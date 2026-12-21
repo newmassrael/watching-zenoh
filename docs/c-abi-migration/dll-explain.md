@@ -1,14 +1,12 @@
-# Windows DLL by area: the size ledger read from a PDB (lane dll-explain)
+# The size ledger's reading of a Windows DLL by area
 
-Status: design and tooling of lane dll-explain (branch `dll-explain-1128`). Nothing here was
-built, run or measured by this lane: the reader and the mode it adds were written against the
-formats as documented and as LLVM and `lld-link` write them, and are held by a selftest on
-synthetic input; their first reading of a real DLL is main's (section 9). Figures quoted from
-other documents keep their source.
+Status: reference, 2026-11-28.
 
-It extends `scripts/lib/size_ledger_gate.py` (the size ledger, `docs/c-abi-architecture.md`
-P9) with an additive mode, and `docs/c-abi-migration/arch-win-ext.md` (section 2.3, the release
-DLL by crate, read from `llvm-pdbutil` text) with the reading that section could not give.
+`size_ledger_gate.py --explain --dll` reads a Windows DLL and its PDB by the size ledger's areas
+(`docs/c-abi-architecture.md` P9), with the reading `arch-win-ext.md` section 2.3 (the
+all-doors DLL by crate, from `llvm-pdbutil` text) could not give. This note is the design of
+that mode and of its reader (`scripts/lib/pdb_facts.py`); the code's comments cite its sections.
+Figures quoted from other documents keep their source.
 
 ## 1. What is missing
 
@@ -27,7 +25,7 @@ What exists:
   `pico-api-coop-nostd`), each byte by the source file its line table names, with the frames
   rule for inlined runtime code and for code of no line (`size_ledger_gate.py`, "Who wrote a
   byte");
-- `arch-win-ext.md` 2.3 reads the release DLL's function bytes by the FIRST PATH SEGMENT of each
+- `arch-win-ext.md` 2.3 reads the all-doors DLL's function bytes by the FIRST PATH SEGMENT of each
   body's name (a crate), from `llvm-pdbutil dump --symbols`: no line table, so the bytes a body
   inlines from other crates stay in its own crate, which is the reading the ledger left behind on
   2026-11-25 because it moved bytes across areas unseen;
@@ -157,7 +155,7 @@ reading (section 8).
 The twin of a Windows case is the ledger case built from the same profile: the case of
 `capability_cost_gate.py` whose `features_from` is `pico_windows_package.LIKE_PROFILE`, today
 `pico-api-coop-nostd`, which is the twin of `pico-api-windows-x64` and `pico-api-windows-x86`.
-The release DLL and the `-with-DOOR` rows have no Linux case and read without a twin.
+The all-doors DLL and the `-with-DOOR` rows have no Linux case and read without a twin.
 
 - **By area**: the twin's explain report when it is given (`--twin FILE`) or found where the
   Linux `--explain pico-api-coop-nostd` keeps it; else the ledger's committed reading of each of
@@ -195,7 +193,7 @@ python scripts/lib/size_ledger_gate.py --explain --twin explain-pico-api-coop-no
 ```
 
 The twin's report is the one a Linux host writes with `--explain pico-api-coop-nostd` at the same
-commit, copied over. On Linux, a hosted package's release DLL and PDB (`bin/` of the package)
+commit, copied over. On Linux, the all-doors DLL and PDB a hosted package job keeps (its `bin/`)
 read the same way against `pico-release-windows-x64`.
 
 ## 8. What it cannot say yet, and the steps after
@@ -209,19 +207,6 @@ read the same way against `pico-release-windows-x64`.
   Linux does. That is a change of the reading's build and of its row's comparison, the owner's.
 - **The doors' rows**: `--size-features` builds several `-with-DOOR` DLLs in turn into each of its
   target directories; reading each by area means calling this mode on the copy it keeps of each.
-
-## 9. Verification (main's)
-
-1. `python3 scripts/lib/size_ledger_gate.py --selftest`: every arm passes, the new arm among
-   them (section 10).
-2. On run 45923879841's release DLL x64 and its PDB (`arch-win-ext.md` 2.3 read 3,020 bodies of
-   1,520,749 bytes from it with `llvm-pdbutil`, one body per address): `--explain --dll` against
-   `pico-release-windows-x64` reads the same count of bodies with a procedure record, and bytes
-   equal or above (this reading keeps an address's largest size, the awk of 2.3 its first).
-   The bridge's sum equals the row's text the size line prints.
-3. On pc3-win, the like-for-like DLL x64 of a commit and the twin's report of the same commit:
-   the unattributed bytes are those of bodies with no record alone, every area reads, and the
-   excess per area plus the rest equals the DLL's text less the twin's row.
 
 ## 10. The selftest arm
 
@@ -249,7 +234,7 @@ PDB built in the test (`pdb_facts.build_test_pdb`, a PE image beside it):
 ## 11. Rejected alternatives
 
 - **`llvm-pdbutil` text** (`arch-win-ext.md` 2.5): not in the pinned toolchain's `llvm-tools`
-  (it ships `llvm-nm`, `llvm-objdump`, `llvm-readobj` and no `llvm-pdbutil`), and its dump is
+  (it carries `llvm-nm`, `llvm-objdump`, `llvm-readobj` and no `llvm-pdbutil`), and its dump is
   text made for a reader, whose layout is no interface. The ledger already reads DWARF from the
   build's bytes for the same reason (one rule, no tool's prose in between).
 - **DIA or dbghelp**: Windows only, so a hosted package could not be read on Linux, and the

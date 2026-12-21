@@ -3,7 +3,7 @@
 Status: design, 2026-11-30, lane grp-face-1130, written on `aaba9523d4` from the lane branches
 named in section 4. Plan row A (the group a face of the one session, L3) and U5 (the group to its
 end state) of the byte plan for `pico-api-coop-nostd` (the twin) under zenoh-pico's 280,287 B. It
-extends `twin-sessions.md` (MC1 to MC8), `group-rows.md` (R1 to R4), `mcast-tx1.md` (F7, the
+extends `group-as-face.md` (MC1 to MC8), the group rows lane (R1 to R4), `mcast-tx1.md` (F7, the
 group's send through the links' writer) and `transport-l2.md` (TR1 to TR6), and applies
 `docs/c-abi-architecture.md` P1 (one fact, one owner), P2 (sans-I/O core), P3 (region memory),
 P5 (static composition), P7 (one session lock at the facade) and 8.8 (the read of a group). Nothing
@@ -12,7 +12,7 @@ that states its basis.
 
 ## 1. What the group still is beside the faces
 
-The steps landed since `twin-sessions.md` section 2 was read (MC1 to MC5d, seam 3, one fragment
+The steps landed since `group-as-face.md` section 2 was read (MC1 to MC5d, seam 3, one fragment
 stage, TR1 to TR2c, TR4's group side, the member table shared while it hands out, the group's row of
 an arena table) left one receive walk, one sink, one transmit walk and one lease rule for a group
 and a link. What is still a second form, read on the lane tip `b64939998d` and on K1b's
@@ -201,7 +201,7 @@ Tests, each with what turns it red:
 
 ### 5.1 U5: the group to its end state
 
-What the feature keeps after G6 (`twin-sessions.md` section 5): the link at U3's form, the JOIN (its
+What the feature keeps after G6 (`group-as-face.md` section 5): the link at U3's form, the JOIN (its
 encode, decode, judge and beacon), a member's admission and lease (TR4, one rule), D3's member scope
 (the owner's), D2's hold (off in the preset), the demultiplex by address: 15,000 to 21,000 B for the
 step against zenoh-pico's 11,244. The steps past G6:
@@ -226,7 +226,7 @@ name:
   `RowSends`, `GroupSide`, `RoundReceive`, `DriverPace`, `RowDue`, `GroupNotes`, `GroupLent`,
   `GroupReads`, `GroupSink` (the step's), `GroupSessionSeed`, `FaceCells`, `GroupLabel`,
   `GroupEnd`, `GroupTurn` (the open's and the turn's), and `ReplySlots` with `RowReplies` (the
-  replies'). The step's adapters go with U5-6 (`u456-advanced-group-kinds.md`), which walks a
+  replies'). The step's adapters go with U5-6 (`advanced-group-kinds.md`), which walks a
   member's datagram by the face row's one walk and so leaves the step no trait parameter to adapt;
   the open's and the turn's go with G5; the replies' with G7. The G steps were priced against
   12.2 KB of the group's bodies and are priced here against 18.9 KB: G5's range takes the open's

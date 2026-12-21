@@ -352,3 +352,13 @@ hold of its own ahead of the walk goes. A query no link is up for now meets the 
 statement (a set of links the session honours none of) before the count, as they need no hold.
 Measured: a get 52 to 51 (A 51 to 50).
 
+SL-2, `retire_gets_by`: the free rows of the held replies are no chain any more but a mark in
+each row (`HeldReply::free`), set by whoever let go of the row after its last read of it and
+cleared by the hold that fills it. The holder of a lent chain marks its rows with no lock
+(`HeldLentChain::give_back`), so the hand-out of an ended get takes no hold to give them back;
+the hold's head of the free chain (`HeldReplies::free`) and its links through free rows go. The
+mark lies in the row, apart from every `&mut` of the tables, where a word of the hold or of the
+session would lie under one; it needs a store and a load, no read-modify-write. A row's `next`
+stays: it orders a get's chain. A chunk of shared memory a lent row holds is let go of by the
+same holder (`HeldChunk`). Measured: a get 51 to 50 (A 50 to 49).
+

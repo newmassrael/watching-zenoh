@@ -706,7 +706,7 @@ fn main() {
         // The threads of a read team past its first own faces, each waiting on its own in a
         // readiness set of its stack's (`src/engine/owners.rs`): only a session that takes faces
         // has faces of its own to give them, and only a host's stack (POSIX or Windows) makes a
-        // set, whose monotonic clock the owners read a stuck turn on. An image whose threads are
+        // set for them to wait on. An image whose threads are
         // a kernel's may be built for such a family too (a simulated board's), so the build says
         // the threads are the host's (`std` or `host-sys`).
         let family = std::env::var("CARGO_CFG_TARGET_FAMILY").unwrap_or_default();

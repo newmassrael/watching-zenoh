@@ -1,4 +1,6 @@
-# The key of an Err reply, and the keys a liveliness interest asks for
+# The key of an Err reply and the keys of a liveliness interest
+
+Status: reference, 2026-12-09.
 
 Two wire choices where the presets differ and a receiver needs less than is sent. Each is a policy
 of the session (`deploy/wz-config.toml`), its preset values the originals' own.

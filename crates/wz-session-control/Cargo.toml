@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # wz-session-control -- the session's control plane, written once over values
-# (docs/design/control-plane-one-body.md). It is built against the session core alone, so what it
+# (docs/design/control-plane-non-generic.md). It is built against the session core alone, so what it
 # decides names no link stack, clock source or callback of an ABI, and every engine instantiated
 # over those shares one copy of it. No `std`, nothing allocated.
 

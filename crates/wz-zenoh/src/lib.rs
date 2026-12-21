@@ -942,7 +942,7 @@ pub mod config {
     // A wz-only door: the time a program supplies in place of the system's clock
     // (`Config::set_time_base`), and the read it is made of.
     #[cfg(feature = "time-base")]
-    pub use crate::api::time_base::{ProgramTime, TimeBase};
+    pub use crate::api::time_base::{ProgramTime, TimeBase, TimeBaseStorage};
 }
 
 /// The helpers `internal` re-exports reach a caller by the paths the ecosystem crate names, and they

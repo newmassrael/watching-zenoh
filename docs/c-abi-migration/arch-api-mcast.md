@@ -1,11 +1,12 @@
-# The API twin's multicast plane, read by body, and the steps it gives
+# The multicast plane of the zenoh-pico API image, by body
 
-Status: a reading and the steps it gives, 2026-12-09. The reading is one run of
-`size_ledger_gate.py --explain --bodies 'multicast|[Gg]roup|...'` on `pico-api-coop-nostd` at
-`f5d1102e86` (main of 2026-12-08), zenoh-pico `6a881c21dad1` as the same build, and one run of
-`--lines` on the seven largest group bodies at `656ffb75fd` (the same code of the plane). Nothing
-here was built or measured beyond those runs. It follows `feat-mcast.md`, whose steps F1, F2a, F3,
-F4, F6, F8a, F9 and F5's Router landed, and reads what is left of its rows today.
+Status: design, 2026-12-09.
+
+What the multicast plane costs in `pico-api-coop-nostd` against zenoh-pico, by the rows of
+`feat-mcast.md` (whose F1, F2a, F3, F4, F6, F8a, F9 and F5's Router are built), and the steps it
+gives. Read by one run of `size_ledger_gate.py --explain --bodies 'multicast|[Gg]roup|...'` at
+`f5d1102e86` and one run of `--lines` on the seven largest group bodies at `656ffb75fd`, against
+zenoh-pico `6a881c21dad1`. Current figures are the size register's (`docs/size/README.md`).
 
 ## 1. The reading
 

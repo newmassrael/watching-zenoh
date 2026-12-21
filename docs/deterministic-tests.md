@@ -1,11 +1,13 @@
 # Deterministic tests: a flake the test cannot express
 
-Status: design note, 2026-11-27. It states the cause of the flake that started it, the census of
+Status: in progress, 2026-12-12.
+
+It states the cause of the flake that started it, the census of
 where tests touch nondeterminism, the target structure, the layer rule and the gate that holds
 it, and the order of the migration. Built: the simulated world and the step tests on it, the gate
 of section 5 with its first table, the seeded schedule (section 3), the dial plans and the stand-in's commands in the world, and the
-moves of the modules section 8 names; the rest is the plan. Like the other notes under `docs/`, the atomic store does not
-parse it.
+moves of the modules section 8 names; the rest is the plan. The table of the system layer and its
+gate (section 5) own which test sits where.
 
 The owner's instruction: a flake is to be made impossible by the structure of the test, not
 lowered by retries, longer timeouts or settling sleeps. A unit test is a function of its script
@@ -416,7 +418,7 @@ Built: the world behind the pico ABI (`wz-capi-pico`'s `sim_world`). The engine'
 module of `wz-capi-coop`'s tests, which another crate does not reach, and the pico ABI opens a
 cooperative session over one type of links, `PicoLinks`: the host's sockets, or with
 `app-transport` the program's transport (`EitherLinks`). So the plan to put the world's ends
-under `z_open` would have changed the shipped type; the twin uses the one seam the ABI has for
+under `z_open` would have changed the library's type; the twin uses the one seam the ABI has for
 a network that is not the host's, a transport the program supplies (`zext_transport_*`). The
 world is that program: an in-memory network of streams between the transports it makes, one a
 session, which pairs a dial with the listener's accepted link before the dial is answered,
@@ -687,7 +689,7 @@ not read, so a source under a `cfg` no lane builds still counts.
 4. **The gate** of section 5, with its ratchet table. Done.
 
 Each migration changes test code only (`#[cfg(test)]` modules, `tests/` targets, this note, the
-table and `docs/zenoh-logic-as-sce-kinds/files.md`): no byte of the shipped text and no
+table and `docs/zenoh-logic-as-sce-kinds/files.md`): no byte of the library's text and no
 instruction count moves. `git diff --stat` of each step names no file outside those, and the
 size and instruction lanes read the same as on its base.
 

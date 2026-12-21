@@ -1,5 +1,7 @@
 # The AP superiority matrix
 
+Status: reference, 2026-12-22.
+
 `scripts/host-bench/ap_matrix.py` holds the application-processor presets of wz against upstream
 zenoh, in every aspect this page names, as a ratchet and a debt loop: decision D13 of
 `docs/upstream-parity.md`. The committed table is `deploy/ap_superiority.json`. The mechanism is the
@@ -9,7 +11,7 @@ verdict and the ratchet are imported from `scripts/host-bench/perf_matrix.py`, n
 ## 1. What is asked
 
 The owner's direction of 2026-11-21: once the C ABI presets run on one cooperative engine with no heap
-after open (`docs/c-abi-engine-and-memory.md` on its branch), the AP presets must also beat upstream
+after open (`docs/c-abi-engine-and-memory.md`), the AP presets must also beat upstream
 zenoh in every aspect: performance, size and memory, and completeness. "Every aspect" is a list of
 cells, each a row a gate judges; a cell with no row, or a row no run has measured, makes no claim.
 
@@ -231,9 +233,9 @@ None: every cell of the matrix has a harness. `NO_HARNESS` in the module stays t
 without one names itself and why; its rows are then NOT-MEASURED in every run and listed by the gate as
 a debt, and a full run exits 3 while one is there.
 
-The rows of the cells whose harness arrived last (`router/flows/*`, `*/query/*`, `*/churn/*`,
-`router/complete/plugin-*`) are null until a run on a quiet host fills them, under
-`debt-ap-presets-behind-upstream` like the others that are not locked.
+Which rows no run has filled yet is the table's (`deploy/ap_superiority.json`, `held` null); each
+stays under `debt-ap-presets-behind-upstream`, like every row that is not locked, until a run on a
+quiet host fills it.
 
 ## 9. Running it
 

@@ -1,7 +1,9 @@
 # Gossip in the rows a session's open reserved
 
-Status: built, 2026-12-07, ruled on the same day (section 8). Steps 1 to 4 landed; step 5 is
-written (section 6).
+Status: reference, 2026-12-07.
+
+A peer's gossip held in the rows its session's open reserved. Steps 1 to 5 are built (section 6);
+the rulings are section 8, and `crates/wz-router-core/src/gossip/rows.rs` owns the table.
 
 ## 1. What is read
 

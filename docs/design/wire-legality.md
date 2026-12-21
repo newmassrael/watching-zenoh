@@ -1,4 +1,6 @@
-# Wire legality: what a node may send the remote of each link
+# Wire legality per link
+
+Status: in progress, 2026-12-22.
 
 A wz peer told a zenoh-c client that dialled it an Interest. zenoh's client takes no Interest from
 the node it dials, so the client aborted (`unreachable!`, every build). No test saw it:

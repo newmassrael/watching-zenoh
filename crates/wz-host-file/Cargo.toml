@@ -6,7 +6,7 @@
 #
 # It lives apart from the POSIX port of the cooperative runtime because reading a file asks
 # nothing of a runtime: a library that reads an identity's files stands on this crate and links no
-# executor, and so nothing an executor asks its program to define (docs/design/crate-layers.md,
+# executor, and so nothing an executor asks its program to define (docs/design/crate-layers-and-hooks.md,
 # the host layer of deploy/crate_layers.toml).
 
 [package]

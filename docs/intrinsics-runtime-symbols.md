@@ -1,13 +1,12 @@
-# Intrinsics runtime — symbol surface
+# Intrinsics runtime symbol surface
 
-**Status.** Pre-implementation prose. Defines what
-`sce_intrinsics_runtime` (the crate referenced in RFC §5.I as the
-whitelist host) exposes as concrete symbols, and how that surface
-relates to the §5.J.2 statechart `no_std` HAL trait. This document
-is the canonical reference both Phase A C11 codegen and Phase D.1+
-Rust codegen emit `extern` declarations against. It is the third
-of three runtime-crate API stub documents (sibling of
-`docs/runtime-crate-tokio.md` and `docs/runtime-crate-lwip.md`).
+Status: design, 2026-12-22.
+
+What `sce_intrinsics_runtime` (the crate RFC §5.I names as the whitelist host) exposes as
+concrete symbols, and how that surface relates to the §5.J.2 statechart `no_std` HAL trait: the
+reference C11 and Rust codegen emit `extern` declarations against. No crate implements it yet. It
+is the third of three runtime-crate API documents, beside `docs/runtime-crate-tokio.md` and
+`docs/runtime-crate-lwip.md`; the OQ-W14 and OQ-W15 records are `docs/rfc-open-questions-log.md`'s.
 
 **Scope.** Two crate variants — `sce_intrinsics_runtime_c` for
 `(c11, bare_metal)` MCU emission, `sce_intrinsics_runtime_rust`
@@ -36,13 +35,11 @@ document maps onto the C / Rust symbol set.
   for STM32H7, software fallback for M0+/M3) and HW semaphores
   (HSEM / ESP32 cross-core spinlock / NXP MU mailbox) live in
   target plugins, NOT in the core whitelist. OQ-W14 (HW-sem
-  symbol-name standardization) and OQ-W15 (HMAC + RNG primitive
-  ownership) gate the final shape; this document presents the
-  **initial proposal** per OQ-W15 (option 2 for HMAC, option 1
-  for RNG).
+  symbol-name standardization) is open; OQ-W15 (a) is answered
+  (Round 11): HMAC and RNG are both target-plugin symbols.
 - `docs/session-fsm.md` §2.7 G-SFM-5 — HMAC + RNG primitive
-  ownership question (OQ-W15). This document encodes the initial
-  proposal as the symbol-table policy column entries.
+  ownership question (OQ-W15); the symbol-table policy column
+  encodes its answer.
 - `docs/reassembly-fsm.md` §6 — cache maintenance pinning. Those
   are the symbol *call sites* (the §5.E pool lifecycle FSM edges
   emit `sce_dcache_invalidate_by_addr` / `clean_by_addr` calls);
@@ -52,10 +49,10 @@ document maps onto the C / Rust symbol set.
   is a no-op for cache maintenance (kernel-coherent); QNX body
   uses kernel pulse / dispatch primitives for IRQ-control
   equivalents (Phase D.2, namespace-reserved here).
-- `deploy/mcu_target.yaml:382-383` — `extern_symbols.lib:
+- `deploy/mcu_target.yaml:370-371` — `extern_symbols.lib:
   sce_intrinsics_runtime_c` + `target_plugin:
   configs/target_extensions_stm32h747.yaml`.
-- `deploy/ap_standalone.yaml:281` — `extern_symbols.lib:
+- `deploy/ap_standalone.yaml:279` — `extern_symbols.lib:
   sce_intrinsics_runtime_rust`. `target_plugin: ~` (AP linux
   baseline does not require a plugin).
 
@@ -180,7 +177,7 @@ ordering rules of RFC §5.I "SPSC/MPSC inbox ordering contract".
 PRIMASK on ARM. `sce_intrinsics_runtime_rust` body: empty function
 on linux (the kernel handles preemption); platform-specific on QNX.
 
-### §2.5 RNG — **OQ-W15 (a) initial proposal: core whitelist**
+### §2.5 RNG — target plugin (OQ-W15 (a), answered)
 
 ```
 sce_random_fill(void *buf, size_t len) -> int
@@ -189,46 +186,29 @@ sce_random_fill(void *buf, size_t len) -> int
 Returns 0 on success, nonzero on failure (e.g. entropy pool not
 yet initialized). Caller is responsible for retry.
 
-**Ownership.** **Initial proposal: core whitelist on both
-variants** per OQ-W15 (a) option 1 — every supported platform has
-*some* entropy source (CMSIS RNG on Cortex-M, `/dev/urandom` /
-`getrandom(2)` on linux, `/dev/random` equivalent on QNX), and the
-symbol shape is universal. The body differs per platform, the
-contract does not.
+**Ownership.** Target plugin on every deploy that needs it (OQ-W15
+(a) Q1, answered No by the SCE maintainer in Round 11): SCE's core
+whitelist holds architecture-fixed primitives (atomics, fences,
+cache, IRQ), and an RNG has several valid implementations (a
+hardware TRNG, ADC noise with a generator, `getrandom`,
+`arc4random`) with a quality and seeding policy of their own, which
+is the `target_plugin` category. A deploy that needs it declares it
+as a plugin row or an `<sce:extern>` declaration, which SCE's
+stateless-accept validation accepts.
 
-`sce_intrinsics_runtime_c` body sketch:
+Body sketch per platform:
 
 | Platform | Body |
 |---|---|
 | STM32H7 (has HW RNG IP) | `RNG_HandleTypeDef hrng` + `HAL_RNG_GenerateRandomNumber` loop |
-| Cortex-M0/M0+ without HW RNG | target-plugin-provided fallback (e.g. ADC noise sampling); failure to provide → `extern/symbol-not-in-whitelist` (per-platform requirement) |
-
-`sce_intrinsics_runtime_rust` body: thin wrapper over `getrandom`
-crate.
+| Cortex-M0/M0+ without HW RNG | ADC noise sampling, or another plugin-provided source |
+| linux | a thin wrapper over the `getrandom` crate |
 
 **Consumers in MVP.** Only **`stateless_accept` cookie HMAC key
 generation** (`docs/session-fsm.md` §2.7 (c)) calls
 `sce_random_fill` directly. The cookie HMAC body (§2.6 below)
 calls `sce_hmac_sha256` not RNG. Phase A–C MCU deploys without
 public-internet listeners do not need RNG at all.
-
-**Why core whitelist (not target plugin).** Three reasons:
-1. **Universality.** Every MCU vendor ships some entropy source.
-   The symbol shape `sce_random_fill(buf, len) -> int` is the
-   smallest universal contract.
-2. **No SoC-specific accelerator selection.** RNG implementations
-   are *bundled* with SoC HAL — there is no "STM32H7 has HW RNG /
-   STM32H7 has SW RNG" choice the deploy needs to make. (HMAC, by
-   contrast, *does* have such a choice — see §2.6.)
-3. **Cooperative-scheduler WCET**. RNG calls inside session FSM
-   `Accepting.*` cookie-key rotation must fit in
-   `worker_slot_budget_us`. Bounding to a per-platform default
-   (with the diagnostic
-   `algorithm/wcet-bound-missing` arming if absent) is cleaner
-   when the symbol is canonical.
-
-OQ-W15 (a) ratification at next SCE sync confirms or rejects this
-proposal; the document column above *is* the proposal.
 
 ### §2.6 HMAC — **OQ-W15 (a) initial proposal: target plugin**
 
@@ -238,8 +218,8 @@ sce_hmac_sha256(const uint8_t *key, size_t key_len,
                 uint8_t out[32])
 ```
 
-**Ownership.** **Initial proposal: target plugin on MCU, optional
-target plugin on AP** per OQ-W15 (a) option 2.
+**Ownership.** Target plugin on MCU, optional target plugin on AP
+(OQ-W15 (a) Q2, ratified in Round 11).
 
 Reasons HMAC is per-SoC, not core whitelist:
 
@@ -295,8 +275,7 @@ on listener links with `untrusted_source: true` (per
 internet listeners do not need HMAC at all; for those, the target
 plugin omits the `sce_hmac_sha256` row.
 
-OQ-W15 (a) and (b) decide: ratifies the proposal above (option 2
-HMAC + option 1 RNG), and pins the MCU/AP defaults for the five
+OQ-W15 (b), still open, pins the MCU/AP defaults for the five
 fields (`session_arming_quota` / `accept_rate_per_sec` /
 `accept_rate_burst` / `cookie_lifetime_ms` / `key_rotation_s`).
 
@@ -331,8 +310,8 @@ The seven categories of §2 partition into a 2×2 matrix:
 
 | | Core whitelist | Target plugin |
 |---|---|---|
-| **Universal symbol shape** | atomics, fences, IRQ, RNG | (empty) |
-| **Per-SoC body selection** | (empty — but see cache maintenance which is platform-class-elided) | HMAC, HW semaphores, fuzz coverage transport |
+| **Fixed by the architecture** | atomics, fences, IRQ | (empty) |
+| **Per-SoC or per-policy body selection** | (empty — but see cache maintenance which is platform-class-elided) | RNG, HMAC, HW semaphores, fuzz coverage transport |
 
 **The discipline.** A symbol joins the *core* whitelist if and only
 if (i) every supported platform has a body for it, AND (ii) the
@@ -386,23 +365,22 @@ Mapped to this document:
 |---|---|
 | `lib: sce_intrinsics_runtime_c` | Phase A activates `(c11, bare_metal)` 3-tuple per RFC §5.J.3. Codegen emits `extern` declarations against the C variant of every §2 core symbol |
 | `lib: sce_intrinsics_runtime_rust` | Phase D.1+ activates `(rust, linux)` (or D.2+ `(rust, qnx)`). Codegen emits Rust extern fn declarations |
-| `target_plugin: configs/target_extensions_<soc>.yaml` | Plugin file declares §2.6 HMAC + §2.7 HW-sem symbols + (Phase D+) `fuzz_coverage_transport` (RFC §5.I). Plugin extends the whitelist by union with core |
+| `target_plugin: configs/target_extensions_<soc>.yaml` | Plugin file declares §2.5 RNG + §2.6 HMAC + §2.7 HW-sem symbols + (Phase D+) `fuzz_coverage_transport` (RFC §5.I). Plugin extends the whitelist by union with core |
 | `target_plugin: ~` | No plugin — deploy uses only core whitelist symbols. Valid for AP linux baseline (no SoC accelerator binding needed) and for MCU deploys without `stateless_accept` and without `core_count > 1` |
 
 Three concrete deploy.yaml states:
 
-1. **`deploy/mcu_target.yaml` (line 382-383)** — `lib:
+1. **`deploy/mcu_target.yaml` (lines 370-371)** — `lib:
    sce_intrinsics_runtime_c` + `target_plugin:
    configs/target_extensions_stm32h747.yaml`. Activates §2.1–§2.4
-   core symbols + §2.5 RNG (initial proposal: core) + §2.6 HMAC
-   (target plugin) + §2.7 HW-sem (target plugin, but inactive
+   core symbols + §2.5 RNG and §2.6 HMAC (target plugin) + §2.7 HW-sem (target plugin, but inactive
    because `platform.core_count: 1`).
-2. **`deploy/ap_standalone.yaml` (line 281-282)** — `lib:
+2. **`deploy/ap_standalone.yaml` (lines 279-280)** — `lib:
    sce_intrinsics_runtime_rust` + `target_plugin: ~`. Activates
-   §2.1–§2.5 core; §2.3 cache maintenance bodies are no-ops on
+   §2.1–§2.4 core; §2.3 cache maintenance bodies are no-ops on
    linux; §2.6 HMAC absent (AP linux MVP does not require it);
    §2.7 HW-sem absent (single-host).
-3. **`deploy/ap_mcu_pair.yaml` (lines 119, 220)** — both blocks
+3. **`deploy/ap_mcu_pair.yaml` (lines 128, 246)** — both blocks
    present, one per machine. AP machine matches AP standalone;
    MCU machine matches MCU target. The two machines do not share
    intrinsics — each consumes its own platform's symbols.
@@ -494,14 +472,13 @@ emitters):
 
 1. `sce_intrinsics_runtime_c` crate skeleton — initial impl of §2.1
    atomics + §2.2 fences + §2.3 cache maintenance (M7+ HAL plus
-   no-op for non-D-Cache cores) + §2.5 RNG + §5.J.2 HAL trait body
+   no-op for non-D-Cache cores) + §5.J.2 HAL trait body
    for cooperative-scheduler MCU.
 2. `sce_intrinsics_runtime_rust` crate skeleton — same symbol
-   surface; bodies are `core::sync::atomic` + `getrandom` + linux
-   no-op cache. Ships at Phase D.1 entry.
+   surface; bodies are `core::sync::atomic` + linux no-op cache. Ships at Phase D.1 entry.
 3. `configs/target_extensions_stm32h747.yaml` Phase A skeleton
-   declares §2.6 HMAC backed by `stm32h7_cryp_hmac_sha256` (HAL
-   binding deferred to OQ-W15 (a) ratification) and §2.7 HW-sem
+   declares §2.5 RNG, §2.6 HMAC backed by `stm32h7_cryp_hmac_sha256`
+   and §2.7 HW-sem
    namespace (currently inactive — deploy `core_count: 1`).
 
 This document does NOT unblock anything during pre-Phase-A. Like
@@ -521,35 +498,10 @@ exists.
 - `docs/session-fsm.md` §2.7 — primary consumer of §2.5 RNG and
   §2.6 HMAC (cookie generation + key rotation under
   `stateless_accept`).
-- OQ-W15 — primary blocker on the §2.5 / §2.6 ownership cells of
-  this document. OQ-W14 — primary blocker on §2.7 standardization.
-  OQ-W23 *not* a blocker once deferred (see below).
+- OQ-W15 (b) — the stateless-accept defaults of §2.6. OQ-W14 —
+  primary blocker on §2.7 standardization. OQ-W23 is deferred to
+  Phase D (below).
 
-**Note on OQ-W23 deferral.** This session ratified OQ-W23 (a) as
-*deferred to Phase D* (rolling-deploy ergonomics is a Phase D+
-concern, not a parity-MVP concern). passive scouting mode would
-have been the second consumer of §2.5 RNG (jitter draw); deferring
-it leaves §2.5 with a single MVP consumer (`stateless_accept`
-cookie key generation). The §2.5 `core whitelist` proposal stands
-even with one consumer — entropy is universal infrastructure.
-
----
-
-## §8 Change log
-
-- **2026-05-01 후속** — initial draft. KICKOFF #2 of this session
-  ("Runtime crate API stub design"). Third of three sibling docs
-  (`runtime-crate-tokio.md`, `runtime-crate-lwip.md`,
-  `intrinsics-runtime-symbols.md`). Symbol surface partitioned
-  into 7 categories (§2.1 atomics / §2.2 fences / §2.3 cache /
-  §2.4 IRQ / §2.5 RNG / §2.6 HMAC / §2.7 HW-sem) with a
-  whitelist-vs-target-plugin policy column. OQ-W15 (a) initial
-  proposal locked in: §2.5 RNG → core whitelist (option 1), §2.6
-  HMAC → target plugin (option 2). §5.J.2 statechart `no_std`
-  HAL trait shape (`now_us` / `wake` / `irq_save` /
-  `irq_restore`) mapped onto §2 symbols. ARCHITECTURE §9.5
-  5-row matrix preserves "same shape, different body" — symbol
-  names are identical across all five rows; bodies vary per
-  platform per §2 tables. OQ-W23 deferral noted in §7 (passive
-  scouting was a potential second consumer of §2.5 RNG; deferring
-  it does not change the §2.5 ownership decision).
+**OQ-W23.** Passive scouting's jitter draw, a second consumer of
+§2.5 RNG, is deferred to Phase D, which leaves `stateless_accept`
+cookie key generation the one MVP consumer.

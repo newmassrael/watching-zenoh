@@ -1,10 +1,12 @@
-# Lane transport-l2: one transport state per link, read against zenoh-pico's transport
+# One transport state per link against zenoh-pico's transport
 
-Status: design, 2026-11-29, branch `transport-1129` at base `1a462b7ffa`. Nothing in this document was
-built, run or measured by the lane. The structure it states is `twin-budget.md` section 3.0, layer L2:
+Status: in progress, 2026-12-22.
+
+The structure it states is `api-twin-budget.md` section 3.0, layer L2:
 one transport state per link (sequence numbers, batches, fragments), its machines compiled. Every byte
 figure is read off the size ledger's explain documents named in section 2; a step's figure is an
-**estimate** until main measures it.
+**estimate** until it is measured. TR1, TR2a to TR2c, TR3 to TR5 (link side) are built (section 6);
+TR6, the merged chart, waits on SCE (sections 6.8 and 6.10).
 
 Judgement, fixed before any measure: the finished replacement shrinks both `pico-client-coop-nostd` and
 `pico-api-coop-nostd`, does not raise the receive Ir of a Push, and leaves no old path beside the new.
@@ -123,7 +125,7 @@ zenoh-pico has two and the target has one).
 
 ## 4. The target structure
 
-Per `twin-budget.md` section 3.0, L2, and its concurrency rule (shared state holds data; what changes
+Per `api-twin-budget.md` section 3.0, L2, and its concurrency rule (shared state holds data; what changes
 per call is the call's context):
 
 1. **One transport value per link.** `Transport<R>`: the kind (`Unicast { role }` or `Group`) and the
@@ -147,7 +149,7 @@ per call is the call's context):
    and, on the last fragment, hands the message to the one walk in place.
 6. **Machines compiled.** The link's life and the session's machine are one machine per transport
    (an SCXML merge, the owner's and SCE's), compiled per SCE ADR 0168; the member's and the group's
-   machines likewise. The table engine is not linked into a shipped image.
+   machines likewise. The table engine is not linked into a library image.
 
 ## 5. Targets, fixed before the measure
 
@@ -181,7 +183,7 @@ Each step names its measurement point in its commit report: both cases built at 
 transport area and the case totals, and the receive Ir of one Push on the client for TR3 to TR5. No
 budget or ratchet is raised by any step.
 
-## 6.1 TR1 as built and measured
+### 6.1 TR1 as built and measured
 
 `3b19beef73`: `TxRoute::push` (`crates/wz-session-core/src/transport_tx.rs` @ `pub(crate) fn push(`) takes
 the conduit's lock as the message's class asks (`ConduitTake`: wait, try behind a sender, one try for a
@@ -194,7 +196,7 @@ wait for room behind a holder (`tx-held-wait`, off in both cases) spends it. `44
 probe's arm with `tx-probe` alone and passes the deadline as the frame's own value, a cell only under
 `tx-held-wait`. Expected: client back to 178,498 or under, twin no higher than 612,057.
 
-## 6.2 TR4 read against the code: what of the lease job waits on a ruling
+### 6.2 TR4 read against the code: what of the lease job waits on a ruling
 
 The twin's lease row (L) is already under zenoh-pico's (2,229 against 2,457); the excess is the client's
 (2,215 against 666), and it is three things:
@@ -218,7 +220,7 @@ The twin's lease row (L) is already under zenoh-pico's (2,229 against 2,457); th
 
 Section 6.4 records the ruling that settles this: the exact form, re-armed lazily, for every preset.
 
-## 6.3 TR2 read against the code: one outbound message, two transports
+### 6.3 TR2 read against the code: one outbound message, two transports
 
 The twin-sessions lane's R4 (tip `4d64aabae9`) settles a group's records through the face sink and keeps
 `GroupTxStage` and `MulticastReplySink::send_reply_parts` as the group's transmit; the sender set is this
@@ -279,7 +281,7 @@ before on one that does not.
   by `owned_send`; reply-ness is `NetworkMessage::is_reply`, read off the message, which the tokio
   reply gate asks.
 
-## 6.4 The ruling on the lease and the merged machine (owner-delegated, 2026-11-29)
+### 6.4 The ruling on the lease and the merged machine (owner-delegated, 2026-11-29)
 
 The question put: should the lease and the keep-alive be delayed events of the one merged chart in
 zenoh-pico's flag form, for every preset or only zenoh-pico's, and should a member's lease and the
@@ -304,7 +306,7 @@ whatever may bring a deadline earlier (a lease adopted, a stamp changed through 
 or lowered, the declaration watch begun) and read anew at the due itself. TR4 is that column (section
 6.5).
 
-## 6.5 TR4 as built (link side)
+### 6.5 TR4 as built (link side)
 
 The link's lease and keep-alive due is a word of the link (`crates/wz-session-core/src/session_actions.rs`
 @ `due_ms: R::Word,`), the column the driver lane's one wait reads, re-armed lazily: a receipt or a frame
@@ -324,7 +326,7 @@ each member's lease a whole lease after it was heard (`MulticastDispatcher::swee
 `LapseWalk`) and reads the next lapse of those left, whatever the step read, in the direct form's step
 (the due a word of the group's row) and the MCU pump alike (the pump's tick sweep is gone).
 
-## 6.6 TR2c, TR3 (link side) and TR5 read against the code after TR2b
+### 6.6 TR2c, TR3 (link side) and TR5 read against the code after TR2b
 
 - **TR2c.** The owned item (`MulticastTxItem`) and its standalone emit (`multicast_tx_emit`,
   `multicast_tx_emit_lent`, `multicast_tx_emit_offer`, which mint numbers outside any transmit state)
@@ -344,7 +346,7 @@ each member's lease a whole lease after it was heard (`MulticastDispatcher::swee
   writer of `fragment_in_place`. The client's reassembly row (4,157 B against zenoh-pico's 825 inside its
   receive) is closed there.
 
-## 6.7 TR5 and TR3 as built (link side)
+### 6.7 TR5 and TR3 as built (link side)
 
 - F1, F2, F6 taken from the frag-rx lane (`0dbd70f9b0`, `8fd473e0c3`, `05bef93e91`, their Change-Ids kept).
 - **F3, read and not built.** A one-peer Router's census (`ReassemblyDispatcher::census`) is already the
@@ -361,7 +363,7 @@ each member's lease a whole lease after it was heard (`MulticastDispatcher::swee
   (`LinkStamps::last_inbound_at`): a session that aggregates links keeps a lease per link, which one
   instant on the peer's row would merge.
 
-## 6.8 TR6: the merged chart (`sources/session/proposed/transport.scxml`)
+### 6.8 TR6: the merged chart (`sources/session/proposed/transport.scxml`)
 
 SCE answered that the merged chart is wz's document to write and SCE's to review and compile (ADR 0168
 stage 2). The document is one machine for every row of the one transport: a unicast link with its
@@ -370,7 +372,7 @@ and the code generation read (`scripts/c11-lane.sh` @ `mapfile -t SOURCES < <(LC
 so no lane generates it before SCE takes a delay computed from host-written words; it moves up beside the
 machines it replaces, and those four are deleted, at the SCE pin move that generates it.
 
-### What each hand-written path becomes
+**What each hand-written path becomes.**
 
 | today (hand code or machine) | in the chart |
 |---|---|
@@ -388,7 +390,7 @@ machines it replaces, and those four are deleted, at the SCE pin move that gener
 | `multicast_peer.scxml` `Free`, `Discovered`, `Active`, `Expired` | `Idle` (`member.discovered`), `MemberActive`, `MemberExpired`; `member.recycle` back to `Idle` |
 | `MulticastDispatcher::sweep_with` (a walk of every member row for a lapsed lease) | each member row's `lease.check`, the same rule as a link's peer (`PeerRx::lapse_due_ms` is the instant it fires) |
 
-### The hand code the compiled form deletes
+**The hand code the compiled form deletes.**
 
 - `crates/wz-session-core/src/session_timeouts.rs`: `HandshakeDeadlineTracker` (the per-state deadline
   table); `SessionTimeouts` stays as the bounds the host states, written into the chart's data.
@@ -410,7 +412,7 @@ machines it replaces, and those four are deleted, at the SCE pin move that gener
   `session_fsm_multicast.scxml`, `multicast_peer.scxml` and their generated forms under `out/`, and with
   them the table-engine instance each runs (row M of section 2, the monomorph copies of section 3 item 6).
 
-### Questions the document puts to SCE's review
+**Questions the document puts to SCE's review.**
 
 1. How a field the host writes without an event (`heard_ms`, `sent_ms`) is bound: a receipt must store
    one word and touch no timer.
@@ -419,53 +421,7 @@ machines it replaces, and those four are deleted, at the SCE pin move that gener
 3. The due seam's shape: the earliest pending delayed send as one value of the session's clock, and the
    entry that fires what has passed.
 
-## 6.10 The ruling on one machine per transport (owner-delegated, 2026-12-03)
-
-The question put (section 8): is a transport one machine, and of what. 6.4 already ruled that one
-compiled machine serves a unicast link and a group. This ruling fixes the machine's shape and when the
-code may stop waiting for it. Decided, by the statechart's own composition rules (Harel 1987, sections
-2 and 6; W3C SCXML 1.0, sections 3.3 and 3.11), whatever the cost:
-
-1. **One document, one instance per row.** `sources/session/proposed/transport.scxml` is the one
-   transport chart. Each row of the face table that is a transport (a unicast link with its session, a
-   group, a member of a group) runs its own instance, and the row's kind is the event that starts the
-   instance (`link.open` or `link.taken`, `group.create`, `member.discovered`, as the document's `Idle` reads
-   them today). The rows' number is
-   known only at run time, so they are instances, not parallel regions of one session-wide instance:
-   a parallel region is static.
-2. **A link and its session are one machine, by refinement.** The session's handshake states are
-   substates of the link's `Opening` and `Accepting`, its `Established` and `Closing` are the
-   link's. Two charts that trade events over an internal queue to hold one life are retired: one life,
-   one configuration, one set of delayed sends (the 2026-11-25 ruling on deadlines per state is this).
-3. **What two kinds share is one superstate, not two copies.** A unicast peer and a group member are
-   both a peer heard on a lease (6.4 item 2): `lease.check` and its lazy re-arm are written once, on a
-   superstate both `Established` and `MemberActive` sit in. The keep-alive and the JOIN beacon share
-   the transmit-side superstate the same way, the beacon's payload being the group's advertisement.
-   The document as written holds `lease.check` in `Established` and the member's lapse apart; it is
-   restructured to this before SCE's review.
-4. **The host's words are data, not events.** `heard_ms` and `sent_ms` are written by the host with no
-   event and no timer operation (6.8 question 1); the chart reads them in guards. The due seam is the
-   earliest pending delayed send as one value of the session's clock (6.8 question 3).
-5. **Compiled, not interpreted.** The chart ships as SCE's compiled form (ADR 0168; its delayed sends
-   wait in the slots of the amendment of 2026-12-17). Deleting the four documents it replaces, their
-   generated forms and their table-engine instances is the replacement's completion condition, read
-   under the owner's ruling of 2026-12-17 on structural replacements: once the replacement is
-   finished, no image carries both. Its steps land as they are ready, so an intermediate step may run
-   one kind of row on the chart and another on its old machines (a unicast row before a group's), and
-   each step's measured deltas go into the replacement's register row
-   (`deploy/size-steps/register/WW-E.toml`).
-6. **The contract is zenoh-pico's.** The chart adds no behaviour a preset can see beyond what 6.4
-   already ruled; a capability that removes a delayed send (`transport-keepalive`) removes it by
-   `sce:requires` on the `<send>` and its `<cancel>` (6.8 question 2), not by a second chart.
-
-What waits and what does not. The code that does not depend on the compiled form goes now: a member
-row's columns, the admission's one compare before the scan and the per-row resets (`multicast-parity.md`
-MP2, its row half) are written over `PeerRx` as they would be under the chart, with the member's
-machine still the table-engine instance it is today. The instance's replacement by a state byte of the
-compiled chart (MP2's machine half, U5-7) is part of TR6's pin move. Until that move, TR4's due column
-stays the one wait's source.
-
-## 6.9 TR2c read to the code: the second group transmit path is the MCU pump's
+### 6.9 TR2c read to the code: the second group transmit path is the MCU pump's
 
 The standalone emit is not only scaffolding. The MCU group pump (`crates/wz-session-mcu/src/group_drive.rs`
 @ `pub struct MulticastPump<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize> {`) sends in one
@@ -501,7 +457,7 @@ What it needs, in this order:
 
 Step 1 is a runtime-coop change of the group driver's no-heap surface; it is the step the rest waits on.
 
-### As built (TR2c, steps 1-4)
+**As built (TR2c, steps 1-4).**
 
 - **The driver's port.** The group's driver is one generic type over how it reaches the socket, its
   host's wait and its slots (`crates/wz-session-mcu/src/group_drive/driver.rs` @
@@ -535,6 +491,52 @@ Step 1 is a runtime-coop change of the group driver's no-heap surface; it is the
 Not measured here: the multicast 3500 B receive Ir and the client size are the main session's to
 read on the merged branch.
 
+### 6.10 The ruling on one machine per transport (owner-delegated, 2026-12-03)
+
+The question put (section 8): is a transport one machine, and of what. 6.4 already ruled that one
+compiled machine serves a unicast link and a group. This ruling fixes the machine's shape and when the
+code may stop waiting for it. Decided, by the statechart's own composition rules (Harel 1987, sections
+2 and 6; W3C SCXML 1.0, sections 3.3 and 3.11), whatever the cost:
+
+1. **One document, one instance per row.** `sources/session/proposed/transport.scxml` is the one
+   transport chart. Each row of the face table that is a transport (a unicast link with its session, a
+   group, a member of a group) runs its own instance, and the row's kind is the event that starts the
+   instance (`link.open` or `link.taken`, `group.create`, `member.discovered`, as the document's `Idle` reads
+   them today). The rows' number is
+   known only at run time, so they are instances, not parallel regions of one session-wide instance:
+   a parallel region is static.
+2. **A link and its session are one machine, by refinement.** The session's handshake states are
+   substates of the link's `Opening` and `Accepting`, its `Established` and `Closing` are the
+   link's. Two charts that trade events over an internal queue to hold one life are retired: one life,
+   one configuration, one set of delayed sends (the 2026-11-25 ruling on deadlines per state is this).
+3. **What two kinds share is one superstate, not two copies.** A unicast peer and a group member are
+   both a peer heard on a lease (6.4 item 2): `lease.check` and its lazy re-arm are written once, on a
+   superstate both `Established` and `MemberActive` sit in. The keep-alive and the JOIN beacon share
+   the transmit-side superstate the same way, the beacon's payload being the group's advertisement.
+   The document as written holds `lease.check` in `Established` and the member's lapse apart; it is
+   restructured to this before SCE's review.
+4. **The host's words are data, not events.** `heard_ms` and `sent_ms` are written by the host with no
+   event and no timer operation (6.8 question 1); the chart reads them in guards. The due seam is the
+   earliest pending delayed send as one value of the session's clock (6.8 question 3).
+5. **Compiled, not interpreted.** The chart is built as SCE's compiled form (ADR 0168; its delayed sends
+   wait in the slots of the amendment of 2026-12-17). Deleting the four documents it replaces, their
+   generated forms and their table-engine instances is the replacement's completion condition, read
+   under the owner's ruling of 2026-12-17 on structural replacements: once the replacement is
+   finished, no image carries both. Its steps land as they are ready, so an intermediate step may run
+   one kind of row on the chart and another on its old machines (a unicast row before a group's), and
+   each step's measured deltas go into the replacement's register row
+   (`deploy/size-steps/register/WW-E.toml`).
+6. **The contract is zenoh-pico's.** The chart adds no behaviour a preset can see beyond what 6.4
+   already ruled; a capability that removes a delayed send (`transport-keepalive`) removes it by
+   `sce:requires` on the `<send>` and its `<cancel>` (6.8 question 2), not by a second chart.
+
+What waits and what does not. The code that does not depend on the compiled form goes now: a member
+row's columns, the admission's one compare before the scan and the per-row resets (`multicast-parity.md`
+MP2, its row half) are written over `PeerRx` as they would be under the chart, with the member's
+machine still the table-engine instance it is today. The instance's replacement by a state byte of the
+compiled chart (MP2's machine half, U5-7) is part of TR6's pin move. Until that move, TR4's due column
+stays the one wait's source.
+
 ## 7. Seams
 
 - one-receive-walk (`capi-c-engine-1128`): the record view, the walk (`pull::hand_records`), the sink.
@@ -552,12 +554,3 @@ read on the merged branch.
   `session_actions.rs` (the dispatch body only), `multicast_tx.rs`, `multicast_dispatch.rs` (TR3),
   `transport_timers.rs` and `drive.rs`'s lease bodies (TR4), `reassembly_dispatch.rs` (TR5),
   `crates/wz-session-mcu/src/group_drive/stage.rs` (TR2).
-
-## 8. What this document does not claim
-
-- Every byte figure of a step is an estimate from the code; the rows of section 2 are read off two
-  explain runs whose SHAs differ from this base.
-- Row T's session bodies and the area rule: moving a body to its area is not a cut and is not counted
-  as one.
-- TR6 needs SCE's compiled machines (ADR 0168, the delayed sends of its stage 2 class). The machine's
-  shape is ruled in section 6.10.

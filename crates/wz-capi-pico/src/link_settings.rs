@@ -2015,7 +2015,16 @@ mod tests {
             // SAFETY: a writable slot and a whole table; the config takes a reference of its own,
             // so the program's is dropped here.
             unsafe {
-                assert_eq!(zext_transport_new(&mut owned, &calls), Z_OK);
+                assert_eq!(
+                    zext_transport_new(
+                        &mut owned,
+                        alloc::boxed::Box::leak(alloc::boxed::Box::new(
+                            crate::app_transport::zext_transport_storage_t::new()
+                        )),
+                        &calls
+                    ),
+                    Z_OK
+                );
                 assert_eq!(
                     zext_config_set_transport(&mut config, zext_transport_loan(&owned)),
                     Z_OK

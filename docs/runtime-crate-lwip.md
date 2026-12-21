@@ -1,12 +1,13 @@
-# Runtime crate — `sce_link_runtime_lwip` (C11 header shape)
+# The lwIP link runtime crate (`sce_link_runtime_lwip`)
 
-**Status.** Pre-implementation prose; the **MCU priority track's
-direct authoring blocker** for Phase A entry. Phase A SCE codegen
-(RFC §5.J.1 new-kind C11 emitter for the §5.C `link` kind, §5.E
-`buffer-pool` kind, §5.M reassembly variant) emits C11 source that
-`#include`s the header specified in §2 below. This document is the
-C11 equivalent of `docs/runtime-crate-tokio.md` — same six-event
-link contract, expressed as a C11 header instead of a Rust trait.
+Status: design, 2026-05-08.
+
+This note fixes the C11 header shape (`sce_link_runtime.h`) that SCE's C11 emitter for the `link`
+kind (RFC §5.C), the `buffer-pool` kind (§5.E) and the reassembly variant (§5.M) will `#include`:
+the C11 equivalent of `docs/runtime-crate-tokio.md`, the same six-event link contract expressed as
+a C11 header instead of a Rust trait. The crate is not authored (section 6).
+
+## 1. Scope, inputs and outputs
 
 **Scope.** The C11 runtime crate `sce_link_runtime_lwip` (per RFC
 §5.J.3 naming convention `sce_link_runtime_<os>` with `os:
@@ -68,9 +69,9 @@ on Phase A.
 
 ---
 
-## §2 C11 header shape
+## 2. C11 header shape
 
-### §2.1 Opaque lifecycle handle
+### 2.1 Opaque lifecycle handle
 
 The `sce_link_t` type is opaque to author code. Codegen emits a
 sized typedef inside the per-deploy `sce_link_runtime.h`; the
@@ -97,7 +98,7 @@ typedef enum {
 } sce_link_driver_t;
 ```
 
-### §2.2 The six-event enum
+### 2.2 The six-event enum
 
 The six inbound events from `docs/session-fsm.md` §6 lift to enum
 variants 1:1, plus a synthetic `OPEN_FAILED` for the outbound
@@ -130,7 +131,7 @@ typedef enum {
 } sce_link_lost_cause_t;
 ```
 
-### §2.3 Event struct (tagged union)
+### 2.3 Event struct (tagged union)
 
 ```c
 typedef struct {
@@ -150,7 +151,7 @@ bytes on all supported targets (smallest pool-slot handle is 4
 bytes on a 4-slot pool). `_Static_assert` guards the size invariant
 in the emitted header.
 
-### §2.4 Pool slot handle (the `cpu-mut → cpu-ref` edge)
+### 2.4 Pool slot handle (the `cpu-mut → cpu-ref` edge)
 
 Per `docs/reassembly-fsm.md` §6 mapping table, the RX path
 transitions a pool slot through the §5.E lifecycle FSM. The header
@@ -190,7 +191,7 @@ ecosystem fallback (Clang-Tidy mandatory)". This is the C11
 counterpart of the Rust `Sample<'pool>` borrow checker enforcement
 in `runtime-crate-tokio.md` §2.3.
 
-### §2.5 The three outbound functions
+### 2.5 The three outbound functions
 
 Mirror of the Rust trait methods (sibling doc §2.1):
 
@@ -216,7 +217,7 @@ int sce_link_send(sce_link_t *link, const sce_tx_frame_t *frame,
 int sce_link_close(sce_link_t *link);
 ```
 
-### §2.6 The poll function (cooperative-scheduler hook)
+### 2.6 The poll function (cooperative-scheduler hook)
 
 Inbound events are delivered via a single poll function the
 cooperative scheduler calls per tick:
@@ -242,7 +243,7 @@ directly. This separation matches RFC §5.E "Burst absorption
 analysis (RX pools)" — the ISR's only job is to hand a filled pool
 slot to the link's event queue and re-arm the next slot.
 
-### §2.7 ISR-side entry (RX dispatch)
+### 2.7 ISR-side entry (RX dispatch)
 
 The lwIP runtime crate provides one ISR-callable function per
 driver. This function is the `cpu-mut → dma-armed-rx` /
@@ -274,7 +275,7 @@ codegen wires the lwIP `udp_recv` / `tcp_recv` callbacks to
 
 ---
 
-## §3 deploy.yaml `links.<name>.driver` mapping
+## 3. deploy.yaml `links.<name>.driver` mapping
 
 Four driver values for the bare_metal lwIP runtime:
 
@@ -293,11 +294,11 @@ TCP and serial driver entries.
 The `raw_eth` driver is target-plugin provided per RFC §5.I (raw
 ethernet access requires vendor-specific MAC driver hookup — STM32
 ETH HAL, ESP32 EMAC, etc.). The header signature is identical;
-the driver impl ships in the plugin.
+the driver impl lives in the plugin.
 
 ---
 
-## §4 Trust-class header surface (compile-time elision)
+## 4. Trust-class header surface (compile-time elision)
 
 Per [`docs/scouting-fsm.md`: Scouting link vs session link](scouting-fsm.md#13-scouting-link-vs-session-link--distinct-instances) + [`docs/session-fsm.md`: Trust-class interaction](session-fsm.md#26-trust-class-interaction-cross-ref-to-5m) +
 [`docs/reassembly-fsm.md`: Trust-class interaction](reassembly-fsm.md#5-trust-class-interaction-cross-ref-rfc-5m), three trust classes gate which trait
@@ -364,7 +365,7 @@ mechanics.
 
 ---
 
-## §5 Self-review against ARCHITECTURE §2.4 invariants
+## 5. Self-review against ARCHITECTURE §2.4 invariants
 
 | Invariant | Check |
 |---|---|
@@ -377,7 +378,7 @@ mechanics.
 
 ---
 
-## §6 Next-step scaffolding
+## 6. Next-step scaffolding
 
 This document unblocks (when Phase A SCE codegen lands the §5.J.1
 new-kind C11 emitter):
@@ -397,7 +398,7 @@ new-kind C11 emitter):
 This document does NOT unblock anything during pre-Phase-A — the
 header is design-only until the C11 emitter exists. However it is
 the **direct authoring blocker** for Phase A entry: once the
-emitter ships, this contract is the artifact codegen aims at.
+emitter exists, this contract is the artifact codegen aims at.
 
 **Cross-references for sibling work:**
 
@@ -413,24 +414,3 @@ emitter ships, this contract is the artifact codegen aims at.
   *consumes* those symbols inside the runtime crate `.c` files,
   but does *not* re-export them to author code.
 
----
-
-## §7 Change log
-
-- **2026-05-01 후속** — initial draft. KICKOFF #2 of this session
-  ("Runtime crate API stub design"). Direct C11 sibling of
-  `runtime-crate-tokio.md`. Header shape locked to four
-  outbound functions + `sce_link_event_t` 6-variant enum +
-  `sce_link_poll_event` cooperative-scheduler hook +
-  `sce_link_rx_dispatch` ISR entry, plus opaque
-  `sce_pool_slot_handle_t` for the §5.E lifecycle ownership-
-  inheritance edge. Trust-class compile-time elision documented
-  (untrusted / session_arming / established_session) — absent
-  methods are *not declared* (rather than declared-and-stubbed)
-  so violations fail compile rather than runtime. RFC §5.E
-  Layer 1 typestate annotations (`consumable` / `callable_when` /
-  `set_typestate`) propagate onto `sce_pool_slot_handle_t`
-  parameters; Clang `-Wconsumed` enforces use-after-take /
-  double-take at compile time. ARCHITECTURE §9.5 row 1
-  (`MCU bare_metal`) is the document's only target row — Phase
-  A–C scope.

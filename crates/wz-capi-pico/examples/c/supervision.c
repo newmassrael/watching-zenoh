@@ -49,6 +49,8 @@ static struct {
 } model;
 
 static zext_owned_stream_supervisor_t supervisor;
+/* Where the time base lies: the program's, zero at the start and never freed. */
+static zext_time_base_storage_t time_base_storage;
 static uint32_t stream;
 static ex_counter_t received;
 
@@ -121,7 +123,7 @@ int main(void) {
     zext_owned_time_base_t time_base;
     zext_time_base_t calls = {
         .struct_size = sizeof(zext_time_base_t), .context = NULL, .now_ns = read_model_clock, .drop = NULL};
-    z_result_t rc = zext_time_base_new(&time_base, &calls);
+    z_result_t rc = zext_time_base_new(&time_base, &time_base_storage, &calls);
     CHECK(rc == Z_OK, "zext_time_base_new (rc %d)", (int)rc);
     if (rc != Z_OK) return ex_finish();
 

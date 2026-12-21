@@ -57,7 +57,11 @@ impl ProgramTime for SetTime {
 /// made over it counts from its reading then, not from the epoch.
 fn program_time() -> (Arc<AtomicU64>, TimeBaseHold) {
     let now = Arc::new(AtomicU64::new(5_000 * MS));
-    let hold = TimeBaseHold::new(Box::new(SetTime(now.clone())));
+    let hold = TimeBaseHold::new(
+        Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+        Box::new(SetTime(now.clone())),
+    )
+    .expect("a storage of its own");
     (now, hold)
 }
 

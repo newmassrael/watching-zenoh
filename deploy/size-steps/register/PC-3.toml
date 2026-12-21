@@ -1,7 +1,7 @@
 title = "the clock read once per pass, every body below the pass given its reading"
 design = "docs/design/pass-cost.md"
 section = "3.3"
-status = "not-started"
+status = "withdrawn"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "coop-perpass-1219"
@@ -9,3 +9,4 @@ owner = "coop-perpass-1219"
 estimate = [0, 400]
 deletes = ["Session::step_reported's clock reading", "Session::lead_read's reading after a turn", "Session::session_turn's clock reading"]
 after = ["PC-1", "one-drive"]
+reason = "already held on the driven form at 85a32d5185 (pass-cost.md 8): a step takes no hold of the session and reads the clock once, the put takes the session once; the form whose sessions run a read thread was not read"

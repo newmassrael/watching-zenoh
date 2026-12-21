@@ -1057,7 +1057,16 @@ mod tests {
         // SAFETY: locals the doors may write, a time base whose context outlives every hold.
         unsafe {
             let mut program: zext_owned_time_base_t = core::mem::zeroed();
-            assert_eq!(zext_time_base_new(&mut program, &calls), Z_OK);
+            assert_eq!(
+                zext_time_base_new(
+                    &mut program,
+                    crate::prelude::Box::leak(crate::prelude::Box::new(
+                        crate::time_base::zext_time_base_storage_t::new()
+                    )),
+                    &calls
+                ),
+                Z_OK
+            );
             let mut held: zext_owned_time_base_t = core::mem::zeroed();
             assert_eq!(
                 zext_interface_time_base_hold(zext_time_base_loan(&program), &mut held),
@@ -1126,7 +1135,16 @@ mod tests {
         // SAFETY: locals the doors may write, a time base whose context outlives it.
         unsafe {
             let mut program: zext_owned_time_base_t = core::mem::zeroed();
-            assert_eq!(zext_time_base_new(&mut program, &calls), Z_OK);
+            assert_eq!(
+                zext_time_base_new(
+                    &mut program,
+                    crate::prelude::Box::leak(crate::prelude::Box::new(
+                        crate::time_base::zext_time_base_storage_t::new()
+                    )),
+                    &calls
+                ),
+                Z_OK
+            );
             let mut ms = 0u64;
             assert_eq!(
                 zext_interface_time_base_now_ms64(zext_time_base_loan(&program), &mut ms),

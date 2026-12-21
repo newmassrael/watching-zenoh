@@ -1,11 +1,12 @@
-# zext: what one link is opened with
+# zext link settings per link
 
-`debt-capi-ext-link-settings-per-link` is release-blocking: the C ABI is frozen only once it is
-paid. Four things a product states for ONE link have no door today, and each door added for them is
-frozen with the header. This note fixes the doors, their checks, their behaviour on both engines and
-their tests before the code.
+Status: reference, 2026-12-22.
 
-What the debt names, read in the tree:
+What one link is opened with, apart from the session's. `debt-capi-ext-link-settings-per-link`
+named four things a program states for ONE link that had no door; this note gives the doors, their
+checks, their behaviour on both engines and their tests.
+
+What the debt named, read in the tree before the doors:
 
 1. **The sequence-number resolution is one value per session.** `zext_config_set_policy(config,
    "sn-resolution", ..)` composes into the session's policy snapshot, and every link and the group
@@ -294,8 +295,9 @@ when a program needs them read.
 The doors run before `z_open` and keep their statements in the config, on the heap configs live on
 (`ConfigState`); `z_open` copies them into the session's table of statements once, so a link made
 after the open (a redial, an accepted peer) reads them where they lie and takes no memory. The
-binding door writes into the program's struct and allocates nothing. Both build in the `no_std`,
-no-heap release form (`os-host`, cooperative engine): nothing is allocated after the open.
+binding door writes into the program's struct and allocates nothing. Both build in the form
+without `std` and without a heap (`os-host`, cooperative engine): nothing is allocated after the
+open.
 
 ## 5. Tests
 
@@ -321,16 +323,8 @@ Through the C ABI, each failing without its door:
 Unit tests in the session core for the origin (stated, projected, kept across a re-handshake) and
 the group's start, and in each engine for the resolution of a link's statement.
 
-## 6. Order
+## 7. What is left open
 
-The design; the session core's origin and the group's start; the door and its checks; the
-cooperative engine (width and origin, then the carriers side by side); the tokio engine; the
-binding door. Each commit names the debt.
-
-## 7. What this lane leaves open
-
-- **Two stacks side by side on the cooperative engine** (section 2.3) is built, not open: the
-  composition is the engine's, and the C surface is the one section 2 fixes.
 - **Statements on the tokio engine** (section 2.1): refused at `z_open`. The engine leaves the C
   library in phase P5; until then a statement is honoured by the cooperative engine alone.
 - **The configuration document** (`zext/...` members): the statements have a door and no member

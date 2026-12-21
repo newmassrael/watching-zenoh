@@ -2823,7 +2823,7 @@ kconfig = "WZ_CAP_SCOUT_STORAGE"
 # and its Hellos on the heap (`vendor/zenoh-pico/src/session/scout.c` @ `_z_scout_t scout;`). wz's
 # z_scout lays the window in its own frame either way, so the library keeps no window past a scout;
 # a program that hands discovery memory of its own lends it to zext_scout_in
-# (docs/design/zext-close-scout-channel-loss.md, section 2). The doors are the scouting plane's, so
+# (docs/design/zext-session-edges.md, section 2). The doors are the scouting plane's, so
 # a build without scouting has none.
 default = "off"
 os_needs = []
@@ -4000,7 +4000,7 @@ default = "off"
 # `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait
 # for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
 # guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
-# (docs/design/d1-10-pico-face-reassembly.md). Off as well in the zenoh-c preset: zenoh rejoins a
+# (docs/design/face-fragment-rejoin.md). Off as well in the zenoh-c preset: zenoh rejoins a
 # transport's fragmented messages in one buffer for each reliability, grown to the message's size
 # up to its capacity, with no quota, no deadline and no wait for a buffer
 # (`io/zenoh-transport/src/common/defragmentation.rs` @ `pub(crate) struct DefragBuffer {`), which

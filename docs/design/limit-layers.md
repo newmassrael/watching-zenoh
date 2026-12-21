@@ -1,5 +1,7 @@
 # Two layers for every limit a peer sees
 
+Status: reference, 2026-12-20.
+
 Owner ruling of 2026-12-15: a limit whose value a peer can see is held in two layers.
 
 1. **The build's bound.** The value a build states (`CONFIG_WZ_LIMIT_<ID>`, `WZ_LIMIT_<ID>`) is the
@@ -14,7 +16,7 @@ Before this, one constant was both: a build that raised a batch so that a compar
 use it moved the batch every session advertises, so either "the default is zenoh-pico's" or "the
 comparison profile has its value" had to give.
 
-## The rule in the declaration
+## 1. The rule in the declaration
 
 `deploy/wz-config.toml` is the register; `scripts/lib/wz_config.py --check` holds it
 (`validate_limit_openings`, `validate_limit_layers`).
@@ -37,12 +39,12 @@ comparison profile has its value" had to give.
   a limit a peer sees with neither an opening nor this entry, and refuses the entry on a limit that
   does not owe it, so a limit that gains its second layer leaves the register in the same change.
 
-zenoh-pico's `config.h` that a drop-in package carries states, for a value switch whose limit has an
-opening, the number a session opens at (`pico_config_values`), and the zenoh-pico a package is
+The drop-in `config.h` of the zenoh-pico ABI states, for a value switch whose limit has an
+opening, the number a session opens at (`pico_config_values`), and the zenoh-pico a build is
 compared with is asked for that number (`pico_reference_values`): the macro means on the wire what
 the session advertises.
 
-## The batch size
+## 2. The batch size
 
 `PICO_UNICAST_BATCH_BYTES` has an opening of 2048, zenoh-pico's CMake default
 (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BATCH_UNICAST_SIZE 2048`). A build that states
@@ -58,24 +60,24 @@ and `crates/wz-capi-pico/src/config_limits.rs`, and on the wire
 `crates/wz-capi-pico/tests/it/files/advertised_pico_numbers.rs` and
 `crates/wz-capi-pico/tests/it/files/batch_size_per_session.rs`.
 
-## Comparison profiles
+## 3. Comparison profiles
 
 A build's comparison with zenoh-pico and the session values a comparison target uses are kept
 apart (owner's delegated rulings of 2026-12-15):
 
 - **The like-for-like image is built at the numbers zenoh-pico is built at.** `host-peer-admin` and
-  `host-peer-admin-st`, the twins the release library's size is held to zenoh-pico by
+  `host-peer-admin-st`, the twins the full-capability library's size is held to zenoh-pico by
   (`pico_windows_package.py` `LIKE_PROFILE`), state no batch past zenoh-pico's CMake default, which
   is the number their sessions open at and the number the zenoh-pico they are compared with is
   built at (`wz_config.pico_reference_values`). The two sides hold the same memory for the same
   work. The selftest of `pico_windows_package.py` refuses a twin whose batch bound is past its
-  opening, and a release and twin that would ask zenoh-pico for different numbers. The performance
-  and memory matrix already measures the zenoh-pico preset's package, whose bounds are the defaults.
-- **The release's larger bounds are a capacity it declares.** `host-peer-ext-admin` and its
+  opening, and a full-capability profile and twin that would ask zenoh-pico for different numbers. The performance
+  and memory matrix already measures the zenoh-pico preset's build, whose bounds are the defaults.
+- **The full-capability profiles' larger bounds are a capacity they declare.** `host-peer-ext-admin` and its
   single-threaded arm hold 65535 and 8192, the numbers zenoh-pico's `make` gives a host program.
   That is reported as the library's declared capacity, and it is not a figure of any like-for-like
   cell.
-- **The session values a comparison target uses are a named profile.** The release names
+- **The session values a comparison target uses are a named profile.** Those profiles name
   `configs/session-profiles/zenoh-pico-make.toml` through `CONFIG_WZ_SESSION_PROFILES_FILE`. Its row
   `zenoh-pico-make` states `PICO_UNICAST_BATCH_BYTES = 65535` and
   `PICO_MULTICAST_BATCH_BYTES = 8192`. A session opened under that name
@@ -92,7 +94,7 @@ of the build itself, so the build's conformance statement does not carry it. Two
 differ only by the profiles they declare state one statement; recording the declared profiles in
 the statement is the residue of this change.
 
-## The census (2026-12-15, 151 limits)
+## 4. The census (2026-12-15, 151 limits)
 
 | Layering | Count | What it means |
 |---|---|---|
@@ -115,8 +117,8 @@ the statement is the residue of this change.
 | `GROUP_READS_PER_MOVE` | timing | session | 16 |
 | `TX_NO_PROGRESS_WINDOW_US` | timing | session | 5000000 |
 | `TX_EXPIRY_CLOSE_AFTER` | timing | session | 0 |
-| `DATAGRAM_FRAGMENT_BURST` | timing | link | 0 (none: the package states it) |
-| `DATAGRAM_FRAGMENT_GAP_US` | timing | link | 0 (none: the package states it) |
+| `DATAGRAM_FRAGMENT_BURST` | timing | link | 0 (none: a program states it) |
+| `DATAGRAM_FRAGMENT_GAP_US` | timing | link | 0 (none: a program states it) |
 | `PICO_TX_QUEUE_SIZE` | timing | session | 8 |
 | `SNAPSHOT_PERIOD_MS` | timing | runtime | 1000 |
 | `DECLARATION_SYNC_BURST_MESSAGES` | timing | session | 8 |

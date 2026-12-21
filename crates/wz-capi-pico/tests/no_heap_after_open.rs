@@ -6970,7 +6970,7 @@ unsafe extern "C" fn program_fill(
 unsafe fn on_the_programs_entropy(config: &mut wz_capi_pico::z_owned_config_t) {
     use wz_capi_pico::entropy::{
         zext_config_set_entropy, zext_entropy_drop, zext_entropy_loan, zext_entropy_move,
-        zext_entropy_new, zext_entropy_t, zext_owned_entropy_t,
+        zext_entropy_new, zext_entropy_storage_t, zext_entropy_t, zext_owned_entropy_t,
     };
     let calls = zext_entropy_t {
         struct_size: core::mem::size_of::<zext_entropy_t>(),
@@ -6978,8 +6978,11 @@ unsafe fn on_the_programs_entropy(config: &mut wz_capi_pico::z_owned_config_t) {
         fill: Some(program_fill),
         drop: None,
     };
+    // The source lies past the sessions, in a storage the test never takes back, made before
+    // the open as the program's own memory is.
+    let storage: &mut zext_entropy_storage_t = Box::leak(Box::new(std::mem::zeroed()));
     let mut entropy: zext_owned_entropy_t = std::mem::zeroed();
-    assert_eq!(zext_entropy_new(&mut entropy, &calls), Z_OK);
+    assert_eq!(zext_entropy_new(&mut entropy, storage, &calls), Z_OK);
     assert_eq!(
         zext_config_set_entropy(
             wz_capi_pico::z_config_loan_mut(config),
@@ -7044,7 +7047,13 @@ impl TimeBasePair {
             drop: None,
         };
         assert_eq!(
-            zext_time_base_new(&mut *time_base, &calls),
+            zext_time_base_new(
+                &mut *time_base,
+                Box::leak(Box::new(
+                    wz_capi_pico::time_base::zext_time_base_storage_t::new()
+                )),
+                &calls
+            ),
             Z_OK,
             "the program's time base is made"
         );

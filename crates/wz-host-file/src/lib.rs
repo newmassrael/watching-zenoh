@@ -13,7 +13,7 @@
 //! The crate is the host's own calls (`libc`) and the identity contract's words, and names no
 //! runtime: a library that reads or makes such a file (the C library's identity door, a declared
 //! node's maker) stands on it without linking an executor or anything an executor asks its program
-//! for (docs/design/crate-layers.md).
+//! for (docs/design/crate-layers-and-hooks.md).
 #![cfg(unix)]
 #![cfg_attr(not(test), no_std)]
 

@@ -85,8 +85,8 @@ impl<const WORDS: usize> FaceSlots<WORDS> {
         }
     }
 
-    /// The words written.
-    fn held(&self) -> &[u64] {
+    /// The words written: a walk of the set's places reads its bits there, and none past them.
+    pub fn held(&self) -> &[u64] {
         // SAFETY: the first `used` words were written by `insert_bit`, which keeps `used` at most
         // the room, `WORDS`; a `MaybeUninit<u64>` has the layout of a `u64`.
         unsafe {

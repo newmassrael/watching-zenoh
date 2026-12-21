@@ -1,7 +1,9 @@
-# The multicast round trip on Windows, second reading (lane mcast-win2-1202)
+# The multicast round trip on Windows, second reading
 
-Status: 2026-12-02, on `9f72e5e627` (origin/main, W1 of `multicast-rtt-windows.md` in). The main
-session's run of the preset package (zenoh-pico's own default build in wz, with `udp-listen`,
+Status: reference, 2026-12-02.
+
+Read on `9f72e5e627` (W1 of `multicast-rtt-windows.md` in). The main
+session's run of the preset build (zenoh-pico's own default build in wz, with `udp-listen`,
 `windows-20261202T032932`, 3 repetitions) put the earlier reading's guess, that the feature set of
 `host-peer-ext` made the gap, out: the preset loses by as much.
 
@@ -92,13 +94,13 @@ in both arms; nothing past B1 is read in the code as a cost on that path.
 
 ## 5. What the main session runs
 
-The Windows matrix on the preset package, `-Transports multicast -Workloads rtt`: the batching-on
+The Windows matrix on the preset build, `-Transports multicast -Workloads rtt`: the batching-on
 cells' minimum and p50 (B1). The Linux matrix's multicast `rtt` rows with batching on take the same
 doors and are read the same way.
 
 ## 6. Reading after B1
 
-The preset package built at B1 (`845704a7e1`, zenoh-pico's preset with `udp-listen`, x64,
+The preset build built at B1 (`845704a7e1`, zenoh-pico's preset with `udp-listen`, x64,
 `windows-20261202T045449`, 3 repetitions, `-Transports multicast -Workloads rtt`), medians in
 microseconds:
 
