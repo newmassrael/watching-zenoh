@@ -75,8 +75,8 @@ pub struct TakenGet<F: RowCallbacks, P: Storage> {
     pub callback: Option<ReplyCallback<F>>,
     /// Whether a reply is handed with its timestamp, read off the row as it was taken.
     pub expose: bool,
-    /// What it held back, lent whole to hand before its timeout and given back after
-    /// ([`SessionTables::give_held_back`]): none but of a get of a claim whose end hands what it
+    /// What it held back, lent whole to hand before its timeout and given back after, with no
+    /// lock on the tables ([`HeldLentChain::give_back`](crate::reply_hold::HeldLentChain::give_back)): none but of a get of a claim whose end hands what it
     /// held ([`GetFate::hands_held`]).
     #[cfg(feature = "storage-profile")]
     pub held: crate::reply_hold::HeldLentChain<P>,
