@@ -19846,6 +19846,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The aggregates the row's going retired, which the router hosted for it.
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut retired: Vec<DeclaredRow> = Vec::new();
+        // Whether the row's retraction was taken by no link of a client's session
+        // (`Legs::retraction_unsent`).
+        let mut unsent = false;
         // What the tables found of the row, or of its word: on an open session, or on one a step
         // ended, which the program's close has not let go of yet. `None` whole once it has.
         let found = loop {
@@ -19863,6 +19866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
                 let removed = core.undo(row, word, Going::Told, joins, legs);
+                unsent = legs.retraction_unsent(core.engine.config.whatami);
                 #[cfg(all(feature = "router", feature = "open-plan"))]
                 retired.extend(core.engine.aggregation.take_retired());
                 // A row that stood in no slot changed nothing more; a listener that counted one that
@@ -19899,18 +19903,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         for aggregate in retired {
             self.unhost_in_router(aggregate);
         }
+        let ended = if unsent {
+            wz_capi_port::Retraction::Unsent
+        } else {
+            wz_capi_port::Retraction::Retracted
+        };
         let retraction =
             match found {
                 Some(Ok(Ok((Some(taken), _)))) => {
                     drop(taken);
-                    wz_capi_port::Retraction::Retracted
+                    ended
                 }
                 Some(Ok(Ok((None, joined)))) => {
                     // A write filter's row and a key's hold have no call to wait for.
                     if row.table.listener().is_some() {
                         self.release_joined(row, joined);
                     }
-                    wz_capi_port::Retraction::Retracted
+                    ended
                 }
                 Some(Err(StaleWord::EarlierSession)) => wz_capi_port::Retraction::Closed,
                 Some(_) => wz_capi_port::Retraction::Unknown,
@@ -19940,9 +19949,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             };
         #[cfg(feature = "liveliness-to-self")]
-        if let Some(token_id) =
-            own_token.filter(|_| matches!(retraction, wz_capi_port::Retraction::Retracted))
-        {
+        if let Some(token_id) = own_token.filter(|_| {
+            matches!(
+                retraction,
+                wz_capi_port::Retraction::Retracted | wz_capi_port::Retraction::Unsent
+            )
+        }) {
             self.hand_own_token(LivelinessSample {
                 kind: LivelinessSampleKind::Delete,
                 keyexpr: own_key.as_str(),

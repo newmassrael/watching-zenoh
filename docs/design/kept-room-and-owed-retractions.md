@@ -138,7 +138,9 @@ whose link is up, and waits there for that link's room, as zenoh-pico's send wai
 write (`engine/replay/at_once.rs`). A change its link makes no room for within the wait of a message
 that may not be dropped is not sent on it, and the link stands, as zenoh-pico's declaration whose
 send fails leaves its link: a client's declaration is refused whole and taken back, a peer's stands
-for its other faces.
+for its other faces. A retraction takes its row out either way; a client's that its link did not
+take is answered as unsent (`Retraction::Unsent`, `Z_ERR_TRANSPORT_TX_FAILED` in the pico ABI), as
+zenoh-pico's undeclaration answers a send that failed, and a peer's is answered as made.
 
 - A build without `reader-never-waits` (`wz_in_place`), whatever its faces: its every send ends in
   the call that makes it (docs/design/reader-stops-for-room.md, section 7). Where the faces share
