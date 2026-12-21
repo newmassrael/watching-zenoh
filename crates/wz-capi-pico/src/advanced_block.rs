@@ -41,10 +41,7 @@ use wz_session_core::sample::SampleKind;
 use crate::advanced::AdvPubState;
 #[cfg(feature = "advanced-lent-storage")]
 use crate::history_storage::HistoryStorage;
-use crate::pubsub::{
-    declare_publisher_part, z_publisher_options_default, z_publisher_options_t, PicoLevels,
-    QosLevels,
-};
+use crate::pubsub::{declare_publisher_part, PicoLevels, QosLevels};
 use crate::query::PlainQueryable;
 #[cfg(feature = "advanced-lent-storage")]
 use crate::result::Z_EINVAL;
@@ -330,17 +327,15 @@ fn pico_publish(options: &mut PublishOptions<'_>) {
 /// `heatbeat_opts.congestion_control = Z_CONGESTION_CONTROL_BLOCK;`): a sporadic beacon is sent
 /// only when the counter moved, so a dropped one is not sent again, where a periodic one is.
 fn beacon_qos(sporadic: bool) -> QosLevels {
-    let mut options = core::mem::MaybeUninit::<z_publisher_options_t>::uninit();
-    // SAFETY: the default writes every field of the options.
-    let mut options = unsafe {
-        z_publisher_options_default(options.as_mut_ptr());
-        options.assume_init()
-    };
-    if sporadic {
-        options.congestion_control = crate::qos::Z_CONGESTION_CONTROL_BLOCK;
+    let defaults = QosLevels::pico_default();
+    QosLevels {
+        congestion_control: if sporadic {
+            wz_session_core::qos::CongestionControl::Block
+        } else {
+            defaults.congestion_control
+        },
+        ..defaults
     }
-    // SAFETY: the options were written above and hold no moved encoding.
-    unsafe { QosLevels::declared_by(&options) }
 }
 
 /// When a numbered sample takes its number: before its time in the zenoh-pico preset, as

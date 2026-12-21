@@ -90,8 +90,8 @@ unsafe fn token_order(
     _options: *const c_void,
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Order {
-    crate::session::Order::token(())
+) -> Result<crate::session::Order, crate::result::ZResult> {
+    Ok(crate::session::Order::token(()))
 }
 
 /// A token's facts. R2959 — pico declares the whole key, announces the token on that declaration,
@@ -374,13 +374,16 @@ unsafe fn liveliness_subscriber_order(
     options: *const c_void,
     _engine: &EngineHold,
     then: Option<wz_capi_port::LetGo>,
-) -> crate::session::Order {
+) -> Result<crate::session::Order, crate::result::ZResult> {
     // SAFETY: the caller's.
     let closure = unsafe { crate::pubsub::adopt_sample_closure(callback.cast()) };
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     // SAFETY: the caller's: null or liveliness subscriber options.
     let history = !options.is_null() && unsafe { (*options).history };
-    crate::session::Order::liveliness_subscriber(history, liveliness_sink(closure, then))
+    Ok(crate::session::Order::liveliness_subscriber(
+        history,
+        liveliness_sink(closure, then),
+    ))
 }
 
 /// A liveliness subscriber's facts. R2959 — pico declares the WHOLE key for a liveliness

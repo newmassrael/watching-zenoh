@@ -15,15 +15,19 @@
 //! read through one method named as the field (`locality_option_field`), so a caller is the
 //! same in every arm.
 //!
+//! A field's value is read once, by [`locality_of`], which refuses one the enum does not name
+//! (`Z_EINVAL`), so the door that reads it declares and sends nothing.
+//!
 //! With `locality-check` the two predicates zenoh-pico keeps inside its library are doors of
-//! `zext.h` (`zext_locality_allows_local`, `zext_locality_allows_remote`), read by the same
-//! mapping its option fields are read by, beside a third that tells a value zenoh-pico names from
-//! one it does not (`zext_locality_is_valid`), which the two read as admitting both.
+//! `zext.h` (`zext_locality_allows_local`, `zext_locality_allows_remote`), answering its table,
+//! beside a third that tells a value zenoh-pico names from one it does not
+//! (`zext_locality_is_valid`), which the two read as admitting both.
 
 #[cfg(any(
     feature = "locality-options-sub",
     feature = "locality-options-query",
     feature = "locality-check",
+    feature = "entity-settings",
     test
 ))]
 use wz_session_core::locality::Locality;
@@ -38,23 +42,22 @@ pub const Z_LOCALITY_SESSION_LOCAL: z_locality_t = 1;
 /// pico `Z_LOCALITY_REMOTE`: remote traffic only.
 pub const Z_LOCALITY_REMOTE: z_locality_t = 2;
 
-/// A caller's `z_locality_t` as wz's [`Locality`]. The values agree numerically. A value
-/// pico does not name admits both directions, as pico's own predicates read it
-/// (`vendor/zenoh-pico/include/zenoh-pico/utils/locality.h` @
-/// `static inline bool _z_locality_allows_local(z_locality_t locality) {`, whose `default`
-/// arm is the ANY arm), which is [`Locality::Any`]. Only an arm with a locality field
-/// has a value to read.
+/// A caller's `z_locality_t` as wz's [`Locality`], whose values agree numerically, or `Z_EINVAL`
+/// for a value pico's enum does not name. Only an arm with a locality field, or the doors that
+/// read a locality a program states, has a value to read.
 #[cfg(any(
     feature = "locality-options-sub",
     feature = "locality-options-query",
     feature = "locality-check",
+    feature = "entity-settings",
     test
 ))]
-pub(crate) fn locality_from_pico(value: z_locality_t) -> Locality {
+pub(crate) const fn locality_of(value: z_locality_t) -> Result<Locality, crate::result::ZResult> {
     match value {
-        Z_LOCALITY_SESSION_LOCAL => Locality::SessionLocal,
-        Z_LOCALITY_REMOTE => Locality::Remote,
-        _ => Locality::Any,
+        Z_LOCALITY_ANY => Ok(Locality::Any),
+        Z_LOCALITY_SESSION_LOCAL => Ok(Locality::SessionLocal),
+        Z_LOCALITY_REMOTE => Ok(Locality::Remote),
+        _ => Err(crate::result::Z_EINVAL),
     }
 }
 
@@ -74,20 +77,25 @@ macro_rules! default_locality {
 
 /// Give `$ty` a method `$field()` answering the struct's locality field as a
 /// [`Locality`](wz_session_core::locality::Locality) where the layout `$layout` gives the
-/// struct the field, and [`default_locality`] of the delivery `$delivery` where it does not.
+/// struct the field, `Z_EINVAL` for a value the enum does not name ([`locality_of`]), and
+/// [`default_locality`] of the delivery `$delivery` where it does not.
 macro_rules! locality_option_field {
     ($ty:ty, $field:ident, $layout:literal, $delivery:literal) => {
         impl $ty {
             #[cfg(feature = $layout)]
             #[inline]
-            pub(crate) fn $field(&self) -> wz_session_core::locality::Locality {
-                crate::locality::locality_from_pico(self.$field)
+            pub(crate) fn $field(
+                &self,
+            ) -> Result<wz_session_core::locality::Locality, crate::result::ZResult> {
+                crate::locality::locality_of(self.$field)
             }
 
             #[cfg(not(feature = $layout))]
             #[inline]
-            pub(crate) fn $field(&self) -> wz_session_core::locality::Locality {
-                crate::locality::default_locality!($delivery)
+            pub(crate) fn $field(
+                &self,
+            ) -> Result<wz_session_core::locality::Locality, crate::result::ZResult> {
+                Ok(crate::locality::default_locality!($delivery))
             }
         }
     };
@@ -102,7 +110,7 @@ pub(crate) use {default_locality, locality_option_field};
 #[cfg(feature = "locality-check")]
 #[no_mangle]
 pub extern "C" fn zext_locality_allows_local(locality: z_locality_t) -> bool {
-    locality_from_pico(locality).allows_local()
+    locality != Z_LOCALITY_REMOTE
 }
 
 /// Whether `locality` admits the traffic of other sessions: zenoh-pico's predicate
@@ -112,7 +120,7 @@ pub extern "C" fn zext_locality_allows_local(locality: z_locality_t) -> bool {
 #[cfg(feature = "locality-check")]
 #[no_mangle]
 pub extern "C" fn zext_locality_allows_remote(locality: z_locality_t) -> bool {
-    locality_from_pico(locality).allows_remote()
+    locality != Z_LOCALITY_SESSION_LOCAL
 }
 
 /// Whether `locality` is one of the three values zenoh-pico names. The two predicates above read
@@ -121,28 +129,30 @@ pub extern "C" fn zext_locality_allows_remote(locality: z_locality_t) -> bool {
 #[cfg(feature = "locality-check")]
 #[no_mangle]
 pub extern "C" fn zext_locality_is_valid(locality: z_locality_t) -> bool {
-    matches!(
-        locality,
-        Z_LOCALITY_ANY | Z_LOCALITY_SESSION_LOCAL | Z_LOCALITY_REMOTE
-    )
+    locality_of(locality).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The three values agree with wz's numbering, and a value pico does not name
-    /// admits both directions, as pico's predicates' `default` arm does.
+    /// The three values agree with wz's numbering, and a value pico does not name is refused.
+    /// Turned red by an unnamed value read as `Any`, as pico's predicates read it.
     #[test]
-    fn a_pico_locality_reads_as_pico_reads_it() {
-        assert_eq!(locality_from_pico(Z_LOCALITY_ANY), Locality::Any);
+    fn a_locality_outside_picos_enum_is_refused() {
+        assert_eq!(locality_of(Z_LOCALITY_ANY), Ok(Locality::Any));
         assert_eq!(
-            locality_from_pico(Z_LOCALITY_SESSION_LOCAL),
-            Locality::SessionLocal
+            locality_of(Z_LOCALITY_SESSION_LOCAL),
+            Ok(Locality::SessionLocal)
         );
-        assert_eq!(locality_from_pico(Z_LOCALITY_REMOTE), Locality::Remote);
-        assert_eq!(locality_from_pico(7), Locality::Any);
-        assert_eq!(locality_from_pico(-1), Locality::Any);
+        assert_eq!(locality_of(Z_LOCALITY_REMOTE), Ok(Locality::Remote));
+        for unnamed in [3, 7, z_locality_t::MAX] {
+            assert_eq!(
+                locality_of(unnamed),
+                Err(crate::result::Z_EINVAL),
+                "{unnamed}"
+            );
+        }
     }
 
     /// A subscriber's and a queryable's options without the field take the locality of every
@@ -164,11 +174,11 @@ mod tests {
         let subscriber: crate::session::z_subscriber_options_t = unsafe { core::mem::zeroed() };
         assert_eq!(
             subscriber.allowed_origin(),
-            if cfg!(feature = "locality-options-sub") {
+            Ok(if cfg!(feature = "locality-options-sub") {
                 Locality::Any
             } else {
                 any_if(cfg!(feature = "local-subscriber"))
-            }
+            })
         );
         #[cfg(feature = "queryable")]
         {
@@ -176,11 +186,11 @@ mod tests {
             let queryable: crate::query::z_queryable_options_t = unsafe { core::mem::zeroed() };
             assert_eq!(
                 queryable.allowed_origin(),
-                if cfg!(feature = "locality-options-query") {
+                Ok(if cfg!(feature = "locality-options-query") {
                     Locality::Any
                 } else {
                     any_if(cfg!(feature = "local-queryable"))
-                }
+                })
             );
         }
     }
@@ -204,8 +214,8 @@ mod tests {
     }
 
     /// The three values zenoh-pico names are valid and every other is not, though the predicates
-    /// read those others as `Z_LOCALITY_ANY`. Turned red by a door that answers through
-    /// `locality_from_pico`, which folds an unnamed value into `Any`.
+    /// read those others as `Z_LOCALITY_ANY`. Turned red by a door that answers through a reading that
+    /// folds an unnamed value into `Any`.
     #[cfg(feature = "locality-check")]
     #[test]
     fn only_the_three_named_localities_are_valid() {

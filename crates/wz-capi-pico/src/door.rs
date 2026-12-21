@@ -74,9 +74,10 @@ impl Retraction {
 /// A kind's order of the engine, the one move typed by the kind: the moved closure adopted (null
 /// for a kind that takes none), the options read where they lie (null for pico's defaults), the
 /// session's engine, and for a background door the hold its session's close waits on, which the
-/// order's callback lets go of after the closure.
+/// order's callback lets go of after the closure; or the code of an option the kind refuses
+/// (`Z_EINVAL` for a value its enum does not name), the closure let go of and nothing declared.
 pub(crate) type OrderOf =
-    unsafe fn(*mut c_void, *const c_void, &EngineHold, Option<LetGo>) -> Order;
+    unsafe fn(*mut c_void, *const c_void, &EngineHold, Option<LetGo>) -> Result<Order, ZResult>;
 
 /// A publisher's and a querier's ask of the engine, the one move typed by the kind: the options
 /// read where they lie (null for pico's defaults), the encoding taken from them, the session's
@@ -494,7 +495,7 @@ unsafe fn declare_entity(
         AskOf::Listener(order_of) => {
             let then = background.then(|| EngineHold::into_let_go(engine.clone()));
             // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
-            order = Some(unsafe { order_of(callback, options, engine, then) });
+            order = Some(unsafe { order_of(callback, options, engine, then) }?);
             RowAsk::Listener(&mut order)
         }
         // SAFETY: the caller's, for the facts' kind.
@@ -944,7 +945,7 @@ mod tests {
         _options: *const c_void,
         _engine: &EngineHold,
         _then: Option<LetGo>,
-    ) -> Order {
+    ) -> Result<Order, ZResult> {
         unreachable!("a refused session asks the kind for no order")
     }
 
