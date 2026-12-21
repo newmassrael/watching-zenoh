@@ -7,9 +7,9 @@
 //! behaviour.
 
 use alloc::sync::Arc;
+use core::pin::Pin;
 
-use wz_node_time::time_base::{MoveWatch, RoomRefused, TimeBaseHold, TimeBaseRef, TimeBaseRoom};
-use wz_platform::sync::Lock;
+use wz_node_time::time_base::{TimeBaseHold, TimeBaseRef, TimeBaseWatch};
 
 use crate::{ClockMoves, ClockMovesWord, ClockSource};
 
@@ -19,7 +19,7 @@ use crate::{ClockMoves, ClockMovesWord, ClockSource};
 ///
 /// A copy, holding no time base: every generic body of the engine copies and drops its clock, and
 /// a hold's count and its last drop would be linked into each of them. A session on a time base
-/// holds it through the room its word is watched from ([`clock_moves`]), which its engine keeps
+/// holds it through the watch of its word ([`clock_moves`]), which its engine keeps
 /// for as long as it runs and lets go of after every other part of its state; the clock reads
 /// past every deadline once no hold remains.
 #[derive(Clone, Copy)]
@@ -50,7 +50,7 @@ impl<H> TimeBaseClock<H> {
     /// last hold of the time base is dropped, or after that drop returned. An engine opened with
     /// the clock and with the word of the same time base ([`clock_moves`]) keeps it: every copy of
     /// the clock lies in the session's state or in a thread that holds the engine, and the state
-    /// lets go of the word's room, a hold, after every other part of it.
+    /// lets go of the word's watch, a hold, after every other part of it.
     pub unsafe fn of(time_base: Option<&TimeBaseHold>, host: H) -> Self {
         match time_base {
             // SAFETY: the caller's.
@@ -60,53 +60,35 @@ impl<H> TimeBaseClock<H> {
     }
 }
 
-/// The program's word, as a read of this engine waits on it: the room the session set aside in its
-/// time base when it opened, and the one watch of it that wakes the wake the session's reads wait
-/// on beside their links.
+/// The program's word, as a read of this engine waits on it: the one watch of the session's time
+/// base that wakes the wake the session's reads wait on beside their links, and the session's hold
+/// of that time base, which its clock reads. Made only in the shared value [`clock_moves`] or
+/// [`link_clock`] returns, where it lies until it is dropped.
 struct TimeBaseMoves {
-    watch: Lock<Option<MoveWatch>>,
-    /// The slot of the watch, and the session's hold of its time base, which its clock reads.
-    room: TimeBaseRoom,
+    watch: TimeBaseWatch,
 }
 
 impl ClockMoves for TimeBaseMoves {
     fn watch(&self, waker: core::task::Waker) {
-        // The watch this takes the place of goes first, so the room's one slot is free for this
-        // one, and after the lock: its drop takes the time base's.
-        let earlier = self.watch.with(Option::take);
-        drop(earlier);
-        // A watch the room has no slot for is counted by the time base; the session's reads then
-        // end at their bound and read the clock again, as on a clock that moves by itself.
-        let watch = self.room.watch(waker).ok();
-        let displaced = self.watch.with(|held| core::mem::replace(held, watch));
-        drop(displaced);
+        // SAFETY: this lies in the shared value it was made in (above), which never moves it.
+        unsafe { Pin::new_unchecked(&self.watch) }.watch(waker);
     }
 }
 
 /// What tells a read of a session on `time_base` that its clock moved on
 /// (`CoopConfig::clock_moves`): the program's word, for a session on a time base; none for one on
-/// the host's clock, which moves by itself. The room the word is watched from is the session's hold
-/// of its time base.
-///
-/// The one watch the open makes of it ([`ClockMoves::watch`]) is set aside in the time base here,
-/// at the open, so no word of the program's after it takes memory; `NoMemory` when the heap
-/// refuses that room, which refuses the open.
-pub fn clock_moves(
-    time_base: Option<&TimeBaseHold>,
-) -> Result<Option<ClockMovesWord>, RoomRefused> {
-    let Some(time_base) = time_base else {
-        return Ok(None);
-    };
+/// the host's clock, which moves by itself. The word's watch is the session's hold of its time
+/// base, and takes no memory of it.
+pub fn clock_moves(time_base: Option<&TimeBaseHold>) -> Option<ClockMovesWord> {
+    let time_base = time_base?;
     let moves: ClockMovesWord = Arc::new(TimeBaseMoves {
-        watch: Lock::new(None),
-        room: time_base.reserve(0, 1)?,
+        watch: TimeBaseWatch::new(time_base),
     });
-    Ok(Some(moves))
+    Some(moves)
 }
 
 /// The clock the links of a session over the program's transport count their waits on: its time
-/// base, and the one watch of it that wakes their waits at each move of the time, in the slot the
-/// session set aside in the time base when it opened.
+/// base, and the one watch of it that wakes their waits at each move of the time.
 #[cfg(feature = "app-transport")]
 struct TimeBaseLinkClock {
     moves: TimeBaseMoves,
@@ -127,26 +109,18 @@ impl crate::app_link::LinkClock for TimeBaseLinkClock {
 /// The clock every bounded wait over the program's transport counts on, an open's among them,
 /// for a session on `time_base`; none for one on the host's clock, whose waits count on the wall
 /// clock.
-///
-/// The slot of its watch is set aside in the time base here, at the open, as the watch of
-/// [`clock_moves`] is; `NoMemory` when the heap refuses it, which refuses the open.
 #[cfg(feature = "app-transport")]
-pub fn link_clock(
-    time_base: Option<&TimeBaseHold>,
-) -> Result<Option<crate::app_link::SharedClock>, RoomRefused> {
-    let Some(time_base) = time_base else {
-        return Ok(None);
-    };
+pub fn link_clock(time_base: Option<&TimeBaseHold>) -> Option<crate::app_link::SharedClock> {
+    let time_base = time_base?;
     let clock: crate::app_link::SharedClock = Arc::new(TimeBaseLinkClock {
         moves: TimeBaseMoves {
-            watch: Lock::new(None),
-            room: time_base.reserve(0, 1)?,
+            watch: TimeBaseWatch::new(time_base),
         },
-        // SAFETY: the clock's room is a hold of the time base for as long as the clock is, and
+        // SAFETY: the clock's watch is a hold of the time base for as long as the clock is, and
         // every reading of the reference borrows the clock (`LinkClock::now_ns`).
         time: unsafe { time_base.time() },
     });
-    Ok(Some(clock))
+    Some(clock)
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -203,7 +177,7 @@ mod tests {
         program.now_ns.store(9_000_000, Ordering::SeqCst);
         assert_eq!(clock.now_us(), 9_000, "the program's time moved it");
         assert!(
-            matches!(clock_moves(Some(&time_base)), Ok(Some(_))),
+            clock_moves(Some(&time_base)).is_some(),
             "a session on a time base waits for the program's word"
         );
 
@@ -215,16 +189,16 @@ mod tests {
             "CONTROL: without a time base the host's clock"
         );
         assert!(
-            matches!(clock_moves(None), Ok(None)),
+            clock_moves(None).is_none(),
             "the host's clock moves by itself"
         );
     }
 
-    /// The clock holds no time base: the room its word is watched from is the session's hold of
-    /// it, so the clock reads the program's time after every other hold is gone, and past every
-    /// deadline once that room goes too, when the program's drop runs. CONTROL: the clock reads the
-    /// program's time while the program's own hold stands. Turned red by a word whose room holds
-    /// no time base, or a clock that holds one itself.
+    /// The clock holds no time base: the watch of its word is the session's hold of it, so the
+    /// clock reads the program's time after every other hold is gone, and past every deadline once
+    /// that watch goes too, when the program's drop runs. CONTROL: the clock reads the program's
+    /// time while the program's own hold stands. Turned red by a word whose watch holds no time
+    /// base, or a clock that holds one itself.
     #[test]
     fn the_word_of_a_session_on_a_time_base_is_its_hold_of_it() {
         let program = Program::default();
@@ -236,9 +210,8 @@ mod tests {
         // SAFETY: the test reads the clock on its own thread alone, before the last hold goes or after
         // its drop returned.
         let clock = unsafe { TimeBaseClock::of(Some(&time_base), Host(1)) };
-        let moves = clock_moves(Some(&time_base))
-            .expect("the heap gives the room of the word")
-            .expect("a session on a time base has the program's word");
+        let moves =
+            clock_moves(Some(&time_base)).expect("a session on a time base has the program's word");
         assert_eq!(clock.now_us(), 3_000, "CONTROL: the program's hold stands");
 
         drop(time_base);
@@ -253,7 +226,7 @@ mod tests {
         assert_eq!(
             program.drops.load(Ordering::SeqCst),
             1,
-            "the word's room was the last hold"
+            "the word's watch was the last hold"
         );
         assert_eq!(
             clock.now_us(),
@@ -262,10 +235,9 @@ mod tests {
         );
     }
 
-    /// The program's word wakes the one watch a session keeps, a later watch taking the place of
-    /// the earlier in the one slot the session set aside. CONTROL: before the word no waker is
-    /// woken. Turned red by a word that wakes no watch, two watches kept for one session, or a
-    /// later watch made before the earlier is let go, which the room refuses.
+    /// The program's word wakes the one watch a session keeps, a later waker taking the place of
+    /// the earlier, which the watch lets go of. CONTROL: before the word no waker is woken. Turned
+    /// red by a word that wakes no watch, or two wakers kept for one session.
     #[test]
     fn the_word_wakes_the_one_watch_a_session_on_a_time_base_keeps() {
         struct Counts(AtomicUsize);
@@ -282,9 +254,8 @@ mod tests {
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives every hold of its time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let moves = clock_moves(Some(&time_base))
-            .expect("the heap gives the room of the word")
-            .expect("a session on a time base has the program's word");
+        let moves =
+            clock_moves(Some(&time_base)).expect("a session on a time base has the program's word");
         let (first, first_waker) = counted();
         moves.watch(first_waker);
         assert_eq!(first.0.load(Ordering::SeqCst), 0, "CONTROL: no word yet");
@@ -301,9 +272,9 @@ mod tests {
         );
         assert_eq!(second.0.load(Ordering::SeqCst), 1);
         assert_eq!(
-            time_base.refused(),
-            0,
-            "the later watch took the slot the earlier gave back"
+            std::sync::Arc::strong_count(&first),
+            1,
+            "the waker taken the place of was let go of"
         );
     }
 }

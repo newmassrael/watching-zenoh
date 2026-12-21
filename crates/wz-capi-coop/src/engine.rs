@@ -15633,7 +15633,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ) {
             // SAFETY: the word lies in the config, a field of the state declared before its wake,
             // and the watch it keeps returns from its drop once the time base holds no clone of
-            // the waker (`wz_node_time::time_base::MoveWatch`).
+            // the waker (`wz_node_time::time_base::TimeBaseWatch`).
             moves.watch(unsafe { wake.waker() });
         }
         // SAFETY: `Session::reader_wake` is let go of by the session's drop before the engine's

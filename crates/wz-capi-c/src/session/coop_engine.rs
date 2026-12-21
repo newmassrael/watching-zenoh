@@ -1228,11 +1228,9 @@ fn open_planned(
             drive: _,
     } = keeps;
     // The program's word that its time moved on, which ends a read's wait beside the session's
-    // links; none for a session on the host's clock, which moves by itself. Its room is set aside
-    // here, so a heap that refuses it refuses the open.
+    // links; none for a session on the host's clock, which moves by itself.
     #[cfg(feature = "time-base")]
-    let clock_moves = wz_capi_coop::time_base::clock_moves(time_base.as_ref())
-        .map_err(|_| NotOpened::Engine(OpenError::HeapRefused))?;
+    let clock_moves = wz_capi_coop::time_base::clock_moves(time_base.as_ref());
     #[cfg(not(feature = "time-base"))]
     let clock_moves = None;
     #[cfg(all(
@@ -1453,9 +1451,7 @@ fn open_planned(
             .drawing::<host::Entropy>()
             .waited_by_owner();
             #[cfg(feature = "time-base")]
-            let app = match wz_capi_coop::time_base::link_clock(time_base.as_ref())
-                .map_err(|_| NotOpened::Engine(OpenError::HeapRefused))?
-            {
+            let app = match wz_capi_coop::time_base::link_clock(time_base.as_ref()) {
                 Some(clock) => app.counted_on(clock),
                 None => app,
             };

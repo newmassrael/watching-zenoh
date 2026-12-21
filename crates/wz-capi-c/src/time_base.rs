@@ -21,6 +21,7 @@
 //! time base is refused.
 
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
 use wz_node_time::time_base::TimeBaseHold;
 
@@ -72,11 +73,13 @@ impl wz_capi_c_owned_time_base_t {
     }
 }
 
-/// The hold behind a loan, or `None` for a null loan or the gravestone.
+/// The hold behind a loan, lent, or `None` for a null loan or the gravestone.
 ///
 /// # Safety
 /// `this_` is null or a loan of a live owned time base.
-unsafe fn hold_of<'a>(this_: *const wz_capi_c_loaned_time_base_t) -> Option<&'a TimeBaseHold> {
+unsafe fn hold_of(
+    this_: *const wz_capi_c_loaned_time_base_t,
+) -> Option<ManuallyDrop<TimeBaseHold>> {
     if this_.is_null() {
         return None;
     }
@@ -85,8 +88,8 @@ unsafe fn hold_of<'a>(this_: *const wz_capi_c_loaned_time_base_t) -> Option<&'a 
     if handle.is_null() {
         return None;
     }
-    // SAFETY: a live `Box<TimeBaseHold>` this crate leaked in `wz_capi_c_time_base_new`.
-    Some(unsafe { &*(handle as *const TimeBaseHold) })
+    // SAFETY: a live handle keeps the hold `wz_capi_c_time_base_new` put in it.
+    Some(unsafe { TimeBaseHold::lent(handle) })
 }
 
 /// A time base over the program's calls in `time_base`, which are copied. `this_` holds the
@@ -122,7 +125,7 @@ pub unsafe extern "C" fn wz_capi_c_time_base_new(
         // SAFETY: the caller's contract.
         unsafe {
             *this_ = wz_capi_c_owned_time_base_t {
-                handle: Box::into_raw(Box::new(hold)) as Handle,
+                handle: hold.into_raw(),
             }
         };
         Z_OK
@@ -150,7 +153,7 @@ pub unsafe extern "C" fn wz_capi_c_config_time_base(
         let Some(hold) = (unsafe { hold_of(time_base) }) else {
             return Z_ENULL;
         };
-        state.time_base = Some(hold.clone());
+        state.time_base = Some(TimeBaseHold::clone(&hold));
         Z_OK
     })
 }
@@ -214,12 +217,8 @@ pub unsafe extern "C" fn wz_capi_c_time_base_drop(this_: *mut wz_capi_c_moved_ti
         wz_capi_c_time_base_drop,
     );
     let _ = guarded(|| {
-        // SAFETY: the caller's contract; a live handle is a leaked `Box<TimeBaseHold>`.
-        unsafe {
-            crate::abi::retire(this_, |v| {
-                drop(Box::from_raw(v.handle as *mut TimeBaseHold))
-            })
-        };
+        // SAFETY: the caller's contract; a live handle keeps a hold, taken back once.
+        unsafe { crate::abi::retire(this_, |v| drop(TimeBaseHold::from_raw(v.handle))) };
         Z_OK
     });
 }
