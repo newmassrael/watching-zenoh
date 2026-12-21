@@ -64,6 +64,7 @@ mod ping_pong_examples;
 mod placed_channel_doors;
 mod publisher_declared_options_roundtrip;
 mod pubsub_delivery;
+mod put_lock_holds;
 mod put_source_info_roundtrip;
 mod querier_declared_encoding_roundtrip;
 mod querier_get_moved_parts;

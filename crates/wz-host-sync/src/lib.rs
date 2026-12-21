@@ -148,6 +148,9 @@ use model::hooked as sys;
 #[cfg(all(any(unix, windows), feature = "std-thread"))]
 pub mod std_thread;
 
+#[cfg(all(any(unix, windows), feature = "count-takes"))]
+pub mod takes;
+
 #[cfg(feature = "thread-attributes")]
 pub mod attributes;
 #[cfg(all(any(unix, windows), feature = "thread-attributes"))]
@@ -585,6 +588,8 @@ impl RawLock {
         }
         #[cfg(feature = "model")]
         self.state.leave_lock();
+        #[cfg(feature = "count-takes")]
+        takes::released();
     }
 
     /// [`Self::unlock`] where a note may have been left to the hold ([`NotedRawMutex::unlock_noted`]):
@@ -606,12 +611,18 @@ impl RawLock {
         {
             #[cfg(feature = "model")]
             self.state.leave_lock();
+            #[cfg(feature = "count-takes")]
+            takes::released();
             return 0;
         }
         let left = self.release_noted();
         #[cfg(feature = "model")]
         if left == 0 {
             self.state.leave_lock();
+        }
+        #[cfg(feature = "count-takes")]
+        if left == 0 {
+            takes::released();
         }
         left
     }
