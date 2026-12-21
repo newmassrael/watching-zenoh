@@ -1,6 +1,6 @@
 # Reassembly chains as one session-wide pool
 
-Status: design, 2026-12-01. Built on the cooperative engine in the same change (section 6).
+Status: built on the cooperative engine.
 
 ## 1. What is measured
 
@@ -11,9 +11,7 @@ place and `MAX_FACES` (1000) besides it, 3 x 1001 x 4096. Since a session of the
 at the build's values, the reservation grows with the face bound. The messages being rejoined
 at once do not: a chain is open only from the first fragment of a message to its last.
 
-## 2. What exists
-
-The pool is already built; only its size is reckoned per face.
+## 2. The pool
 
 - `crates/wz-session-core/src/chain_staging.rs` `LentStaging`: a chain claims a buffer of the
   session's one table (`LentByteCells`) at its first fragment and gives it back when it ends:
@@ -29,8 +27,8 @@ The pool is already built; only its size is reckoned per face.
   dropped Router gives the buffers of its open chains back (`ByteBuf`'s `Drop`).
 - The limit `REASSEMBLY_CHAINS` is declared in `deploy/wz-config.toml` as the count of buffers
   "the links of a session share", default 3: a chain of each reliability and the message the
-  last of them rejoined. The arena multiplied it by the faces (`chain_table`), so the code
-  decided a different quantity than the declaration states.
+  last of them rejoined. The arena used to multiply it by the faces, so the code decided a
+  different quantity than the declaration states.
 
 ## 3. Decision
 
@@ -48,8 +46,8 @@ lie or the links. No new limit: the existing one already states this, and the co
 
 - pico preset and every session that dials only: 3 before, 3 after (one place, one share).
 - A listener: 3 x (MAX_FACES + 1) before, 3 after. At the host's defaults the reassembly part
-  goes from 12,300,288 to 12,288 bytes, and the door's total from 12,464,176 to 176,176 bytes
-  (derived from the measured rows; the door test reads the pool's count, section 6).
+  goes from 12,300,288 to 12,288 bytes, and the door's total from 12,464,176 to 176,176 bytes,
+  as the listener of the door test (`session_memory_door`) reads them.
 - The host build keeps the declared default 3 until a measurement of concurrent fragmented
   messages shows it needs more. A fragmented message exists only between the batch (2048) and
   `PICO_FRAG_MAX_BYTES` (4096), two or three fragments, so a chain is open only while its link
@@ -83,8 +81,9 @@ needs no new buffer. With one chain per reliability on a face (`LENT_CHAINS`), a
 reliable first fragment has no reliable chain open on that channel, so the holders of the
 buffers are faces whose next fragments are continuations or ends, which take no new buffer:
 they are read, complete and give their buffers back, and the held face then goes on. No cycle of
-waits forms. Two cases the argument does not cover, each bounded by the chain timeout rather
-than ruled out: a face that holds a chain of another channel (its best-effort chain, or a
+waits forms. Two cases the argument does not cover, each bounded by the chain timeout
+(`reassembly_timeout_ms`, when the sweep ends the chain and frees its buffer) rather than ruled
+out: a face that holds a chain of another channel (its best-effort chain, or a
 reliable chain of another priority, since a chain's key carries its priority) while it waits,
 whose own continuation lies behind the held fragment; and a rejoined message kept past its
 delivery, whose buffer stays out of the pool while it is kept.
@@ -100,11 +99,6 @@ of its tasks until a buffer frees, and its best-effort drops are counted in the 
 (`Round::count_chain_refused`). A Router that the links of several peers share (the round
 form's) holds a start that finds every slot another peer's as it holds one that finds no buffer.
 
-Hold-and-wait across channels is bounded, not ruled out: a face held while it holds a chain of
-another channel (its best-effort chain, or a reliable chain of another priority) waits at most
-until that chain's own deadline (`reassembly_timeout_ms`), when the sweep ends it and frees its
-buffer.
-
 ### Against zenoh-pico
 
 zenoh-pico 1.10.2 fails stop: on a defragmentation buffer it cannot allocate it returns an error
@@ -117,23 +111,12 @@ or drops the peer of a peer-mode transport
 wz holds the reliable link back instead and keeps it, and drops only a best-effort message: a
 deliberate difference, for the availability of the link.
 
-## 6. Built here
+## 6. Tests
 
-- `crates/wz-capi-coop/src/arena.rs`: the table is the pool (`reassembly_pool`), `chain_table`
-  and its multiplication removed; `link_buffers` reports the pool.
-- `crates/wz-capi-coop/src/held_memory.rs`: the `reassembly buffers` row a session reports is the
-  plan's, based on `REASSEMBLY_CHAINS`, its count the pool.
-- `deploy/wz-config.toml`: the help of `REASSEMBLY_CHAINS` names the pool and what zenoh-pico
-  does on a buffer it cannot allocate.
-- `crates/wz-session-core`: `start_waits_for_buffer`, the held fragment in the reassembling walk
-  and the reader's note of it.
-- `crates/wz-runtime-coop/src/session_drive.rs`, `crates/wz-capi-coop/src/engine/direct.rs`: the
-  face held for a buffer is not read at once and is looked at each pass.
-- Tests: two faces over a pool of one rejoin every reliable message whole and in order, a
-  fragment held being the CONTROL; two faces' best-effort messages over a pool of one, one dropped
-  and counted; a departed face's chain returns to the pool; a plan's reassembly bytes are pool x
-  buffer bytes at 0, a few and the build's `MAX_FACES`; the door test reads one pool for the
-  dialler and the listener.
+Two faces over a pool of one rejoin every reliable message whole and in order, a fragment held
+being the CONTROL; two faces' best-effort messages over a pool of one, one dropped and counted; a
+departed face's chain returns to the pool; a plan's reassembly bytes are pool x buffer bytes at 0,
+a few and the build's `MAX_FACES`; the door test reads one pool for the dialler and the listener.
 
 ## 7. The count of dropped messages
 
@@ -143,9 +126,3 @@ session keeps one counter of the messages dropped for want of a chain buffer
 which outlives the face, read in `rx.n_dropped` of `CoopEngine::transport_stats`. The direct
 read counts it in the engine (`DirectSink::hand`), the round form in the session's round
 (`FaceDispatch`), and the report sums the two.
-
-## 8. Measured
-
-The listener of the door test (`session_memory_door`, the build's limits): the reassembly
-row is `REASSEMBLY_CHAINS` 3 x 4096 = 12,288 bytes and the door's total 176,176 bytes, against
-12,300,288 and 12,464,176 before.
