@@ -27,7 +27,7 @@ section) and the final artifact chooses it, as Rust does for `#[global_allocator
 feature never turns another off. The table (`deploy/crate_layers.toml`, or the `--table`
 given) states the layers and the hooks, and this gate holds the workspace to it. The last evidence
 is the built library itself: the symbols it leaves its program to define, which
-`--hook-of` names the hook of (docs/design/crate-layers.md, section 5).
+`--hook-of` names the hook of (docs/design/crate-layers-and-hooks.md, section 5).
 
 The table names its workspace by its manifest, from the root the table names, so any Cargo
 workspace is held by a table of its own (a pinning repository's included).

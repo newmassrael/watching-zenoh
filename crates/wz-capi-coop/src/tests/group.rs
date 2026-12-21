@@ -20,7 +20,7 @@ use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -4983,7 +4983,6 @@ mod mapped {
 #[cfg(all(feature = "multicast-send-hold", feature = "tx-fragment-credit"))]
 mod cut {
     use std::sync::atomic::AtomicBool;
-    use std::sync::Weak;
 
     use wz_session_core::app_link_table::ProgramEvent;
 
@@ -5041,7 +5040,7 @@ mod cut {
     /// `multicast-send-hold` says.
     struct GatedMember {
         engine: EngineHold<Engine>,
-        transport: Arc<AppTransport>,
+        transport: TransportHold,
         full: Arc<AtomicBool>,
         refused: Arc<Mutex<Vec<Vec<u8>>>>,
         wire: Arc<Mutex<Vec<Vec<u8>>>>,
@@ -5060,14 +5059,14 @@ mod cut {
             hold: MulticastSendHold,
             change: impl FnOnce(&mut crate::tests::Stated),
         ) -> Self {
-            let own = Arc::new(Mutex::new(Weak::new()));
+            let own = Arc::new(Mutex::new(None));
             let full = Arc::new(AtomicBool::new(false));
             let refused = Arc::new(Mutex::new(Vec::new()));
             let wire = Arc::new(Mutex::new(Vec::new()));
             let link = Arc::new(Mutex::new(None));
-            let transport = Arc::new(AppTransport::new(
+            let transport = AppTransport::over_port(
                 AppLinkTable::new(),
-                Box::new(Gated {
+                Gated {
                     stack: MemberStack {
                         network: Arc::clone(network),
                         member,
@@ -5077,9 +5076,10 @@ mod cut {
                     refused: Arc::clone(&refused),
                     wire: Arc::clone(&wire),
                     link: Arc::clone(&link),
-                }),
-            ));
-            *own.lock().unwrap() = Arc::downgrade(&transport);
+                },
+                None,
+            );
+            *own.lock().unwrap() = Some(TransportHold::loose(&transport));
             let mut config = member_config(member, GROUP).with(|config| CoopConfig {
                 tx_queue: TxQueueConf {
                     sizes: [2; Priority::NUM],
@@ -5099,10 +5099,7 @@ mod cut {
                 .select_multicast_send_hold(hold)
                 .expect("the build carries the hold");
             let engine = Engine::open_stated_under(
-                app_links(SessionTransport::new(
-                    Arc::clone(&transport),
-                    &config.limits,
-                )),
+                app_links(SessionTransport::new(transport.clone(), &config.limits)),
                 host::Clock,
                 host::Entropy,
                 config,
@@ -5129,7 +5126,7 @@ mod cut {
         fn writable_after(&self, after: Duration) -> std::thread::JoinHandle<()> {
             let full = Arc::clone(&self.full);
             let link = Arc::clone(&self.link);
-            let transport = Arc::clone(&self.transport);
+            let transport = self.transport.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(after);
                 open_gate(&full, &link, &transport);
@@ -5794,11 +5791,7 @@ mod woken {
     fn open_alone<C: ClockSource + Clone + 'static>(
         clock: C,
         idle_wait_ms: u32,
-    ) -> (
-        EngineHold<Session<AppLinks, C>>,
-        Arc<Alone>,
-        Arc<AppTransport>,
-    ) {
+    ) -> (EngineHold<Session<AppLinks, C>>, Arc<Alone>, TransportHold) {
         open_alone_under(clock, idle_wait_ms, None)
     }
 
@@ -5808,24 +5801,15 @@ mod woken {
         clock: C,
         idle_wait_ms: u32,
         coalesce: Option<GroupTxCoalesce>,
-    ) -> (
-        EngineHold<Session<AppLinks, C>>,
-        Arc<Alone>,
-        Arc<AppTransport>,
-    ) {
+    ) -> (EngineHold<Session<AppLinks, C>>, Arc<Alone>, TransportHold) {
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
         config.idle_wait_ms = idle_wait_ms;
         let stack = Arc::new(Alone::default());
-        let transport = Arc::new(AppTransport::new(
-            AppLinkTable::new(),
-            Box::new(AlonePort(Arc::clone(&stack))),
-        ));
-        let links = app_links(SessionTransport::new(
-            Arc::clone(&transport),
-            &config.limits,
-        ));
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), AlonePort(Arc::clone(&stack)), None);
+        let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
         let engine = match coalesce {
             None => Session::open_stated(links, clock, host::Entropy, config),
             Some(coalesce) => {
@@ -7941,10 +7925,8 @@ mod link_slots {
         second.endpoint = SECOND.to_owned();
         config.groups.push(second);
         let sent = Arc::new(Sent::default());
-        let transport = Arc::new(AppTransport::new(
-            AppLinkTable::new(),
-            Box::new(GroupsPort(Arc::clone(&sent))),
-        ));
+        let transport =
+            AppTransport::over_port(AppLinkTable::new(), GroupsPort(Arc::clone(&sent)), None);
         let links = app_links(SessionTransport::new(transport, &config.limits));
         let engine =
             Engine::open_stated_under(links, host::Clock, host::Entropy, config, sets_policy())

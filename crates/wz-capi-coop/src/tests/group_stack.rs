@@ -6,14 +6,15 @@
 //! address the sender is known by, as a group socket hands it in.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
-use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport};
+use wz_session_core::app_transport::{AppPort, AppTransport, SessionTransport, TransportHold};
+use wz_session_core::program_storage::Loose;
 use wz_session_core::wire_const::T_MID_JOIN;
 use wz_session_core::WhatAmI;
 
@@ -97,19 +98,19 @@ impl Network {
     /// `member`'s stack loses its group link, as an interface that goes down loses it: the stack
     /// tells the session the link is closed.
     pub(super) fn cut(&self, member: u8) {
-        let lost: Vec<Joined> = {
+        let lost: Vec<(LinkHandle, TransportHold)> = {
             let mut joined = self.joined.lock().unwrap();
-            let (lost, kept) = joined.drain(..).partition(|j| j.member == member);
+            let (lost, kept): (Vec<Joined>, Vec<Joined>) =
+                joined.drain(..).partition(|j| j.member == member);
             *joined = kept;
-            lost
+            lost.into_iter()
+                // SAFETY: a row names a transport whose storage stands (`Joined::transport`),
+                // and it is held before the lock that keeps the row is let go.
+                .filter_map(|j| Some((j.link, unsafe { j.transport.hold() }?)))
+                .collect()
         };
-        for joined in lost {
-            if let Some(transport) = joined.transport.upgrade() {
-                let _ = transport.event(
-                    joined.link,
-                    wz_session_core::app_link_table::ProgramEvent::Closed,
-                );
-            }
+        for (link, transport) in lost {
+            let _ = transport.event(link, wz_session_core::app_link_table::ProgramEvent::Closed);
         }
     }
 }
@@ -117,7 +118,9 @@ impl Network {
 pub(super) struct Joined {
     pub(super) member: u8,
     pub(super) link: LinkHandle,
-    pub(super) transport: Weak<AppTransport>,
+    /// The member's transport, which holds its stack: the stack removes the rows of it before it
+    /// goes (`MemberStack`'s drop), so a row names a transport whose storage stands.
+    pub(super) transport: Loose<AppTransport>,
 }
 
 /// One member's stack: it joins [`GROUP`]'s address on `lan7` on any port, with
@@ -127,7 +130,22 @@ pub(super) struct MemberStack {
     pub(super) network: Arc<Network>,
     pub(super) member: u8,
     /// Its own transport, given once the transport is made over this stack.
-    pub(super) transport: Arc<Mutex<Weak<AppTransport>>>,
+    pub(super) transport: Arc<Mutex<Option<Loose<AppTransport>>>>,
+}
+
+impl Drop for MemberStack {
+    fn drop(&mut self) {
+        // The transport is going: no row names it after this, though a test failed under a lock.
+        let own = *self
+            .transport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.network
+            .joined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|joined| Some(joined.transport) != own);
+    }
 }
 
 impl AppPort for MemberStack {
@@ -148,7 +166,9 @@ impl AppPort for MemberStack {
         {
             return ProgramOpen::Refused;
         }
-        let transport = self.transport.lock().unwrap().clone();
+        let Some(transport) = *self.transport.lock().unwrap() else {
+            return ProgramOpen::Refused;
+        };
         self.network.joins.lock().unwrap().push(self.member);
         self.network.joined.lock().unwrap().push(Joined {
             member: self.member,
@@ -177,14 +197,16 @@ impl AppPort for MemberStack {
                 self.network.probed.lock().unwrap().push(answer);
             }
         }
-        let others: Vec<(LinkHandle, Arc<AppTransport>)> = self
+        let others: Vec<(LinkHandle, TransportHold)> = self
             .network
             .joined
             .lock()
             .unwrap()
             .iter()
             .filter(|joined| joined.member != self.member)
-            .filter_map(|joined| Some((joined.link, joined.transport.upgrade()?)))
+            // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it
+            // is held before the lock that keeps the row is let go.
+            .filter_map(|joined| Some((joined.link, unsafe { joined.transport.hold() }?)))
             .collect();
         let from = source(self.member);
         for (link, transport) in others {
@@ -266,16 +288,17 @@ fn member_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
     member: u8,
     config: &crate::tests::Stated,
 ) -> AppLinks<E> {
-    let own = Arc::new(Mutex::new(Weak::new()));
-    let transport = Arc::new(AppTransport::new(
+    let own = Arc::new(Mutex::new(None));
+    let transport = AppTransport::over_port(
         AppLinkTable::new(),
-        Box::new(MemberStack {
+        MemberStack {
             network: Arc::clone(network),
             member,
             transport: Arc::clone(&own),
-        }),
-    ));
-    *own.lock().unwrap() = Arc::downgrade(&transport);
+        },
+        None,
+    );
+    *own.lock().unwrap() = Some(TransportHold::loose(&transport));
     app_links(SessionTransport::new(transport, &config.limits))
 }
 

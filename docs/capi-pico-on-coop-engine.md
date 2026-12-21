@@ -1,12 +1,14 @@
-# The pico C ABI over the cooperative engine
+# The zenoh-pico C ABI over the cooperative engine
 
-Status: design note. It states what is built, what is measured, what is decided
-and what is still open; it is not a specification and the atomic store does not
-parse it. Decisions follow the standing criterion of this tree (the long-term
-correct design, cost not counted); the reason for each is next to it. It is step
-3 of the size structure whose steps 1 (the size gate builds its own pico,
-Round 3474) and 2 (one TCP stream link for the cooperative runtime, Round 3478)
-have landed.
+Status: in progress, 2026-12-13.
+
+What is decided, what each step built and measured, and what is still open for
+step 3 of the size structure (steps 1 and 2: the size gate builds its own pico,
+and one TCP stream link for the cooperative runtime). Decisions follow the
+standing criterion of this tree (the long-term correct design, cost not
+counted); the reason for each is next to it. Section 2 is the state the work
+started from: the pico ABI now runs on the cooperative engine alone
+(`docs/design/tokio-engine-exit.md`, T2e).
 
 ## 1. The question
 
@@ -32,8 +34,8 @@ it behaves as pico behaves in both of pico's threading arms.
   the other cases are 4.59 to 6.95 times.
 - **The cooperative engine is already a client.** `deploy/host-slot-node` is the
   kit's fixed-memory client as a Linux process: the shared session code over
-  `wz-runtime-posix`, one thread, no allocator. Built for release with its own
-  profile (`opt-level = "s"`, LTO, `panic = "abort"`) it is 125,981 bytes of
+  `wz-runtime-posix`, one thread, no allocator. Built in cargo's release profile with its own
+  settings (`opt-level = "s"`, LTO, `panic = "abort"`) it is 125,981 bytes of
   text answering queries, and 142,295 with the getter (measured 2026-10-24 on
   the build host). ⚠ This is NOT a same-condition comparison with pico or with
   the C ABI: it is an executable, so LTO drops everything it does not call,

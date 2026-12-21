@@ -1,11 +1,11 @@
-# Incremental verification: every action keyed by what it reads, one lane landed as one item
+# Incremental verification
 
-Status: design, 2026-12-10, branch `verifyinc-1209`. Owner ruling: "ignore cost, the most
-long-term correct, textbook, ultimate structure" for the slow landing of a batch. No lane runs
-before a landing (owner, 2026-12-05 and 2026-12-10): hosted CI judges every push to main, and
+Status: reference, 2026-12-22.
+
+Every verification action is keyed by what it reads, and one lane lands as one item. No lane runs before a landing (section 12): hosted CI judges every push to main, and
 `verify-once.sh` runs again only a red lane that run named, on its repair; every run this note
-speeds up is such a run. Section 9 is the
-order of the work; section 8 is the boundary with bx and where these keys move when bx keeps them.
+speeds up is such a run. Section 8 is the boundary with bx and where these keys move when bx keeps
+them.
 
 ## 1. The defect, measured
 
@@ -21,7 +21,7 @@ after this work is not read as theirs:
 - **The class of the work.** `verify-once.sh` ran its bx calls as `interactive` work (bx's default,
   weight 2 in the fleet's fair queue, bx RFC 0046, 4), although the landings behind a red wait on
   its run. It now exports `BX_CLASS=land` (weight 4) once its plan is made, and a plan or a check a
-  person only reads runs no bx and sets no class (section 9, step 7).
+  person only reads runs no bx and sets no class (`gate_ledger.land_class_problems` holds the script to it).
 - **A batch asked back.** When a machine asked a batch back for a higher-ranked run (bx RFC 0090,
   4.6), the batch's unstarted units went straight back into the queue and the yielded batch still
   counted as a place of its set. bx fixed it in its commit df8758a6 (RFC 0090 4.6 amended
@@ -151,11 +151,9 @@ kept; run 4 compiles the one failed shape and the shapes the repair moved, then 
 
 ## 7. A red batch is not split here: the queue lands item by item
 
-The first form of this work split a red integration batch by digest in this tree
-(`scripts/lib/batch_bisect.py`, `verify-once.sh --bisect`): the members that move a red unit's key
-were its suspects, the others were merged on the base as a clean candidate, and the suspects were
-halved. It is withdrawn, and the module and the option are removed in their own commit, for three
-reasons read from bx's own documents:
+This tree does not split a red integration batch by digest (the members that move a red unit's key
+as suspects, the others merged on the base, the suspects halved), for three reasons read from bx's
+own documents:
 
 1. **The queue already does it, for every item.** bx RFC 0024 4.7 and 4.7b: the integrator judges
    prefixes of the queue (main and the items before each one) at once, up to a window of 20, returns
@@ -178,9 +176,8 @@ items that changed a line of its record". It belongs to the queue, which holds t
 
 The bx session answered (2026-12-10) what of sections 4 to 7 is bx's:
 
-- **B, splitting a red batch, is bx's and exists.** bx RFC 0024 4.7 and 4.7b: prefix speculation in a
-  window of 20, the longest green prefix lands, a gate reset behind a returned item. Nothing is asked
-  of bx; this tree stops making batches (section 12) and removes its own split (section 7).
+- **B, splitting a red batch, is bx's and exists** (section 7). Nothing is asked of bx; this tree
+  makes no batches (section 12).
 - **C, a verdict kept by the key of what a unit reads, is bx's design.** bx RFC 0020 (the result cache;
   only passes are stored), RFC 0084 (a check unit's verdict keyed by its run's recorded reads), RFC
   0091 (a `bx --` run as actions answered by a kept pass) and RFC 0045 (one rustc call, one remote
@@ -201,42 +198,6 @@ The shapes run as `bx --checks preflight` units, so they are RFC 0084's, not 009
 
 Until a stage lands, this tree's key is the one the run is judged by, and its soundness is this
 tree's to prove (section 13), which bx's recorded reads will then make unnecessary.
-
-## 9. Steps (each a commit; each selftest case written red first)
-
-1. This document.
-2. `lane_graph.named_reach`: the files a closure names outside itself. Red first: a fixture crate
-   whose source `include!`s a file two directories up is not listed.
-3. `lane_digest.build_record` and `build_digest`: S(s, t). Red first: a change to a file the call
-   names outside its package moves the key; a change to another crate's file does not; a change to a
-   dependency's test does not; an unknown package is keyed by the whole tree.
-4. `scripts/lib/shape_runner.py`: the run of one shape, moved out of `preflight_shapes.py`.
-5. The shape store (`gate_ledger.py`: `shape_receipts`, `write_shape_receipt`) and
-   `preflight_shapes.py select` and `receipts`; `preflight-shapes.sh` keeps a verdict per shape and
-   compiles only shapes with no pass. Red first: a shape with a pass at its key is not selected; a
-   failed one is; a shape the repair moved is.
-6. `--only-red` by lineage (`gate_ledger.make_plan`). Red first: a lane failed at its old digest and
-   moved by the repair is in the plan.
-7. `verify-once.sh --keep-going`, and its bx calls as landing work (`BX_CLASS=land`). Red first: a
-   part of a held lane is not left out; a run whose text sets no class, sets it before the plan's
-   exit, or calls bx before it, is refused (`gate_ledger.land_class_problems`, held against the
-   script itself).
-8. (Withdrawn, section 7.) `scripts/lib/batch_bisect.py` and `verify-once.sh --bisect` were built
-   and then removed: the landing queue splits by item.
-9. D(L, t) follows what a closure names outside its packages (`named_reach` in `lane_digest.py` and
-   in the Rust port `wz-plan`). Red first: a change to such a file moves the lane that builds it.
-10. `--only-red` by lineage in the Rust ledger (`wz-plan/src/ledger.rs`), and a sibling part's
-    receipt read without a warning in both. Red first: a lane red at its old digest and moved by the
-    repair is in the plan.
-11. A failure is a mark (section 5). Red first: a flaky shape is selected, and a shape an earlier run
-    failed is not held out of this run's lanes.
-12. The key checked against what the build read (section 13). Red first: a source that includes a
-    file through `env!` keeps its key when the file changes, and the check names that file.
-13. (Withdrawn, section 12.) `land.sh --verify`, a run of verify-once before the submission, was
-    built and reverted: no lane runs before a landing.
-14. The rule of `CLAUDE.md` and `docs/agent-reference.md`: a lane lands as one item, no lane runs
-    before `land.sh`, and the cost of verification is shared by the input-keyed receipts (owner,
-    2026-12-10). Landed on its own, ahead of this branch.
 
 ## 10. Measurement (run by the coordinator, through bx)
 
@@ -285,9 +246,7 @@ section 3.5 left to the owner at its stage M4; that stage's unit bounds (`land_u
 `bash scripts/land.sh` already submits a branch as one item, and it runs no lane: no lane runs
 before a landing (owner, 2026-12-05 and 2026-12-10; RFC 0001 stage M3). Hosted CI judges the lanes on
 every push to main, a red there is a round with an owner, and `verify-once.sh --only-red` runs that
-red lane again on its repair. A first form of this section added `land.sh --verify`, which merged
-origin/main and ran verify-once before the submission; it is reverted, since it put back the very
-step the owner removed.
+red lane again on its repair.
 
 ## 13. The key checked against what the build read
 

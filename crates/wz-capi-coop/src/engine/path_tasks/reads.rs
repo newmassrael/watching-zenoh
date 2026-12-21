@@ -117,7 +117,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.owners.give(at, member_of(index), run);
         held.read.given.push(Owned {
             at,
-            on,
+            on: Some(on),
             room: false,
             owed: true,
         });
@@ -157,8 +157,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *live = false;
             faces.append(given);
             for owned in faces.drain(..) {
-                if let Some(set) = set.as_ref() {
-                    set.let_go(owned.on);
+                if let (Some(set), Some(on)) = (set.as_ref(), owned.on) {
+                    set.let_go(on);
                 }
                 if self.owners.release(owned.at, member, *body_run) {
                     back.lend(owned.at);
@@ -246,7 +246,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !which(owned.at) {
                 return true;
             }
-            set.let_go(owned.on);
+            if let Some(on) = owned.on {
+                set.let_go(on);
+            }
             if self.owners.release(owned.at, member, run) {
                 back.lend(owned.at);
             }

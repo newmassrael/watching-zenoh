@@ -1,19 +1,20 @@
-# zext: a key's routes by link, an entity's set read back, closed declarations, a token's state
+# zext key routes per link
 
-Status: design, 2026-12-02. The five gaps of the C ABI's extension surface that the open-debt item
-`debt-capi-ext-key-routes-and-closed-declarations` names, each with the door that closes it, the
+Status: reference, 2026-12-03.
+
+A key's routes by link, an entity's link set read back, local declarations against a closed key
+set, and a token's state: the five gaps of the C ABI's extension surface that the open-debt item
+`debt-capi-ext-key-routes-and-closed-declarations` named, each with the door that closes it, the
 struct it reads or writes, the capability it lies behind, what each engine does, the zenoh-pico
-call it extends and why its shape is the one that does not change. The C ABI is frozen only after
-this item is paid (`debt-capi-surface-not-frozen`), so every door below is frozen surface the day
-it lands.
+call it extends and why its shape is the one that does not change.
 
 The links of a session are named as the doors of `switch-doors` name them already
 (`crates/wz-capi-pico/src/link_sets.rs`, `zext/links.h` section "The links an entity may use"): a
 `zext_link_set_t` of 64 slots, numbered by the row each link came from (`ZEXT_LINK_SLOT_DIAL(r)`,
 `ZEXT_LINK_SLOT_LISTENER(n)`, `ZEXT_LINK_SLOT_GROUP(k)`)
 (`docs/design/entity-link-sets.md` section 3). Nothing here adds a second way to name a link:
-every door below takes or answers that value. The 64 slots are fixed (the type is in the frozen
-baseline of revision 7): a set of more links is a new type with doors of its own, as a stream's
+every door below takes or answers that value. The 64 slots are fixed (the type is in the
+baseline since revision 7): a set of more links is a new type with doors of its own, as a stream's
 slot rows are, and `zext_link_set_t` keeps its size and meaning. Every struct a door writes is sized under the
 header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 `crates/wz-capi-pico/src/sized.rs`); the one array a program hands (item 2's rows) is fixed, as
@@ -29,8 +30,8 @@ header's SIZED STRUCTS rule (`docs/design/zext-abi-extensibility.md` section 1,
 | 5. A token's state | `zext_liveliness_token_get_state` | `token-state` |
 
 Items 1 to 3 are the questions and the statements of one policy, `entity-link-restriction`, and
-were first laid under `switch-doors`, the capability of the doors they extend. Each is now a
-capability of its own (2026-12-03), so each has a size budget of its own on the release DLL and
+were first laid under `switch-doors`, the capability of the doors they extend. Each is a
+capability of its own, so each has a size budget of its own on the DLL and
 `switch-doors` keeps the doors that state a set alone; items 1, 2a and 2b imply `switch-doors`,
 whose sets they declare, read or give, and item 3 names the links by the same slots without
 stating a set, so it selects the cooperative engine's `link-sets` itself.
@@ -187,7 +188,7 @@ typedef struct zext_key_set_entity_t {
 - **The sets stay the program's.** The config keeps the pointer and the count, and the session
   keeps them from its open: the sets lie, unchanged, in the program's memory for as long as a
   session opened from the config stands (a `static const` array), as the key set's arrays do.
-  No copy and no heap, which is what the first release (no `std`, no heap) needs.
+  No copy and no heap, which the form without `std` and without a heap needs.
 - A count of 0 takes the table back; a second call replaces the first. Each set is judged at the
   call: `Z_ERR_NULL` for a NULL config or a NULL array with sets; `Z_EINVAL` for a set of no
   slot and for more than 255 sets; a refused call leaves the config as it was. `z_open` refuses
@@ -365,15 +366,3 @@ replay keeps one more flag per face.
 error says why; a later fact (a time of the last change, a count of peers) is a member added under
 `struct_size`, and a later phase is a value added: a program reads a phase it does not know as
 not `ACTIVE`.
-
-## 6. Order of the commits
-
-1. This note.
-2. Item 3 (the per-link answer of a filter), then 2a (an entity's set read back), on both engines.
-3. Item 5 (a token's state), first under `switch-doors`, then moved to its own `token-state`.
-4. Item 1 (a key expression on some links), then 2b (the table), since the table's entities take
-   a declared key's set into account through item 1's rule.
-5. Item 4 (the check of local declarations).
-
-Each commit carries its tests through the C ABI: a door's answer on a session of each engine the
-test build has, its refusals, and the case that fails without the door.

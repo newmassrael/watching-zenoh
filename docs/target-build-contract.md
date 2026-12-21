@@ -1,19 +1,19 @@
-# Target build contract: one entry, one manifest
+# The target build contract: one entry, one manifest
 
-Status: design note, first draft. It states what exists, what is decided and in what
-order the work goes; it is not a specification and the atomic store does not parse
-it. Every decision here was taken on the standing criterion of this tree: the
-long-term correct structure, cost not counted. It is the "Platforms and packaging"
-step (FreeRTOS+TCP, QNX, an installable SDK) and the `target` axis of the build
-configuration, written down as
-the contract a consumer's deployment tool can rely on.
+Status: in progress, 2026-12-16.
+
+What exists, what is decided and in what order the work goes for building wz for a target: the
+"Platforms and packaging" step (FreeRTOS+TCP, QNX, an installable SDK) and the `target` axis of the
+build configuration, written down as the contract a deployment tool can rely on. Every decision here
+was taken on the standing criterion of this tree: the long-term correct structure, cost not counted.
+
 
 ## 1. The question
 
 A consumer places wz artifacts on devices of several kinds: an aarch64 Linux board
 (Yocto, glibc 2.35), two QNX 7.1 aarch64le boards (one on the io-sock network stack,
-one on io-pkt) and an Android arm64 tablet (API 36). Its deployment tool ships, per
-node, an executable (or a library) built for that target, and it refuses to ship
+one on io-pkt) and an Android arm64 tablet (API 36). Its deployment tool places, per
+node, an executable (or a library) built for that target, and it refuses to place
 what does not match the device or the program that uses it.
 
 How an artifact is built for a target is wz's knowledge: which features a role needs,
@@ -33,7 +33,7 @@ Facts read from the tree and measured on one workstation, not claims:
 
 - `wz-capi-pico` builds for `aarch64-linux-android` with the NDK's clang (API 36) as
   a `cdylib`: SONAME `libwz_capi_pico.so`, NEEDED `libdl.so`, `libm.so`, `libc.so`
-  only. It is the library a pico C program links; wz ships no pico node executable.
+  only. It is the library a pico C program links; wz builds no pico node executable.
 - `wz-ap-demo` builds for the same target as one PIE executable with the same three
   NEEDED entries. The session node and the traffic driver are one binary: the node
   reads a stock zenoh config document through `--config` (build feature
@@ -473,7 +473,7 @@ copies of the port knowledge, and a conflict at every pin move).
 `--profile NAME` takes the NAME of a profile registered under `configs/profiles/`,
 never a path: a combination wz's own lanes build, versioned with the tree.
 `--profile-file PATH` takes a profile kept outside this tree (`<ID>.conf`), because which
-extensions a library turns on is the input of the repository that ships it. One module reads
+extensions a library turns on is the input of the repository that keeps it. One module reads
 both for every tool that builds a library or judges one (`scripts/lib/profile_input.py`:
 `pico_windows_package.py --build`, `wz_package.py`, `ship_image.py build`, the package
 arm of `pico-compare.sh`, and the run of zenoh-pico's own programs on a library built here,
@@ -487,7 +487,7 @@ doors. A tool that adds fragments to either profile (`pico_windows_package.resol
 the order given, all naming one base. Where several state one symbol the last one's value
 stands; what one alone states stands wherever it is among them. The values that stand must
 then all hold together: a fragment that turns off what an earlier statement needs is refused
-until that statement is withdrawn too, and the test of what may ship is made on the merged
+until that statement is withdrawn too, and the test of what is allowed is made on the merged
 build. The package carries a profile file (`profile/<ID>.conf`, the manifest's `inputs`
 with its digest), so `--verify` resolves it from the package's own bytes; a registered
 profile's content is the one `built_from` names. The entry resolves a profile strictly with the pinned Kconfig interpreter, an unknown symbol or an
@@ -1425,5 +1425,3 @@ the entries in their order.
 - Whether the platform row's `system_assumed` list should be generated from the SDK's
   own library directories instead of written, so an assumption cannot drift from the
   SDK it names.
-- Where manifests and artifacts are published for a consumer that does not build
-  them (a release asset beside `release.yml`, or built on demand through the entry).

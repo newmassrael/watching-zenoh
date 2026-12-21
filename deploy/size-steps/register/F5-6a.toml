@@ -1,5 +1,5 @@
 title = "a query's answer kept in its row, every reply made by one path from any thread"
-design = "docs/design/f5-get-one-row.md"
+design = "docs/design/get-as-one-session-row.md"
 section = "4"
 status = "branch"
 branch = "sz-f6"

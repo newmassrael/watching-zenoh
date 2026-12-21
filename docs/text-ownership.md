@@ -1,21 +1,23 @@
 # The text of an image, by owner
 
+Status: reference, 2026-11-21.
+
 `deploy/text_budget.json` holds, for each gated MCU image, its text and the bytes of every owner of
 its symbol table; `scripts/lib/text_owner_gate.py` reads them out of the linked ELF in the kit lane's
 build step and refuses an image that moved by more than a tolerance. This is the text twin of the
 resource budget (`deploy/resource_budget.json`): a change that moves a row moves it in the same
 commit, with the reason.
 
-## Why it exists
+## 1. Why it exists
 
-The parity matrix says the fixed client's text is 1.20 of single-threaded zenoh-pico's. That is a
-total. Which of the 31 KB of difference is whose was not written anywhere, so a lever on size was
+At the first reading the parity matrix put the fixed client's text at 1.20 of single-threaded
+zenoh-pico's. That is a total. Which of the 31 KB of difference was whose was not written anywhere, so a lever on size was
 chosen by a guess about where the bytes were, and its worth could be read only as a change of the
 total. Measured: the machine outliner saves 2.2 KB and costs 5.1 us in the answer to a query
 (`recvfrom` to `sendto` 41.7 to 46.8 us); the Declare dispatch merge saved 2.2 KB and cost 24 B of
 stack. Neither could be weighed against the other without knowing what the rest of the 31 KB is.
 
-## How an owner is read
+## 2. How an owner is read
 
 `nm -S -C` of the ELF; every symbol of code or read-only data is given to an owner. A Rust symbol
 belongs to the first crate its demangled path names; a C symbol to its prefix, written as the
@@ -27,7 +29,7 @@ its caller's, so what `wz_app_main` inlines is counted under `c:wz_` (10.5 KB in
 the largest unnamed part of the wz code). The rows fence the total and show where a change landed.
 Finding whose source a byte came from takes a build without LTO, which has other sizes.
 
-## The first reading (run 20261028T005644's compare builds)
+## 3. The first reading (run 20261028T005644's compare builds)
 
 The platform (the Zephyr network stack, the board's drivers, the toolchain) is the same size in the
 fixed image and in the single-threaded pico image: the 31 KB is not there. What is left is the two
@@ -43,7 +45,7 @@ wz's 92 KB is `wz_session_core` 41.6 KB, the inlined `wz_app_main` 10.5 KB, `wz_
 1.8 KB, `compiler_builtins` 1.6 KB (0.9 KB in the pico image) and `wz_runtime_zephyr` 0.7 KB. Zenoh-pico
 carries about 6 KB of C library code wz does not, which is why the difference is 31 and not 37 KB.
 
-## Levers this ranks
+## 4. Levers this ranks
 
 - TAKEN: `keccak` (2.2 KB, one symbol) was the SHAKE128 permutation of the initial sequence number
   (`src/initial_sn.rs`): zenoh derives it from the two zids so that a re-attempt of a multilink
@@ -61,7 +63,7 @@ carries about 6 KB of C library code wz does not, which is why the difference is
   it from `CONFIG_WZ_SUBSCRIBE` (on by default, off in the fixed overlay). The three fixed images
   fell 2.3 to 2.5 KB of text (`wz_session_core` 2.0 KB of it) and 960 bytes of bss; the kit's stack
   readings and the answers did not change.
-- TAKEN: the codec's builder path of the reply writer. A line table of the shipped image (a build with
+- TAKEN: the codec's builder path of the reply writer. A line table of the image (a build with
   `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, whose text is the same) puts 6.2 KB in
   `heapless::Vec`, 2.7 KB of it `push_unchecked`: whole extension entries copied by value into the
   chains of `ResponseWriter::encode_generic`. A reply with the responder's identity and an Err are now
@@ -430,7 +432,7 @@ carries about 6 KB of C library code wz does not, which is why the difference is
 - The machine outliner and `opt-level=z` are weighed per tier (the answer path against the connect
   and declare paths), not on the whole image.
 
-## Updating a row
+## 5. Updating a row
 
 Build the image (`bash scripts/kit-lane.sh build KEY`), print its row with
 `python3 scripts/lib/text_owner_gate.py --emit KEY --elf ELF`, put it in `deploy/text_budget.json`
@@ -446,7 +448,7 @@ flash, static RAM or stack objects are not under the reference's. Moving a row i
 measured change is recorded; a move past the ceiling fails the layer anyway, and is answered by
 taking the bytes back or by the owner's decision, not by the row.
 
-## Attributing a change between two trees
+## 6. Attributing a change between two trees
 
 What moved a row is read by building the image before and after the change on one machine:
 `bx --label kit-size-delta -- bash scripts/kit-size-delta.sh --base origin/main KEY...`. The run

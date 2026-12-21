@@ -1,10 +1,11 @@
-# zext: channels in the program's memory, and a receive with a deadline
+# zext channels in program memory
 
-A program that runs with no heap after it starts (the first release's cooperative engine without
-`std`) cannot use the channels zenoh-pico gives it for samples, queries and replies: every part of
+Status: reference, 2026-12-22.
+
+A program that runs with no heap after it starts (the cooperative engine without `std`) cannot use the channels zenoh-pico gives it for samples, queries and replies: every part of
 one comes from the heap, and its receive either waits with no bound or does not wait at all. This
-note fixes the doors that answer both before `zext.h` is frozen, and why their shape is the one
-that does not change later. It pays `debt-capi-ext-channels-in-caller-memory`.
+note gives the doors that answer both, a receive with a deadline among them, and why their shape is
+the one that does not change later. It pays `debt-capi-ext-channels-in-caller-memory`.
 
 ## 1. What zenoh-pico's channels take, and what they cannot do
 
@@ -155,7 +156,9 @@ both. What differs is what is outside it, as for every callback:
 - **No heap.** `place`, the callback's put but for the copy, the receives, `counts` and `drop`
   allocate nothing on either engine: the lock and the condition variable are made in the storage
   (`wz_capi_port::os::mutex_in`, `condvar_in`), as a kernel's are made where they stay. So the
-  capability builds in the `capi-nostd` library and in a Zephyr image as it does on a host.
+  capability builds in the `capi-nostd` library and in a Zephyr image as it does on a host. Layer
+  C1nh reads it (`crates/wz-capi-pico/tests/no_heap_after_open.rs`, round `placed-channels`, its
+  row in `deploy/no_heap_ratchet.json`).
 
 ## 4. Why this shape is the one that does not change
 
@@ -191,18 +194,8 @@ both. What differs is what is outside it, as for every callback:
   siblings) is not added. Those types are made by zenoh-pico's inline header code around a cell
   and a counter block of the heap; a door that reached into them would make zenoh-pico's inline
   layout (`_z_fifo_handler_reply_rc_t` and the handler struct) a contract of wz's, and a program
-  that wants a deadline has the channel of this note. It is an addition the frozen surface allows
-  later, if the owner wants zenoh's `recv_deadline` on zenoh-pico's own types.
-- **The release library** (`configs/profiles/host-peer-ext.conf`, `RELEASE_DOORS` in
-  `scripts/lib/pico_windows_package.py`) does not carry the capability yet: a door carried there
-  is held to bytes measured on the release's Windows host, which this lane cannot measure. Turning
-  it on there is the main session's step.
-- **A reading of the allocations of a put and a receive** (a family of
-  `crates/wz-capi-pico/tests/no_heap_after_open.rs`, Layer C1nh) is not added: a family enters
-  that reading with its row of `deploy/no_heap_ratchet.json`, which the lane's own run writes, and
-  this item ran neither. The claim of section 3 stands on the code: nothing in `placed_channel.rs`
-  allocates, and the copy is the object pools' on the cooperative engine, whose refusal the tests
-  read as `not_kept`.
+  that wants a deadline has the channel of this note. It is an addition the ABI major allows
+  later, if zenoh's `recv_deadline` is wanted on zenoh-pico's own types.
 
 ## 6. Tests
 

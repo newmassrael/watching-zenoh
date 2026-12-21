@@ -1,4 +1,6 @@
-# Which slice reads each crate
+# Census slices by crate
+
+Status: reference, 2026-12-18.
 
 Every crate under `crates/` is either read by a census slice or left out with a
 reason. A crate that is in neither place is a crate the census has not looked at,
@@ -32,7 +34,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-capi-dissect` | excluded: analyzer | The C ABI of the analyzer's dissection; follows `wz-capture`. |
 | `wz-capi-pico` | S7, S12 | |
 | `wz-capi-pico-ext` | excluded: binding | The doors of `wz-capi-pico`'s additional features compiled again as a library of their own over the core library's C ABI: its sources are `wz-capi-pico`'s door files, which S12 reads there, and an import declaration of the core (`src/core_view.rs`). |
-| `wz-capi-pico-lib` | excluded: facade | The pico C ABI's shipped cdylib and staticlib: it links `wz-capi-pico`'s exports and the runtime a library without `std` needs (`abi::c_library_runtime!`), no logic of its own; S7 and S12 read `wz-capi-pico`. |
+| `wz-capi-pico-lib` | excluded: facade | The zenoh-pico C ABI's cdylib and staticlib: it links `wz-capi-pico`'s exports and the runtime a library without `std` needs (`abi::c_library_runtime!`), no logic of its own; S7 and S12 read `wz-capi-pico`. |
 | `wz-capi-port` | S7 | |
 | `wz-capi-replay` | excluded: analyzer | The C ABI of capture replay; follows `wz-replay`. |
 | `wz-capture` | excluded: analyzer | The analyzer (pcap reading, dissection, flow verdicts); its place in the migration is the open point of section 8. |
@@ -76,7 +78,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-mcu-clock` | S9 | |
 | `wz-mcu-multicast-e2e` | S9 | |
 | `wz-mcu-session-acceptor` | S9 | |
-| `wz-mcu-stack` | excluded: measurement | Paints and reads back the stack of the bare-metal deploy binaries; a measurement, not protocol. |
+| `wz-mcu-stack` | excluded: measurement | Paints and reads back the stack of the bare-metal binaries; a measurement, not protocol. |
 | `wz-mesh-client` | S10 | |
 | `wz-msvc-asan-probe` | excluded: test | The control of the C library's DLL under AddressSanitizer on Windows: a DLL of one global with the library's own entry, whose read past that global the sanitizer must report, in a workspace of its own; no logic of its own. |
 | `wz-msvc-runtime` | excluded: binding | The C runtime symbols an MSVC-target library without `std` links in place of Visual Studio's (the memory functions, the stack probe, the DLL entry and the image's initializers it runs, x86's 64-bit helpers): the platform's floor under the pico C library, no protocol runs through it. |

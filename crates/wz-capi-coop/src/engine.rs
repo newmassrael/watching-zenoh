@@ -29,8 +29,6 @@
 //! steps its session, or its read task, is what brings the link back.
 
 use crate::atomic::{AtomicBool, AtomicU8, Ordering};
-#[cfg(feature = "time-base")]
-use alloc::sync::Arc;
 use core::any::Any;
 use core::num::{NonZeroU32, NonZeroU64};
 use core::ops::{Deref, DerefMut};
@@ -877,11 +875,13 @@ pub struct CoopConfig {
     /// many there are, as [`Self::endpoints`] counts its list: each is handed to the open beside
     /// this ([`crate::open_source::OpenEndpoints::groups`]), which keeps it in the group's row.
     pub groups: usize,
-    /// What tells a read that the session's clock moved on, for a clock the program moves (a time
-    /// base it supplies): the open has it wake a wake of the links' stack, which a read waits on
-    /// beside its links and in place of a sleep to its next dial, so the program's word ends the
-    /// wait. `None` for a clock that moves by itself, whose waits the wall bounds. Always `None`
-    /// in a build without `time-base`, whose [`ClockMovesWord`] has no value.
+    /// The time base whose word tells a read that the session's clock moved on, for a clock the
+    /// program moves (a time base it supplies): the open makes the session's watch of it, which
+    /// wakes a wake of the links' stack that a read waits on beside its links and in place of a
+    /// sleep to its next dial, so the program's word ends the wait. The open takes it out of the
+    /// config, the watch being the session's hold of it from then on. `None` for a clock that
+    /// moves by itself, whose waits the wall bounds. Always `None` in a build without
+    /// `time-base`, whose [`ClockMovesWord`] has no value.
     pub clock_moves: Option<ClockMovesWord>,
     /// Which roles of the node stamp with its node clock, and the runtime limits the clock runs
     /// under: the open builds the clock from the session's zid and policy and keeps it in the
@@ -1498,19 +1498,10 @@ pub enum OpenUntil {
     DialBegun,
 }
 
-/// The program's word that a clock it moves has moved on, as a read of this engine waits on it
-/// ([`CoopConfig::clock_moves`]).
+/// What [`CoopConfig::clock_moves`] holds: a hold of the program's time base, whose word that the
+/// clock moved on a read of this engine waits on (`time-base`).
 #[cfg(feature = "time-base")]
-pub trait ClockMoves: Send + Sync {
-    /// Wake `waker` at each word from now on, for as long as this is held; a later watch takes
-    /// the place of an earlier one. The open hands it the waker of its stack's wake.
-    fn watch(&self, waker: core::task::Waker);
-}
-
-/// What [`CoopConfig::clock_moves`] holds: the program's word that a clock it moves has moved on
-/// (`time-base`).
-#[cfg(feature = "time-base")]
-pub type ClockMovesWord = Arc<dyn ClockMoves>;
+pub type ClockMovesWord = wz_node_time::time_base::TimeBaseHold;
 
 /// What [`CoopConfig::clock_moves`] holds in a build without `time-base`: no program moves the
 /// clock, so the type has no value and the field is `None`. Uninhabited rather than left out, so a
@@ -2042,7 +2033,7 @@ fn wait_head<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
 ) -> (u64, Option<LinkWait>) {
     // A clock the program moves, with no wake to carry its word, bounds each wait at a look.
     #[cfg(feature = "time-base")]
-    let moves = state.engine.config.clock_moves.is_some();
+    let moves = state.holds.time.is_some();
     #[cfg(all(not(feature = "time-base"), feature = "threads"))]
     let moves = false;
     #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -7248,8 +7239,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), so the callbacks of
 /// two peers run at once as they do there. Where the faces go to the pool's owners (`owners`),
 /// the pool is as wide as upstream's `ZENOH_RUNTIME` variable names that runtime's threads, else
-/// as the CPUs, and this count is the team's only where its reads lead and follow each other on
-/// the seat.
+/// this count too, whatever the host's CPUs.
 #[cfg(feature = "read-team")]
 pub(crate) const READ_TEAM: usize = 2;
 
@@ -7594,6 +7584,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.make_owed_calls();
     }
 
+    fn now_us(&self) -> u64 {
+        self.owners_now_us()
+    }
+
     fn own_pass(
         &self,
         member: usize,
@@ -7627,16 +7621,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// Name how many threads own faces in the process from here on, before the count the process's
 /// `ZENOH_RUNTIME` variable names, as upstream's names its receive runtime's for the process
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`); `None` leaves it to
-/// the variable's count and else to the CPUs the process may run on. The owners are the
+/// the variable's count and else to two, whatever the host's CPUs. The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
-/// session's; owners made already past a narrower count are given no face more.
-/// A build whose read has no owners names nothing.
+/// session's; owners made already past a narrower count are given no face more. A count past the
+/// owners the build holds (`CONFIG_WZ_LIMIT_MOST_RECEIVE_OWNERS`) is refused and the count named
+/// before is kept. A build whose read has no owners names nothing and refuses nothing.
 #[cfg(feature = "read-team")]
-pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
+pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) -> Result<(), ReadTeamRefused> {
     #[cfg(wz_owners)]
-    owners::PROCESS.name(owners);
+    {
+        owners::PROCESS.name(owners)
+    }
     #[cfg(not(wz_owners))]
-    let _ = owners;
+    {
+        let _ = owners;
+        Ok(())
+    }
+}
+
+/// Why a count of the threads that own faces was refused (`name_read_team`): more than the build
+/// holds owners for, which is refused rather than narrowed to them.
+#[cfg(feature = "read-team")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadTeamRefused {
+    /// The count named.
+    pub named: usize,
+    /// The most owners the build holds.
+    pub most: usize,
+}
+
+#[cfg(feature = "read-team")]
+impl core::fmt::Display for ReadTeamRefused {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "{} threads of the read team named, past the {} this build holds",
+            self.named, self.most
+        )
+    }
 }
 
 /// How long the process's owners of faces look for their faces' input awake before they sleep,
@@ -7683,8 +7705,8 @@ pub fn drive_read_team(
 /// callbacks run at once (`read-team`): where the faces go to owners, the pool's width (the
 /// count `name_read_team` named, else the most where a driver turns the owners
 /// (`drive_read_team`), else the count the `ZENOH_RUNTIME` variable names for the workers of
-/// upstream's receive runtime, read at the process's first open, else the CPUs the process may run
-/// on and never fewer than two); where the team's reads lead and follow each other on the seat, its two
+/// upstream's receive runtime, read at the process's first open, else two, whatever the host's
+/// CPUs); where the team's reads lead and follow each other on the seat, its two
 /// threads; one where the read task is one thread, a build without `read-team` among them, or
 /// every read is made under the session's one lock. Asked of every build, so a program reads the
 /// width without knowing the features it was built with.
@@ -8147,6 +8169,12 @@ struct StateHolds<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// drops it in place, and every table that keeps a key in it. Held for its owner's drop alone:
     /// the session reaches the state through those handles.
     _state: StateHold<FaceRec<C, L, Abi>, Abi>,
+    /// The session's watch of the word that its time base moved on, which the open makes of the
+    /// config's hold (`CoopConfig::clock_moves`) and arms where it lies once the state stands
+    /// whole: the session's hold of the time base its clock reads, so after every other part,
+    /// each of which may hold a copy of the clock. None for a session on the host's clock.
+    #[cfg(feature = "time-base")]
+    time: Option<wz_node_time::time_base::TimeBaseWatch>,
     /// The memory the open reserved for what the session's limits size (`crate::arena`). Last,
     /// so every table lent from it is dropped before it gives its memory back. None where the
     /// tables take their memory on use.
@@ -13291,7 +13319,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "time-base", all(feature = "threads", feature = "query")))]
         {
             #[cfg(feature = "time-base")]
-            if self.engine.config.clock_moves.is_some() {
+            if self.holds.time.is_some() {
                 return None;
             }
             self.engine
@@ -13318,7 +13346,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "time-base", feature = "threads")))]
         let woken = false;
         #[cfg(feature = "time-base")]
-        let moves = self.engine.config.clock_moves.is_some();
+        let moves = self.holds.time.is_some();
         #[cfg(not(feature = "time-base"))]
         let moves = false;
         let wake_most_us = if woken {
@@ -14719,7 +14747,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             feature = "auth-usrpwd",
             feature = "auth-pubkey",
             feature = "handshake-offer",
-            feature = "sample-verdict"
+            feature = "sample-verdict",
+            feature = "time-base"
         ))]
         let mut config = config;
         #[cfg(feature = "handshake-offer")]
@@ -15023,6 +15052,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let port_wake = wake.as_ref().map(|wake| unsafe { PortWakeOwner::of(wake) });
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
+        // The session's watch of its time base's word, made of the config's hold, which the config
+        // lets go of: from here the watch is the session's hold (`StateHolds::time`).
+        #[cfg(feature = "time-base")]
+        let time = config
+            .clock_moves
+            .take()
+            .map(|hold| wz_node_time::time_base::TimeBaseWatch::new(&hold));
         #[cfg(all(feature = "threads", feature = "query"))]
         // SAFETY: the ledger is a field of the session's state declared before its wake
         // (`EngineHalf::wake`), and a local declared after it until it is written there.
@@ -15380,6 +15416,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.session_time).write(session_time);
             #[cfg(feature = "link-admission")]
             addr_of_mut!((*at).holds._admission).write(admission);
+            #[cfg(feature = "time-base")]
+            addr_of_mut!((*at).holds.time).write(time);
         }
         // SAFETY: the state is written whole at its place above and nothing else of the lock's place
         // is; the lock is made where it stays, in the engine's place.
@@ -15551,6 +15589,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "link-admission")]
                             _admission: _,
                         _state: _,
+                        #[cfg(feature = "time-base")]
+                            time: _,
                         #[cfg(not(wz_on_use))]
                             arena: _,
                     },
@@ -15719,14 +15759,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // base's watch, armed once the session's state stands whole: no refusal of the open after
         // it lets the wake go while the time base holds a clone of its waker.
         #[cfg(feature = "time-base")]
-        if let (Some(moves), Some(wake)) = (
-            core.engine.config.clock_moves.as_ref(),
-            core.engine.wake.as_ref(),
-        ) {
-            // SAFETY: the word lies in the config, a field of the state declared before its wake,
-            // and the watch it keeps returns from its drop once the time base holds no clone of
-            // the waker (`wz_node_time::time_base::TimeBaseWatch`).
-            moves.watch(unsafe { wake.waker() });
+        if let (Some(moves), Some(wake)) = (core.holds.time.as_ref(), core.engine.wake.as_ref()) {
+            // SAFETY: the state's drop has the watch watch a waker of no wake before it lets the
+            // wake go, and the watch returns from that once the time base holds no clone of this
+            // waker (`wz_node_time::time_base::TimeBaseWatch`).
+            let waker = unsafe { wake.waker() };
+            // SAFETY: the watch lies where the state holds it, which it leaves only by the state's
+            // drop, in place (`open::let_go_state`).
+            unsafe { core::pin::Pin::new_unchecked(moves) }.watch(waker);
         }
         // SAFETY: `Session::reader_wake` is let go of by the session's drop before the engine's
         // state, which holds the wake.
@@ -16241,7 +16281,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Note the site of each take of the session's lock from here (`on`), or no more, keeping
-    /// what was noted: what the listener's measurement of its fan-in reads (`listen_host`).
+    /// what was noted: what the listener's measurements of its fan-in read (`tests::listen`,
+    /// `tests::listen_host`).
     #[cfg(all(
         test,
         feature = "std",
@@ -16987,7 +17028,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
-    // Read only by the face-locks form's cost of a round trip (`tests::listen_host`, `std`), so
+    // Read only by the face-locks form's costs of a round trip (`tests::listen`, `std`), so
     // compiled where it is.
     #[cfg(all(
         test,
@@ -19102,14 +19143,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             joined: None,
         };
         let mut cursor = 0;
-        // What the last get handed held, given back under the next hold the walk takes.
-        let mut lent = None;
         loop {
             let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut core.0.app);
-            if let Some(held) = lent.take() {
-                tables.give_held_back(held);
-            }
             let Some(mut taken) = tables.take_get(picked, &mut cursor, at_deadline, &mut ending)
             else {
                 break;
@@ -19142,14 +19178,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // What it held, then its timeout, by the end's walk of the one hand-out, from its row
             // in hand or through the call begun where one of it ran.
             self.call_pinned(None, true, pinned::Walk::Ended(&mut taken), false);
+            // What it held is given back where it lies, with no lock taken for it: the next hold
+            // that holds a reply fills its rows.
+            // SAFETY: the rows lie apart from the tables (the assertion above), which stand while
+            // the session does, and the hand-out read them for the last time.
+            unsafe { taken.held.give_back() };
             // Unjoined, the call that ends last lets the row go.
             if after_calls {
                 self.let_go_when_joined(joined, |tables| {
                     tables.release_get(taken.handle).map(get_callback::<Abi>)
                 });
-            }
-            if !taken.held.is_empty() {
-                lent = Some(taken.held);
             }
             if !taken.more {
                 break;
@@ -19167,15 +19205,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if ended_walk {
                 self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
             }
-        }
-        // What the last get handed held goes back under a hold of its own; a session closed
-        // meanwhile keeps its tables standing still, and takes the rows back.
-        if let Some(held) = lent {
-            #[cfg(test)]
-            if ended_walk {
-                self.takes.ended_walk_holds.fetch_add(1, Ordering::Relaxed);
-            }
-            tables_mut(&mut self.lock().0.app).give_held_back(held);
         }
     }
 
@@ -26696,28 +26725,13 @@ mod port_wake_tests {
 #[cfg(all(test, feature = "std", feature = "time-base", unix))]
 mod clock_moves_tests {
     use super::*;
-    use core::task::Waker;
-    use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
     use wz_runtime_coop::faces::wait_rows;
     use wz_runtime_posix::host;
 
-    /// A program's word as a test tells it: the waker the open watched with, woken by `tell`.
-    #[derive(Default)]
-    struct Word(StdMutex<Option<Waker>>);
-
-    impl Word {
-        fn tell(&self) {
-            if let Some(waker) = self.0.lock().unwrap().as_ref() {
-                waker.wake_by_ref();
-            }
-        }
-    }
-
-    impl ClockMoves for Word {
-        fn watch(&self, waker: Waker) {
-            *self.0.lock().unwrap() = Some(waker);
-        }
+    /// A program's time that stands at zero: the test moves no time, it only says that it did.
+    unsafe extern "C" fn stands(_context: *mut core::ffi::c_void) -> u64 {
+        0
     }
 
     /// A read on a moved clock that sleeps five seconds to its next dial waits on the stack's
@@ -26732,16 +26746,26 @@ mod clock_moves_tests {
     fn a_wait_for_the_next_dial_ends_at_the_word_that_the_clock_moved() {
         // Made before the word, so the word's clone of its waker goes first.
         let wake = host::Waits.wake().expect("the host makes a wake");
-        let word = Arc::new(Word::default());
-        let moves: ClockMovesWord = word.clone();
-        // SAFETY: `moves` and `word` are declared after `wake`, so they let go of the clone
-        // first, and the thread that tells the word is joined before the test ends.
-        moves.watch(unsafe { wake.waker() });
+        // SAFETY: the time base reads no context, and its storage is never taken back.
+        let word: ClockMovesWord = unsafe {
+            wz_node_time::time_base::over_calls(
+                Box::leak(Box::new(wz_node_time::time_base::TimeBaseStorage::new())),
+                core::ptr::null_mut(),
+                stands,
+                None,
+            )
+        }
+        .expect("a storage of its own");
+        let moves = core::pin::pin!(wz_node_time::time_base::TimeBaseWatch::new(&word));
+        // SAFETY: `moves` is declared after `wake`, so it lets go of the clone first, and the
+        // thread that tells the word is joined before the test ends.
+        let waker = unsafe { wake.waker() };
+        moves.as_ref().watch(waker);
         let (most_us, beside) = wake_beside(5_000_000, true, Some(wake.on()));
         let mut rows = WaitRows::from(beside.into_iter().collect::<alloc::vec::Vec<_>>());
         let telling = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
-            word.tell();
+            word.advanced();
         });
         let started = Instant::now();
         wait_rows(&host::Waits, &mut rows, Some(most_us), |_| {

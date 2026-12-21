@@ -1,8 +1,10 @@
 # The shared-memory transport
 
+Status: reference, 2026-12-14.
+
 How a payload in shared memory crosses a link of wz without its bytes being copied: the contract
 upstream's transport keeps at the pin, the state machine and the wire wz carries it with, the rules
-by which it falls back to the bytes, the build switches, what is built today, and the stages left.
+by which it falls back to the bytes, the build switches, what is built, and the stages it was built in.
 The summary of the slice in the API seam is `docs/zenoh-api-on-the-engine.md`, Z7t; this note is the
 design it points at. Every upstream reference is written `path` @ `needle` against the pinned tree.
 
@@ -287,105 +289,62 @@ and the decision they copy by is one.
 
 ## 6. One shared-memory system per process
 
-The process holds two implementations of upstream's segment protocol: the family crate `zenoh-shm`,
-whose types the application holds, and the engine's (`shm_provider`, `shm_backend`,
-`shm_posix_backend`, `posix_shm`, the segment watchdog of `shm_watchdog`), which the C ABI
-allocates from. They agree on the segments, the metadata slots, the reference counts and the
-descriptor, so a buffer of either is carried by the engine through the seams of section 2 and never
-converted. That is correct, and it is still two of everything: two metadata storages and two
-watchdogs in a process that uses both APIs, and every repair of the protocol (a reference count, a
-generation check, a watchdog race) to be made twice. The reader is already one (step 2 below).
+The process holds one implementation of upstream's segment protocol, and it is `zenoh-shm`: its
+segments, metadata, watchdog, providers, reader and client storage. That crate carries upstream's
+name and surface and is the one an application and an ecosystem crate link (one crate per package
+name in a graph). Two implementations that agree on the segments, the metadata slots, the reference
+counts and the descriptor would be correct, and still two of everything: two metadata storages and
+two watchdogs in a process that uses both APIs, and every repair of the protocol (a reference count,
+a generation check, a watchdog race) made twice.
 
-The structure this ends in is upstream's own: one implementation of segments, metadata, watchdog,
-provider, reader and client storage in the process, and it is `zenoh-shm`, because that crate carries
-upstream's name and surface and is the one an application and an ecosystem crate link (one crate per
-package name in a graph). The transport keeps what upstream keeps in its transport and not in
-`zenoh-shm`: the auth segment, the handoff counters and the relay pass. The engine's seams
-(`ShmSendBuffer`, `ShmResolver`) then have one implementation each, over `ShmBufInner` and
-`ShmReader`, owned by the engine behind `transport-shm`; the top crate's adapter becomes that
-implementation, and the C ABI's provider (`z_shm_provider_*`) becomes `ShmProvider` over the POSIX
-backend, as zenoh-c's is. The cooperative and MCU engines carry no shared memory and are untouched.
+The transport keeps what upstream keeps in its transport and not in `zenoh-shm`: the auth segment,
+the handoff counters and the relay pass. The engine's seams have one implementation each, owned by
+the engine behind `transport-shm`: `ShmBuffer` (`wz_shm_host::shm_buffer`) is the one
+`ShmSendBuffer`, its reservation the one `ShmReservation`, and `ShmReaderResolver`
+(`wz_shm_host::shm_reader`) the one `ShmResolver`. The cooperative and MCU engines carry no shared
+memory.
 
-The order, each step landing whole with its tests:
+- **The reader.** `zenoh-shm`'s `ShmReader` over a `ShmClientStorage` reads for the engine, the
+  C ABI and the top crate; a session not given a storage reads through the process's global one. The
+  generation is checked before the header is touched, the reference is given back on every failure
+  once it is the reader's, and a release stops at zero. A segment a reader maps, data or metadata,
+  is held by the buffers that point into it; the reader's table finds it by a `Weak` and keeps by
+  itself only the last ones used, sixteen by default (`crates/wz-zenoh-shm/src/segment_cache.rs`).
+  Whether another process's provider lives is not something a reader can observe without a liveness
+  protocol the wire does not carry; whether a buffer of the segment is held is, and a gone provider
+  sends no new descriptor, so its segment goes with the last buffer once it leaves the recent set.
+- **The provider.** A `z_shm_provider_*` is `zenoh-shm`'s `ShmProvider` over the POSIX backend or
+  over a C program's callbacks (`ForeignBackend` implements `zenoh-shm`'s backend trait), as
+  zenoh-c's `CSHMProvider` is, its policies zenoh-c's compositions of upstream's, and the C ABI's
+  providers share one boxed backend (`ShmProvider<DynBackend>`). `IssuedBuffer` owns a buffer a
+  provider issued (what the C ABI's chunks, the engine's sessions and their tests publish), and the
+  relay pass holds a received chunk as a `ShmBuffer`. The auth segment is `zenoh-shm`'s
+  `StructInSHM`, as upstream's transport makes it, and the transmit handoff keeps a sent chunk
+  confirmed with `ShmBufHardRef` until its receiver acknowledges it.
+- **Three behaviours upstream's provider lacks**, two of them repairs of `zenoh-shm`: a blocking
+  policy fails where nothing is outstanding (the original waits for ever), a pool refuses to map a
+  chunk it did not issue (the original's later collection would corrupt its allocator), and a
+  provider stays with the process while a receiver holds one of its buffers (`IssuedBuffer`;
+  upstream's provider reclaims every slot it issued when it drops, which turns a descriptor in
+  flight stale).
+- **The watchdog.** A holder confirms through `zenoh-shm`'s confirmator and a provider's slots are
+  validated by its validator, the sender's hold of a chunk until it is acknowledged included. What
+  the transport runs beside them is one reactor in `shm_buffer`, started by the first transmit
+  handoff or kept provider and ended, its thread joined, when the last of them goes, at the
+  validator's interval: the poll of the handoff counters and the release of a provider kept for a
+  receiver in another process. A provider kept for a receiver in this process goes the moment that
+  receiver lets go.
+- **The top crate** keeps the holder of an application's buffer (its slice of a `ZBytes`, handed
+  back to a receiver of the session as itself through the engine's `SharedView`) and asks for the
+  engine's `transport_copy` for the implicit optimisation.
 
-1. Measure what each system holds in a process (threads, segments created, lines, the C images'
-   sizes with shared memory), so that the result can be compared.
-   Measured on 2026-11-26 at the tree before step 2 (one build host, `cargo build --profile ship -p
-   wz-capi-c` with and without `zenoh-c-shared-memory`, `size -A`): the C library's `.text` is
-   8,790,752 bytes and 9,131,760 with the shared-memory arm (total 11,556,494 and 11,998,520). The
-   engine's half is 5,196 lines (`shm_provider` 3,538, `shm_posix_backend` 497, `shm_backend` 447,
-   `shm_clients` 330, `shm_watchdog` 304, `posix_shm` 80), `zenoh-shm` 6,970. A process that uses
-   both APIs runs three threads for them: the engine's watchdog, one thread that confirms and
-   validates (`shm_watchdog`), and `zenoh-shm`'s confirmator and validator, a periodic task each;
-   each system creates its own metadata segments. After step 2, by the same command, the arm's
-   `.text` is 9,267,456 (+135,696): `zenoh-shm`'s reader is linked beside the engine's provider,
-   allocator and watchdog until steps 3 and 4 take those out.
-2. The reader: the engine's resolver becomes `ShmReader` over `ShmClientStorage`; `shm_clients` goes.
-   Landed: `wz_shm_host::shm_reader` is the one `ShmResolver`, the engine's, the C ABI's and the
-   top crate's, and a session not given a storage reads through the process's global one. The
-   repairs the engine's reader had are made in `zenoh-shm`'s: the generation is checked before the
-   header is touched, the reference is given back on every failure once it is the reader's, and a
-   release stops at zero. One was not at first: the reader kept a data segment it mapped for the life
-   of its storage, as upstream's does, where the engine's let go of the segment of a provider that was
-   gone. Paid on 2026-11-27, by ownership rather than by watching providers: a segment a reader maps,
-   data or metadata, is held by the buffers that point into it, the reader's table finds it by a
-   `Weak`, and the table keeps by itself only the last ones used, sixteen by default
-   (`crates/wz-zenoh-shm/src/segment_cache.rs`). Whether another process's provider lives is not
-   something a reader can observe without a liveness protocol the wire does not carry; whether a
-   buffer of the segment is held is, and a gone provider sends no new descriptor, so its segment goes
-   with the last buffer once readers of others have pushed it out of the recent set.
-3. The provider: the C ABI allocates from `ShmProvider`; `shm_provider`'s allocator, `shm_backend`,
-   `shm_posix_backend` and `posix_shm` go.
-   Landed: a `z_shm_provider_*` is `zenoh-shm`'s `ShmProvider` over the POSIX backend or over a C
-   program's callbacks (`ForeignBackend` implements `zenoh-shm`'s backend trait), as zenoh-c's
-   `CSHMProvider` is, and its policies are zenoh-c's compositions of upstream's. The engine keeps
-   `shm_buffer`: `IssuedBuffer`, the owner of a buffer a provider issued (what the C ABI's chunks,
-   the engine's sessions and their tests publish), and `ShmBuffer`, the one send buffer over a
-   `ShmBufInner`, which the relay pass now holds a received chunk with as well. The auth segment
-   is `zenoh-shm`'s `StructInSHM`, as upstream's transport makes it, and the transmit handoff
-   keeps a sent chunk confirmed with `zenoh-shm`'s `ShmBufHardRef` until its receiver
-   acknowledges it. The engine's segment watchdog lost every user with the engine's segments, and
-   went in this step; its thread is left with the poll of the handoff counters (step 4).
-   Three behaviours of the engine's provider that upstream's lacks are kept, two of them as
-   repairs of `zenoh-shm`: a blocking policy fails where nothing is outstanding (the original
-   waits for ever), a pool refuses to map a chunk it did not issue (the original's later
-   collection would corrupt its allocator), and a provider stays with the process while a
-   receiver holds one of its buffers (`IssuedBuffer`; upstream's provider reclaims every slot it
-   issued when it drops, which turns a descriptor in flight stale).
-4. The watchdog: the segment watchdog of `shm_watchdog` goes in favour of `zenoh-shm`'s confirmator
-   and validator; the poll of the handoff counters stays, it is the transport's.
-   Landed: `shm_watchdog` is gone. A holder confirms through `zenoh-shm`'s confirmator and a
-   provider's slots are validated by its validator, the sender's hold of a chunk until it is
-   acknowledged included (`ShmBufHardRef`). What the transport runs beside them is one reactor
-   in `shm_buffer`, started by the first transmit handoff or kept provider and ended, its thread
-   joined, when the last of them goes, at the validator's interval: the poll of the handoff
-   counters and the release of a provider kept for a receiver in another process. A provider kept for a receiver in this process goes the moment that
-   receiver lets go, without the reactor.
-5. The adapter of the top crate folds into the engine's implementation.
-   Landed: the engine's `ShmBuffer` is the one `ShmSendBuffer` (and its reservation the one
-   `ShmReservation`) and `ShmReaderResolver` the one `ShmResolver`. The top crate keeps the
-   holder of an application's buffer (its slice of a `ZBytes`, handed back to a receiver of the
-   session as itself through the engine's `SharedView`) and asks for the engine's
-   `transport_copy` for the implicit optimisation; its own send buffer, reservation, view storage
-   and copy went. S6 is landed.
-   Measured on 2026-11-27 by the command of step 1, on one build host, main `f5a045229` against
-   the same main with steps 3 to 5: the C library's `.text` is 8,776,704 without the
-   shared-memory arm on both (`zenoh-shm` is not linked there), and 9,254,592 against 9,289,296
-   with it (+34,704). The engine's half lost 7,131 lines and gained 1,922 (`shm_buffer`, the C
-   ABI's provider over `zenoh-shm`); the text grows because `zenoh-shm`'s provider is generic
-   over its backend and its allocation policies, and the C ABI instantiates zenoh-c's five
-   policy compositions over two backends, where the engine's provider was one type.
-   Measured again on 2026-11-27 by symbol, that guess was wrong: the second backend's provider was
-   5,550 bytes beside the pool's 3,537, and most of the growth is `zenoh-shm`'s own reader,
-   subscription and watchdog. The C ABI's providers now share one boxed backend
-   (`ShmProvider<DynBackend>`), and the reader's table of mapped segments, which the paid debt
-   above made, is a short list rather than three search trees (13,842 bytes of text down to
-   2,156): the arm reads 9,274,704 against 9,288,720 on main `9136bec74` by step 1's command
-   (-14,016).
+Measured on 2026-11-27 (one build host, `cargo build --profile ship -p wz-capi-c` with and without
+`zenoh-c-shared-memory`, `size -A`): the C library's `.text` is 8,776,704 bytes without the
+shared-memory arm (`zenoh-shm` is not linked there) and 9,274,704 with it, most of the arm being
+`zenoh-shm`'s own reader, subscription and watchdog.
 
-`wz-runtime-tokio` then depends on `crates/wz-zenoh-shm`, which the layer gates allow (it is a crate
-below the top crate, not the top crate), and the capability-cost budgets of the C images with shared
-memory are measured again in the step that moves them.
+`wz-runtime-tokio` depends on `crates/wz-zenoh-shm`, which the layer gates allow (it is a crate
+below the top crate, not the top crate).
 
 ## 7. Stages
 
@@ -396,7 +355,7 @@ memory are measured again in the step that moves them.
 | S3 | a reply of a queryable a node hosts as the buffer (`send_hosted_replies`): the chunk is adopted into the relay pass and the response names its descriptor (`QueryReply::into_response_naming`), as `publish_shm_with` does for a put, so that each face is sent the descriptor or the bytes; the node's own get is handed the buffer (`ReplyRead`) | landed |
 | S4 | the implicit optimisation of a query's value and of a reply, by `messages` (`Promoter::lists`), with the copy the transport's so that a receiver of the session itself is handed the bytes (section 4); a put takes the same path, in one publication where it took two | landed |
 | S5 | an error reply in shared memory | decided: its bytes, section 4, rule 7 |
-| S6 | one shared-memory system per process (section 6) | landed: steps 2 to 5 |
+| S6 | one shared-memory system per process (section 6) | landed |
 | S7 | the cross-implementation differential over TCP (`conformance/differential-shm/tests/zenoh_transport_shm.rs`): sessions of both crates in one process, each pair of crates with either one listening, as a peer and as a router (a wz listener is a node, a wz dialler the registry), each direction, for a put, the value of a get and a reply, held equal to what two upstream sessions hand each other, with shared memory off on the dialler as the control (the bytes) | landed |
 | S7g | the same differential over a multicast group, for a put between two members that join it, two peers and a router with a peer each way (a wz router there is a node, a wz peer the registry): each pair of crates held equal to two upstream members with the sender's shared memory on and off, and the member without shared memory (section 1.2) held by name, upstream's handed no data and wz's handed nothing | landed |
 | S8 | a session in router mode with shared memory: it offers shared memory and reads a descriptor as its configuration says, as every other session of the top crate does (`Engine::open`), since upstream's transport manager makes its shared-memory context whatever the mode (`io/zenoh-transport/src/manager.rs` @ `let shm_context = ShmContext::new(self.shm, self.shm_reader)?;`) | landed |

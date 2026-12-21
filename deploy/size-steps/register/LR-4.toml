@@ -1,5 +1,5 @@
 title = "the batch a session advertises one body"
-design = "docs/design/d6-one-lock.md"
+design = "docs/design/one-lock.md"
 section = "14.4"
 status = "folded"
 into = ["LR-1"]

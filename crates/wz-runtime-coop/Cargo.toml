@@ -669,6 +669,10 @@ switchboard = ["dep:wz-session-core", "wz-session-core/switchboard"]
 # profile's, so it takes `alloc` and the unicast session. What the program does not take of a
 # frame stays in the link's send ring (`keeps-rest`), the one place it is kept.
 app-link = ["session-unicast", "alloc", "keeps-rest", "wz-session-core/app-link"]
+# The program's time base (`wz-node-time`'s `time_base`) as the clock the bounded waits of the links
+# over the program's transport count on (`app_link::LinkClock`): a copy that holds none of it. Off,
+# no program moves the clock, the links' waits count on the wall clock and the type has no value.
+time-base = ["dep:wz-node-time", "wz-node-time/time-base", "wz-node-time/host-sync"]
 
 # The transport of a session as an engine over the faces holds it (`transport::TransportState`),
 # beside its links: the ports it listens on (`listen`), its say on a second link to a node it
@@ -804,6 +808,9 @@ wz-host-sync = { path = "../wz-host-sync", optional = true }
 # generated unit names it through the forge runtime alone (`sce_forge_runtime::portable`), so
 # every crate that includes a pool depends on that runtime. No allocator and no default features.
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime", default-features = false }
+# The program's time base, which the links over the program's transport count their waits on
+# (`time-base`).
+wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
 
 # The reference count of the heap forms on a core without compare-and-swap (`atomic::Arc`, pulled
 # by `alloc`): a core that has it counts with `alloc::sync::Arc`, so no other target names it.
@@ -832,6 +839,8 @@ wz-platform = { path = "../wz-platform" }
 # that stands in for zenoh-c; and a stream link leaves a batch in its ring for later, which a
 # ring does only past one batch or through `test-doors`.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection", "tcp-mss-batch", "test-doors"] }
+# A program's time base the tests count the links' waits on, in every build of them.
+wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-base"] }
 
 [lints]
 workspace = true

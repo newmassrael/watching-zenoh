@@ -37,6 +37,21 @@ pub fn held_rows() -> ProcessRows {
     }
 }
 
+/// The rows the process's machines are lent, for the creator of one, so that none is stated after
+/// it: the process's snapshot, taken, where the build holds one (`process-runtime`), and the
+/// build's values where it holds none. A build holds none where no door of it states the limits,
+/// as zenoh-pico's are its build's constants alone.
+pub fn taken_rows() -> ProcessRows {
+    #[cfg(feature = "process-runtime")]
+    {
+        snapshot::take()
+    }
+    #[cfg(not(feature = "process-runtime"))]
+    {
+        ProcessRows::BUILD
+    }
+}
+
 /// How many rows each machine of the process holds, lent from a runtime's limits under the build's
 /// values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -549,6 +564,21 @@ mod tests {
         E2eSupervisedStreams, LinkInterfaceNameBytes, LinkInterfaces, MessageCatalogEntries,
         SupervisionCheckpoints,
     };
+
+    /// The rows a creator of a machine reads are the process's, taken: a statement after them is
+    /// refused and the rows held stay. Turned red by a `taken_rows` that reads the snapshot without
+    /// taking it, after which a statement would still change the rows of machines already made.
+    #[cfg(feature = "process-runtime")]
+    #[test]
+    fn the_rows_a_creator_reads_are_taken_so_no_statement_follows() {
+        let rows = taken_rows();
+        assert_eq!(rows, held_rows());
+        assert_eq!(
+            snapshot::state(&RuntimeLimits::defaults()),
+            Err(snapshot::StateRefused::Taken)
+        );
+        assert_eq!(held_rows(), rows, "the rows held stay");
+    }
 
     /// With nothing stated every machine holds the build's rows.
     #[test]
