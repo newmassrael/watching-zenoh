@@ -262,6 +262,14 @@ pass reads it again; `reply_behind_owed`'s own hold goes. A loss between the two
 reply is another thread's, which no order puts before the reply. Measured: a get 53 to 52 (51 in
 A).
 
+The rest of ML-5 is not taken now. A reply's read of its row with no lock needs the row to stay
+where it was taken, and the table is a `BoundedVec` whose storage grows on use where the session
+takes its memory on use (`wz_on_use`): there the rows move as it grows, so that form would keep
+its hold beside the lock-free read of the forms whose rows are fixed, two bodies of one read. The
+first read of `write_owed` cannot be handed in from `keep_final` either: `write_owed` is the one
+writer of its place under the place's send place, and a Final read outside it may have left by
+the time it is sent.
+
 ### 8.2 ML-6: the watches walked in the section a word wakes in
 
 `zext_time_base_advanced` took the lock of the time base's waits and watches (`TimeBase::wake`,
