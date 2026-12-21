@@ -2455,7 +2455,9 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
 
     /// The live row `handle` names with the head its slot keeps beside it, `lend` what the table's
     /// set lends it: [`SlotsRef::get_headed`] of [`Self::lend_ref`] in one call, through the body
-    /// [`Self::get_in`] reads by.
+    /// [`Self::get_in`] reads by. Out of line as that is, so each lookup of a table that keeps a
+    /// head is a call of three arguments.
+    #[inline(never)]
     pub fn get_headed_in(
         &self,
         lend: SlotsLend<T, N, P, H>,
