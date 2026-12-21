@@ -1,5 +1,5 @@
 title = "the end of a get one step of L3 and one loop of the engine"
-design = "docs/design/f5-get-one-row.md"
+design = "docs/design/get-as-one-session-row.md"
 section = "4"
 status = "branch"
 branch = "sz-f6"

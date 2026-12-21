@@ -1,8 +1,10 @@
 # Router table limits
 
-Status: design, 2026-12-08. The first four units (section 7) are built: the three declaration
-planes, the future interests, the index of a numbering face's ids and the admin space leaf that
-reads them.
+Status: reference, 2026-12-08.
+
+The limits a routing node holds its declaration tables to, and how a refusal is counted and read.
+Built: the three declaration planes, the future interests, the index of a numbering face's ids and
+the admin space leaf that reads them; `deploy/wz-config.toml` owns the limits.
 
 ## 1. What is bounded, and why
 
@@ -17,13 +19,13 @@ number to hold an MCU build's tables to.
 wz states one limit per table. Past it the declaration is refused and the refusal is counted; nothing
 is dropped silently. The default keeps zenohd's behaviour.
 
-| Table | Limit | Unit |
-|---|---|---|
-| faces | `MAX_FACES` (no new limit) | built: the face table is filled only after the link is admitted, and admission holds `MAX_FACES` (`link_admission::admitted_links`) |
-| subscribers | `ROUTER_MAX_SUBSCRIBERS` | first |
-| queryables | `ROUTER_MAX_QUERYABLES` | first |
-| liveliness tokens | `ROUTER_MAX_TOKENS` | first |
-| future interests | `ROUTER_MAX_INTERESTS` | second |
+| Table | Limit |
+|---|---|
+| faces | `MAX_FACES` (no new limit): the face table is filled only after the link is admitted, and admission holds `MAX_FACES` (`link_admission::admitted_links`) |
+| subscribers | `ROUTER_MAX_SUBSCRIBERS` |
+| queryables | `ROUTER_MAX_QUERYABLES` |
+| liveliness tokens | `ROUTER_MAX_TOKENS` |
+| future interests | `ROUTER_MAX_INTERESTS` |
 
 ## 2. The limits
 
@@ -125,18 +127,15 @@ the planes out: one whose session holds no router tables states none. The planes
 from a view of the tables (`RouterTableLimitsView`), so they are what the tables hold when the GET
 arrives. The read permission refuses it as it refuses every admin leg.
 
-## 7. Units
+## 7. What has no limit of its own
 
-1. Built. The three declaration limits, the gate in `declare_subscriber`, `declare_queryable`,
-   `declare_token` and the answered-token path, the per-plane counts and their read.
-2. Built. `ROUTER_MAX_INTERESTS`, the gate in `respond_to_interest` (section 5) and its count.
-3. Built. The index of a numbering face's ids (`MeshDeclaredIds`), held to the plane's limit apart
-   from the rows (section 3), with a count per plane kept as it is written.
-4. Built. The admin space leaf of section 6, answered by the hosts that hold a router's tables
-   (the `zenoh` facade's node, the demo's router and peer).
-5. What a face was told under a future interest (the declarations the store keeps per face so that
-   a withdrawal is told under the same id) is as many as the declarations its interests matched,
-   so it is bounded by the declaration limits times the faces, not by a limit of its own.
+The gate sits in `declare_subscriber`, `declare_queryable`, `declare_token`, the answered-token
+path and `respond_to_interest`; the admin space leaf is answered by the hosts that hold a router's
+tables (the `zenoh` facade's node, the demo's router and peer).
+
+What a face was told under a future interest (the declarations the store keeps per face so that a
+withdrawal is told under the same id) is as many as the declarations its interests matched,
+so it is bounded by the declaration limits times the faces, not by a limit of its own.
 
 ## 8. What the tests assert
 

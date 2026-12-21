@@ -1,5 +1,5 @@
 title = "a held reply kept as its Response, read by the one reader"
-design = "docs/design/f5-get-one-row.md"
+design = "docs/design/get-as-one-session-row.md"
 section = "4"
 status = "not-started"
 families = ["query"]

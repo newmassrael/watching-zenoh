@@ -1,5 +1,7 @@
 # Moving the values of one comparison target out of wz, point by point
 
+Status: in progress, 2026-12-17.
+
 The neutral-basis audit (`docs/design/neutral-basis.md`) classes some values and behaviours of wz
 `target`: their only basis is one comparison target. Each leaves wz through an extension point of
 `docs/design/package-extension-points.md` (the face, its `Package` trait, a policy value
@@ -22,7 +24,7 @@ conformance vectors, which `scripts/lib/wz_config.py --write` rewrites.
 |---|---|---|---|---|
 | Gap verdict and the state of a declaration sync | `reliable-gap-reconnect` `off` and `always`; the session's note of the peer's sync (begun, settled, last progress), read through a view | the values `until-declarations-synced` and `until-declarations-synced-when-begun`; the limits `DECLARATION_SYNC_RX_NO_PROGRESS_MS`, `DECLARATION_SYNC_RETRY_INTERVAL_MS`, `DECLARATION_SYNC_TX_NO_PROGRESS_MS` | session-core `declaration_sync.rs`, `sn.rs`, `multicast_rx.rs`, `drive.rs`, `lease.rs`, `session_actions.rs` (the note's bits `SYNC_ACCEPTED`, `SYNC_BEGUN`, `SYNC_QUIET` and `note_declaration_progress` leave with the item's own state), `replay_pacing.rs` (retry and no-progress), `limits.rs`, `caps.rs`; tests in capi-coop `gap_after_sync.rs`, `group.rs`, runtime-tokio `session_fsm_driver_loop.rs`, which move into the package's crate with the values (the quiet-window and the jump-before and jump-after cases), wz keeping the tests of `off` and `always` | `fn gap_verdict(sync: DeclarationSync) -> GapVerdict`, `const SYNC_WATCH: Option<SyncWatch>` (section 4 there) |
 | Turn accounting of a paced sync | `declaration-sync-pacing` and its burst and interval | `declaration-sync-final-in-burst` `on` (the policy becomes `off` or `package`) | session-core `replay_pacing.rs`; test capi-coop `declaration_pace.rs` (`a_paced_link_counting_the_final_in_a_burst_is_told_it_alone_a_turn_later`, which moves with the value) | `fn final_counts_in_burst() -> bool` |
-| Key names by a dictionary | every form of `key-wire-form` (`declared`, `shared`, `literal`, `on-use`) and the numbers a link's form is kept by; the per-endpoint choice of a form (`zext/key-ids/links`); the agreement of a dictionary per link at open, its refusals and the Init's digest; the reading of a received id by the agreed dictionary; the build-time table (`static-key-ids`) as a mechanism | which form a deployment runs and which keys its table holds: values of the package's profile (`zext/key-ids` in its documents, its session-profile row); the table of keys made at build time, today read from a list (`WZ_STATIC_KEY_IDS`, `wz_config.py --static-key-ids`), comes from the package's crate | the build-time table: session-core `static_key_ids.rs` and its generated `static_key_ids/*_generated.rs`; capi-coop `engine/push/put.rs`; `scripts/lib/wz_config.py` (`--static-key-ids`) | `const KEY_IDS: &[(u16, &str)] = &[]`, its Init digest a `const` |
+| Key names by a dictionary | every form of `key-wire-form` (`declared`, `shared`, `literal`, `on-use`) and the numbers a link's form is kept by; the per-endpoint choice of a form (`zext/key-ids/links`); the agreement of a dictionary per link at open, its refusals and the Init's digest; the reading of a received id by the agreed dictionary; the build-time table (`static-key-ids`) as a mechanism | which form a build runs and which keys its table holds: values of the package's profile (`zext/key-ids` in its documents, its session-profile row); the table of keys made at build time, today read from a list (`WZ_STATIC_KEY_IDS`, `wz_config.py --static-key-ids`), comes from the package's crate | the build-time table: session-core `static_key_ids.rs` and its generated `static_key_ids/*_generated.rs`; capi-coop `engine/push/put.rs`; `scripts/lib/wz_config.py` (`--static-key-ids`) | `const KEY_IDS: &[(u16, &str)] = &[]`, its Init digest a `const` |
 | Liveliness interest without keys | `liveliness-interest-keyexprs` `ask` | `omit` | session-core `interest_build.rs`, `shared_key_ids.rs`, `policy.rs`; tests capi-coop `liveliness.rs`, `shared_key_ids.rs`, capi-pico `pico_defaults_on_the_wire.rs` | `fn liveliness_interest_asks_keys() -> bool` |
 | Link tie order (moved) | `link-tie-order` `zid-number`; the tie rule itself (the link the lower zid dialled is kept) | `zid-bytes` | none: the value `package` is read in session-core `link_admission.rs` (`Ranks::by`) | `const ZID_ORDER: Option<ZidOrder> = None` |
 | Retraction names (moved) | `retraction-naming` `none` and `declared`; composing a key's whole text from a declaration (`whole_key`), which `on-use` reads too | `whole` | none: the value `package` is read in session-core `session_actions.rs` (`retraction_name`) | `const RETRACTION_NAME: Option<RetractionNamer> = None` |
@@ -50,7 +52,7 @@ conformance vectors, which `scripts/lib/wz_config.py --write` rewrites.
    the negotiated dictionary of the 2026-12-15 ruling, which serves any dictionary.
 4. **Key forms stay a mechanism** (coordinator, 2026-12-16): reading and writing each form, per
    session and per endpoint, stays in wz, each form with its basis (an upstream citation or the
-   general use the protocol permits); which form a deployment runs and which keys its dictionary
+   general use the protocol permits); which form a build runs and which keys its dictionary
    holds are values of the package's profile. So the key point is the build-time table alone.
 
 Tests of the key forms stay with the forms. Their names say what the forms do in wz's words: the
@@ -61,7 +63,7 @@ names a row of a table of fixed length, not the profile.
 
 | Value | Basis |
 |---|---|
-| `TX_NO_PROGRESS_WINDOW_US` default 5000000 | upstream: the whole wait of a blocking message, `commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`, so a session that states no window gives a message up when upstream would; the 1 s window a deployment runs is a row of its profile, and the link-policy rows R1 and R3 state it |
+| `TX_NO_PROGRESS_WINDOW_US` default 5000000 | upstream: the whole wait of a blocking message, `commons/zenoh-config/src/defaults.rs` @ `wait_before_close: 5000000,`, so a session that states no window gives a message up when upstream would; the 1 s window a comparison target runs is a row of its profile, and the link-policy rows R1 and R3 state it |
 | `DECLARATION_SYNC_INTERVAL_MS` default 1 (declaration-sync lane, eb46863063) | upstream: none, neither zenoh-pico nor zenoh paces its declarations (the row's `[limit.pico]` reason, `[limit.upstream] zenoh = "none"`); use: the shortest wait a clock that counts in milliseconds makes, the same 1 ms as `crates/wz-runtime-coop/src/session_drive.rs` @ `pub const LOOK_US: u64 = 1_000;` |
 
 ## 4. Order and overlaps

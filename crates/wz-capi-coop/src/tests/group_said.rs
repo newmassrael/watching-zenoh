@@ -92,7 +92,10 @@ pub(super) fn hand_in(network: &Network, to: u8, from: u8, datagram: &[u8]) {
             .iter()
             .find(|joined| joined.member == to)
             .expect("the member joined");
-        (to.link, to.transport.upgrade().expect("its transport"))
+        // SAFETY: a row names a transport whose storage stands (`Joined::transport`), and it is
+        // held before the lock that keeps the row is let go.
+        let held = unsafe { to.transport.hold() };
+        (to.link, held.expect("its transport"))
     };
     transport
         .received(link, datagram, Some(source(from).as_str()))

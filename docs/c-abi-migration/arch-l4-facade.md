@@ -1,19 +1,18 @@
-# Migration lane arch-l4-facade: the thin façade (L4), section 5 step 5
+# The thin façade (L4): each fact held once between a door and L3
+
+Status: in progress, 2026-11-28.
 
 Step 5 of `docs/c-abi-architecture.md` section 5: the doors call L3 directly, the marshals lend
-views, and the port trait leaves the release build. This note counts how many times each fact is
+views, and the port trait leaves the library build. This note counts how many times each fact is
 held between the C ABI's doors (`wz-capi-pico`), the port (`wz-capi-port`), the cooperative engine
 (`wz-capi-coop`) and the session core (`wz-session-core`, L3) in the three cases of the size ledger
 (section 2); sets out the form a door takes once step 4 (`arch-l3-rows.md`) has made L3 one table
-set, what taking out the port's vocabulary and its trait does to the release and the test builds,
-and how the two lanes' steps interlock (section 3); orders the steps, each landing on its own, with
-the bytes and the receive's instructions each is expected to move (section 4); and reads what adding
-a feature (`peer`, `query`, `queryable`) costs once steps 4 and 5 are done (section 5).
-
-It replaces the first version of this note, whose step F1 has landed (`89d7916c9b`); that version's
-F2 to F7 are restated in section 4 with their basis. Nothing here was built or measured by this
-lane: the figures are read from the reports named in section 1, and every figure a step is expected
-to move is an **estimate**, given with the bodies it is read from.
+set, what taking out the port's vocabulary and its trait does to the library and the test builds,
+and how the two steps interlock (section 3); orders the steps F1 to F11 with the bytes and the
+receive's instructions each is expected to move (section 4); and reads what adding a feature
+(`peer`, `query`, `queryable`) costs once steps 4 and 5 are done (section 5). Figures are read
+from the reports named in section 1; every figure a step is expected to move is an **estimate**,
+given with the bodies it is read from.
 
 ## 1. Readings
 
@@ -75,13 +74,13 @@ the pico ABI and the zenoh-c ABI (`wz-capi-c`) run on, and it implements the sam
 (`crates/wz-capi-core/src/engine_port.rs` @ `impl SessionEngine for SharedSession {`); in those
 builds it holds the session's facts once more (its face registry and its record of the
 declarations). Phase P5 of `docs/c-abi-engine-and-memory.md` removes its place under the C
-libraries. Nothing below counts it as a cost of the release library.
+libraries. Nothing below counts it as a cost of the C library.
 
 Most of the doors area's excess (+20,357 in client, +28,882 in peer, +118,931 in api) is not a
 second holder: `base-doors.md` reads the client's as the same work counted in the doors where
 zenoh-pico counts it in its sessions and collections (the open, the config, the bytes, the
 encodings, the object families: about 33.7 KB of zenoh-pico functions outside its doors area). The
-second holders this lane removes are those of section 2.
+second holders these steps remove are those of section 2.
 
 ## 2. How many times each fact is held
 
@@ -347,9 +346,9 @@ the façade's `Engine` alias, so the pico library's row holds the C closure's pa
 marshal as a function item; the port's sinks are the set of the tokio engine and of the Rust ABIs.
 Principle P11 holds as it does: the latch is L3's (`arch-l3-rows.md` D6), the callback the façade's.
 
-### 3.5 The port trait in the release and the test builds
+### 3.5 The port trait in the library and the test builds
 
-"The port trait leaves the release build" has three senses, which land at three times.
+The port trait leaving the library build (step 5) has three senses, which land at three times.
 
 (a) **No dynamic dispatch between a door and the engine.** True today in the cooperative build:
 `crates/wz-capi-pico/src/session.rs` @
@@ -373,7 +372,7 @@ ABIs and stays generic over the engine it is hosted on
 `pub struct EngineSubscriber<E: EngineHolder = Arc<dyn SessionEngine>> {`), instantiated once with
 the cooperative engine's hold: principle P5's form, a generic parameter and no object.
 
-In the release build (a) holds now, (b) is the gain (section 4), and (c) moves no byte, since the
+In the library build (a) holds now, (b) is the gain (section 4), and (c) moves no byte, since the
 trait is a set of statically resolved methods there; what (c) removes is the rule that every change
 of the door path compiles against two engines.
 
@@ -396,11 +395,11 @@ P5. F11 removes (c) with phase P5, and the tokio legs with it.
 
 ### 3.6 Order with step 4
 
-| `arch-l3-rows.md` step | what it gives step 5 | the step of this lane that waits for it |
+| `arch-l3-rows.md` step | what it gives step 5 | the step of this note that waits for it |
 |---|---|---|
 | D1 (landed on its branch), D2: H1 | the id minted by L3 and read off the row | none |
 | D3: H3 | a retraction named from the row it removes (`Undeclared` in `session_tables.rs`) | F4, which writes the same file's `KeyForm` |
-| D4: H2 | the undeclaration by handle, and its tests | F5: one step, that lane's tests and this lane's files (the port's `Declared`, the door's `DeclaredSubscriber`) |
+| D4: H2 | the undeclaration by handle, and its tests | F5: one step, that lane's tests and this note's files (the port's `Declared`, the door's `DeclaredSubscriber`) |
 | D5: H4 | `KeyAnchor` of no size where no ABI keeps one | F9, the same seam |
 | D6: H5 | one latched record over the sink type | F7 |
 | D7: H6, with step 6d | the registry the session core's: L3's tables reached with no wrapper of the engine's | F10 |
@@ -525,7 +524,7 @@ F4 to F10 each wait on a step of another lane that has not landed on `99c88e8372
 `arch-l3-rows.md` section 1 records D1 and D3 (the subscriber's) alone. F4 waits on T-DECL's
 change of `Declaring` (`docs/size/win-budget/size.md` S1, designed); F5 is one step with D4; F6 waits
 on F4, F5 and T-DECL's engine body; F7 on D5 and D6; F8 on F7 and `feat-query.md` Q7; F9 on D5,
-whose seam it shares; F10 on all of them and on D7 with step 6d; F11 on phase P5. The lane stops
+whose seam it shares; F10 on all of them and on D7 with step 6d; F11 on phase P5. The steps stop
 after F3 until one of those lands.
 
 ### 4.5 What stands, on `b5a09705b1`
@@ -653,7 +652,7 @@ registry, the port, the doors' copies) where zenoh-pico keeps them once, so that
 code once a layer; the remedy is one owner for each fact, not a diet for each feature. The
 per-feature steps read that against bytes: they say how much of a feature's excess lies in those
 layers, and so how much steps 4 and 5 can take. The rows below are `docs/size/steps/peer-proportion.md`'s and
-`feat-query.md`'s (same ledger, same zenoh-pico); the column for steps 4 and 5 is this lane's
+`feat-query.md`'s (same ledger, same zenoh-pico); the column for steps 4 and 5 is this note's
 estimate, made from the bodies each row names.
 
 ### 5.2 `peer`
@@ -740,15 +739,12 @@ preset), the gates that compile more than the role needs (Q6), and, for a featur
 the face's form (step 6). The holders left in the door's path after step 5 are the ABI's own: the
 reading of the C arguments, the C layout's views, and the copies a program keeps.
 
-## 6. What the main session reads
+## 6. What each step is read on
 
-- This commit is the note alone: nothing is built or run for it.
-- For each step as it lands: the three cases' areas and the bodies its row names, on
-  `scripts/lib/size_ledger_gate.py --explain`; the receive's instructions a message on the window
-  harness (arm W of the perf matrix), which no step raises; the tests its row names, on the
-  cooperative host build and, until phase P5, on the tokio leg of Layer C1pc; clippy of each crate
-  the step touches, alone, for the host, tokio and zephyr feature sets of its
-  `package.metadata.wz-docs`.
+For each step as it lands: the three cases' areas and the bodies its row names, on
+`scripts/lib/size_ledger_gate.py --explain`; the receive's instructions a message on the window
+harness (arm W of the perf matrix), which no step raises; the tests its row names, on the
+cooperative host build and, until phase P5, on the tokio leg of Layer C1pc.
 
 ## 7. F4, landed on the T-DECL lane
 

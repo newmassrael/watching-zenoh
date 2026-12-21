@@ -3,7 +3,8 @@
 
 //! `fuzz_seeds --selftest`: every fuzz target of `crates/wz-fuzz` has seeds, the targets that
 //! read another's corpus derive that target's seeds, and the resolved packages' manifests
-//! forward every feature under its own name and build their targets.
+//! forward every feature under its own name, name each of those rows once in `default`, and
+//! build their targets.
 //!
 //! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh fuzz_seeds`, in
 //! place of its script's pure modes. The seed writer and `--features-of`, which `scripts/fuzz.sh`
@@ -27,9 +28,8 @@
 //!    only how many there are, and their bytes are the generator's.
 //! 3. A file the script reads and cannot (a pinned capture, the catalog, a capture, a manifest)
 //!    ends with `fuzz_seeds: FAIL -- cannot read <path>: <why>` on stderr, exit 1, where the
-//!    script ends with a traceback; so does a `[features]` refusal without the words the
-//!    selftest asserts (the script's `AssertionError`), and a table the reader refuses where the
-//!    selftest expects one.
+//!    script ends with a traceback; so does a table the reader refuses where the selftest
+//!    expects one.
 //! 4. The captures are the corpus's files: tracked, and untracked but not ignored. The script
 //!    walks the disk, so it also reads an ignored capture.
 
@@ -454,13 +454,33 @@ static QUOTED: std::sync::LazyLock<Re> =
 static BIN_NAME: std::sync::LazyLock<Re> =
     std::sync::LazyLock::new(|| Re::new(r#"^name = "([^"]+)""#, pyre::M));
 
-/// The `[features]` table of a manifest's text, each row on one line; the script's
-/// `FeatureError` as the error.
+/// The `[features]` table of a manifest's text: a row's list on its own line, or one name a line
+/// up to the line that closes it, as `default` is; the script's `FeatureError` as the error.
 fn forwarded(manifest: &str) -> Result<Features, String> {
     let mut out: Features = Vec::new();
     let mut inside = false;
+    let mut open_row: Option<(String, String)> = None;
     for line in py::splitlines(manifest) {
         let stripped = py::strip(line);
+        if let Some((name, value)) = open_row.as_mut() {
+            if stripped.is_empty() || stripped.starts_with('#') {
+                continue;
+            }
+            if stripped.starts_with('[') || stripped.contains('=') {
+                return Err(format!(
+                    "the [features] row `{name}` is not closed before: {line}"
+                ));
+            }
+            value.push(' ');
+            value.push_str(stripped);
+            if stripped.ends_with(']') {
+                let names = QUOTED.findall(value);
+                let name = std::mem::take(name);
+                open_row = None;
+                set_row(&mut out, name, names);
+            }
+            continue;
+        }
         if stripped.starts_with('[') {
             inside = stripped == "[features]";
             continue;
@@ -468,29 +488,46 @@ fn forwarded(manifest: &str) -> Result<Features, String> {
         if !inside || stripped.is_empty() || stripped.starts_with('#') {
             continue;
         }
-        let (name, value) = stripped.split_once('=').unwrap_or((stripped, ""));
-        let value = py::strip(value);
-        if !stripped.contains('=') || !value.starts_with('[') || !value.ends_with(']') {
-            return Err(format!(
-                "a [features] row that is not `name = [...]` on one line: {line}"
-            ));
+        let (name, value) = match stripped.split_once('=') {
+            Some((name, value)) if py::strip(value).starts_with('[') => {
+                (py::strip(name).to_string(), py::strip(value))
+            }
+            _ => {
+                return Err(format!(
+                    "a [features] row that is not `name = [...]`: {line}"
+                ))
+            }
+        };
+        if value.ends_with(']') {
+            set_row(&mut out, name, QUOTED.findall(value));
+        } else {
+            open_row = Some((name, value.to_string()));
         }
-        let names = QUOTED.findall(value);
-        let name = py::strip(name).to_string();
-        match out.iter_mut().find(|(n, _)| *n == name) {
-            Some(row) => row.1 = names,
-            None => out.push((name, names)),
-        }
+    }
+    if let Some((name, _)) = open_row {
+        return Err(format!("the [features] row `{name}` is not closed"));
     }
     Ok(out)
 }
 
-/// The rows of a resolved package's `[features]` that do not forward their own name.
+/// A row written again replaces the names of the first, in its place, as a `dict` does.
+fn set_row(out: &mut Features, name: String, names: Vec<String>) {
+    match out.iter_mut().find(|(n, _)| *n == name) {
+        Some(row) => row.1 = names,
+        None => out.push((name, names)),
+    }
+}
+
+/// The rows of a resolved package's `[features]` that do not forward their own name, and a
+/// `default` that does not name each of them once: a plain build of the package names no
+/// system and none of the doors its targets call, and the library refuses such a build by name.
 fn forwarding_findings(table: &Features) -> Vec<String> {
-    if table.is_empty() {
+    let rows: Vec<&(String, Vec<String>)> =
+        table.iter().filter(|(name, _)| name != "default").collect();
+    if rows.is_empty() {
         return vec!["the manifest forwards no feature".to_string()];
     }
-    table
+    let mut findings: Vec<String> = rows
         .iter()
         .filter(|(name, names)| *names != [format!("{FORWARDED_TO}/{name}")])
         .map(|(name, names)| {
@@ -499,7 +536,35 @@ fn forwarding_findings(table: &Features) -> Vec<String> {
                 py_str_list(names)
             )
         })
-        .collect()
+        .collect();
+    let Some((_, default)) = table.iter().find(|(name, _)| name == "default") else {
+        findings.push(
+            "no `default` row: write one naming every row, so a plain build compiles".to_string(),
+        );
+        return findings;
+    };
+    for (name, _) in &rows {
+        if !default.contains(name) {
+            findings.push(format!("`default` does not name `{name}`"));
+        }
+    }
+    let mut named: Vec<&str> = Vec::new();
+    for name in default {
+        if !named.contains(&name.as_str()) {
+            named.push(name);
+        }
+    }
+    for name in &named {
+        if !rows.iter().any(|(row, _)| row == name) {
+            findings.push(format!("`default` names `{name}`, which is no row"));
+        }
+    }
+    for name in &named {
+        if default.iter().filter(|d| d == name).count() > 1 {
+            findings.push(format!("`default` names `{name}` twice"));
+        }
+    }
+    findings
 }
 
 /// What is wrong with the resolved packages' manifests.
@@ -609,23 +674,47 @@ fn selftest_into(tree: &dyn Tree, report: &mut Report) -> Result<(), String> {
     if !findings.is_empty() {
         return Ok(());
     }
-    match forwarded("[features]\nx = [\n  \"y\",\n]\n") {
-        Err(error) if !error.contains("one line") => {
-            return Err(format!(
-                "the [features] refusal does not say `one line`: {error}"
-            ))
-        }
-        Err(_) => {}
-        Ok(_) => {
-            fail(report, "a [features] row on several lines was read");
-            return Ok(());
+    let refused = [
+        ("[features]\nx = [\n  \"y\",\n", "`x` is not closed"),
+        (
+            "[features]\nx = [\n  \"y\",\nz = [\"w\"]\n",
+            "`x` is not closed before",
+        ),
+        ("[features]\nx = \"y\"\n", "not `name = [...]`"),
+    ];
+    for (text, needle) in refused {
+        match forwarded(text) {
+            Err(error) if error.contains(needle) => {}
+            Err(error) => {
+                fail(
+                    report,
+                    format!(
+                        "{} was refused as {error}, not by {}",
+                        py_str(text),
+                        py_str(needle)
+                    ),
+                );
+                return Ok(());
+            }
+            Ok(_) => {
+                fail(
+                    report,
+                    format!("the [features] reader read {}", py_str(text)),
+                );
+                return Ok(());
+            }
         }
     }
     let table = forwarded(
-        "[package]\nname = \"p\"\n[features]\n# a note\na = [\"wz-capi-pico/a\"]\n\
-         b = [\"wz-capi-pico/c\"]\n[dependencies]\nd = \"1\"\n",
+        "[package]\nname = \"p\"\n[features]\n# a note\ndefault = [\n    \"a\",\n    # b too\n\
+         \x20   \"b\",\n]\na = [\"wz-capi-pico/a\"]\nb = [\"wz-capi-pico/c\"]\n[dependencies]\n\
+         d = \"1\"\n",
     )?;
     let want: Features = vec![
+        (
+            "default".to_string(),
+            vec!["a".to_string(), "b".to_string()],
+        ),
         ("a".to_string(), vec!["wz-capi-pico/a".to_string()]),
         ("b".to_string(), vec!["wz-capi-pico/c".to_string()]),
     ];
@@ -635,6 +724,45 @@ fn selftest_into(tree: &dyn Tree, report: &mut Report) -> Result<(), String> {
             format!("the [features] reader read {}", table_repr(&table)),
         );
         return Ok(());
+    }
+    let rows: Features = vec![
+        ("a".to_string(), vec!["wz-capi-pico/a".to_string()]),
+        ("b".to_string(), vec!["wz-capi-pico/b".to_string()]),
+    ];
+    let defaults: [(Option<&[&str]>, &[&str]); 6] = [
+        (Some(&["a", "b"][..]), &[]),
+        (Some(&["b", "a"][..]), &[]),
+        (Some(&["a"][..]), &["`default` does not name `b`"]),
+        (
+            Some(&["a", "b", "c"][..]),
+            &["`default` names `c`, which is no row"],
+        ),
+        (Some(&["a", "b", "a"][..]), &["`default` names `a` twice"]),
+        (
+            None,
+            &["no `default` row: write one naming every row, so a plain build compiles"],
+        ),
+    ];
+    for (default, want) in defaults {
+        let mut table = rows.clone();
+        if let Some(default) = default {
+            table.push((
+                "default".to_string(),
+                default.iter().map(|name| name.to_string()).collect(),
+            ));
+        }
+        let judged = forwarding_findings(&table);
+        if judged != want {
+            let default = match default {
+                Some(default) => py_str_list(default),
+                None => "None".to_string(),
+            };
+            fail(
+                report,
+                format!("a default of {default} was judged {}", py_str_list(&judged)),
+            );
+            return Ok(());
+        }
     }
     report.out("fuzz_seeds: selftest OK");
     Ok(())
@@ -790,7 +918,10 @@ mod tests {
             (SYNTHETIC_CATALOG, b"{}".to_vec()),
             (
                 RESOLVED_PACKAGES[0].1,
-                manifest("feat = [\"wz-capi-pico/feat\"]\n", &PICO_EXT),
+                manifest(
+                    "default = [\"feat\"]\nfeat = [\"wz-capi-pico/feat\"]\n",
+                    &PICO_EXT,
+                ),
             ),
         ];
         files.into_iter().map(|(p, b)| (p.to_string(), b)).collect()
@@ -863,7 +994,8 @@ mod tests {
         tree.insert(
             RESOLVED_PACKAGES[0].1.to_string(),
             manifest(
-                "ok = [\"wz-capi-pico/ok\"]\nrenamed = [\"wz-capi-pico/other\", \"x\"]\n",
+                "default = [\"ok\", \"renamed\"]\nok = [\"wz-capi-pico/ok\"]\n\
+                 renamed = [\"wz-capi-pico/other\", \"x\"]\n",
                 &PICO_EXT[1..],
             ),
         );
@@ -883,8 +1015,8 @@ mod tests {
         assert_eq!(
             resolved_findings(&tree).unwrap(),
             vec![
-                "crates/wz-fuzz/pico-ext/Cargo.toml: a [features] row that is not `name = \
-                  [...]` on one line: x = ["
+                "crates/wz-fuzz/pico-ext/Cargo.toml: the [features] row `x` is not closed \
+                 before: [[bin]]"
                     .to_string()
             ]
         );
@@ -918,11 +1050,115 @@ mod tests {
 
     #[test]
     fn fuzz_seeds_reads_a_features_table() {
-        assert!(forwarded("[features]\nx = [\n  \"y\",\n]\n")
-            .unwrap_err()
-            .contains("one line"));
         let table = forwarded("[features]\na = [\"p/a\"]\na = [\"p/b\"]\nb = []\n").unwrap();
         assert_eq!(table_repr(&table), "{'a': ['p/b'], 'b': []}");
+    }
+
+    #[test]
+    fn fuzz_seeds_reads_a_row_on_several_lines() {
+        let table = forwarded(
+            "[features]\ndefault = [\n    \"a\",\n\n    # b too\n    \"b\", \"c\"\n]\n\
+             a = [\"p/a\"]\n[dependencies]\nd = [\n",
+        )
+        .unwrap();
+        assert_eq!(
+            table_repr(&table),
+            "{'default': ['a', 'b', 'c'], 'a': ['p/a']}"
+        );
+        assert_eq!(
+            forwarded("[features]\nx = [\n  \"y\",\n").unwrap_err(),
+            "the [features] row `x` is not closed"
+        );
+        assert_eq!(
+            forwarded("[features]\nx = [\n  \"y\",\nz = [\"w\"]\n").unwrap_err(),
+            "the [features] row `x` is not closed before: z = [\"w\"]"
+        );
+        assert_eq!(
+            forwarded("[features]\nx = [\n\"y\",\n[dependencies]\n").unwrap_err(),
+            "the [features] row `x` is not closed before: [dependencies]"
+        );
+        assert_eq!(
+            forwarded("[features]\nx = \"y\"\n").unwrap_err(),
+            "a [features] row that is not `name = [...]`: x = \"y\""
+        );
+        assert_eq!(
+            forwarded("[features]\nx\n").unwrap_err(),
+            "a [features] row that is not `name = [...]`: x"
+        );
+    }
+
+    #[test]
+    fn fuzz_seeds_refuses_a_default_that_drifts() {
+        let row = |name: &str, names: &[&str]| {
+            (
+                name.to_string(),
+                names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        let rows = vec![row("a", &["wz-capi-pico/a"]), row("b", &["wz-capi-pico/b"])];
+        let judged = |default: Option<&[&str]>| {
+            let mut table = rows.clone();
+            table.extend(default.map(|names| row("default", names)));
+            forwarding_findings(&table)
+        };
+        assert!(judged(Some(&["b", "a"][..])).is_empty());
+        assert_eq!(judged(Some(&["a"][..])), ["`default` does not name `b`"]);
+        assert_eq!(
+            judged(Some(&["a", "b", "c", "c"][..])),
+            [
+                "`default` names `c`, which is no row",
+                "`default` names `c` twice"
+            ]
+        );
+        assert_eq!(
+            judged(Some(&["a", "b", "a"][..])),
+            ["`default` names `a` twice"]
+        );
+        assert_eq!(
+            judged(None),
+            ["no `default` row: write one naming every row, so a plain build compiles"]
+        );
+        assert_eq!(
+            forwarding_findings(&vec![row("default", &["a"])]),
+            ["the manifest forwards no feature"]
+        );
+
+        let mut tree = tree();
+        tree.insert(
+            RESOLVED_PACKAGES[0].1.to_string(),
+            manifest(
+                "default = [\n  \"feat\",\n]\nfeat = [\"wz-capi-pico/feat\"]\n",
+                &PICO_EXT,
+            ),
+        );
+        assert_eq!(
+            selftest(&tree).code,
+            0,
+            "a default on several lines is read"
+        );
+        for (features, finding) in [
+            (
+                "feat = [\"wz-capi-pico/feat\"]\n",
+                "no `default` row: write one naming every row, so a plain build compiles",
+            ),
+            (
+                "default = []\nfeat = [\"wz-capi-pico/feat\"]\n",
+                "`default` does not name `feat`",
+            ),
+        ] {
+            tree.insert(
+                RESOLVED_PACKAGES[0].1.to_string(),
+                manifest(features, &PICO_EXT),
+            );
+            let report = selftest(&tree);
+            assert_eq!(
+                (report.code, report.stderr),
+                (
+                    1,
+                    format!("fuzz_seeds: FAIL -- crates/wz-fuzz/pico-ext/Cargo.toml: {finding}\n")
+                )
+            );
+        }
     }
 
     #[test]

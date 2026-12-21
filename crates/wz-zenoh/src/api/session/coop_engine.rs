@@ -449,8 +449,6 @@ impl CoopSession {
         let time_base = None;
         #[cfg(feature = "app-transport")]
         let app_transport = config.transport();
-        #[cfg(all(feature = "app-transport", feature = "time-base"))]
-        let app_time = config.time_base();
         let host_plan = links::HostPlan::take(&mut plan);
         // A session its driver turns over the program's transport is opened only as far as its
         // first dial is begun: the program's stack moves only while the program runs, so the
@@ -517,7 +515,7 @@ impl CoopSession {
             _ => config,
         };
         // The arena in the system's fresh pages: reserved whole here and resident only as the
-        // session writes it (docs/design/coop-open-memory.md).
+        // session writes it (docs/design/coop-zenoh-c-open-memory.md).
         let until = if program_turns {
             wz_capi_coop::OpenUntil::DialBegun
         } else {
@@ -542,8 +540,6 @@ impl CoopSession {
                     limits: &limits,
                     #[cfg(feature = "app-transport")]
                     transport: app_transport,
-                    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-                    time_base: app_time,
                 },
             })
             .clocked()?,

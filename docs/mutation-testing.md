@@ -1,4 +1,6 @@
-# Layer Cmut: how complete the tests are, measured by mutating the code they test
+# Mutation testing
+
+Status: reference, 2026-12-17.
 
 A test suite can run every line of a module and still depend on none of its branches. Layer Cmut
 asks the question coverage cannot: when the code is changed, does a test fail? Each scope of
@@ -11,7 +13,7 @@ Layer C0mut does the same for one function, the analyzer's verdict legs
 (`scripts/lib/verdict_leg_mutation.py`). Layer Cmut is the general form: any crate, any file a scope
 names.
 
-## Running it
+## 1. Running it
 
 ```
 bash scripts/install-cargo-mutants.sh                                   # the pinned tool, once
@@ -37,7 +39,7 @@ pays for is the table itself: Layer C0 runs the gate's `--selftest` and `--decla
 well formed, its files present, disjoint and hand-written, every row consistent with its counts).
 Each night uploads every scope's `mutants.out` directory, red or green.
 
-## What it prints, and how to read it
+## 2. What it prints, and how to read it
 
 For each scope, one line of counts and one line for each missed mutant:
 
@@ -69,7 +71,7 @@ The outcomes of a run are under `target/cmut/<scope>/out/mutants.out/` (under th
 when `WZ_ARTIFACT_ROOT` is set): `outcomes.json`, which the gate reads, and a log of each mutant's
 build and tests.
 
-## Paying a missed mutant
+## 3. Paying a missed mutant
 
 A missed line names a place and a change that no test of the crate can tell from the code as it is.
 
@@ -87,7 +89,7 @@ input can tell the two apart), it stays counted as missed: the row carries it, a
 sets that row names it. There is no list of mutants to skip, since a skip list is an exemption the
 gate could not hold.
 
-## The table
+## 4. The table
 
 ```
 {
@@ -133,7 +135,7 @@ rows are only comparable with runs of their own version, and the gate refuses ou
 another. Move `cargo_mutants_version`, run every scope, and commit the new rows in the same commit;
 `[tools.cargo-mutants]` rebuilds the tool from the new pin.
 
-## Why a scope and not a shard
+## 5. Why a scope and not a shard
 
 cargo-mutants can split one run into shards (`--shard k/n`), each taking the mutants at its
 positions in the list of all of them. One mutant added anywhere moves every later one to another
@@ -142,7 +144,7 @@ row. A scope is stable: its files are named. So the unit of distribution is the 
 unit and one nightly job each (`WZ_CMUT_PART`), and a scope that grows too long is split into two
 scopes, each with its own row.
 
-## Why a copy, and what surrounds it
+## 6. Why a copy, and what surrounds it
 
 cargo-mutants never mutates the checkout here (`--in-place` is not used): it copies the cargo
 workspace, `crates/`, and builds the copy. The workspace reaches files outside itself by relative

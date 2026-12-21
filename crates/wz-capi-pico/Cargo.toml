@@ -1614,11 +1614,13 @@ reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
 # the cooperative engine lays out every session's rows from its config at the open
-# (`wz-capi-coop`'s `runtime-plan`), as `config-limits` does.
+# (`wz-capi-coop`'s `runtime-plan`), as `config-limits` does. `zext_runtime_limits_apply_document`
+# states the process's runtime limits, so the process holds a snapshot of them (`process-runtime`).
 config-document = [
     "config-policy",
     "wz-capi-coop?/runtime-plan",
     "wz-session-core/limit-selection",
+    "wz-session-core/process-runtime",
 ]
 # `config-e2e`: end-to-end protection stated in a config's document (`zext/e2e`): the message catalog
 # of the deployment and the node the program runs as, from which every session the config opens
@@ -1777,7 +1779,7 @@ callbacks-refused = []
 placed-channels = []
 # `scout-storage`: `zext_scout_storage_size` and `zext_scout_in`, a scout whose window (its table
 # of Hellos and the buffer it reads each datagram into) lies in memory the program lends for the
-# call (`docs/design/zext-close-scout-channel-loss.md`, section 2). `z_scout` lays the same window
+# call (`docs/design/zext-session-edges.md`, section 2). `z_scout` lays the same window
 # in its own frame either way, so the library keeps no window past a scout. Off by default, as
 # zenoh-pico keeps its Hellos on the heap and has no such door. The doors are the scouting plane's,
 # so a build with neither `scout` nor `scout-mcu` has none.
@@ -2480,11 +2482,12 @@ freertos-sys = { path = "../freertos-sys", optional = true }
 # sinks), named where they live and not through an engine's re-exports of them: the ABI layer
 # knows no engine, and the engine this crate drives is a selection
 # (`docs/capi-pico-on-coop-engine.md`, decision D1). `alloc` is what those modules need; the
-# engine's own dependency on this crate unifies the rest. `process-runtime` for the limits of the
-# process's runtime, which the runtime document door states and the reports and facts read.
+# engine's own dependency on this crate unifies the rest. The limits of the process's runtime are
+# the build's values where no door states them, as zenoh-pico's are constants of its build; the
+# runtime document door's build holds them (`config-document`, `process-runtime`).
 # `original-zenoh-pico` in every build: a session of this ABI opens at zenoh-pico's own value of
 # each policy the build states nothing of, a build that keeps only its defaults included.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "process-runtime", "original-zenoh-pico"] }
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["alloc", "original-zenoh-pico"] }
 # The tables of chunks the process pools lay, and the late commits of their pages (`commit-rows`).
 wz-heap = { path = "../wz-heap", default-features = false }
 # The ownership kernel's reach of a parent that counts nothing (`Under`), which what lies in a

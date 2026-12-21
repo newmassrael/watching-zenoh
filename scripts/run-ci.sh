@@ -344,7 +344,7 @@
 #              reliability on a lossy group and across a cut stream,
 #              the real zenoh-pico first as the control.
 #              Opt-in via `--layer S` or `WZ_RUN_LAYER_S=1`; the build
-#              host runs it long (docs/pico-stability-lane.md).
+#              host runs it long (docs/capi-pico-stability.md).
 #   Layer Msr — the measurements: each `#[ignore]`d test that prints
 #              figures and asserts only the population behind them, run
 #              by itself, so that none is ignored and run by no lane.
@@ -4280,7 +4280,7 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
-    # The crates' layers and their programs' hooks (docs/design/crate-layers.md): the gate's own
+    # The crates' layers and their programs' hooks (docs/design/crate-layers-and-hooks.md): the gate's own
     # fixtures, then the workspace and the deploy images held to deploy/crate_layers.toml.
     _runci_leg crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --selftest
     _runci_leg crate_layer_gate --after crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --check
@@ -13967,7 +13967,7 @@ layer_c1cs_capability_cost() {
 # and `other` at most its ceiling, the reading valid, the reading printed on one line. The
 # postsubmit tier runs it at each tip of main whose landing moved the twin's inputs, so the landing
 # that grows a job is the one its reading fails at, and the sheriff lowers the ratchet to each
-# passing reading (docs/design/twin-reading-per-landing.md). C1cs grades the same case's areas,
+# passing reading (docs/design/api-twin-reading-per-landing.md). C1cs grades the same case's areas,
 # and every other case, once a night. It builds the case and its zenoh-pico reference itself, in
 # the case's own target directory, where C1cs's first leg builds them, so after that leg on one
 # machine it reads them and builds nothing.
@@ -22833,7 +22833,7 @@ layer_p_throughput_differential() {
 # valgrind then fails the lane instead of reporting the leak checker's leg as not measured). The
 # build host runs it long: `WZ_STABILITY_SECONDS` per storm, `WZ_STABILITY_WORKERS` threads,
 # `WZ_STABILITY_CYCLES` pairs in sequence. With none of them set it is bounded at a few minutes.
-# What it covers and how to read a red: docs/pico-stability-lane.md.
+# What it covers and how to read a red: docs/capi-pico-stability.md.
 #
 # Two legs over the stress executable of wz-capi-pico (`tests/stability.rs`, whose four tests are
 # `#[ignore]`d so that no default sweep runs them), the memory legs and the link legs:

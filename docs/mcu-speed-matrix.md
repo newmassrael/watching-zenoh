@@ -1,6 +1,8 @@
-# The MCU speed matrix: how to run it and how to read it
+# The MCU speed matrix
 
-Layer Qzk holds the kit images under zenoh-pico's on size, cell by cell: text, flash, static RAM, the stack
+Status: reference, 2026-12-11.
+
+How to run the matrix and how to read it. Layer Qzk holds the kit images under zenoh-pico's on size, cell by cell: text, flash, static RAM, the stack
 objects and the storage block, each a WIN or a failure (docs/upstream-parity.md D8). Nothing held their
 speed. This page is the matrix that does: the same program on the same emulated MCU, once over zenoh-pico
 and once over wz, measured per message and held row by row by the rules of the host matrix
@@ -227,7 +229,7 @@ configs, ...) are in arm W's image a number the build states and a pool it reser
 heap block each while one is held. So the two images are of the same program only where arm W states what
 that program holds: arm_w.conf states one config and one payload, which is all src/main.c holds at once in
 every cell but hold. The pico preset states more (a hundred and forty payloads, five samples, ...), the
-held-values contract it ships with, and that reservation is read too and hidden nowhere: the hold cell runs
+held-values contract it states, and that reservation is read too and hidden nowhere: the hold cell runs
 the image of it against a zenoh-pico whose program holds as much, and every run and every judgement of one
 says each image's RAM beside the rows, the preset's among them, compared with nothing
 (`image W-st-preset: static RAM ... B`).

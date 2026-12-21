@@ -1,5 +1,7 @@
 # What a full listener tells the peer it refuses
 
+Status: reference, 2026-12-09.
+
 A session that listens takes each connection as a face of its own until it holds as many as
 `max_faces` admits, or has no place or memory left for another. The session policy `link-refusal`
 decides what the peer of a connection past that bound reads before the connection ends.
@@ -25,9 +27,9 @@ is read, and keeps its own policy (`accept-pending-close`), as zenoh closes it w
 
 ## 2. The feature
 
-| | Meaning | wz mechanism | Package part | How a gain is measured |
+| | Meaning | wz mechanism | A caller's part | How a gain is measured |
 |---|---|---|---|---|
-| link-refusal | A peer that a full node turns away learns that the node is full, rather than reading a broken link, so it neither retries at once as on a fault nor reports an error that is not one. | `link-refusal` = `close-with-reason` (upstream, the default) or `fin` (zenoh-pico's own value, the default of a release that presets it). Decided at the one place a link taken off a port is given no face (`Session::accept_links`, on `Untaken::Full` from `AddedFaces::take_face`). | It states `fin`, the reference's behaviour. | Not a gain claim: the two values are the two presets' behaviours. What a refused peer reads is pinned byte for byte by the test. |
+| link-refusal | A peer that a full node turns away learns that the node is full, rather than reading a broken link, so it neither retries at once as on a fault nor reports an error that is not one. | `link-refusal` = `close-with-reason` (upstream, the default) or `fin` (zenoh-pico's own value, the default of the zenoh-pico preset). Decided at the one place a link taken off a port is given no face (`Session::accept_links`, on `Untaken::Full` from `AddedFaces::take_face`). | A program states `fin` for the reference's behaviour. | Not a gain claim: the two values are the two presets' behaviours. What a refused peer reads is pinned byte for byte by the test. |
 
 ## 3. The refusal
 

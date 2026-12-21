@@ -1,10 +1,12 @@
 # Reports drafted for upstream
 
+Status: reference, 2026-12-10.
+
 Drafts of what the workspace found in the projects it builds on, for the owner to send or not. Nothing
 here has been posted. Each fix the workspace carries meanwhile is a patch of deploy/zephyr-patches; the
-evidence is section 8 of docs/mcu-speed-matrix.md.
+evidence is section 8 of `docs/mcu-speed-matrix.md`.
 
-## Zephyr: smsc911x drops every frame of 1,513 or 1,514 bytes
+## 1. Zephyr: smsc911x drops every frame of 1,513 or 1,514 bytes
 
 **Where.** drivers/ethernet/eth_smsc911x.c, `smsc_recv_pkt`, at daad7c59 and on main at 584f5160ebfc.
 
@@ -21,7 +23,7 @@ larger than the MTU.
 **Fix.** Allocate the frame's length (`pkt_size - 4`), write that many bytes, and read the remaining
 words of the FIFO, the FCS among them, without storing them (deploy/zephyr-patches/0001).
 
-## Zephyr: smsc911x discards a frame by fast-forward regardless of its size
+## 2. Zephyr: smsc911x discards a frame by fast-forward regardless of its size
 
 **Where.** drivers/ethernet/eth_smsc911x.c, `smsc_discard_pkt` and its callers, same revisions.
 
@@ -33,7 +35,7 @@ QEMU (below) every fast-forward desynchronises the FIFO.
 **Fix.** Discard a frame by reading its DWORDs from `RX_DATA_PORT`, which is correct for every size,
 and drop the fast-forward and its wait (deploy/zephyr-patches/0002).
 
-## Zephyr: a reassembled IP datagram is delivered after later packets
+## 3. Zephyr: a reassembled IP datagram is delivered after later packets
 
 **Where.** subsys/net/ip/net_core.c, `net_queue_rx`, reached from `reassemble_packet` in
 subsys/net/ip/ipv4_fragment.c (and ipv6_fragment.c) through `net_recv_data`; daad7c59 and main at
@@ -60,7 +62,7 @@ the guest).
 fragment that completed it (deploy/zephyr-patches/0003). A class processed at once already delivers it
 in order.
 
-## QEMU: lan9118 RX_FFWD leaves the RX data FIFO's count behind
+## 4. QEMU: lan9118 RX_FFWD leaves the RX data FIFO's count behind
 
 **Where.** hw/net/lan9118.c, the write of `CSR_RX_DP_CTRL` with `RX_FFWD`, read at v8.2.2.
 

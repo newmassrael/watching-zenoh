@@ -1,9 +1,11 @@
-# One declaration body (replacement ONE-decl-body)
+# One declaration body
 
-Declaring an entity passes three bodies in wz, and each describes the row to the next: the C door,
+Status: in progress, 2026-12-21.
+
+Replacement `ONE-decl-body`. Declaring an entity passes three bodies in wz, and each describes the row to the next: the C door,
 the engine's `Session::declare_row`, the tables' `SessionTables::declare`. zenoh-pico fills one row
 in one body per kind. This note reads both, measures each, names the bodies kept and deleted, and
-gives the targets. Steps 1, 2 and 2b are done and section 5 states their measures; steps 3 and 4 are
+gives the targets. Steps 1, 2, 2b, 3 and 3b are done and section 5 states their measures; step 4 is
 not started.
 It follows `docs/size/steps/one-declaration-table.md`,
 `docs/size/steps/one-decl-entry.md` and `docs/design/one-decl-layer.md`, whose findings it uses

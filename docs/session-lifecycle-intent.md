@@ -1,11 +1,12 @@
 # Session lifecycle: one intent contract, verified identity, three transports
 
-Status: design note. It states what is built, what is measured, what is decided
-and what is still open; it is not a specification and the atomic store does not
-parse it. Decisions here follow the standing criterion of this tree (the
-long-term correct design, cost not counted); the reason for each is next to it.
-It continues open-debt item 761 and amends the meaning, not the grammar, of the
-verbs that item fixed on 2026-09-17.
+Status: in progress, 2026-12-20.
+
+What is built, what is measured, what is decided and what is still open for opening, closing and
+resetting a session by command. Decisions here follow the standing criterion of this tree (the
+long-term correct design, cost not counted); the reason for each is next to it. It continues
+open-debt item 761 and amends the meaning, not the grammar, of the verbs that item fixed on
+2026-09-17.
 
 ## 1. The question
 
@@ -1727,7 +1728,7 @@ status and closes its session, whose face goes down. A key on no row of the decl
 refused the same close over the same listener, and the refusal over plain TCP and the refusal
 with no declaration stand beside it.
 
-**D17 wired.** The shipped hosts of both profiles verify a sealed command, and the end-to-end
+**D17 wired.** The hosts of both profiles verify a sealed command, and the end-to-end
 case is witnessed over the wire through a stock zenohd whose own key no grant names.
 
 The heap profile's verifier is `HeapSeal`, `SealedCommands<RingEs256, HEAP_SEALED_COMMANDERS>`

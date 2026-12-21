@@ -283,6 +283,7 @@ mod time_base_types {
 
     stands_for!(
         view::time_base::zext_time_base_t => crate::time_base::zext_time_base_t,
+        view::time_base::zext_time_base_storage_t => crate::time_base::zext_time_base_storage_t,
         view::time_base::zext_owned_time_base_t => crate::time_base::zext_owned_time_base_t,
         view::time_base::zext_loaned_time_base_t => crate::time_base::zext_loaned_time_base_t,
         view::time_base::zext_moved_time_base_t => crate::time_base::zext_moved_time_base_t,
@@ -498,13 +499,21 @@ fn every_function_and_value_of_the_time_base_is_the_core_s() {
     same_fn!(ext_interface::zext_interface_time_base_now_ms32(_, _));
     #[cfg(feature = "transfer-endpoint")]
     same_fn!(ext_interface::zext_interface_time_base_now_ms64(_, _));
-    same_fn!(time_base::zext_time_base_new(_, _));
+    same_fn!(time_base::zext_time_base_new(_, _, _));
     same_fn!(time_base::zext_time_base_loan(_));
     same_fn!(time_base::zext_time_base_move(_));
     same_fn!(time_base::zext_time_base_drop(_));
     same_size!(
         view::time_base::zext_owned_time_base_t,
         crate::time_base::zext_owned_time_base_t
+    );
+    same_size!(
+        view::time_base::zext_time_base_storage_t,
+        crate::time_base::zext_time_base_storage_t
+    );
+    assert_eq!(
+        view::time_base::ZEXT_TIME_BASE_STORAGE_SIZE,
+        crate::time_base::ZEXT_TIME_BASE_STORAGE_SIZE
     );
     same_size!(
         view::time_base::zext_time_base_t,

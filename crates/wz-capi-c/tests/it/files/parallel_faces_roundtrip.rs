@@ -18,7 +18,7 @@
 //! (docs/design/tokio-engine-exit.md, section 6, decision 4), so the first claim is the
 //! partitioned one there: the callbacks of two peers run at the same time where the pool has two
 //! threads or more, the other faces of a thread whose callback waits being taken by another
-//! (docs/design/coop-fanin-cost.md, 4.4), and one after the other where it has one. The other two
+//! (docs/design/coop-fanin-message-cost.md, 4.4), and one after the other where it has one. The other two
 //! claims hold on every drive.
 
 #![cfg(feature = "peer")]
@@ -52,7 +52,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const RENDEZVOUS: Duration = Duration::from_secs(10);
 
 /// How many threads of the build's drive step the peers' faces at once: the width of the
-/// process's pool, as the program, `ZENOH_RUNTIME` or the CPUs make it.
+/// process's pool, as the program or `ZENOH_RUNTIME` names it, else two.
 fn partitions() -> usize {
     wz_capi_coop::read_team_width()
 }

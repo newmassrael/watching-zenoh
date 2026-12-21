@@ -1,0 +1,13 @@
+title = "a kept put's riding facts and head read as the take kept them"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated: -120 to -160 Ir a put (note 7). Made in one step with ONE-put, whose deletes
+# go with these (note 9).
+# The bytes are a guess until the completion table of note 8.
+estimate = [0, 400]
+deletes = ["Session::prepared_body's rebuild", "LinkLeg::send_as", "drops_put on a kept put", "the form and size asked in put_by of a kept head"]
+after = ["LC-1"]

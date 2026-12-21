@@ -127,7 +127,7 @@ LetGo ==
               /\ fresh' = FALSE
          ELSE UNCHANGED <<epoch, prog, mark, fresh>>
 
-\* The program makes a time base: the pool's next takes its read (TimeBase::install, :587).
+\* The program makes a time base: the storage it gives takes its read (TimeBase::install, :551).
 Install ==
     /\ epoch % 2 = 0 /\ Lease < MaxLeases
     /\ epoch' = epoch + 1

@@ -48,9 +48,10 @@ use wz_capi_pico::app_transport::{
     zext_config_set_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
     zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
     zext_transport_event, zext_transport_loan, zext_transport_new, zext_transport_received,
-    zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM, ZEXT_LINK_DATAGRAM_LISTEN,
-    ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED, ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP,
-    ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL, ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
+    zext_transport_storage_t, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_DATAGRAM,
+    ZEXT_LINK_DATAGRAM_LISTEN, ZEXT_LINK_EVENT_CLOSED, ZEXT_LINK_EVENT_CONNECTED,
+    ZEXT_LINK_EVENT_WRITABLE, ZEXT_LINK_GROUP, ZEXT_LINK_OK, ZEXT_LINK_STREAM_DIAL,
+    ZEXT_LINK_STREAM_LISTEN, ZEXT_LINK_WOULD_BLOCK,
 };
 use wz_capi_pico::result::{
     ZEXT_ERR_LINK_UNKNOWN, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
@@ -1192,7 +1193,14 @@ fn the_programs_calls_are_refused_by_name() {
                 reserved: 0,
             };
             let mut owned: zext_owned_transport_t = std::mem::zeroed();
-            assert_eq!(zext_transport_new(&mut owned, &calls), Z_ERR_NULL);
+            assert_eq!(
+                zext_transport_new(
+                    &mut owned,
+                    Box::leak(Box::new(zext_transport_storage_t::new())),
+                    &calls
+                ),
+                Z_ERR_NULL
+            );
             assert!(!zext_internal_transport_check(&owned));
             // A config given the transport holds it past the program's own reference.
             let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -2160,7 +2168,16 @@ mod time_base {
                         now_ns: Some(now_ns),
                         drop: None,
                     };
-                    assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+                    assert_eq!(
+                        zext_time_base_new(
+                            &mut time_base,
+                            Box::leak(Box::new(
+                                wz_capi_pico::time_base::zext_time_base_storage_t::new()
+                            )),
+                            &calls
+                        ),
+                        Z_OK
+                    );
                     let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling.0);
                     assert_eq!(
                         zext_config_set_time_base(

@@ -1,6 +1,8 @@
-# Multilink on the cooperative engine under the face's locks (design draft)
+# Multilink on the cooperative engine under the face's locks
 
-Status: design draft, 2026-12-07, on `af0d8d67c9` (4.1 of `docs/design/coop-fanin-cost.md`, queued).
+Status: design, 2026-12-07.
+
+Read on `af0d8d67c9` (4.1 of `docs/design/coop-fanin-message-cost.md`, queued).
 Nothing here is built. It serves row 17 of `docs/design/tokio-engine-exit.md` section 3.8, whose
 state reads: waits for 4.1, "after its lock structure, in a form whose join does not make the
 session's lock hold every face (`wz_face_joins` makes a threads build `wz_one_lock` today)".
@@ -92,7 +94,7 @@ Size: every line of S1 and S2 is under the cfg of joins in the face's locks, so 
 `transport-multilink` changes by 0 bytes. A multilink build moves from the one-lock form to the
 face's locks, a different body; its size is measured, not estimated, at M1.
 
-Throughput: the fan-in of `coop-fanin-cost.md` section 1 on a build with `transport-multilink`,
+Throughput: the fan-in of `coop-fanin-message-cost.md` section 1 on a build with `transport-multilink`,
 before M1 (one lock) and after, `max_links` 1; after M1 it is to read as the build without the
 feature does.
 

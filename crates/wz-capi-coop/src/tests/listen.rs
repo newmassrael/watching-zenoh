@@ -4837,6 +4837,52 @@ fn a_wait_after_a_message_takes_nothing_of_the_session() {
     });
 }
 
+/// A session whose wait for input is bounded at nothing, as one the application drives is, keeps
+/// the session's entries of a wait for the next as one with a bound does, so the read after a
+/// message takes no lock of the session (`ReaderOwn::kept_ms`). CONTROL: a read that takes nothing,
+/// and the put heard. Turned red by entries kept under a bound of 0 read as none kept, which puts
+/// them anew under the session's lock at every read (`Session::seat_wait`). Run under each seed of
+/// `SEEDS`.
+#[cfg(not(wz_owners))]
+#[test]
+fn a_read_bounded_at_nothing_keeps_the_sessions_entries() {
+    const READS: usize = 64;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_reader(&sim, |config| {
+            config.idle_wait_ms = 0;
+            config.lease_ms = 60_000;
+        });
+        let heard = counting(&listener, "demo/quiet/**");
+        let client = arrived(&sim, &listener, 1, || {
+            sim.open_ip_on(
+                host(3),
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc1),
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .dial(vec![endpoint.clone()]),
+            )
+        });
+        let _handed = sim.hand(client.clone());
+        read_until_untaken(&listener);
+        put(&client, "demo/quiet/x", b"v");
+        let mut reads = 0;
+        while heard.load(Ordering::SeqCst) == 0 {
+            assert!(reads < READS, "CONTROL: the put heard");
+            SessionDrive::read(&*listener, false).expect("the session is open");
+            reads += 1;
+        }
+        assert_eq!(
+            quiet_read_takes(&listener),
+            0,
+            "the read after the message took the session's lock"
+        );
+    });
+}
+
 /// A get asked from another thread while the program's own read waits ends that wait through the
 /// session's wake, which the open made: no read task was started, the read is the program's
 /// (`SessionDrive::read`), and the world spends each wait at rest. The client keeps the query and

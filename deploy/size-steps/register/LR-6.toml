@@ -1,5 +1,5 @@
 title = "the finds and walks of a face's row that LR-1 left in line, where no message passes"
-design = "docs/design/d6-one-lock.md"
+design = "docs/design/one-lock.md"
 section = "14.4"
 status = "not-started"
 families = ["read-turn", "inbound", "transport", "query", "declare", "open-close"]

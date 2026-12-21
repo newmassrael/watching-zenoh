@@ -1,7 +1,9 @@
-# DTLS on one engine: host and MCU, one implementation
+# One DTLS implementation for every engine and target
 
-Owner ruling 2026-12-17 (0.2.0, required): one DTLS implementation for every target the
-engine runs on (Linux, QNX, the Windows DLL, Zephyr), its handshake progress, retransmission
+Status: in progress, 2026-12-18.
+
+Owner ruling 2026-12-17: one DTLS implementation for every target the
+engine runs on (Linux, QNX, Windows, Zephyr), its handshake progress, retransmission
 timers, cookies and close driven by the engine's own time with no thread and no OS timer, no
 heap; only the cryptography (Mbed TLS) is a part per target. Off by default, as in the pico
 preset; a named profile turns it on. The edition is DTLS 1.2 (RFC 6347) with
@@ -167,7 +169,7 @@ What is per target is only the library build: the host builds the pinned Mbed TL
   HMAC-SHA256 the port's own cookies are made with (an `#error` naming each); the library's
   `MBEDTLS_SSL_COOKIE_C` is no longer read (step 3). The same goes for the comment in
   `crates/wz-capi-pico/Cargo.toml:1854`.
-- Windows: the DLL's UDP socket (`crates/wz-runtime-posix/src/windows/net.rs:417`) is a
+- Windows: the Windows UDP socket (`crates/wz-runtime-posix/src/windows/net.rs:417`) is a
   `DatagramSocket`; with the refusal gone the Windows build of `link-dtls` is the host one.
 
 ## 5. Where DTLS 1.3 goes
@@ -221,7 +223,7 @@ Each step lands on its own, its tests green; the off images stay at 0 at every s
 | 3 | Close: close_notify on a link's close, the port frees the peer whose link closed, the cookie lifetime on the engine's clock. | the peer reads the link's close as its peer closing; a port holds no place after its peer's link closed. |
 | 4 | No heap: a dial holds no datagram, its session reading its socket straight into the library's record buffer; a port serves its peers (its one datagram, its key, its peers' table) out of `PortMemory`, which whoever opens it lends it (a `&'static` an image keeps, a box of a host's heap), so a link's place holds the port as two words; `dtls` stops asking `alloc`; the cookie key is the port's own. The host's keys stay in its session's config, which is the host's heap already. | the slot form of `wz-tls-mbedtls` with `dtls` builds; the measured RAM of a `dtls/` link against a `udp/` one. |
 | 5 | One engine everywhere: the target refusal replaced by the library check (4) (5a); one sealing phase and one port for both engines, the slot profile's DTLS among them (5c, `docs/design/dtls-slot-profile.md`); Zephyr's `CONFIG_WZ_DTLS` and `wz_secure_channel` (5b); Windows built as the host. | a Zephyr qemu image dials a host `dtls/` listener; the Windows lane runs `tests::host_dtls`; the slot tests of the slot note. |
-| 6 | The named profile that turns it on: `configs/profiles/host-dtls.conf`, host-peer with `link-dtls`, the pico arm the lanes hold the `dtls/` link with and measure it by, off in every preset and in the libraries a release ships (a repository that ships it turns it on in a profile of its own); an arm of the pico ABI, declared by `docs/abi/pending/host-dtls-arm.toml`. The on image's measured growth told. | profile census (the profile resolves strictly; the arm's capability macros are declared, its baselines written at the landing); size of the on image: the host-dtls library against host-peer's. |
+| 6 | The named profile that turns it on: `configs/profiles/host-dtls.conf`, host-peer with `link-dtls`, the pico arm the lanes hold the `dtls/` link with and measure it by, off in every preset and in every other profile (a build that wants it names this profile or one of its own); an arm of the pico ABI, declared by `docs/abi/pending/host-dtls-arm.toml`. The on image's measured growth told. | profile census (the profile resolves strictly; the arm's capability macros are declared, its baselines written at the landing); size of the on image: the host-dtls library against host-peer's. |
 
 ## 9. What this deletes
 

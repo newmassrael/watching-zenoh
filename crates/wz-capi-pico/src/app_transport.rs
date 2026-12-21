@@ -23,6 +23,8 @@
 //! which `z_open` consumes. `zext_config_set_transport` gives a config a reference to it; the
 //! session opened from that config holds one for as long as it has a link; the program's own
 //! drops when it drops it. The program's `drop(context)` runs once, when the last of them goes.
+//! The transport lies in storage the program gives (`zext_transport_storage_t`), which is the
+//! program's again once that drop ran.
 //!
 //! # Handles
 //!
@@ -31,12 +33,13 @@
 //! own thread before `open` returns finds it. A stream the program accepts on a listener is named
 //! by `zext_transport_accepted`, which returns its handle. A handle is never reused.
 
-use alloc::sync::Arc;
 use core::ffi::{c_char, c_void, CStr};
 
 use wz_capi_coop::program_port::{self, ProgramCalls};
 use wz_session_core::app_link_table::{AppLinkKind, DatagramFacts, DatagramMeta, InboundRefusal};
-use wz_session_core::app_transport::AppTransport;
+use wz_session_core::app_transport::{
+    AppTransport, TransportHold, TransportStorage, TRANSPORT_STORAGE_BYTES,
+};
 
 use crate::abi::z_loaned_config_t;
 use crate::config::ConfigState;
@@ -164,6 +167,13 @@ unsafe impl crate::sized_in::SizedIn for zext_datagram_meta_t {
     const BASE: usize = core::mem::offset_of!(zext_datagram_meta_t, destination);
 }
 
+/// The bytes of a transport's storage, which the program gives `zext_transport_new`.
+pub const ZEXT_TRANSPORT_STORAGE_SIZE: usize = TRANSPORT_STORAGE_BYTES;
+
+/// Where a transport lies: the program's, which it keeps where it is and uses for nothing else
+/// until the transport's `drop(context)` ran; from that call on it is the program's again.
+pub type zext_transport_storage_t = TransportStorage;
+
 /// An owned transport: the handle in its one word, null for the gravestone.
 #[repr(C)]
 pub struct zext_owned_transport_t {
@@ -220,22 +230,27 @@ pub(crate) unsafe fn transport_of<'a>(
     if this_.is_null() || (*this_).handle.is_null() {
         return None;
     }
-    Some(&*((*this_).handle as *const AppTransport))
+    // The handle's hold stands while the loan is used.
+    Some(TransportHold::value_of((*this_).handle))
 }
 
 /// A transport over the program's calls in `transport`, which is copied no further than its
-/// `struct_size` (`crate::sized_in::read_in`). `this_` holds the gravestone on every error.
+/// `struct_size` (`crate::sized_in::read_in`), lying in `storage`. `this_` holds the gravestone on
+/// every error, and `storage` is then untouched.
 ///
-/// Z_OK; Z_ERR_NULL for a NULL `this_` or `transport`, or a NULL `open`, `send` or `close`;
+/// Z_OK; Z_ERR_NULL for a NULL `this_`, `storage` or `transport`, or a NULL `open`, `send` or
+/// `close`;
 /// Z_EINVAL for a `struct_size` short of `close`, or a `datagram_facts` bit no
 /// `ZEXT_DATAGRAM_FACT_*` names; ZEXT_ERR_UNSUPPORTED for a `reserved` that is not 0, or for one
 /// past this build's table with a call set this build does not have.
 ///
 /// # Safety
-/// `this_` is writable; `transport` is null or holds `struct_size` readable bytes.
+/// `this_` is writable; `storage` is null or a storage of the program's as
+/// `zext_transport_storage_t` states; `transport` is null or holds `struct_size` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn zext_transport_new(
     this_: *mut zext_owned_transport_t,
+    storage: *mut zext_transport_storage_t,
     transport: *const zext_transport_t,
 ) -> ZResult {
     guarded(|| {
@@ -243,6 +258,9 @@ pub unsafe extern "C" fn zext_transport_new(
             return Z_ERR_NULL;
         }
         *this_ = zext_owned_transport_t::null_value();
+        if storage.is_null() {
+            return Z_ERR_NULL;
+        }
         let calls = match crate::sized_in::read_in(transport) {
             Ok(calls) => calls,
             Err(code) => return code,
@@ -272,9 +290,9 @@ pub unsafe extern "C" fn zext_transport_new(
         let thread: Option<fn() -> usize> = Some(wz_platform::os::current_word);
         #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
         let thread = None;
-        let transport = Arc::new(program_port::transport(calls, facts, thread));
+        let transport = program_port::transport(calls, facts, thread);
         *this_ = zext_owned_transport_t {
-            handle: Arc::into_raw(transport) as *mut c_void,
+            handle: TransportHold::place(storage, transport).into_raw(),
         };
         Z_OK
     })
@@ -300,10 +318,8 @@ pub unsafe extern "C" fn zext_config_set_transport(
         if transport.is_null() || (*transport).handle.is_null() {
             return Z_ERR_NULL;
         }
-        let raw = (*transport).handle as *const AppTransport;
         // One more reference, for the config: the program's own stays its own.
-        Arc::increment_strong_count(raw);
-        let shared = Arc::from_raw(raw);
+        let shared = TransportHold::clone(&TransportHold::lent((*transport).handle));
         let state = &mut *((*config).handle as *mut ConfigState);
         state.transport = Some(shared);
         Z_OK
@@ -578,7 +594,7 @@ pub unsafe extern "C" fn zext_transport_drop(this_: *mut zext_moved_transport_t)
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_transport(handle: *mut c_void) {
-    drop(Arc::from_raw(handle as *const AppTransport));
+    drop(TransportHold::from_raw(handle));
 }
 
 crate::abi::impl_type_facts!(
@@ -689,6 +705,81 @@ mod tests {
         unsafe { &*(context as *const AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// Storage of the test's own, which nothing else is given.
+    fn storage() -> *mut zext_transport_storage_t {
+        Box::leak(Box::new(zext_transport_storage_t::new()))
+    }
+
+    /// The transport lies in the storage the program gives, and a config's reference and the
+    /// program's own hold it there until the last goes, when the program's drop runs once; a NULL
+    /// storage is refused with `Z_ERR_NULL`, the slot left the gravestone and nothing of the
+    /// program's called. The storage's size is the one the header states. Turned red by a
+    /// transport made anywhere but the storage, or by a door that takes a NULL storage.
+    #[test]
+    fn a_transport_lies_in_the_programs_storage_and_a_null_one_is_refused() {
+        assert!(
+            include_str!("../../wz-capi-core/include/zext/transport.h").contains(&format!(
+                "#define ZEXT_TRANSPORT_STORAGE_SIZE {ZEXT_TRANSPORT_STORAGE_SIZE}\n"
+            )),
+            "the header states the storage's size"
+        );
+        let drops = AtomicUsize::new(0);
+        let calls = zext_transport_t {
+            struct_size: core::mem::size_of::<zext_transport_t>(),
+            context: &drops as *const AtomicUsize as *mut c_void,
+            open: Some(refuse_open),
+            send: Some(refuse_send),
+            close: Some(ignore_close),
+            drained: None,
+            drop: Some(count_drop),
+            datagram_facts: 0,
+            reserved: 0,
+        };
+        let mut this = zext_owned_transport_t {
+            handle: core::ptr::NonNull::dangling().as_ptr(),
+        };
+        // SAFETY: `this` is writable and `calls` a whole table; the storage is null.
+        let code = unsafe { zext_transport_new(&mut this, core::ptr::null_mut(), &calls) };
+        assert_eq!(code, Z_ERR_NULL);
+        // SAFETY: `this` is a live slot.
+        assert!(!unsafe { zext_internal_transport_check(&this) });
+        let storage = storage();
+        // SAFETY: as above, the storage the test's own.
+        assert_eq!(
+            unsafe { zext_transport_new(&mut this, storage, &calls) },
+            Z_OK
+        );
+        let bytes = storage as usize..storage as usize + ZEXT_TRANSPORT_STORAGE_SIZE;
+        assert!(
+            bytes.contains(&(this.handle as usize)),
+            "the transport lies in the storage"
+        );
+        let mut config = crate::abi::z_owned_config_t::null_value();
+        // SAFETY: a writable local.
+        assert_eq!(
+            unsafe { crate::config::z_config_default(&mut config) },
+            Z_OK
+        );
+        // SAFETY: a live config and a loan of the live transport.
+        let set = unsafe {
+            zext_config_set_transport(
+                crate::config::z_config_loan_mut(&mut config),
+                zext_transport_loan(&this),
+            )
+        };
+        assert_eq!(set, Z_OK);
+        // SAFETY: the test's transport, dropped once.
+        unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "the config holds it");
+        // SAFETY: the test's config, dropped once.
+        unsafe { crate::config::z_config_drop(crate::config::z_config_move(&mut config)) };
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "the last reference let it go"
+        );
+    }
+
     /// The program's table is read no further than its `struct_size`: this build's table whole, a
     /// table that ends after `close` in a buffer exactly that long (its `drop` then absent, so not
     /// run), a table longer than this build's with its tail zero, each made a transport; a size
@@ -713,7 +804,7 @@ mod tests {
         crate::sized_in::the_size_rule_holds(&full, Z_OK, |at| {
             let mut this = zext_owned_transport_t::null_value();
             // SAFETY: `this` is writable and `at` holds its `struct_size` bytes.
-            let code = unsafe { zext_transport_new(&mut this, at) };
+            let code = unsafe { zext_transport_new(&mut this, storage(), at) };
             // SAFETY: `this` is a live slot.
             let live = unsafe { zext_internal_transport_check(&this) };
             assert_eq!(live, code == Z_OK);
@@ -765,7 +856,10 @@ mod tests {
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
-        assert_eq!(unsafe { zext_transport_new(&mut this, &calls) }, Z_OK);
+        assert_eq!(
+            unsafe { zext_transport_new(&mut this, storage(), &calls) },
+            Z_OK
+        );
         // SAFETY: `this` is a live transport for the test.
         let loan = unsafe { zext_transport_loan(&this) };
         // SAFETY: as above.
@@ -889,7 +983,7 @@ mod tests {
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
-        let code = unsafe { zext_transport_new(&mut this, &calls) };
+        let code = unsafe { zext_transport_new(&mut this, storage(), &calls) };
         assert_eq!(code, ZEXT_ERR_UNSUPPORTED);
         // SAFETY: `this` is a live slot.
         assert!(!unsafe { zext_internal_transport_check(&this) });
@@ -898,7 +992,10 @@ mod tests {
             ..calls
         };
         // SAFETY: as above.
-        assert_eq!(unsafe { zext_transport_new(&mut this, &taken) }, Z_OK);
+        assert_eq!(
+            unsafe { zext_transport_new(&mut this, storage(), &taken) },
+            Z_OK
+        );
         // SAFETY: the test's transport, dropped once.
         unsafe { zext_transport_drop(zext_transport_move(&mut this)) };
     }
@@ -997,7 +1094,7 @@ mod tests {
         };
         let mut this = zext_owned_transport_t::null_value();
         // SAFETY: `this` is writable and `calls` a whole table.
-        let code = unsafe { zext_transport_new(&mut this, &calls) };
+        let code = unsafe { zext_transport_new(&mut this, storage(), &calls) };
         (code, this)
     }
 

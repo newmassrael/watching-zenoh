@@ -1,0 +1,17 @@
+title = "the owner pool's places as many as the build states, and who owns a face said once"
+design = "docs/size/steps/reloc-free.md"
+section = "3.8"
+status = "branch"
+branch = "rl6b-1221"
+change = "I2fc1315eda5973c47ca50a53fed86c81619ea753"
+families = ["open-close"]
+cases = []
+owner = "one-owner"
+# Step 6 of RL, taken apart from it. The shared library's static RAM: the owner pool
+# (wz_capi_coop::engine::owners::PROCESS, 1,440 B in .bss at 34c7acac1c), linked only where cfg
+# wz_owners holds (read-team, concurrent-reads, host): no case of the ledger and not the ship DLL.
+# Step 1 sizes its places by MOST_RECEIVE_OWNERS (0 B at the default 16); step 2 keeps who owns a
+# face in the session's rows alone. The heap pool of the first form was withdrawn (3.8).
+estimate = [384, 1420]
+deletes = ["Face", "Slot::faces", "OwnerPool::sync rebuild", "held over Slot::faces"]
+after = ["RL-1"]

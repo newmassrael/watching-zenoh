@@ -1657,3 +1657,31 @@ change = "I1669326cb2f55391654ade9e6bd7ccb7a215e32a"
 [[landed]]
 step = "WSI-1"
 change = "I8be09e12cb1654685debdf2c0a5b786ff4de8d1f"
+
+[[landed]]
+step = "SL-2"
+change = "Ifbe99ff6e7588b5fec0b82813ac7ea37b3bb89a4"
+
+[[landed]]
+step = "receive-step-1"
+change = "If7f39a0a33735e0857534136db383d4c820568f6"
+
+[[landed]]
+step = "receive-step-3"
+change = "Ib733d59f0180f2863b35af1129dbb59a2ed29c8f"
+
+[[landed]]
+step = "RL-6"
+change = "I2fc1315eda5973c47ca50a53fed86c81619ea753"
+
+[[landed]]
+step = "LC-2"
+change = "Id4a1d1d5ad603e2d9c3f71ba7d598ca64c1d15de"
+
+[[landed]]
+step = "PC-6"
+change = "I5c80ad3aff65f14828e28a7d8d8b346279f9185a"
+
+[[landed]]
+step = "OP-5"
+change = "I8e15159e845472616bbd1aca9bf27d47d85aba0d"

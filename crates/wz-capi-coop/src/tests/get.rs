@@ -636,10 +636,11 @@ fn a_get_of_one_peer_holds_the_session_once_for_its_links() {
 }
 
 /// A get its Final ends is taken out of the table in the hold that counted the Final, as zenoh-pico's
-/// `_z_trigger_query_reply_final` takes its query: its hand-out takes the session no more where it
-/// held nothing back, and once more where it held its reply to its end, to give the reply's room
-/// back. The CONTROL is each get's end. Turned red by an end that lets the session go before the get
-/// is taken (`Session::end_held`), or by a walk that takes it again only to find no get left.
+/// `_z_trigger_query_reply_final` takes its query: its hand-out takes the session no more, whether
+/// it held nothing back or held its reply to its end, whose room is given back where it lies with
+/// no hold. The CONTROL is each get's end. Turned red by an end that lets the session go before the
+/// get is taken (`Session::end_held`), by a walk that takes it again only to find no get left, and
+/// by a hold taken to give a held reply's room back.
 #[test]
 fn an_ended_get_is_handed_out_in_the_hold_that_retires_it() {
     use wz_session_core::query_mode::ConsolidationMode;
@@ -650,7 +651,7 @@ fn an_ended_get_is_handed_out_in_the_hold_that_retires_it() {
         let walked = || engine.takes.ended_walk_holds.load(Ordering::SeqCst);
         for (mode, holds, held) in [
             (ConsolidationMode::None, 0, "nothing held"),
-            (ConsolidationMode::Latest, 1, "its reply held"),
+            (ConsolidationMode::Latest, 0, "its reply held"),
         ] {
             let before = walked();
             let opts = remote_get().with_consolidation(mode);

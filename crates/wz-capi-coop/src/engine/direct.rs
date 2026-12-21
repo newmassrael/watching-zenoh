@@ -2778,6 +2778,10 @@ enum Held<'a, C: ClockSource + 'static, D: ?Sized + DynSink> {
         #[cfg(feature = "push")]
         at: usize,
         face: &'a EndFlags,
+        /// What the read of the face owes its link, read off the face the leg holds rather than
+        /// found by its place again (`FaceTx::owes_first`).
+        #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+        owes: &'a owed::OwesMark,
         wire: Option<&'a LinkSession<C, D>>,
     },
     /// A take of the session that holds no face's place: the one that decides a publish and reads
@@ -3757,14 +3761,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .is_some()
     }
 
-    fn time_now(&mut self) -> (u64, bool) {
-        // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
-        let pump = unsafe { LinkRx::link_mut(&mut self.rx.held) };
-        let now_ms = pump.now_ms();
-        let due = pump.owes_out_of_band() || pump.due_ms(now_ms).is_some_and(|due| due <= now_ms);
-        (now_ms, due)
-    }
-
     fn holds_input(&self) -> bool {
         // SAFETY: as `LinkRx::lent`'s.
         unsafe { self.rx.link() }.link().holds_input() && !self.rx.waits_for_chain_buffer()
@@ -3947,12 +3943,20 @@ pub(crate) struct ReaderOwn {
     #[cfg(feature = "listen")]
     asks: bool,
     /// The bound of a wait for input, in milliseconds, the session's entries in `room` were put
-    /// under where they are kept for the next wait (`Session::seat_wait`), and 0 where that wait
-    /// puts them anew: after a turn of the session that a move of the links owed, as each change
-    /// of what they name does, and before one that takes a connection (`Session::session_turn`).
+    /// under where they are kept for the next wait (`Session::seat_wait`), and [`NOT_KEPT`] where
+    /// that wait puts them anew: after a turn of the session that a move of the links owed, as each
+    /// change of what they name does, and before one that takes a connection
+    /// (`Session::session_turn`). A bound of 0 is kept as any other: a session the application
+    /// drives waits for nothing.
     #[cfg(any(feature = "listen", feature = "group"))]
     kept_ms: u32,
 }
+
+/// The reader's mark of a wait whose session's entries the next wait puts anew
+/// (`ReaderOwn::kept_ms`): the one bound no wait is kept under. A bound of `u32::MAX` ms is kept as
+/// one less, both past any due a session keeps.
+#[cfg(any(not(wz_one_face_read), feature = "listen", feature = "group"))]
+const NOT_KEPT: u32 = u32::MAX;
 
 impl ReaderOwn {
     /// What a reader owns before its first read: the rows `room` the open made, where the
@@ -3976,7 +3980,7 @@ impl ReaderOwn {
             #[cfg(feature = "listen")]
             asks: false,
             #[cfg(any(feature = "listen", feature = "group"))]
-            kept_ms: 0,
+            kept_ms: NOT_KEPT,
         }
     }
 }
@@ -4473,6 +4477,18 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
             Held::Alone { at, .. } => Some(at),
             Held::Deciding => Some(DECIDING),
         }
+    }
+
+    /// Whether the read of the face a publish's leg holds alone owes its link answers it had no
+    /// room for, which no send that waits for room goes before (`Session::passes_over`): read
+    /// off the face the walk found, so the leg does not find it by its place again.
+    #[cfg(all(feature = "push", wz_face_places))]
+    pub(super) fn owes_first(&self) -> bool {
+        #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+        if let Held::Alone { owes, .. } = self.held {
+            return owes.owes();
+        }
+        false
     }
 
     /// The dial role's face, at the first place, which every leg holds alone.
@@ -6158,6 +6174,9 @@ pub(super) trait SessionRow<
 >
 {
     fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool;
+
+    #[cfg(wz_face_writes)]
+    fn up_when_read(&self, reached: &DroppedOn) -> bool;
 }
 
 #[cfg(all(wz_fans_out, any(wz_face_places, wz_send_lock)))]
@@ -6170,6 +6189,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn reached_by(&self, reached: &DroppedOn, at: usize) -> bool {
         reached.names(at, self.words.up_from_take.load(Ordering::Relaxed))
+    }
+
+    /// [`Self::reached_by`] of a place a walk read off the set itself, or found the set names:
+    /// whether the face took the link its place holds now before the set was read.
+    #[cfg(wz_face_writes)]
+    #[inline(always)]
+    fn up_when_read(&self, reached: &DroppedOn) -> bool {
+        self.words.up_from_take.load(Ordering::Relaxed) <= reached.as_of()
     }
 }
 
@@ -9111,7 +9138,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.waits_moved.load(Ordering::Relaxed)
             && self.waits_moved.swap(false, Ordering::Acquire)
         {
-            own.kept_ms = 0;
+            own.kept_ms = NOT_KEPT;
         }
         let lent = own.lent;
         let waited = match self.pump_wait(own, lead.task, lead.most_us, ready, lent.rows(), now_us)
@@ -11137,7 +11164,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // message that declares has the next wait put nothing anew; a connection taken below
             // may, and a port let go of with it.
             if core.engine.ledger.links_moved(core.seen().moves) {
-                own.kept_ms = 0;
+                own.kept_ms = NOT_KEPT;
             }
             #[cfg(feature = "scout-answer")]
             core.answer_scouts(core::mem::take(&mut own.scouts));
@@ -11161,7 +11188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The ports the pass's wait found ready are asked first, off the marks it left.
         #[cfg(feature = "listen")]
         let read = if served.accepts || own.ports.row().is_some() {
-            own.kept_ms = 0;
+            own.kept_ms = NOT_KEPT;
             self.accept_links(
                 &mut own.ports,
                 #[cfg(feature = "listen-in-background")]
@@ -11652,9 +11679,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let kept_ms = own.kept_ms;
         #[cfg(not(any(feature = "listen", feature = "group")))]
-        let kept_ms = 0u32;
+        let kept_ms = NOT_KEPT;
         #[cfg(any(feature = "listen", feature = "group"))]
-        if kept_ms != 0 {
+        if kept_ms != NOT_KEPT {
             own.room.keep_beside_faces();
         } else {
             own.room.clear();
@@ -11697,7 +11724,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let left_us = due_us.min(most_us);
         let mut holds = None;
         let _waiting;
-        let (session_us, ports_stack_us, session_look) = if kept_ms == 0 {
+        let (session_us, ports_stack_us, session_look) = if kept_ms == NOT_KEPT {
             let held = holds.insert(self.live()?);
             // Input a group holds is read at once, so nothing is put and the clock is not read for
             // a wait that would be none.
@@ -11768,9 +11795,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "group")]
                 let keeps = keeps && !self.joins_groups;
                 own.kept_ms = if keeps {
-                    core.engine.config.idle_wait_ms
+                    core.engine.config.idle_wait_ms.min(NOT_KEPT - 1)
                 } else {
-                    0
+                    NOT_KEPT
                 };
             }
             #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -15408,6 +15435,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "push")]
                 at,
                 face: &face.words.end,
+                #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+                owes: &face.words.owes,
                 wire,
             },
             #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -16136,32 +16165,72 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // wait is for is not given to the droppable send that happens to look first.
         #[cfg(wz_behind_waiters)]
         let mut behind = BehindWaiters::new(droppable && !whole, self.wait_before_drop_us);
-        for (at, face) in self.direct.walked_at() {
-            if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
-                continue;
-            }
-            #[cfg(wz_behind_waiters)]
-            if behind.drops(&self.rooms, self.held_drop, at) {
-                continue;
-            }
-            #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
-            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-            let sent = match self.face_leg(tries, face, at, reached, leg) {
-                Ok(None) => continue,
-                Ok(Some(sent)) => {
-                    tries = droppable && !whole;
-                    sent
-                }
-                Err(told) => {
-                    let dropped = self.dropped_on_face(told);
-                    if whole {
-                        return dropped;
-                    }
-                    dropped
-                }
+        // The faces are walked by the bits of the set the pass is for, those a pass after the first
+        // offers the leg again to or else those the take found up, a word copied once and its bits
+        // taken lowest first, and no other row is read, as zenoh-pico's put reads its one
+        // transport and walks no table. A set that stands for every face names no place by its
+        // bits: it has no words to walk, and its places are the masks past them, every row the
+        // walk reaches up to the last made; a set of words reads no mask, and its end ends the walk.
+        let walked = again.unwrap_or(reached);
+        let (words, every_to): (&[u64], usize) = if walked.is_every() {
+            let to = self
+                .direct
+                .walked_at()
+                .last()
+                .map_or(0, |(at, _)| at.wrapping_add(1));
+            (&[], to)
+        } else {
+            (walked.held(), 0)
+        };
+        let mut words = words.iter();
+        let mut next = 0usize;
+        loop {
+            let mut word = match words.next() {
+                Some(word) => *word,
+                None => match every_to.saturating_sub(next) {
+                    0 => break,
+                    left if left < 64 => !u64::MAX.wrapping_shl(left as u32),
+                    _ => u64::MAX,
+                },
             };
-            if let Err(error) = sent {
-                outcome = Err(error);
+            let base = next;
+            next = next.wrapping_add(64);
+            while word != 0 {
+                let at = base.wrapping_add(word.trailing_zeros() as usize);
+                word &= word.wrapping_sub(1);
+                // Read in the walk, not through the store's one out-of-line read of a row: the
+                // walk reads one row a face it sends to.
+                let Some(face) = self.direct.store().get(at) else {
+                    continue;
+                };
+                // The place is one of the set walked, so the take's set names it unless a pass
+                // before chose it: what is left to ask of the face is when it took its link.
+                if !face.up_when_read(reached) || again.is_some_and(|_| !reached.contains(at)) {
+                    continue;
+                }
+                #[cfg(wz_behind_waiters)]
+                if behind.drops(&self.rooms, self.held_drop, at) {
+                    continue;
+                }
+                #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
+                self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+                let sent = match self.face_leg(tries, face, at, reached, leg) {
+                    Ok(None) => continue,
+                    Ok(Some(sent)) => {
+                        tries = droppable && !whole;
+                        sent
+                    }
+                    Err(told) => {
+                        let dropped = self.dropped_on_face(told);
+                        if whole {
+                            return dropped;
+                        }
+                        dropped
+                    }
+                };
+                if let Err(error) = sent {
+                    outcome = Err(error);
+                }
             }
         }
         #[cfg(wz_behind_waiters)]
@@ -16314,10 +16383,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         outcome
     }
 
-    /// `leg` on `face`, the face at place `at`, under a hold of its send place
-    /// (`Self::leg_place_of`), a `droppable` one's place tried. `Ok(None)`, with `leg` not run,
-    /// while the place holds no parts, or holds a link the take that read `reached` did not find
-    /// up; `Err` as `Self::leg_place_of` answers it.
+    /// `leg` on `face`, the face at place `at`, one of the places `reached` names, under a hold of
+    /// its send place (`Self::leg_place_of`), a `droppable` one's place tried. `Ok(None)`, with
+    /// `leg` not run, while the place holds no parts, or holds a link the take that read `reached`
+    /// did not find up; `Err` as `Self::leg_place_of` answers it.
     #[cfg(wz_face_writes)]
     #[inline(always)]
     fn face_leg(
@@ -16332,7 +16401,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(None);
         };
         // Read with the place held: a link given the place since the take is not the one it found.
-        if !face.reached_by(reached, at) {
+        if !face.up_when_read(reached) {
             return Ok(None);
         }
         // Let go of before the send, so the mark is cleared under the hold.
@@ -16343,6 +16412,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "push")]
                 at,
                 face: &face.words.end,
+                #[cfg(all(wz_behind_waiters, feature = "queryable"))]
+                owes: &face.words.owes,
                 wire: send.tx().and_then(|tx| tx.wire()),
             },
         })))
@@ -17188,6 +17259,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let was = face.words.owes.replace(word);
                     ask(face.words.owes.owes(), self.face_owes(face.words.row));
                     ask(face.words.owes.owes(), owing);
+                    // A put's leg reads it off the face the walk holds (`FaceTx::owes_first`).
+                    #[cfg(all(
+                        feature = "push",
+                        wz_face_places,
+                        wz_behind_waiters,
+                        feature = "queryable"
+                    ))]
+                    {
+                        let tx: LinkTxOf<'_, C, L> = FaceTx {
+                            held: Held::Alone {
+                                at: face.words.row,
+                                face: &face.words.end,
+                                owes: &face.words.owes,
+                                wire: None,
+                            },
+                            #[cfg(not(any(feature = "listen", feature = "group")))]
+                            wire: None,
+                        };
+                        ask(tx.owes_first(), self.face_owes(face.words.row));
+                    }
                     face.words.owes.replace(was);
                 }
                 #[cfg(not(wz_told_at_once))]
@@ -17843,8 +17934,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`Self::on_face_legs`).
     #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
     pub(crate) fn legs_of_take(&self, reached: &DroppedOn) -> usize {
+        self.legs_of_pass(reached, None)
+    }
+
+    /// How many legs a pass of the walk over the faces a take read as `reached` hands out now,
+    /// offered again to `again` where a pass before chose them (`Self::on_face_legs`).
+    #[cfg(all(wz_reached_faces, all(test, feature = "std", wz_face_places)))]
+    pub(crate) fn legs_of_pass(&self, reached: &DroppedOn, again: Option<&DroppedOn>) -> usize {
         let legs = core::cell::Cell::new(0);
-        let _ = self.on_face_legs(false, reached, None, &mut |_: LinkTxOf<'_, C, L>| {
+        let _ = self.on_face_legs(false, reached, again, &mut |_: LinkTxOf<'_, C, L>| {
             legs.set(legs.get() + 1);
             Ok(0)
         });

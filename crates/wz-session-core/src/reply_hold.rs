@@ -10,8 +10,9 @@
 //! over a [`ReplyHold`] ([`consolidate`], [`flush_latest`]), whatever holds the replies: the
 //! owned replies of one get on the heap (`reply_sink::HeapHold`), or the rows of the session's
 //! one table of held replies ([`HeldReplies`]), each get's rows a chain its own row in the gets'
-//! table keeps ([`HeldChain`]), its bytes in the row, so holding a reply takes no allocation and
-//! a get let go of hands its rows back in one step, with no walk. A row of that table is made once and
+//! table keeps ([`HeldChain`]), its bytes in the row, so holding a reply takes no allocation, and
+//! each row is marked free where it lies once let go of, by the hold or, for rows lent out for a
+//! delivery, by their holder with no lock on the hold. A row of that table is made once and
 //! then filled, freed and filled again where it lies: a row is the room of a whole reply, and a
 //! reply is a few dozen bytes of it, so nothing writes or moves a row whole after it is made.
 //!
@@ -239,9 +240,12 @@ pub fn flush_latest<H: ReplyHold + ?Sized>(
 /// lies, its get's chain lent out whole ([`HeldView::lend_chain`]), so it is handed on with no lock
 /// on the hold and no copy of it.
 pub struct HeldReply<P: Storage> {
-    /// The link of the row after it in its get's chain or in the hold's free rows; [`NIL`] for the
-    /// last, and for a row lent out.
+    /// The link of the row after it in its get's chain; [`NIL`] for the last.
     next: u16,
+    /// Whether the row is free: set by whoever let go of it once it read the row for the last
+    /// time, the hold or the holder of a chain lent out ([`HeldLentChain::give_back`]), and
+    /// cleared by the hold that fills it.
+    free: core::sync::atomic::AtomicBool,
     kind: ReplyKind,
     whole: bool,
     qos: Option<QosLevel>,
@@ -268,8 +272,42 @@ pub struct HeldReply<P: Storage> {
     /// the buffer at the end of the get, and a chunk of any size is held where the row's room
     /// would refuse its bytes. Let go of with the row.
     #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
-    shared: Option<crate::link::RxBytes>,
+    shared: HeldChunk,
     bytes: HoldRow<P::Scratch>,
+}
+
+/// The chunk of shared memory a held row holds, let go of by the row's one holder through a
+/// shared reference to it: the hold for a row of a chain, the holder of a lent chain for its rows,
+/// whose let-go takes no lock ([`HeldLentChain::give_back`]).
+#[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+struct HeldChunk(core::cell::UnsafeCell<Option<crate::link::RxBytes>>);
+
+// SAFETY: the chunk is read and written by the row's one holder alone (above), never by two
+// threads at once.
+#[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+unsafe impl Sync for HeldChunk {}
+
+#[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+impl HeldChunk {
+    /// The chunk, read by the row's holder.
+    fn get(&self) -> Option<&crate::link::RxBytes> {
+        // SAFETY: written only by the row's holder, who is the reader here (`HeldChunk`).
+        unsafe { &*self.0.get() }.as_ref()
+    }
+
+    /// Hold `chunk` in place of the one held.
+    fn set(&mut self, chunk: Option<crate::link::RxBytes>) {
+        *self.0.get_mut() = chunk;
+    }
+
+    /// Let go of the chunk held.
+    ///
+    /// # Safety
+    /// The caller is the row's one holder, and no reference to the chunk it read is held.
+    unsafe fn let_go(&self) {
+        // SAFETY: the caller's contract.
+        unsafe { *self.0.get() = None };
+    }
 }
 
 impl<P: Storage> HeldReply<P> {
@@ -277,6 +315,7 @@ impl<P: Storage> HeldReply<P> {
     fn empty() -> Self {
         Self {
             next: NIL,
+            free: core::sync::atomic::AtomicBool::new(false),
             kind: ReplyKind::Put,
             whole: false,
             qos: None,
@@ -293,17 +332,22 @@ impl<P: Storage> HeldReply<P> {
             #[cfg(feature = "link-peer")]
             link_peer: None,
             #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
-            shared: None,
+            shared: HeldChunk(core::cell::UnsafeCell::new(None)),
             bytes: BoundedVec::default(),
         }
     }
 
     /// Let go of the reference the row holds to a chunk of shared memory, for a row that is freed:
     /// the chunk is the sender's again once no reader holds it.
-    fn release(&mut self) {
+    ///
+    /// # Safety
+    /// The caller is the row's one holder (`HeldChunk`), and reads the row's payload no more.
+    #[inline(always)]
+    unsafe fn release(&self) {
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
-        {
-            self.shared = None;
+        // SAFETY: the caller's contract.
+        unsafe {
+            self.shared.let_go();
         }
     }
 
@@ -327,7 +371,8 @@ impl<P: Storage> HeldReply<P> {
             payload
         };
         let attachment = if whole { reply.attachment } else { None };
-        self.release();
+        #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
+        self.shared.set(None);
         self.bytes.clear();
         // The row carries a run once it is copied whole, so a refused fill leaves no part of a key.
         self.carried = 0;
@@ -367,7 +412,7 @@ impl<P: Storage> HeldReply<P> {
         }
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
         {
-            self.shared = shared.cloned();
+            self.shared.set(shared.cloned());
         }
         Ok(())
     }
@@ -399,7 +444,7 @@ impl<P: Storage> HeldReply<P> {
     /// in the row.
     fn payload(&self) -> &[u8] {
         #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
-        if let Some(shared) = &self.shared {
+        if let Some(shared) = self.shared.get() {
             return shared.as_slice();
         }
         self.run(PAYLOAD).unwrap_or(&[])
@@ -444,7 +489,7 @@ impl<P: Storage> HeldReply<P> {
             #[cfg(feature = "link-peer")]
             link_peer: self.link_peer,
             #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
-            payload_shared: self.shared.as_ref(),
+            payload_shared: self.shared.get(),
             ..ReplyRef::new(rid, self.key(), self.kind, self.payload())
         }
     }
@@ -536,8 +581,8 @@ impl HeldChainCell {
 
 /// The replies a get held, its chain lent out of the hold whole for one delivery
 /// ([`HeldView::lend_chain`]): its rows are in no get's chain and not free, so no hold writes or
-/// lends them until its holder gives the chain back ([`HeldView::give_chain_back`]), whatever
-/// became of the get meanwhile.
+/// lends them until its holder gives the chain back ([`Self::give_back`]), whatever became of the
+/// get meanwhile.
 #[must_use = "the rows of a lent chain are held by no reply until it is given back"]
 pub struct HeldLentChain<P: Storage> {
     chain: HeldChain,
@@ -584,18 +629,50 @@ impl<P: Storage> HeldLentChain<P> {
             at = row.next;
         }
     }
+
+    /// Give the chain's rows back, each marked free where it lies, with no lock on the hold: what
+    /// its holder does once its delivery read them for the last time, so the next hold that holds a
+    /// reply fills them and none is taken to give them back.
+    ///
+    /// # Safety
+    /// As [`Self::each`]'s, and no row of the chain, nor a reference [`Self::each`] handed out of
+    /// one, is read after.
+    pub unsafe fn give_back(self) {
+        if let Some(rows) = self.rows {
+            // SAFETY: the rows lie where they did and are this chain's alone, lent out of every
+            // chain and not free (the caller's contract).
+            unsafe { free_chain(rows, self.chain) };
+        }
+    }
+}
+
+/// Mark free every row of `chain`, reached from `rows`, the hold's first row: each lets go of the
+/// chunk it holds apart, and its link is read before its mark, as a row marked free is the next
+/// hold's to fill.
+///
+/// # Safety
+/// `rows` reaches the hold's rows where they lie, and the rows of `chain` are the caller's alone:
+/// under the hold, or lent out to it and read no more.
+unsafe fn free_chain<P: Storage>(rows: NonNull<HeldReply<P>>, chain: HeldChain) {
+    let mut at = chain.first;
+    while let Some(place) = linked(at) {
+        // SAFETY: a row of the chain, the caller's alone (the contract).
+        let row = unsafe { rows.add(place).as_ref() };
+        at = row.next;
+        // SAFETY: as above; the row's payload is read no more.
+        unsafe { row.release() };
+        row.free.store(true, core::sync::atomic::Ordering::Release);
+    }
 }
 
 /// The session's held replies: one row a key a consolidating get has seen, each in the chain of
-/// its get ([`HeldChain`]), its bytes in the row, and the free rows in a chain of their own. A
+/// its get ([`HeldChain`]), its bytes in the row, and each free row marked in it. A
 /// fixed number of rows of a fixed size where the policy fixes them ([`caps::MAX_PENDING_REPLIES`]
 /// rows of [`HOLD_ROW_BYTES`]), so holding a reply allocates nothing; a full hold refuses, and
 /// counts. Its rows are read and changed through a lend of it ([`Self::lend`]), which is what its
 /// set lends it its rows by on the lent and the region policies and nothing elsewhere.
 pub struct HeldReplies<P: Storage = Profile> {
     rows: HeldColumn<P>,
-    /// The first of the free rows, linked through them; a row made and never freed is in no chain.
-    free: u16,
     refused: u32,
 }
 
@@ -616,7 +693,6 @@ impl<P: Storage> Default for HeldReplies<P> {
     fn default() -> Self {
         Self {
             rows: VecColumn::empty(),
-            free: NIL,
             refused: 0,
         }
     }
@@ -633,7 +709,7 @@ impl HeldReplies<crate::bounded::OnUse> {
 }
 
 // SAFETY: its rows are a column of a policy whose columns are empty at all zero bytes
-// (`ZeroSeqs`), a zero link is no free row, and a hold that refused nothing is a zero count.
+// (`ZeroSeqs`), and a hold that refused nothing is a zero count.
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for HeldReplies<P> {}
 
 impl<P: crate::bounded::Described> HeldReplies<P> {
@@ -658,7 +734,6 @@ impl<P: Storage> HeldReplies<P> {
     pub fn lend(&mut self, rows: HeldLend<P>) -> HeldView<'_, P> {
         HeldView {
             rows: self.rows.lent(rows),
-            free: &mut self.free,
             refused: &mut self.refused,
         }
     }
@@ -712,20 +787,18 @@ where
 /// reached through where the lend says the rows lie, never through the hold.
 pub struct HeldView<'h, P: Storage> {
     rows: <HeldColumn<P> as VecColumn<HeldReply<P>>>::Lent<'h>,
-    free: &'h mut u16,
     refused: &'h mut u32,
 }
 
 impl<'h, P: Storage> HeldView<'h, P> {
     /// How many replies are held, of every get: the rows made, less the free ones.
     pub fn len(&self) -> usize {
-        let mut free = 0usize;
-        let mut at = *self.free;
-        while let Some(row) = self.row(at) {
-            free = free.saturating_add(1);
-            at = row.next;
-        }
-        self.rows.as_slice().len().saturating_sub(free)
+        let rows = self.rows.as_slice();
+        let free = rows
+            .iter()
+            .filter(|row| row.free.load(core::sync::atomic::Ordering::Acquire))
+            .count();
+        rows.len().saturating_sub(free)
     }
 
     /// Whether no reply is held.
@@ -738,24 +811,20 @@ impl<'h, P: Storage> HeldView<'h, P> {
         HeldFor { hold: self, chain }
     }
 
-    /// Let go of every reply `chain` holds: a get that ended without delivering them. Its rows go
-    /// to the free rows whole, where they lie, in one step, and the chain is left holding none.
+    /// Let go of every reply `chain` holds: a get that ended without delivering them. Its rows are
+    /// marked free where they lie, each letting go of the chunk of shared memory it holds now, not
+    /// when it is filled again, as the chunk stays the sender's until its last reader drops it; the
+    /// chain is left holding none.
     pub fn let_go(&mut self, chain: &mut HeldChain) {
         let taken = core::mem::take(chain);
-        // A row that holds a chunk of shared memory lets go of it now, not when it is filled
-        // again: the chunk stays the sender's until its last reader drops it.
-        #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
-        {
-            let mut at = taken.first;
-            while let Some(row) = self.row_mut(at) {
-                row.release();
-                at = row.next;
-            }
-        }
-        let free = *self.free;
-        if let Some(last) = self.row_mut(taken.last) {
-            last.next = free;
-            *self.free = taken.first;
+        self.free(taken);
+    }
+
+    /// Mark free the rows of `chain`, which no get's chain holds any more.
+    fn free(&mut self, chain: HeldChain) {
+        if let Some(rows) = self.rows.row_place(0) {
+            // SAFETY: the rows the view borrows, where they lie, `chain`'s the hold's alone.
+            unsafe { free_chain(rows, chain) };
         }
     }
 
@@ -800,11 +869,17 @@ impl<'h, P: Storage> HeldView<'h, P> {
     /// A row for a new key: the first free row, else a row made now; `None` for a full hold. A
     /// row is made once, and from then on filled where it lies.
     fn take_free(&mut self) -> Option<u16> {
-        let free = *self.free;
-        if let Some(row) = self.row_mut(free) {
-            let next = core::mem::replace(&mut row.next, NIL);
-            *self.free = next;
-            return Some(free);
+        let free = self
+            .rows
+            .as_slice()
+            .iter()
+            .position(|row| row.free.load(core::sync::atomic::Ordering::Acquire));
+        if let Some(at) = free.map(link) {
+            if let Some(row) = self.row_mut(at) {
+                row.next = NIL;
+                *row.free.get_mut() = false;
+            }
+            return Some(at);
         }
         let made = link(self.rows.as_slice().len());
         if made == NIL {
@@ -814,13 +889,14 @@ impl<'h, P: Storage> HeldView<'h, P> {
         Some(made)
     }
 
-    /// Hand the row `at` back to the free rows.
+    /// Mark the row `at`, taken out of every chain, free.
     fn free_row(&mut self, at: u16) {
-        let free = *self.free;
         if let Some(row) = self.row_mut(at) {
-            row.release();
-            row.next = free;
-            *self.free = at;
+            row.next = NIL;
+            self.free(HeldChain {
+                first: at,
+                last: at,
+            });
         }
     }
 
@@ -909,10 +985,11 @@ impl<'h, P: Storage> HeldView<'h, P> {
         }
     }
 
-    /// Give back a chain lent out for a delivery that reads it no more: its rows are freed where
-    /// they lie, in one step.
-    pub fn give_chain_back(&mut self, mut lent: HeldLentChain<P>) {
-        self.let_go(&mut lent.chain);
+    /// Give back a chain lent out through the hold: what a test that reached the hold since the
+    /// lend does, whose rows lie in it ([`HeldLentChain::give_back`] reaches them with no hold).
+    #[cfg(test)]
+    pub(crate) fn give_chain_back(&mut self, lent: HeldLentChain<P>) {
+        self.free(lent.chain);
     }
 }
 
@@ -1041,7 +1118,8 @@ mod tests {
                 );
             });
         }
-        hold.give_chain_back(taken);
+        // SAFETY: the hold was not reached since the lend, and the row is read no more.
+        unsafe { taken.give_back() };
         assert!(
             hold.lend_chain(&mut one).is_empty(),
             "get 1 holds nothing more"
@@ -1153,6 +1231,38 @@ mod tests {
         hold_of(&mut hold, &mut two, "d", b"four");
         assert_eq!(hold.rows.len(), 3, "and are filled again");
         hold.let_go(&mut two);
+        assert!(hold.is_empty());
+    }
+
+    /// A chain its holder gives back with no hold has its rows marked free where they lie: the hold
+    /// counts none of them held, and the next reply it holds fills one and makes no row. The CONTROL
+    /// is the hold before the give back, whose rows lent out are held. Turned red by a give back that
+    /// leaves a row unmarked (`free_chain`), and by a hold that makes a row while one is marked
+    /// free (`HeldView::take_free`).
+    #[test]
+    fn a_chain_given_back_with_no_hold_is_filled_again_where_it_lies() {
+        let mut hold = Hold::default();
+        let (mut one, mut two) = (HeldChain::default(), HeldChain::default());
+        let latest = ConsolidationMode::Latest;
+        for (key, payload) in [("a", b"one"), ("b", b"two")] {
+            let (done, _) = apply(&mut hold, &mut one, latest, &put(key, payload, 1));
+            assert_eq!(done, Consolidated::Held);
+        }
+        assert_eq!(hold.len(), 2, "CONTROL: both replies held");
+        let lent = hold.lend_chain(&mut one);
+        // SAFETY: the hold was not reached since the lend, and the rows are read no more.
+        unsafe { lent.give_back() };
+        assert!(hold.is_empty(), "both rows given back are free");
+        for (key, payload) in [("c", b"six"), ("d", b"ten")] {
+            let (done, _) = apply(&mut hold, &mut two, latest, &put(key, payload, 2));
+            assert_eq!(done, Consolidated::Held);
+        }
+        assert_eq!(hold.rows.len(), 2, "the free rows are filled, none is made");
+        assert_eq!(hold.len(), 2);
+        let lent = hold.lend_chain(&mut two);
+        assert_eq!(lent_keys(&lent), ["c", "d"], "each row holds its new reply");
+        // SAFETY: as above.
+        unsafe { lent.give_back() };
         assert!(hold.is_empty());
     }
 

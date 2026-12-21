@@ -82,6 +82,8 @@ static uint64_t program_time_ms(void) {
     return now / 1000000u;
 }
 
+/* Where the time base lies: the program's, zero at the start and never freed. */
+static zext_time_base_storage_t time_base_storage;
 static zext_owned_time_base_t time_base;
 
 /* The start of a cycle: its wall-clock deadline one period on, and the program's time one
@@ -154,7 +156,7 @@ int main(void) {
     program_time.reads = 0;
     zext_time_base_t calls = {
         .struct_size = sizeof(zext_time_base_t), .context = NULL, .now_ns = read_program_time, .drop = NULL};
-    z_result_t rc = zext_time_base_new(&time_base, &calls);
+    z_result_t rc = zext_time_base_new(&time_base, &time_base_storage, &calls);
     CHECK(rc == Z_OK, "zext_time_base_new (rc %d)", (int)rc);
     if (rc != Z_OK) return ex_finish();
 

@@ -1,8 +1,10 @@
-# Receive and delivery: one reader, one dispatch, direct delivery (design D1)
+# Receive and delivery: one reader, one dispatch, direct delivery
 
-Status: design, 2026-12-02, on `2ba62534de` (origin/main); ruled go the same day, and built one step
-at a time, each step's readings in section 8.1. Sections 1 to 7 are the design as it was written
-before any code; what is built and what is left is section 8.9. It answers the owner's standing order of 2026-12-02 (design the most long-term correct,
+Status: in progress, 2026-12-21.
+
+Design D1, ruled go on 2026-12-02 and built one step at a time, each step's readings in section 8.1.
+Sections 1 to 7 are the design as written before any code; what is built and what is left is
+section 8.9, and the receive's later readings are 8.11 to 8.13. It answers the owner's standing order of 2026-12-02 (design the most long-term correct,
 textbook structure ignoring cost, then build it) for the receive and delivery path, the largest
 single gap of the whole-image breakdown
 (`claudedocs/size-whole-image-breakdown-2026-12-02.md`, cited below as "the breakdown"). It amends
@@ -50,7 +52,7 @@ the clock and the dues, gathers its wait anew and walks the face table again (`l
 (`group_turn`, `step_group`, `left_due_ms`, the clock) are 407 against zenoh-pico's 434.
 Section 8.13 of `docs/c-abi-architecture.md` (2026-11-26, by function, before the window harness:
 5,687 against 2,723) is kept only as where the driving was then. The lanes since (section 8.14,
-`docs/c-abi-migration/one-drive.md` sections 16 to 23, U1 S1) folded the quiet run into one turn
+`docs/c-abi-migration/driver-area.md` sections 16 to 23, U1 S1) folded the quiet run into one turn
 and kept the wait set; they kept the structure that pays the driving: every face has a read slot
 any thread may try, the face's life is looked at from the read, each record crossed four
 kind-matches before it reached its rows (D1.2 made it one), and the calls a record owes are queued
@@ -356,7 +358,7 @@ pub enum LeaseTick { Alive { next_ms: u32 }, Lost }
 **C1 and C2 as built** (read 2026-12-14 on `a2f0e97d60`). The readers of a read team are shards:
 one pool of owners for the process, as wide as its CPUs or as configured, each owner waiting on a
 readiness set of its own and stepping the faces it was given, a face going to the owner that holds
-fewest (`engine/owners.rs:4-28`, `coop-fanin-cost.md` 4.4). One reader a link holds in every form:
+fewest (`engine/owners.rs:4-28`, `coop-fanin-message-cost.md` 4.4). One reader a link holds in every form:
 a face's read slot is only ever tried (`engine/direct.rs:5798`, `DirectFace::try_slot`). The read path
 still waits on a lock at four places:
 
@@ -381,7 +383,7 @@ it, and is read in the one-message cell and the batched one.
 The one switch is a capability row of `deploy/wz-config.toml` (`CONFIG_WZ_CAP_CONCURRENT_READS`),
 `n` in `configs/zenoh-pico_defconfig` as
 `CONFIG_WZ_CAP_FACE_SEND_PLACES` is today, `y` in the wz profiles
-that state a wz contract (`configs/profiles/host-peer-ext.conf`, the release's). Not in
+that state a wz contract (`configs/profiles/host-peer-ext.conf`). Not in
 `host-peer.conf`: that profile is the zenoh-pico preset's like-for-like twin
 (`scripts/lib/pico_windows_package.py` @ `LIKE_PROFILE = "host-peer"`), built as
 `pico-api-coop-nostd`, and keeps every wz behaviour off. The switch joins `RELEASE_BEHAVIOURS` there,
@@ -410,7 +412,7 @@ switch, so the pico preset's image holds only the paths the preset uses. For thi
 | an undeclare that joins its row's calls in flight (C3) | every build: zenoh-pico's own contract | not cut; D1.6 makes its one path a count on the row and a wake on the last unpin, as cheap as zenoh-pico's sync group | present, as in zenoh-pico |
 | how the join finds its own thread's call (C3a) | every build | `threads` picks the form: the per-thread registry with it, the delivering mark (one byte) without; never a table in a build of one thread | the mark alone in `pico-client-coop-nostd`; the registry in `pico-api-coop-nostd` (`threads`) |
 | a face read by any thread (the per-face read slot, its try and `held_elsewhere`) | nowhere | deleted by D1.5 in every build: `concurrent-reads` claims a handle, not a slot | absent |
-| the owed lists and their hand-out passes (`hand_out_entered`, `Deliveries`' queues) | the round form alone (`wz_round`: `threads` with no value locks), whose round is itself the queue between the producers and the callbacks | deleted by D1.3 in every form without the round; the round form's `hand_out_entered` and owed lists are deleted with the form by D6.5b (`docs/design/d6-one-lock.md` section 4.1.1: after D6.5b an image's threads form is the one-lock form, with no round) | absent |
+| the owed lists and their hand-out passes (`hand_out_entered`, `Deliveries`' queues) | the round form alone (`wz_round`: `threads` with no value locks), whose round is itself the queue between the producers and the callbacks | deleted by D1.3 in every form without the round; the round form's `hand_out_entered` and owed lists are deleted with the form by D6.5b (`docs/design/one-lock.md` section 4.1.1: after D6.5b an image's threads form is the one-lock form, with no round) | absent |
 | the life looked at from the read, the dues gathered per pass (`FaceDue`, `faces_due_us`) | nowhere | deleted by D1.5 in every build (D1.4's rest, folded into it) | absent |
 | a second link kind or engine on the receive (a trait object between the walk and the dispatch) | where a build selects two (P5) | one generic instance chosen by the build's `L`, `C`; the pico preset has one | one instance, no vtable on the receive |
 | kinds of message the build has no plane for (Request without `queryable`, Declare of tokens without `liveliness`) | builds with the plane | the arm of `on_message` is `cfg`ed with its plane's feature; an absent plane's kind is the one drop arm | only the planes the preset has |
@@ -444,10 +446,10 @@ breakdown's addendum is this area's figure to meet at the end (section 7).
   for its pass per message.
 - **A thread per face blocked in its own receive**: 8.14.8 rejected it (a stack per face, against
   the RSS row; the listening form still needs a demultiplexer for its port).
-- **One owed list drained by one hand-out pass** (`docs/design/l3-parity.md` 3.3): one queue instead
+- **One owed list drained by one hand-out pass** (`docs/design/session-layer-unpriced-clusters.md` 3.3): one queue instead
   of five, but still an intermediate layer and a second take of the lock per record. The producer
   that pinned the calls is the thread that holds them and can make them at once.
-- **A table of function pointers per kind** (`l3-parity.md` 2.3, `KindEntry`): an interpreter's
+- **A table of function pointers per kind** (`session-layer-unpriced-clusters.md` 2.3, `KindEntry`): an interpreter's
   dispatch table where the compiler can partially evaluate a `match` (section 3, 4); the pointers
   forbid inlining a one-call arm and cost a load per record.
 - **A lock-free snapshot of the subscriber list (RCU)**: the pins already give a reader a stable view
@@ -470,7 +472,7 @@ worse than M0 at any step's end; a step that moves an axis up is not landed.
 | stack bound | the stack rows of `deploy/resource_budget.json` (Layer Qzk's bound and chain for each MCU image) and the host's 1 KiB frame count of each case | no bound raised; no new frame of 1 KiB or more in either case |
 | MCU footprint | `deploy/session_slot_bytes.json` (mcu-admin-node, zephyr-admin-node) and the no-allocator gate's text of the MCU images | at or under M0 |
 | zero overhead | the capability cost gate on both cases: the `CONCURRENT_READS` pattern absent from the pico preset's images and present in the case built from `host-peer-ext`; the `Removed` patterns of section 5.1 absent from every source; the unreached bytes of this area (the breakdown's addendum) at or under its figure | every check passes |
-| behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with `concurrent-reads` OFF and ON; zenoh-pico's API tests and examples on the release library (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
+| behaviour | every test of section 8.10 of `docs/c-abi-architecture.md` and of 8.14.7, run with `concurrent-reads` OFF and ON; zenoh-pico's API tests and examples on the library of `host-peer-ext-admin` (P12) | all pass; the tests the switches add (section 8 below) red when the switch's body is removed |
 
 ### 7.1 The job's bodies, fixed at D1.0
 
@@ -519,7 +521,7 @@ rows of section 7 before it lands.
 | D1.6 | the undeclare's join as one path in every build, as cheap as zenoh-pico's: a count of calls in flight on the row, raised by the pin and lowered by the unpin, the last unpin of a retired row dropping the callback and waking the waiter; the own call found by the delivering mark without `threads` and by the per-thread registry with it (C3a) | today's latch wait table and every form of it but these two | `an_undeclare_returns_after_its_call_on_another_thread_and_the_drop` (threads); `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms); the size of each detection form a reading of this step | api -1 to -3 KB |
 | D1.7 | the open as a sequential handshake (4.6) | `Pumping::Open`, the open's turns | `the_open_returns_established_with_no_read_turn`; open timeout tests restated | open Ir down; job api -4 to -6 KB: the life's dial and handshake states, which `look`'s carry holds inlined in `drive_link` (5,154 at c3a), leave the life for the open's straight line; the open's own bodies, outside the job, shrink too (8.3) |
 | D1.9 | replies and interest answers sent where they are made: a queryable's reply written to the face's wire inside the reply call, under the face's send place, as zenoh-pico's `_z_send_reply`; an Interest's answer written by the Interest's arm of the one dispatch; a query's Final sent when the last holder of the query lets it go, as zenoh-pico's query drop sends it, so no Final overtakes a reply by construction | the reply stage's drains (`drain_query_replies`, `drain_declare_replies`, `flush_pending_replies`) and the stage rows they read | `a_reply_is_on_the_wire_when_its_reply_call_returns`; `a_final_follows_every_reply_of_its_query` restated on the drop | job api -5 to -7 KB (the drains, 6,507 at c3a); the stage's rows and their writes outside the job -1 to -3 KB. Closed with no code (8.8): the engine already writes where it answers and reaches no drain, so the bytes left the image before the step; the drains that stand are the tokio host's, P5's |
-| D1.10 | a face's fragments rejoined in zenoh-pico's shape, one buffer a peer and a reliability, the reassembly Router behind the `reassembly-router` switch, off in the zenoh-pico preset; the Router's lend and its wait for a buffer leave the face's batch loop (`d1-10-pico-face-reassembly.md`) | in the off form: the Router, `RouterLend`, `FragmentHeld`, the chains' due in the pump. The row's first deletes (`dispatch_copied`, the control read's own walk) went with `431653cc63` | that note's section 5 | that note's section 5: api -3.5 KB or more, client -2.5 KB or more, no Router symbol in the off form |
+| D1.10 | a face's fragments rejoined in zenoh-pico's shape, one buffer a peer and a reliability, the reassembly Router behind the `reassembly-router` switch, off in the zenoh-pico preset; the Router's lend and its wait for a buffer leave the face's batch loop (`face-fragment-rejoin.md`) | in the off form: the Router, `RouterLend`, `FragmentHeld`, the chains' due in the pump. The row's first deletes (`dispatch_copied`, the control read's own walk) went with `431653cc63` | that note's section 5 | that note's section 5: api -3.5 KB or more, client -2.5 KB or more, no Router symbol in the off form |
 | D1.11 | one hand-out of a sample: the pinned callbacks of a Push called by one body for every source (a lent Push, a held one, a history's replay), as zenoh-pico's `_z_trigger_subscriptions_impl` | `hand_lent_push_held`, `hand_history::{closure#0}` and `hand_pinned::{closure#0}` as bodies of their own | `a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order` | job api -3 to -5 KB (the three, 7,269 at c3a, to one of about 2,500) |
 | D1.12 | the kind matched once: the one dispatch's arm calls the plane that reads its kind, with no second match below it (`SlotObserverOf::dispatch_record_but_samples`, `planes_of_record`) and no sink layer between the face's walk and the arms (`RecordHand`, `HandSink`, `EventSink`, `RecordsLent::dispatch`) | the second match and the sink traits' bodies | the record tests restated with a counting dispatch: one match a record | job api -4 to -6 KB |
 | D1.8 | the documents brought in line (section 9) | the superseded sections | none | 0 |
@@ -548,10 +550,9 @@ the count of host frames of 1 KiB or more.
 
 ### 8.2 D1.5c c3: one timer structure per session, the look on events
 
-Fixed 2026-12-02 before any code of the step, on c2 (`224cb696fc`). The step deletes the per-face
-dues a pass scans and the look a pass makes to learn whether a face is quiet. It lands as two
-commits, each measured against its parent by the criteria below: c3a the timer structure (the
-per-face dues move into it, the scans go), c3b the look on events (the quiet judgment goes).
+The step deletes the per-face dues a pass scans and the look a pass makes to learn whether a face
+is quiet, in two commits: c3a the timer structure (the per-face dues move into it, the scans go),
+c3b the look on events (the quiet judgment goes).
 
 **The structure.** `SessionTimers` in `wz-session-core`, beside `transport_timers`: one column of
 entries per face row and one entry of the session's own, each a word on the session's clock, and
@@ -589,22 +590,10 @@ not inside a face's look.
 **Kept.** The walk's interface to the reassembly (`face_read::walk` over
 `reassembly_dispatch`) is not changed: its bounds sites are D8.3's.
 
-**Acceptance, each of c3a and c3b against its parent on every row but size, c3 as a whole against
-c2 on size** (c2 as its size was brought under c1's: the walk that tells whether a face is awake is
-one out-of-line body, and the reader's kept set is written where it stays). Size is read once c3b
-lands (coordinator, 2026-12-03, on the owner's rule of 11-29 that a structural replacement is judged
-where it is complete): c3a's timer structure costs about 250 B of its own in the api case (the walk
-of the rows' dues beside the scan it replaces, the two bounds' first writes, an arm's lowering in
-place of a store, the bound a lent due word carries), which the deletions of c3b pay; and what a
-build of c3a alone reads beyond that, 100 to 250 B either way, is the placement of bodies c3a does
-not change (`pump`, `pump_turn`, `drive_link`), which moves with any edit of them.
-
-| axis | reading | criterion |
-|---|---|---|
-| size | loaded bytes of `pico-api-coop-nostd` and `pico-client-coop-nostd` | c3 at or under c2's |
-| receive Ir | W/P of tcp 8 B, mcast 8 B, 4000 B, read in one run beside c2, with W split into its wakes: the reader's wakes per message, `pump`'s cost per wake (its self and its callees but `dispatch_datagram`) and `dispatch_datagram` per message | no cell worse than c2's, read on the split: per wake and per message |
-| clock per message | `a_message_reads_no_clock`: a counting clock across a burst of messages on a steady face | 0 readings a message, pinned by the test |
-| behaviour | every test of the crate in each form c2 was checked in | all pass |
+**Acceptance.** Each of c3a and c3b against its parent on receive Ir, c3 as a whole against c2 on
+size (a structural replacement is judged where it is complete: c3a's timer structure costs about
+250 B in the api case, which c3b's deletions pay); its reading is 8.1's row. A message reads no
+clock (`a_message_reads_no_clock`).
 
 Why the split. At 10,000 messages a second a wake of the reader under callgrind lasts about as long
 as the gap between two messages, so how many messages a wake finds varies from run to run, and W
@@ -613,10 +602,8 @@ wakes a message on tcp 8 B, and zenoh-pico, unchanged, 0.905 and 0.996. W per me
 while the cost per wake fell (1,307.7 to 1,282.6). So a cell is judged by its cost per wake and its
 work per message, W/P read beside them.
 
-Tests the step adds, each red where named: `a_message_reads_no_clock` (a step reads the clock);
-`a_due_armed_from_another_thread_ends_the_wait` (an arm that lowers no `next` or wakes no reader);
-`a_quiet_face_is_not_looked_at_until_its_life_entry_comes` (c3b: a look made by a pass); the
-tests that count `NotQuiet` terms restated as events (c3b).
+Its tests: `a_message_reads_no_clock`, `a_due_armed_from_another_thread_ends_the_wait`,
+`a_quiet_face_is_not_looked_at_until_its_life_entry_comes`.
 
 ### 8.3 Bytes left to the acceptance, and the steps that give them
 
@@ -710,35 +697,13 @@ nothing beside it.
 
 ### 8.5 D1.9's boundaries with D4 and S11
 
-Fixed 2026-12-03 before any code of D1.9, read off D4's note (`docs/design/d4-declarations-once.md`
-sections 3.3, 4.1, 7 and 10, at its branch's `bba8940932`) and S11's
-(`docs/size/steps/s11-value-records.md`, the D1 and D4 rows of its boundaries and its step S11.4).
-Neither had landed on main when this was written.
-
-- **An Interest's answer: WHAT is D4's, WHERE it is written is D1.9's.** Which declarations
-  answer an Interest, in which order, with which ids and in which dialect, and its `DeclareFinal`,
-  are D4's `transfer` (a linked peer's Interest, D4.5, under `interest-answer`) and
-  `replay::answer_member` (a group member's CURRENT Interest, D4.3c). D1's Interest arm hands the
-  received Interest to that body and nothing more (D4 section 10). What D1.9 changes is the stage
-  between them and the wire: today the answer is held as owed rows and written by a pass after the
-  step (`drain_declare_replies`, the staged `send_declare_final_reply`, `flush_pending_replies`);
-  after D1.9 the body D4 owns writes through the face's send place inside the arm, and the stage's
-  rows and drains go. The arm tries the place: one another send holds leaves the answer owed from
-  its start, and the holder tells the reader as it lets go. Landed in either order, the second keeps the first's half: D4 first leaves
-  D1.9 one answer body to call from the arm, D1.9 first leaves D4 an arm that calls today's answer
-  with no stage behind it.
-- **A query's reply: WHERE is D1.9's, the SURFACE is S11.4's.** D1.9 writes a queryable's reply to
-  the face's wire inside the reply call (zenoh-pico's `_z_send_reply`); S11.4 turns `ReplyOut`'s
-  reply shapes into `send(ReplyParts)` and `send_err(ErrParts)`. Both rewrite `ReplyOut`'s one
-  implementor (`QueryResponder`), each its own half: where S11.4 is on main when D1.9's code begins,
-  D1.9 writes through `send` and `send_err` alone; where it is not, D1.9 writes through today's
-  shapes and S11.4 puts that one write-through body under `send`.
-- **A query's Final** is sent when the last holder of the query lets it go (D1.9). S11.5q makes the
-  held query a record (`SharedQuery`); the drop that sends the Final stays the holder's, so the
-  record carries no Final of its own.
-- **Not shared.** D4's fan-out of the session's own declarations and its transfer at a face's
-  coming up are not received records and do not pass the dispatch; S11's records of a sample and a
-  reply are what the arms hand the callbacks, read by D1's bodies as they find them.
+D1.9 closed with no code (8.8), so the split fixed here before it holds as the code stands: which
+declarations answer an Interest, in which order and dialect, is D4's body (`replay::answer_link`,
+`replay::answer_member`), and D1's Interest arm hands the Interest to it and writes nothing of its
+own; a queryable's reply is written inside the reply call, through the reply surface S11.4 owns
+(`docs/size/steps/s11-value-records.md`); a query's Final leaves with the drop of its last holder,
+so the held query's record (S11.5q) carries no Final of its own. D4's fan-out of the session's own
+declarations does not pass the dispatch.
 
 ### 8.6 D1.12 as built
 
@@ -843,8 +808,7 @@ the door's process-wide table (`ffi::callback_table`, a table of one entry in a 
   `CALLBACK_THREADS` now bounds alone.
 
 **Expected bytes** (estimates before the code, on the 12-02 ruler): api (`pico-api-coop-nostd`,
-`threads`) -1.0 to -2.5 KB, client (`pico-client-coop-nostd`) -0.3 to -0.8 KB; read by the
-coordinator once the step lands.
+`threads`) -1.0 to -2.5 KB, client (`pico-client-coop-nostd`) -0.3 to -0.8 KB.
 
 ### 8.8 D1.9 as found
 
@@ -867,9 +831,9 @@ what the row asks, so the step closes with no code.
   the slot observer's drains are reached from `wz-runtime-tokio` and session-core's own tests
   alone: they go with the tokio engine's path, P5's, not with this lane.
 
-### 8.9 What is left, read on main `66025eb6bf` (lane sz-dleft-1210, 2026-12-10)
+### 8.9 What is left
 
-Read by the source at that commit, not by a build; the cells are the register's
+Read on main `66025eb6bf` (2026-12-10) by the source, not by a build; the cells are the register's
 (`docs/size/README.md`, read at `f4a5cf0e13`).
 
 | step | on main | evidence |
@@ -920,7 +884,7 @@ sink they name, `DirectSink`:
 
 A type parameter with one type costs no byte, so the sink as a value removes nothing and adds a call
 through a pointer for each record. The group's receive walks its members' datagrams beside the
-link's; the two heads are one body (`d4r-group-receive.md`), and both walks through one `dyn`
+link's; the two heads are one body (`group-receive-as-link-receive.md`), and both walks through one `dyn`
 reader were built and taken back in that lane (`191e04dc2f`, `9e1a18174b`).
 
 What the read-turn cell holds instead are single bodies larger than zenoh-pico's whole read:
@@ -928,11 +892,8 @@ What the read-turn cell holds instead are single bodies larger than zenoh-pico's
 api image, 1,258, 1,979, none of its own and 319 in the client's. That is the step `left-read` of
 `docs/size/steps/step-choice.md` 3.
 
-Left of D1: nothing. The order the two steps had: S1-4 first, which changed the waits D1-L2's pass
-calls. The
-read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P7
-(`docs/design/sessions-remainder.md` 4b): D1-L2 does not write them, and is read again on the tree
-rem-P7 leaves.
+Left of D1: nothing. The read turn's own rows (`session_turn`, `pump`) are the sessions lane's step rem-P7
+(`docs/design/sessions-remainder.md` 4b).
 
 ### 8.10 The read task stands: a hand-out counts no delivery in or out
 
@@ -995,7 +956,7 @@ asks none of the last four: nothing is kept while one of them has a say
 (`docs/design/one-message-paths.md`). What is left a message is the read's turn around the Push,
 and most of that is the leader's protocol run by a session that has no follower.
 
-**Read.** Callgrind of one 8 B Push a frame over TCP, the read thread, the release profile
+**Read.** Callgrind of one 8 B Push a frame over TCP, the read thread, the profile
 `host-peer-ext-admin`, instructions a message. The rows are the run of 2026-12-14 with `push-runs` on;
 the parts of a row are read by caller and by line from a run of the day before without it, whose
 `lead_read` row is 1,450. That the measured session's policy is off is read from the preset's
@@ -1104,7 +1065,7 @@ read again before it: it is worth doing only if the walk's lines still say so.
 - K3: each debt, made from another thread between two messages, is served by the next turn.
 
 **Order and acceptance.** K1, K2, K3, each its own landing. The three images of the size ledger do not
-carry `concurrent-reads`, so K1 moves none of them; the release library's own bytes are reported. K1
+carry `concurrent-reads`, so K1 moves none of them; the `host-peer-ext-admin` library's own bytes are reported. K1
 is accepted where one Push a frame is received in no more than 3,450 instructions, measured as above.
 
 ### 8.12 The receive's bodies on main, and the next one to delete
@@ -1190,7 +1151,7 @@ Read 2026-12-17 from the same callgrind files as 8.12 (`c37e188d8b`, the package
 `host-peer-ext-admin`), each function's own instructions split by the source line they came from,
 inlined lines under the line of their own file. The library's are of the same tree, in the form the
 size gate holds (`pico-client-coop-nostd`), from the same runs as the second column of
-`docs/design/rx-route-table-1215.md`.
+`docs/design/rx-route-table.md`.
 
 **The Push handed in a stretch, 83 a message and 468 a read.** What a message pays, and whether it
 can be paid once a stretch:
@@ -1269,12 +1230,12 @@ in it, pointing here, and keeps its text as the record other notes cite.
 - `docs/c-abi-architecture.md` **section 3**, L0 and L3: L0's "the read task" is the reader; L3's
   delivery "calls it from the row, holding the row pinned" is the two phases of 4.3, made by the
   thread that pinned.
-- `docs/c-abi-migration/one-drive.md` **section 4** (the target): the one turn's look per due face
+- `docs/c-abi-migration/driver-area.md` **section 4** (the target): the one turn's look per due face
   becomes the life on events (4.5).
 - `docs/design/u1-one-session-core.md` **sections 3.3 and 3.4** and S1's remaining steps (S1g-4b and
   after): the read half's slot and the `look` from the read are replaced by 4.1 to 4.5; `RecordHand`
   is `on_message`.
-- `docs/design/l3-parity.md` **sections 2.3 and 3.3**: the function-pointer kind table and the one
+- `docs/design/session-layer-unpriced-clusters.md` **sections 2.3 and 3.3**: the function-pointer kind table and the one
   owed list are replaced by the `match` and the producer's two phases (section 6 says why).
 - `docs/size/win-budget/ir-receive.md` **section 3.2**: stage 1's "with `threads`, a face's read is one
   blocking `recv` on its own socket" is replaced by the reader's demultiplexer (8.14.5 already set it

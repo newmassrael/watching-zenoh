@@ -862,7 +862,6 @@ fn read_event<Router: RxReassembly, H: EventSink>(
                 rx,
                 actions,
                 engine,
-                now_ms,
             });
             read.walk_handed(LentDatagram::frame(&frame.bytes), now_ms, hand);
         }
@@ -1515,8 +1514,6 @@ struct PushedRx<'a, Router> {
     rx: &'a mut UnicastRx<Router>,
     actions: &'a SessionLinkActions,
     engine: &'a mut crate::session_fsm_unicast::SessionFsmUnicastMachine<SessionActionsBinding>,
-    /// The reading of the clock the read was handed.
-    now_ms: u64,
 }
 
 impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
@@ -1526,10 +1523,6 @@ impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
 
     fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
         false
-    }
-
-    fn time_now(&mut self) -> (u64, bool) {
-        (self.now_ms, false)
     }
 
     fn holds_input(&self) -> bool {

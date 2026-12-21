@@ -865,6 +865,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-node-time/src/observation/snapshot.rs` | S7 | |
 | `crates/wz-node-time/src/observation/supervision.rs` | S7 | |
 | `crates/wz-node-time/src/standing_cell.rs` | S9 | |
+| `crates/wz-node-time/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which counts the allocations a test makes; compiled only under `#[cfg(all(test, any(feature = "time-base", feature = "clock-source")))]` (`lib.rs`). |
 | `crates/wz-node-time/src/time_base.rs` | S9 | |
 | `crates/wz-node-time/src/time_base/program_calls.rs` | S9 | |
 | `crates/wz-node-time/src/timestamp_source.rs` | S9 | |
@@ -1522,6 +1523,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/peer_target.rs` | S1 | |
 | `crates/wz-session-core/src/pending_get.rs` | S2 | |
 | `crates/wz-session-core/src/periodic_jobs.rs` | S7 | |
+| `crates/wz-session-core/src/program_storage.rs` | S1 | |
 | `crates/wz-session-core/src/placed.rs` | S3 | |
 | `crates/wz-session-core/src/plane_lock.rs` | S2 | |
 | `crates/wz-session-core/src/policy.rs` | S3 | |

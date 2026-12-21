@@ -1,0 +1,17 @@
+title = "a put's faces walked by the bits of the set its take kept"
+design = "docs/design/put-link-choice.md"
+section = "7"
+status = "branch"
+branch = "link-pick-1221"
+change = "Id4a1d1d5ad603e2d9c3f71ba7d598ca64c1d15de"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# Estimated: -50 to -70 Ir a put of the threaded form (note 7); bytes asked for the
+# completion table (note 8).
+# The bytes are a guess until the completion table of note 8.
+# Measured, paired with its base, Ir a put of 8 B: b5352837fb +35; 49cd4f1802 +16.4, the face's
+# row read twice a put (BlockRows::row 10 to 20). The step that hands the leg the row its walk
+# holds (LC-3's hand-off, taken here) is measured next.
+estimate = [0, 300]
+deletes = ["the walk of every row in Session::walk_face_legs", "reached_by asked of a row the take did not reach", "Session::face_owes asked by a put's leg, the face's row read again by its place", "FaceSlots::contains asked of a place read off the set's own bits, twice a face"]

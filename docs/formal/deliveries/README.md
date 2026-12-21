@@ -1,4 +1,6 @@
-# The read task's standing hand-outs: a TLA+ model for SCE's formal judge
+# TLA+ model of the read task's standing hand-outs
+
+Status: reference, 2026-12-22.
 
 A protocol and its configurations, judged by `sce-codegen formal models` (SCE ADR 0146) at the SCE
 revision watching-zenoh pins. It is the protocol by which a session's deliveries hold a let-go
@@ -10,10 +12,7 @@ delivery is
 `docs/design/receive-one-reader.md`). This directory has its own manifest: the judge reads the
 modules beside the manifest it is given, and only those.
 
-Status, 2026-12-12: written with the protocol; parsed by SANY. No run has been made yet, so
-`models.json` records no count of states: the first judgement records them (`--record`).
-
-## Files
+## 1. Files
 
 | File | What it is |
 |------|------------|
@@ -24,7 +23,7 @@ Status, 2026-12-12: written with the protocol; parsed by SANY. No run has been m
 | `StandingDeliveries_without_*.cfg` | One part taken out each; the table below. |
 | `models.json` | The manifest, in the format of SCE's `schemas/sce-formal-models.v1.schema.json`. |
 
-## What each part keeps
+## 2. What each part keeps
 
 | Part | What it keeps | Without it TLC is to find |
 |------|---------------|---------------------------|
@@ -43,7 +42,7 @@ subscriptions one message's hand-out took holds until that hand-out ends
 (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_undeclare_subscriber`,
 `vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`).
 
-## Not modelled
+## 3. Not modelled
 
 A hand-out of the standing thread inside its own (a callback's put to the session's own
 subscribers), which finds the owner's place its own and is no delivery: held by the test

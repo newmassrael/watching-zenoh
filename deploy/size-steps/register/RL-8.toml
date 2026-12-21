@@ -1,0 +1,13 @@
+title = "a trait with one implementor in a build called as that type"
+design = "docs/size/steps/reloc-free.md"
+section = "3.6"
+status = "not-started"
+families = ["payload", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Taken apart from RL with the coordinator's leave. Read on the shared library of
+# pico-api-coop-nostd: 14 traits whose one implementor in the build is called through a
+# table of its own, 784 B of .data.rel.ro (3.6.1 names each, its implementor and its places).
+estimate = [784, 3100]
+deletes = ["dyn SendTo", "dyn FaceSets", "dyn QueryFace", "dyn ReplyOut", "dyn HelloRecord", "dyn GroupPush", "dyn ArenaMemory", "dyn StepClock", "dyn GroupRowPlace", "dyn OtherSets", "dyn PieceOut", "dyn DrawsEntropy", "dyn FaceRows", "dyn MemberReplies"]
+after = ["RL-1"]

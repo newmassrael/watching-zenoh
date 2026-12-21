@@ -7,7 +7,7 @@ The lane exchanges protected frames and replay answers between wz's party and a 
 party, both ways, and this file is the part of it that holds no process: it reads the lane
 file a deployment hands over, writes one check directory per check for the two parties, and
 judges the transcripts the parties printed. The contract the two parties share is
-docs/app-plane-oracle.md's; nothing here knows any deployment's layout, constants or values.
+docs/design/app-plane-oracle.md's; nothing here knows any deployment's layout, constants or values.
 
     oracle.py prepare <lane-file> <scratch>   the check directories and the lane's own lists
     oracle.py judge <scratch>                 one line per check aspect, then the verdict
