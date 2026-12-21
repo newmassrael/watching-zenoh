@@ -1515,8 +1515,14 @@ impl RouteGroup {
         of: GroupSend::AtOnce,
     };
 
-    /// The route of a message dispatched as a group's where `group`, else a unicast session's.
-    #[cfg(all(feature = "session-multicast", feature = "alloc", wz_data_send))]
+    /// The route of a message dispatched as a group's where `group`, else a unicast session's: a
+    /// unicast session's dispatch is its one caller.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "session-unicast",
+        feature = "alloc",
+        wz_data_send
+    ))]
     pub(crate) const fn of_message(group: bool) -> Self {
         Self {
             of: if group {
@@ -5699,7 +5705,12 @@ mod group_conduit_tests {
             RouteGroup::GROUP.gives_up_room(),
             cfg!(feature = "session-multicast")
         );
-        #[cfg(all(feature = "session-multicast", feature = "alloc", wz_data_send))]
+        #[cfg(all(
+            feature = "session-multicast",
+            feature = "session-unicast",
+            feature = "alloc",
+            wz_data_send
+        ))]
         {
             assert!(RouteGroup::of_message(true).gives_up_room());
             assert_eq!(RouteGroup::of_message(false), RouteGroup::default());
