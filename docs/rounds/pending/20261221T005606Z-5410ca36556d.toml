@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A QUIC link that carries its frames apart lends a whole batch behind its headroom, so a large put is fragmented instead of refused.
+'''
+changes = '''
+shape_tx_queue sizes the lane block as frame plus framing headroom for every link that carries frames apart; a stream_link test pins the lent capacity.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2230 passed, 14 failed, all known (host_quic now green), 0 new; forms 5/5 pass; gates 0.
+'''
+carry = '''
+Defect fix judged on correctness; a mixed QUIC lane block grows by 2 B.
+'''
