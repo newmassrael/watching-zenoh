@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Step 4 of ONE-decl-body closes: a key's room is made in the one key declaration, and the one search of a key by its id stays.
+'''
+changes = '''
+declare_keyexpr_on makes its own room for a key; the register keeps keyexpr_row_by_id and the port's undeclaration body out of step 4, with the measured reason.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2223 passed, 15 known, 0 new, at 05fc452ea9; forms 3/3 pass; lane: session_tables 286, coop key 64, core keyexpr 1 passed.
+'''
+carry = '''
+Measured against 38a6bd7111: nostd -8, pdef -8, api -8, ship +0, RAM +0; the steps that grew images were dropped.
+'''
