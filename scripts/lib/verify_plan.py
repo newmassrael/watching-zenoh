@@ -134,6 +134,16 @@ MEASURED = frozenset({"coverage", "tsan", "asan"})
 SAFETY = frozenset({"coverage", "asan"})
 SANITIZED = frozenset({"tsan", "asan"})
 MIRI = frozenset({"miri"})
+# The tests of rows a holder reaches past their table's borrows (units `row-holds`): each filter
+# names tests every form of the unit builds.
+ROW_HOLDS = ("slot_map::tests::two_rows_of_one_walk_",
+             "slot_map::tests::a_table_keeps_its_rows_apart_",
+             "_tables_head_kept_past_its_borrows_",
+             "session_tables::tests::a_hold_kept_across_",
+             "session_tables::tests::a_stale_hold_",
+             "session_tables::tests::a_key_expression_declaration_names_its_row",
+             "session_tables::tests::a_declarations_facts_are_read_at_its_counts_address",
+             "session_tables::tests::one_declaration_puts_an_entity_of_every_kind_in_its_own_table")
 # Between a unit and its crate in a part's name, which neither holds; and the legs a sanitizer's lane
 # runs beside its units (`scripts/verify.sh`).
 PART_SEP = "."
@@ -201,6 +211,14 @@ UNITS: tuple[Unit, ...] = (
          filters=("slot_map::tests::a_paged_", "on_use::tests::a_page_holds_")),
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
+    # A row a holder reaches by its address past the table's borrows, two rows one walk hands held
+    # at once, and a hold whose declaration went read while its slot takes later ones on another
+    # thread: on the growable, on-use and region tables, and in the fixed form on the fixed tables
+    # too, whose rows lie in them.
+    Unit("row-holds", "wz-session-core", "args", (), lanes=MIRI, filters=ROW_HOLDS),
+    Unit("row-holds-fixed", "wz-session-core", "args",
+         ("--no-default-features", "--features", "alloc,bounded-heapless"), lanes=MIRI,
+         filters=ROW_HOLDS),
     Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::arena::",)),
     # The same tables in the one-lock form (`wz_one_lock`: a read task beside the program's calls,
     # no lock of a value's own), where every link's values lie under the session's one lock and a

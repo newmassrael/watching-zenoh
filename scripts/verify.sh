@@ -36,6 +36,10 @@
 # `verify_plan.py --parts`, and the lane fails with no verdict for them, so a job's own time limit
 # never ends a run that said nothing of what it did not reach.
 #
+# WZ_MIRI_BORROWS names the aliasing model the interpreter judges references by: `stacked`, its
+# default, or `tree`, which reads a reference's reach as Tree Borrows does
+# (`-Zmiri-tree-borrows`); another value is a usage error.
+#
 # Layers Vcov, Vtsan, Vasan and Vmiri of scripts/run-ci.sh run these; Vcov then holds the export to
 # deploy/coverage_floor.json (scripts/wz-verify.sh coverage_floor_gate).
 #
@@ -486,6 +490,14 @@ interpret() {
     # so a place is reached only from a pointer that carries the provenance of what it points into;
     # a unit `test_lane` reads as permissive runs without it.
     local -x MIRIFLAGS="-Zmiri-ignore-leaks -Zmiri-strict-provenance"
+    case "${WZ_MIRI_BORROWS:-stacked}" in
+        stacked) ;;
+        tree) MIRIFLAGS+=" -Zmiri-tree-borrows" ;;
+        *)
+            echo "verify.sh: WZ_MIRI_BORROWS is stacked or tree, not '${WZ_MIRI_BORROWS}'" >&2
+            exit 2
+            ;;
+    esac
     # The interpreter's standard library, built once into a directory of this lane's own and handed
     # to every unit. Left to each `cargo miri test`, each unit checks the shared default one, and
     # a build of it by another run on the machine refuses this one ("a concurrent sysroot build
