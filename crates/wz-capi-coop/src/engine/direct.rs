@@ -16130,51 +16130,62 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_behind_waiters)]
         let mut behind = BehindWaiters::new(droppable && !whole, self.wait_before_drop_us);
         // The faces are walked by the bits of the set the pass is for, those a pass after the first
-        // offers the leg again to or else those the take found up, and no other row is read, as
-        // zenoh-pico's put reads its one transport and walks no table. A set that stands for every
-        // face names no place by its bits, so it walks the rows.
+        // offers the leg again to or else those the take found up, a word copied once and its bits
+        // taken lowest first, and no other row is read, as zenoh-pico's put reads its one
+        // transport and walks no table. A set that stands for every face names no place by its
+        // bits: its words are every row the walk reaches, up to the last made.
         let walked = again.unwrap_or(reached);
-        let next = |from: usize| {
-            if walked.is_every() {
-                self.direct
-                    .walked_at()
-                    .map(|(at, _)| at)
-                    .find(|at| *at >= from)
-            } else {
-                walked.next_from(from)
-            }
-        };
-        let mut from = 0;
-        while let Some(at) = next(from) {
-            from = at.wrapping_add(1);
-            let Some(face) = self.direct.get(at) else {
-                continue;
+        let words = walked.held();
+        let every_to = walked
+            .is_every()
+            .then(|| self.direct.walked_at().last().map_or(0, |(at, _)| at + 1));
+        let mut first = 0usize;
+        loop {
+            let mut word = match every_to {
+                None => match words.get(first / 64) {
+                    Some(word) => *word,
+                    None => break,
+                },
+                Some(to) => match to.saturating_sub(first) {
+                    0 => break,
+                    left if left < 64 => (1u64 << left) - 1,
+                    _ => u64::MAX,
+                },
             };
-            if !face.reached_by(reached, at) || again.is_some_and(|again| !again.contains(at)) {
-                continue;
-            }
-            #[cfg(wz_behind_waiters)]
-            if behind.drops(&self.rooms, self.held_drop, at) {
-                continue;
-            }
-            #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
-            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-            let sent = match self.face_leg(tries, face, at, reached, leg) {
-                Ok(None) => continue,
-                Ok(Some(sent)) => {
-                    tries = droppable && !whole;
-                    sent
+            let base = first;
+            first += 64;
+            while word != 0 {
+                let at = base + word.trailing_zeros() as usize;
+                word &= word - 1;
+                let Some(face) = self.direct.get(at) else {
+                    continue;
+                };
+                if !face.reached_by(reached, at) {
+                    continue;
                 }
-                Err(told) => {
-                    let dropped = self.dropped_on_face(told);
-                    if whole {
-                        return dropped;
+                #[cfg(wz_behind_waiters)]
+                if behind.drops(&self.rooms, self.held_drop, at) {
+                    continue;
+                }
+                #[cfg(all(test, any(feature = "push", all(feature = "listen", wz_face_places))))]
+                self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+                let sent = match self.face_leg(tries, face, at, reached, leg) {
+                    Ok(None) => continue,
+                    Ok(Some(sent)) => {
+                        tries = droppable && !whole;
+                        sent
                     }
-                    dropped
+                    Err(told) => {
+                        let dropped = self.dropped_on_face(told);
+                        if whole {
+                            return dropped;
+                        }
+                        dropped
+                    }
+                };
+                if let Err(error) = sent {
+                    outcome = Err(error);
                 }
-            };
-            if let Err(error) = sent {
-                outcome = Err(error);
             }
         }
         #[cfg(wz_behind_waiters)]
