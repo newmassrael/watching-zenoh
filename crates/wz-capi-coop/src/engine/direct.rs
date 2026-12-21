@@ -9734,8 +9734,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Give the face of row `at`, whose link's own entry of a wait is `on`, to the pool's owner
-    /// holding the fewest faces (`owners`): that owner's set holds the link from here on, and the
-    /// owner is woken to take the face. Made under the read task's lock, which a stop moves the run
+    /// holding the fewest faces (`owners`): the row is marked that owner's, which holds the link
+    /// in its set at its first turn of it, or to the receive task of its path, whose set holds the
+    /// link by `on` at once. Made under the read task's lock, which a stop moves the run
     /// under, so a face is given in the run the stop takes back. `false` where the stack makes
     /// no set, the session has one reader (its `concurrent-reads` policy off), the read gives no
     /// face (`ReadTask::gives_faces`), the session closed, or the pool has no owner for the face:
@@ -9759,12 +9760,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(given) = self.give_path(at, on, run) {
             return given;
         }
+        // An owner of the pool reads the entry itself as it takes the row in
+        // (`Owned::held_by`); a path's task alone is handed it.
+        #[cfg(not(feature = "link-tasks"))]
+        let _ = on;
         if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
             || self.closed.load(Ordering::Acquire)
         {
             return false;
         }
-        let given = self.reached(|of| self.pool().give(of, run, at, on, &self.owners));
+        let given = self.reached(|of| self.pool().give(of, run, at, &self.owners));
         drop(reader);
         #[cfg(test)]
         if given {
@@ -9910,7 +9915,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let on = self.group_entry(row, &held.0)?;
                 Some(super::owners::Owned {
                     at,
-                    on,
+                    on: Some(on),
                     room: false,
                     owed: true,
                 })
@@ -10123,6 +10128,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 if !self.owners.owns(owned.at, member, run) {
                     continue;
                 }
+                // Held by the owner's set from its first turn, under the slot it holds.
+                let Some(on) = owned.held_by(|| self.group_entry(face, &held.0), base, set) else {
+                    gone.lend(owned.at);
+                    continue;
+                };
                 owned.owed = false;
                 if stepped {
                     now_us = due.now_us();
@@ -10130,7 +10140,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 stepped = true;
                 let turned = self.group_turn(face, &mut held.0, &mut RowWalk::new(None), now_us);
                 if self.owners.owns(owned.at, member, run) {
-                    if self.group_entry(face, &held.0) != Some(owned.on) {
+                    if self.group_entry(face, &held.0) != Some(on) {
                         gone.lend(owned.at);
                     } else {
                         // A group whose step read to its bound may hold more, and its receive half
@@ -10178,6 +10188,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !self.owners.owns(owned.at, member, run) {
                 continue;
             }
+            // Held by the owner's set from its first turn, under the slot it holds.
+            let Some(on) = owned.held_by(|| face.site.facts().wait(), base, set) else {
+                gone.lend(owned.at);
+                continue;
+            };
             owned.owed = false;
             // A turn before this one may have run for long in a callback.
             if stepped {
@@ -10209,11 +10224,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.owner_steps[1].fetch_add(1, Ordering::Release);
             // Let go of by a stop the turn made on this thread: the set holds it no more.
             if self.owners.owns(owned.at, member, run) {
-                if claims.iter().any(|claim| self.keeps_owned(claim, owned.on)) {
+                if claims.iter().any(|claim| self.keeps_owned(claim, on)) {
                     #[cfg(wz_runtime_link_owes)]
                     let owes = face.site.facts().owes_write();
                     #[cfg(wz_runtime_link_owes)]
-                    if owes != owned.room && set.hold(owned.on, base.wrapping_add(owned.at), owes) {
+                    if owes != owned.room && set.hold(on, base.wrapping_add(owned.at), owes) {
                         owned.room = owes;
                     }
                 } else {

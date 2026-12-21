@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+RL-6 step 2 of the one-owner replacement: who owns a face lives in the row's mark alone. The Face list, Slot::faces, Registered::faces, the Slot::faces rebuild in sync and its walks in held/holds_of, let_go_of, take_stuck and reclaim are deleted; no old ledger remains beside the marks.
+'''
+changes = '''
+crates/wz-capi-coop/src/engine/owners.rs: marks are the one record; holders read in one scan; a stuck owner is judged on its session clock.
+Model tests search a give, a move and a stop beside an owner's turn.
+'''
+verification = '''
+wz-capi-coop --all-features --lib: 2257 passed, 14 failed, all 14 already failing on main; 0 new.
+nondefault_legs forms --judge: 3 of 3 compile, rc 0.
+size-verdict nostd pdef api ship: +0 +0 +0 +0 flash, RAM +0.
+Merge rebuilt so gate 0m passes: conflict hunks only, adaptation in its own commit.
+'''
+carry = '''
+RL-2, RL-8 and RL-9 remain in the replacement.
+'''
