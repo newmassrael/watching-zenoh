@@ -478,8 +478,6 @@ pub fn calling_thread() -> usize {
 }
 
 #[cfg(feature = "time-base")]
-pub use engine::ClockMoves;
-#[cfg(feature = "time-base")]
 pub mod time_base;
 /// The process's owners of faces turned by a driver of the program's executor.
 #[cfg(feature = "driven-reader")]

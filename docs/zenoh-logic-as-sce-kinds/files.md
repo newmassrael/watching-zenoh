@@ -862,6 +862,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-node-time/src/observation/snapshot.rs` | S7 | |
 | `crates/wz-node-time/src/observation/supervision.rs` | S7 | |
 | `crates/wz-node-time/src/standing_cell.rs` | S9 | |
+| `crates/wz-node-time/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which counts the allocations a test makes; compiled only under `#[cfg(all(test, any(feature = "time-base", feature = "clock-source")))]` (`lib.rs`). |
 | `crates/wz-node-time/src/time_base.rs` | S9 | |
 | `crates/wz-node-time/src/time_base/program_calls.rs` | S9 | |
 | `crates/wz-node-time/src/timestamp_source.rs` | S9 | |

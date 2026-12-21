@@ -1230,12 +1230,10 @@ struct HostMade<'a> {
     /// The limits the links over the program's transport hold their queues to.
     #[cfg(feature = "app-transport")]
     app_limits: &'a wz_session_core::limits::SessionLimits,
-    #[cfg(all(feature = "app-transport", feature = "time-base"))]
-    time_base: Option<&'a wz_node_time::time_base::TimeBaseHold>,
 }
 
-// SAFETY: the clock goes to the host's links and their secure channel made here alone; the
-// program's transport's links count their waits on a clock of their own (`time_base::link_clock`).
+// SAFETY: the clock goes to the host's links and their secure channel made here alone, and the
+// program's transport's links count their waits on a copy of it (`TimeBaseClock::link_clock`).
 unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_> {
     // A refusal may fall among the links, at their secure channel or the program's transport's
     // clock, so they are made whole with their parts.
@@ -1267,11 +1265,13 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
             transport,
             #[cfg(feature = "app-transport")]
             app_limits,
-            #[cfg(all(feature = "app-transport", feature = "time-base"))]
-            time_base,
         } = self;
-        // Only the `tls/` links' handshake counts on the session's clock among the host's links.
-        #[cfg(not(feature = "transport_tls"))]
+        // Only the `tls/` links' handshake counts on the session's clock among the host's links,
+        // and the waits of the links over the program's transport on a session's time base.
+        #[cfg(not(any(
+            feature = "transport_tls",
+            all(feature = "app-transport", feature = "time-base")
+        )))]
         let _ = clock;
         let links = host::links(policy, link_socket_buffers.tcp());
         // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
@@ -1352,7 +1352,7 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
                 .drawing::<host::Entropy>()
                 .waited_by_owner();
                 #[cfg(feature = "time-base")]
-                let app = match wz_capi_coop::time_base::link_clock(time_base) {
+                let app = match clock.link_clock() {
                     Some(clock) => app.counted_on(clock),
                     None => app,
                 };
@@ -1608,8 +1608,6 @@ fn open_planned(
                 transport,
                 #[cfg(feature = "app-transport")]
                 app_limits: &limits,
-                #[cfg(all(feature = "app-transport", feature = "time-base"))]
-                time_base,
             },
         })
         .clocked()?,
