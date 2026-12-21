@@ -128,19 +128,31 @@ host's lock is. The sleepers' lock stays: its lists are what it guards.
 
 Deletes: `Waking`'s mutex. Target: the time told 3 to 1; a put 14 to 12, a get 61 to 57.
 
-### 4.3 ML-3: a send of the session takes the table once
+### 4.3 ML-3: a send of the session takes the table once (withdrawn)
 
 A send takes the table twice (the gate: may it call, is the link open and idle, mark it sending;
-the answer: what the program took, the wakes it leaves) and the program's hand-in and a read once
-each. zenoh-pico's link is the socket, read and written with no lock of its own. With ML-1 the gate
-asks the table only whether the link is open and idle, which is the link's row: the row keeps its
-send state in a word of its own beside its ready mark (`ReadyWord`), the gate an exchange on it
-and the answer a store, and the table is held by the answer only where it left a wake or a close
-due (`Effects`), as `settle` already reads `calls_owed` with no hold.
+the answer: what the program took, the wakes it leaves). zenoh-pico's link is the socket, written
+under `_mutex_tx` alone. Read against the code, the one shape that takes neither hold keeps each
+row's send in a word the sender reaches with no lock: OPEN (the link open, no call of the program's
+out, nothing due) and OUT (a send let through by the word), the gate an exchange OPEN to OUT, a
+whole `Wrote` an exchange back, and every hold of the table that moves the row's state, its dues or
+its calls out (`Link::drive`, `Link::note_read`, `AppLinkTable::event`, `begin_send`,
+`send_answered`, `release`) taking the bits back first, an OUT read as a call out.
 
-Deletes: the gate's hold and the answer's where nothing is due. Target: a send 2 to 0 where nothing
-is due; a put 12 to 10, a get 57 to 51. The hand-in and the read keep theirs: they move bytes the
-table owns (rest-3 reads the marks with no lock; the bytes stay under it).
+It is not taken, for what it costs against the finished replacement's terms:
+
+- The table's gate and answer stay beside it: a link's first send, a link that was blocked, a row
+  of the heap and a run with no room in its word go the table's way. Two paths for one send.
+- The word has no room in the run's head: `ReadyWord` holds a bit for each of 32 rows, and the
+  head is 40 bytes on a 64-bit target (`the_ready_word_takes_no_memory_of_its_own`). A word of its
+  own adds 8 bytes to each session's lent storage; folding the send bits into the ready word gives
+  3 bits a row to a run of 10 rows or fewer, and none to a longer run.
+- The sender has no way to its run: the link's holder (`Held`, `wz-runtime-coop` app_link.rs)
+  keeps the transport, the handle and the wake, and the run's word is the session's
+  (`AppWaits::ready`). Reaching it adds a pointer, 8 bytes, to every link's holder.
+
+The put reaches 8 or fewer without it: ML-1, ML-2 and ML-4 here, the lease read that takes the link
+settings' lock five times a put turned into a word (the drive lane), and rest-1 to rest-3.
 
 ### 4.4 ML-4: a query's Final, one hold of the plane for each change of its row
 
@@ -161,7 +173,7 @@ hold of its own: `arrive` and `answering` at the arrival, `reply_query` and `rep
   `4978fcca67` closed.
 
 Deletes: `write_owed`'s read of `is_short` in a hold of its own (4a), `answering`'s hold (4b).
-Target: the plane 8 to 6; a get 51 to 49.
+Target: the plane 8 to 6; a get 57 to 55.
 
 ## 5. Where the count goes
 
@@ -170,21 +182,22 @@ Target: the plane 8 to 6; a get 51 to 49.
 | now | 16 | 67 |
 | ML-1 | 14 | 61 |
 | ML-2 | 12 | 57 |
-| ML-3 | 10 | 51 |
-| ML-4 | 10 | 49 |
-| with the drive lane's rest-1 to rest-3 (P8 to P12; a get's looks and step holds, 14 at most) | **5** | 35 or more |
-| with PL-4 | 4 | not read |
+| ML-4a (measured) | 12 | 56 |
+| ML-4b | 12 | 55 |
+| with the drive lane's rest-1 to rest-3 (P8 to P12; a get's looks and step holds, 14 at most) | **7** | 41 or more |
+| with PL-4 | 6 | not read |
 
-A put reaches the target of 8 once the drive lane's steps and these three are in, whichever order:
+A put reaches the target of 8 once the drive lane's steps and ML-1, ML-2 and ML-4 are in, whichever order:
 each step deletes its own holds. Each step lowers `MOST_PER_PUT` and `MOST_PER_GET` to what it
 measures, in its own commit. What stays of a put is its send (the send lock, the place, the
-conduit), the row's slot and the time told: 5, against zenoh-pico's 2 and its socket.
+conduit), the program's table at the send (ML-3, withdrawn), the row's slot and the time told: 7,
+against zenoh-pico's 2 and its socket.
 
 ## 6. Bytes and RAM
 
 ML-1 moves one word from the table to the transport and deletes three bodies' holds. ML-2 replaces
-a mutex with a word. ML-3 adds a word to a row of the program's queues, of which a session lays out
-one a link. ML-4 deletes holds and one body. Each step's bytes are measured with it and written in
+a mutex with a word. ML-3 is withdrawn for its bytes and its second path (section 4.3). ML-4
+deletes holds and one body. Each step's bytes are measured with it and written in
 its row.
 
 ## 7. The other lanes
@@ -192,6 +205,6 @@ its row.
 - The drive lane (`one-drive-1220`, `docs/design/step-at-rest.md`) owns P7 to P12 and the lease
   reads of the link settings; this note counts them and builds none.
 - `heap-e234-1221` lays the transport and the time base in the program's storage, in the files ML-1
-  to ML-3 change: whichever lands second merges the other.
+  and ML-2 change: whichever lands second merges the other.
 - `session-holds.md` owns the session's holds of a get, `put-locks.md` the place (PL-4) and the
   conduit in `reader-never-waits`.
