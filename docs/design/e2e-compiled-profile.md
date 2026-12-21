@@ -1,7 +1,6 @@
 # The end-to-end profile in its compiled form
 
-Status: design, 2026-12-08, adopted by the coordinator's ruling (section 7). Size lane. Nothing here was built or
-measured; every byte is a procedure of the libraries run 47994178989 kept (`88c2ab6ef5`, Windows
+Status: design, adopted (section 7), not built. Every byte is a procedure of the libraries run 47994178989 kept (`88c2ab6ef5`, Windows
 x64, `host-peer-admin` with each door, their PDBs) and every range an estimate.
 
 ## 1. What the doors carry
@@ -19,13 +18,13 @@ library that carries one carries the reader of that text:
 | `text_out`'s refusal texts | 3,323 | 3,357 | 3,409 |
 | `segment_profile` and `catalog_plan` (the catalog's other documents) | 0 | 0 | 17,830 |
 
-The release carries every capability (the owner's ruling of 2026-12-03), so it carries one reader
-of each document, shared by the three doors (`Profile::from_tree` 10,397 B, one body, in its PDB);
+The full-capability build carries every capability (the owner's ruling of 2026-12-03), so it carries
+one reader of each document, shared by the three doors (`Profile::from_tree` 10,397 B, one body, in its PDB);
 each door's row of `deploy/pico_host_ceiling.json` carries it whole.
 
 ## 2. The structure
 
-The profile is a fact of the deployment, known when its program is built: the ECU's message set,
+The profile is a fact of the program, known when it is built: the message set,
 the CRC and counter it states. Its reading is a partial evaluation the build can do (the owner's
 ruling of 2026-11-29: a static document is compiled by SCE, and what is adopted is what the
 reading shows smaller). Two forms over one model:
@@ -52,19 +51,19 @@ parsed profile now.
 | build | returns | est. B |
 |---|---|---:|
 | a door's row (the door over `host-peer-admin`), the compiled door alone | the JSON5 reader and the profile's text reader, less the validator (2,000 to 4,000) | -30,000 to -36,000 (receiver, sender); -48,000 to -56,000 (catalog with its two other documents) |
-| the release, if the owner rules it ships the compiled doors without `e2e-profile-json` | one reader of each document and the JSON5 parser where no other door reads JSON5 (`config-document` does: section 4) | -35,000 to -45,000 |
-| the release, keeping both doors | the validator added | +2,000 to +4,000 |
+| the full-capability build, with the compiled doors and without `e2e-profile-json` | one reader of each document and the JSON5 parser where no other door reads JSON5 (`config-document` does: section 4) | -35,000 to -45,000 |
+| the full-capability build, keeping both doors | the validator added | +2,000 to +4,000 |
 
 ## 4. Contracts and what is the owner's
 
 - **ABI.** Three new entries, `zext.h`'s surface; the JSON doors unchanged where
   `e2e-profile-json` is built. Adding them is the owner's ABI permission (`zext-abi-extensibility.md`).
-- **The release.** Whether the release keeps the JSON doors is the owner's: the ruling of
-  2026-12-03 says the release carries every capability, so a release without
-  `e2e-profile-json` amends it. The JSON5 parser stays in the release while `config-document`
-  reads a config's `zext/e2e` (`dfcd60fab0`), so only the profile's own readers leave it.
+- **The full-capability build.** Whether it keeps the JSON doors is the owner's: the ruling of
+  2026-12-03 gives that build every capability, so one without `e2e-profile-json` amends it.
+  The JSON5 parser stays in it while `config-document` reads a config's `zext/e2e`
+  (`dfcd60fab0`), so only the profile's own readers leave it.
 - **Adoption by reading.** Each step lands when the four Windows rows (receiver, sender, catalog,
-  the release) read what this note says, on the run that lands it.
+  the full-capability build) read what this note says, on the run that lands it.
 
 ## 5. Steps
 
@@ -88,9 +87,8 @@ counterpart refused with the same word; a compiled profile of another version is
   `json`), and an image carries the door of its choice alone. No image carries both, so the
   "keeping both doors" row of section 3 is not a build, and C2's "+2,000 to +4,000 with both" is
   not paid.
-- The release carries the JSON doors, as the ruling of 2026-12-03 has it, and not the compiled
-  ones. The return is in the presets that do not read JSON (the MCU ones): -30,000 to -36,000 a
+- The full-capability build carries the JSON doors, as the ruling of 2026-12-03 has it, and
+  not the compiled ones. The return is in the presets that do not read JSON (the MCU ones): -30,000 to -36,000 a
   door's row.
 - One validator, shared by both sources: the JSON reader ends in the table the validator judges.
-- Order: after P8a and the P-series of `sessions-remainder.md`, when the DLL's shipping work is
-  idle.
+- Order: after P8a and the P-series of `sessions-remainder.md`.

@@ -14,7 +14,7 @@ Status: design, 2026-11-30, on `6e0274026f`. It closes what the second closure a
 | advanced | twin | 38,504 | 29,361 | 29,203 | 27,079 / 32,617 |
 
 A job's budget is zenoh-pico's bytes times the bar over zenoh-pico's sum (0.9946 twin, 0.9912 client), as
-closure 2 sets it. Nothing here was built or measured by this note.
+closure 2 sets it.
 
 **Measured** means read from the size ledger's explain reports of `6e0274026f` (the twin 582,558 B, the
 client 182,125 B; zenoh-pico `6a881c21dad1` in the same reports) or from the ledger's job ceilings.
@@ -476,8 +476,8 @@ is above its ceiling's high end is paid inside the step before the next lands.
 
 ## 7. What this note does not claim
 
-- Nothing here was built or measured by this note. The readings are the explain reports of `6e0274026f`;
-  every target is an estimate from the bodies named, each to be read on the main session's report.
+- The readings of sections 1 to 6 are the explain reports of `6e0274026f`; every target is an
+  estimate from the bodies named, each to be read on the main session's report.
 - zenoh-pico's per-family doors figures are edge-parity 2.2's classifier by name moved by E0, within about
   300 B a family; only the doors job's total is the ledger's.
 - AV1's range assumes the inlined copies are most of `answer_cache`'s 3,422 B of time-range lines; the
@@ -499,8 +499,7 @@ on the bodies these steps delete. This section re-reads every step this lane hol
 reports of `f84427586e` (2026-12-09, `pico-api-coop-nostd` and `pico-client-coop-nostd`, zenoh-pico
 `6a881c21dad1`), states what of each step is already in the code, the structural cause of what is
 left, and the stages that take it, each one commit with its red test first. Figures are whole bodies
-summed over every area the line tables split them into, unless "lines" names an owner; nothing here
-was built or measured by this section. Where a figure below and an earlier section disagree, this
+summed over every area the line tables split them into, unless "lines" names an owner. Where a figure below and an earlier section disagree, this
 section is the step's.
 
 The cells: the doors area is one family (`doors`) of the register; the advanced subscriber's bodies

@@ -1,8 +1,8 @@
 # E2d: the face site out of the session's record, stepped
 
-Status: design, 2026-12-06. Owner: the E-lane (E2d of `e2-one-read-turn.md`, with CP-F2 and CP-T2
-of `core-parity-2.md`). Read on the code at the E2b tip and against the debug build of the API
-twin `pico-api-coop-nostd` (t1al-1205) that `e2-one-read-turn.md` section 1 reads.
+Status: F2a, T2-1a, T2-2, T2-3 and T2-5 built, T2-4 withdrawn (9). E2d of `e2-one-read-turn.md`,
+with CP-F2 and CP-T2 of `core-parity-2.md`. Read on the code at the E2b tip and against the debug
+build of the API twin `pico-api-coop-nostd` (t1al-1205) that `e2-one-read-turn.md` section 1 reads.
 
 ## 1. What CP-F2 and CP-T2 name, against the code
 
@@ -156,11 +156,11 @@ Both forms keep what zenoh-pico shows a program; the face places add isolation b
 form is chosen by the target, not by a feature (`build.rs` @ `let one_lock = threads && !face_locks;`,
 `fn face_locks`; `src/form.rs` @ `type SessionLock = Confined<UnderFaceLocks>;`): a host
 with its lock and 8- and 64-bit atomics takes the face places, an image the one lock
-(`d6-one-lock.md` 11). The twin is the host twin of the Windows release library
-(`scripts/lib/capability_cost_gate.py` module doc), so it measures the form the release ships.
+(`d6-one-lock.md` 11). The twin is the host twin of the pico C ABI's Windows library
+(`scripts/lib/capability_cost_gate.py` module doc), so it measures the form that library is built in.
 
-Taking the one lock for the twin would undo the ruling, measure a form the release does not ship
-unless the release moved too, turn off `wz_plans`, `wz_leaders` and `wz_transmit_hold`
+Taking the one lock for the twin would undo the ruling, measure a form the Windows library is not
+built in unless it moved too, turn off `wz_plans`, `wz_leaders` and `wz_transmit_hold`
 with their tests, and make a program's call wait for the read's step. The
 bodies the face places alone keep, read but not measured: `engine/plan.rs` 1,722 line-owned, the
 lend path 4,208 inclusive (a flag's try in the one-lock form), the carry 1,329: -3,000 to -6,000
@@ -222,29 +222,15 @@ read the rows. What moves, what goes, how the tests change, the lock order each 
   leaves `wz-runtime-coop` for the engine, with its tests, is decided on T2-2's measurement,
   not here: it stays where it is (9).
 
-### 8.3 Steps, each a commit measured against its parent (api, nostd, pdef at or under)
+### 8.3 Steps
 
-| step | change | deletes |
-|---|---|---|
-| T2-2a | `FaceWires` and `SiteWire`; the walks take `&impl FaceWires`; the engine answers from its rows and the record's `PlacedLink`; the test harness answers from its records' wires, so no test changes | the walks' reads of `place.face.link().wire()` |
-| T2-2b | the engine's own reads and sends (`told.rs`, `replay.rs`, `engine.rs`) go through the rows' `SiteWire` | `DirectWire` in the engine |
-| T2-2c | `Link::Placed(PlacedLink)`; `FaceRecord::Wire` goes; the test doubles move their wires into the harness (8.4) | `FaceAt`'s storage, its `unsafe fn new`, `FaceRecord::Wire`, `Link<W, D>`'s `W` |
-| T2-4 (withdrawn: 9) | the supervisor's state as the transport state's (2.4 of this note's table) | `FaceRecord` as a trait of the wire; `LinkSupervisor`'s generic record where the measurement says it pays |
+T2-2a to T2-2c landed as one commit: what was built is 8.6, its bytes 8.7. T2-4 is withdrawn (9).
 
 ### 8.4 The test doubles
 
-- `TestFace`, `ApartFace` and `SiteFace` (`faces.rs` tests) hold `Link::Placed` and no wire.
-  Each harness (`Supervised`, the apart harness) keeps a column of wires by place
-  (`Vec<Option<W>>`) and implements `FaceWires` over it. A helper `place_wire(at, wire)` puts
-  the record's `Link::Placed` and the column's wire in one call, so the about 30 call sites of
-  `put_link(at, Link::Wire(..))` and `link: Link::Wire(..)` stay one line each.
-- `TestWire` and `ApartWire` keep their `FaceSession`/`FaceWire` impls; they are the view
-  type of the harness (`type Wire<'a> = &'a TestWire`).
-- `FaceAt`'s own tests (`SiteFace`, `faces.rs` 6962 to 7141) test `SiteWire` over a
-  `FaceSite`: a close asked while a send holds the place is told once as it lets go; a link's
-  facts are read with no lend of the place. They are kept, not deleted.
-- The engine's tests (`tests/one_face.rs`, `tests/listen.rs`, `tests/direct_receive.rs`,
-  `tests/congestion.rs`) run unchanged.
+As built (8.6): the doubles keep their wires in their records, `FaceAt`'s own tests test
+`SiteWire` over a `PlacedLink`, and the engine's tests (`tests/one_face.rs`,
+`tests/listen.rs`, `tests/direct_receive.rs`, `tests/congestion.rs`) run unchanged.
 
 ### 8.5 Risks, the lock order first
 
