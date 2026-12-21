@@ -118,6 +118,24 @@ schedule of the threads a test starts, up to its bound. What the counting tests 
    clock still until the answer is heard and every turned party waits with nothing ready. The
    counts read then are the work the message caused, nothing else.
 
+5. **What a second thread did inside a read, done by the read's own thread.** Three of
+   `listen_host`'s counts acted on a read from a second thread while it waited or walked; on the
+   world each act is a hook the read's thread runs at that point, with no open waited for and no
+   rest needed:
+   - A connection arriving during a quiet read: a dial begun inside the read's wait at rest. The
+     world's dialling stand-ins (`Sim::tcp_stand_in_dialling`) need the simulation, which a hook
+     cannot hold; `Sim::dialler` hands the hook what a dial needs (the network, the clock, the
+     seed), the dial connects at once and the world's turns run it, so the wait finds the port
+     ready as a host's would.
+   - Reads of input held already: such a read makes no wait, so the world does not rest while
+     they go on and no hook at rest could end them. They count themselves down
+     (`Takes::input_held_for`, set inside a wait at rest): the read waits again by itself after
+     them, and the next rest reads what they counted.
+   - A datagram sorted behind a walk: the walk held after a quiet face's turn spun on a flag
+     another thread cleared. The hold is now the test's hook, run on the reading thread at that
+     point (`engine::hold_walk_with`), so what it sends lies on the socket before the walk goes
+     on; the spin is deleted with the host's tests that cleared it.
+
 ## 4. The rule
 
 1. A test that asserts a count of the engine's work (`Takes`, the read team's counts, the lock's
