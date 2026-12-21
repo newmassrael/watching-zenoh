@@ -7,20 +7,27 @@
 //! `Z_OK` at once with its report written. A release build lends the reader's rows under its seat
 //! and takes no lock of them, so the step beside the read is what it must keep out; the test is run
 //! in that build as well (`--release`).
+//!
+//! The sessions run over the streams of the program's transport (`crate::streams`), so no socket
+//! is opened; the dialler is stepped by the test's threads, and the listener by its read task.
+//! The thread the test starts beside the read is its subject.
 
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "session-step",
     feature = "peer",
     feature = "multi-thread",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "config-drive",
     not(feature = "concurrent-reads")
 ))]
 
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::{
@@ -32,14 +39,21 @@ use wz_capi_pico::{
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, ZResult,
     Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_host_test_support::free_port;
 
-/// How long a wait for the peer may take before the test fails rather than hangs.
+use crate::streams::Streams;
+
+/// How long the step beside the read is waited for before the test fails rather than hangs: a
+/// stall guard alone.
 const STALL: Duration = Duration::from_secs(10);
 
-/// The bound of the step beside the read: a step that waited for input, or for the read to end,
-/// takes at least this long, and one refused at once takes far less.
-const BESIDE_BOUND_MS: u32 = 2000;
+/// The bound of the step beside the read: past [`STALL`], so a step that waited for input, or
+/// for the read to end, instead of answering at once is a stall.
+const BESIDE_BOUND_MS: u32 = 60_000;
+
+/// The most a step of the dialler waits for its input, and how many such steps a wait takes
+/// before it stalled.
+const STEP_MS: u32 = 20;
+const STEPS: usize = 500;
 
 /// The links the dialler has up, written into a report the door was handed with another count.
 const UP: u16 = 1;
@@ -60,12 +74,12 @@ impl Loaned {
     }
 }
 
-/// What the two refused steps answered: the code and the links up of each report, and how long
-/// the one beside took.
+/// What the two refused steps answered: the code and the links up of each report, the one beside
+/// none where it did not answer within [`STALL`].
 #[derive(Debug)]
 struct Answers {
     inside: (ZResult, u16),
-    beside: Option<(ZResult, u16, Duration)>,
+    beside: Option<(ZResult, u16)>,
 }
 
 /// What the dialler's subscriber saw, and the steps it makes once armed.
@@ -101,9 +115,7 @@ unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_vo
     let (told, answer) = mpsc::channel();
     let session = probe.session;
     std::thread::spawn(move || {
-        let began = Instant::now();
-        let (code, up) = step(session, BESIDE_BOUND_MS);
-        let _ = told.send((code, up, began.elapsed()));
+        let _ = told.send(step(session, BESIDE_BOUND_MS));
     });
     // The read stays in this callback until the step beside it answered.
     let beside = answer.recv_timeout(STALL).ok();
@@ -116,11 +128,13 @@ unsafe extern "C" fn on_drop(ctx: *mut c_void) {
     drop(Arc::from_raw(ctx as *const Probe));
 }
 
-unsafe fn config_of(key: u8, locator: &CStr) -> z_owned_config_t {
+/// A config of the listener or the dialler of `streams`, under `key`.
+unsafe fn config_of(streams: &Arc<Streams>, key: u8) -> z_owned_config_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
+    streams.carry(&mut cfg);
     assert_eq!(
-        zp_config_insert(z_config_loan_mut(&mut cfg), key, locator.as_ptr()),
+        zp_config_insert(z_config_loan_mut(&mut cfg), key, Streams::LOCATOR.as_ptr()),
         Z_OK
     );
     cfg
@@ -139,13 +153,20 @@ unsafe fn put_once(session: &z_owned_session_t) {
     );
 }
 
-/// Step `session` on this thread until `done`, failing after [`STALL`].
+/// Step `session` on this thread until `done`, each step waiting at most [`STEP_MS`] for input;
+/// past [`STEPS`] steps it stalled.
 unsafe fn steps_until(session: Loaned, what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + STALL;
-    while !done() {
-        assert!(Instant::now() < deadline, "stalled waiting for {what}");
-        assert_eq!(step(session, 20).0, Z_OK, "a step of the session alone");
+    for _ in 0..STEPS {
+        if done() {
+            return;
+        }
+        assert_eq!(
+            step(session, STEP_MS).0,
+            Z_OK,
+            "a step of the session alone"
+        );
     }
+    assert!(done(), "STALL: {what}, {STEPS} steps on");
 }
 
 /// A step made beside the read of another thread, and one made inside that read's callback, read
@@ -157,12 +178,12 @@ unsafe fn steps_until(session: Loaned, what: &str, mut done: impl FnMut() -> boo
 #[test]
 fn a_step_beside_a_read_reads_nothing_and_answers_at_once() {
     let _program = crate::programs::admit();
-    let locator = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+    let streams = Streams::new();
     // SAFETY: each call is handed what the C API asks of it, as a C program hands it; every
-    // thread the test starts has ended before the sessions drop.
+    // thread the test starts has ended before the sessions drop, and the streams outlive them.
     unsafe {
         let mut listener: z_owned_session_t = std::mem::zeroed();
-        let cfg = &mut config_of(Z_CONFIG_LISTEN_KEY, &locator);
+        let cfg = &mut config_of(&streams, Z_CONFIG_LISTEN_KEY);
         assert_eq!(
             z_open(&mut listener, z_config_move(cfg), std::ptr::null()),
             Z_OK
@@ -171,7 +192,7 @@ fn a_step_beside_a_read_reads_nothing_and_answers_at_once() {
         z_open_options_default(&mut options);
         options.auto_start_read_task = false;
         let mut dialler: z_owned_session_t = std::mem::zeroed();
-        let cfg = &mut config_of(Z_CONFIG_CONNECT_KEY, &locator);
+        let cfg = &mut config_of(&streams, Z_CONFIG_CONNECT_KEY);
         assert_eq!(z_open(&mut dialler, z_config_move(cfg), &options), Z_OK);
         let loaned = Loaned(z_session_loan(&dialler));
 
@@ -227,13 +248,11 @@ fn a_step_beside_a_read_reads_nothing_and_answers_at_once() {
         });
         let answers = probe.answers.lock().unwrap().take().unwrap();
         assert_eq!(answers.inside, (Z_OK, UP), "a step inside the callback");
-        let Some((code, up, took)) = answers.beside else {
-            panic!("the step beside the read did not answer within {STALL:?}");
-        };
-        assert_eq!((code, up), (Z_OK, UP), "a step beside the read");
-        assert!(
-            took < Duration::from_millis(u64::from(BESIDE_BOUND_MS) / 2),
-            "a step beside the read answers at once: {took:?}"
+        assert_eq!(
+            answers.beside,
+            Some((Z_OK, UP)),
+            "a step beside the read answers at once, within {STALL:?} of a bound of \
+             {BESIDE_BOUND_MS} ms"
         );
         assert_eq!(
             probe.elsewhere.load(Ordering::SeqCst),
