@@ -228,32 +228,27 @@ pub extern "C" fn z_locality_default() -> zc_locality_t {
     zc_locality_default()
 }
 
-/// zenoh-c's `z_congestion_control_t` as wz's typed [`CongestionControl`].
+/// zenoh-c's `z_congestion_control_t` as wz's typed [`CongestionControl`], or `Z_EINVAL` for a
+/// value the enum does not name: the one reading of the field, made where the call is.
 ///
-/// R2946 (open-debt item 403) — `BLOCK_FIRST` maps to `BlockFirst`, as
-/// upstream's `From<z_congestion_control_t>` does
-/// (`zenoh-c/src/commons.rs` @ `z_congestion_control_t::BLOCK_FIRST => CongestionControl::BlockFirst,`).
-/// This used to map it to `Block` on the premise that the QoS byte has a single
-/// `nodrop` bit — true of zenoh-pico's byte, false of zenoh's, which encodes
-/// `BlockFirst` in a bit of its own. The constant exists only in the
-/// unstable-API arm, as upstream's enum variant does; in the other arm 2 is not
-/// a value of the type. An out-of-range value takes upstream's default rather
-/// than panicking, matching the permissive-decode spirit of
-/// [`Priority::from_wire`].
-pub(crate) fn congestion_from_c(c: z_congestion_control_t) -> CongestionControl {
+/// `BLOCK_FIRST` maps to `BlockFirst`, as upstream's `From<z_congestion_control_t>` does
+/// (`zenoh-c/src/commons.rs` @ `z_congestion_control_t::BLOCK_FIRST => CongestionControl::BlockFirst,`):
+/// zenoh's QoS byte encodes `BlockFirst` in a bit of its own. The constant exists only in the
+/// unstable-API arm, as upstream's enum variant does; in the other arm 2 is not a value of the
+/// type and is refused as any other.
+pub(crate) const fn congestion_of(c: z_congestion_control_t) -> Result<CongestionControl, ZResult> {
     match c {
-        Z_CONGESTION_CONTROL_BLOCK => CongestionControl::Block,
-        Z_CONGESTION_CONTROL_DROP => CongestionControl::Drop,
+        Z_CONGESTION_CONTROL_BLOCK => Ok(CongestionControl::Block),
+        Z_CONGESTION_CONTROL_DROP => Ok(CongestionControl::Drop),
         #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-        Z_CONGESTION_CONTROL_BLOCK_FIRST => CongestionControl::BlockFirst,
-        _ => CongestionControl::Drop,
+        Z_CONGESTION_CONTROL_BLOCK_FIRST => Ok(CongestionControl::BlockFirst),
+        _ => Err(Z_EINVAL),
     }
 }
 
-/// R2947 — zenoh-c's `z_reliability_t` as wz's typed reliability, as upstream's
-/// `From<z_reliability_t>` gives it (`BEST_EFFORT = 0`, `RELIABLE = 1`). An
-/// out-of-range value takes upstream's default (`z_reliability_default`,
-/// `RELIABLE`) rather than panicking.
+/// zenoh-c's `z_reliability_t` as wz's typed reliability, as upstream's
+/// `From<z_reliability_t>` gives it (`BEST_EFFORT = 0`, `RELIABLE = 1`), or `Z_EINVAL` for a
+/// value the enum does not name.
 ///
 /// Upstream folds it on put, delete and publisher declare, and documents what
 /// it is for: not retransmission, but "a marker on the wire" that "may be used
@@ -262,15 +257,18 @@ pub(crate) fn congestion_from_c(c: z_congestion_control_t) -> CongestionControl 
 /// In wz that marker is the frame's reliable flag, which
 /// `PublishOptions::reliability` already drives.
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-pub(crate) fn reliability_from_c(r: z_reliability_t) -> wz_session_core::reliability::Reliability {
+pub(crate) const fn reliability_of(
+    r: z_reliability_t,
+) -> Result<wz_session_core::reliability::Reliability, ZResult> {
     match r {
-        Z_RELIABILITY_BEST_EFFORT => wz_session_core::reliability::Reliability::BestEffort,
-        _ => wz_session_core::reliability::Reliability::Reliable,
+        Z_RELIABILITY_BEST_EFFORT => Ok(wz_session_core::reliability::Reliability::BestEffort),
+        Z_RELIABILITY_RELIABLE => Ok(wz_session_core::reliability::Reliability::Reliable),
+        _ => Err(Z_EINVAL),
     }
 }
 
 /// R2946 — wz's typed [`CongestionControl`] as zenoh-c's value, the inverse of
-/// [`congestion_from_c`] (upstream's `From<CongestionControl>`,
+/// [`congestion_of`] (upstream's `From<CongestionControl>`,
 /// `zenoh-c/src/commons.rs` @ `CongestionControl::BlockFirst => z_congestion_control_t::BLOCK_FIRST,`).
 ///
 /// Without the unstable API upstream has no `BLOCK_FIRST` to report, and the
@@ -288,18 +286,32 @@ pub(crate) const fn congestion_to_c(c: CongestionControl) -> z_congestion_contro
     }
 }
 
-/// zenoh-c's `z_priority_t` as wz's typed [`Priority`].
+/// zenoh-c's `z_priority_t` as wz's typed [`Priority`], or `Z_EINVAL` for a value the enum does
+/// not name.
 ///
-/// zenoh-c's enum spans 1..=7; wire priority 0 (`Control`) is reserved for
-/// zenoh's own control traffic and has no zenoh-c spelling, so it is accepted
-/// on the wire and never produced from a C option. Anything outside 0..=7
-/// cannot fit the 3-bit field and clamps to upstream's default.
-pub(crate) fn priority_from_c(p: z_priority_t) -> Priority {
-    match u8::try_from(p) {
-        Ok(byte) if byte <= 7 => Priority::from_wire(byte),
-        _ => Priority::DEFAULT,
+/// zenoh-c's enum spans 1..=7; wire priority 0 (`Control`) is reserved for zenoh's own control
+/// traffic and has no zenoh-c spelling, so it is accepted on the wire and never taken from a C
+/// option.
+pub(crate) const fn priority_of(p: z_priority_t) -> Result<Priority, ZResult> {
+    match p {
+        1..=7 => Ok(Priority::from_wire(p as u8)),
+        _ => Err(Z_EINVAL),
     }
 }
+
+/// The priority `*_options_default` writes, read through [`priority_of`], so the default is
+/// stated once, as the C value the options carry.
+pub(crate) const DEFAULT_PRIORITY: Priority = match priority_of(Z_PRIORITY_DATA) {
+    Ok(priority) => priority,
+    Err(_) => panic!("Z_PRIORITY_DATA is a value of z_priority_t"),
+};
+
+/// The congestion control a put's `*_options_default` writes, read through [`congestion_of`].
+pub(crate) const DEFAULT_CONGESTION: CongestionControl =
+    match congestion_of(Z_CONGESTION_CONTROL_DROP) {
+        Ok(congestion) => congestion,
+        Err(_) => panic!("Z_CONGESTION_CONTROL_DROP is a value of z_congestion_control_t"),
+    };
 
 /// Options for `z_declare_publisher` (`zenoh_commons.h:644-673`).
 ///
@@ -593,12 +605,15 @@ impl PublisherState {
 pub(crate) fn publisher_put_options() -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Any)
-        .with_priority(priority_from_c(Z_PRIORITY_DATA))
-        .with_congestion_control(congestion_from_c(Z_CONGESTION_CONTROL_DROP))
+        .with_priority(DEFAULT_PRIORITY)
+        .with_congestion_control(DEFAULT_CONGESTION)
         .with_express(false)
 }
 
-/// Fold a `z_publisher_options_t` into the wz publish bundle.
+/// Fold a `z_publisher_options_t` into the wz publish bundle, or `Z_EINVAL` for a value of an
+/// enum field the enum does not name. The levels and the locality are declared once here and
+/// inherited by every `z_publisher_put` on the handle, which is upstream's shape:
+/// `z_publisher_put_options_t` carries none of them.
 ///
 /// The QoS sub-fields are set through the three TYPED setters rather than a
 /// hand-assembled `QosLevel`, so the packed byte's layout stays in its one
@@ -610,30 +625,30 @@ pub(crate) fn publisher_put_options() -> PublishOptions<'static> {
 /// field is null or a valid moved encoding.
 pub(crate) unsafe fn resolve_publisher_options(
     options: *mut z_publisher_options_t,
-) -> PublishOptions<'static> {
+) -> Result<PublishOptions<'static>, ZResult> {
     let base = publisher_put_options();
     if options.is_null() {
-        return base;
+        return Ok(base);
     }
     // SAFETY: the caller's contract.
     let opts = unsafe { &mut *options };
-    let resolved = base
-        .with_priority(priority_from_c(opts.priority))
-        .with_congestion_control(congestion_from_c(opts.congestion_control))
-        .with_express(opts.is_express)
-        // R311y554 — HONOURED. Declared ONCE and inherited by every
-        // `z_publisher_put` on this handle, which is upstream's shape:
-        // `z_publisher_put_options_t` carries no locality field of its own.
-        .with_locality(crate::put::locality_from_c(opts.allowed_destination));
-    // R2947 — reliability, declared once here like the QoS above and inherited
-    // by every put on the handle, as upstream's `z_declare_publisher` folds it.
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    let resolved = resolved.with_reliability(reliability_from_c(opts.reliability));
+    // The moved encoding is taken whatever the levels read, so a refused declaration consumes it
+    // as a declared one does.
     // SAFETY: the caller's contract for the pointee.
-    match unsafe { crate::encoding::take_moved_encoding(opts.encoding) } {
+    let encoding = unsafe { crate::encoding::take_moved_encoding(opts.encoding) };
+    let resolved = crate::put::stated_qos(
+        base,
+        opts.priority,
+        opts.congestion_control,
+        opts.is_express,
+        opts.allowed_destination,
+    )?;
+    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+    let resolved = resolved.with_reliability(reliability_of(opts.reliability)?);
+    Ok(match encoding {
         Some(hint) => resolved.with_encoding(hint),
         None => resolved,
-    }
+    })
 }
 
 /// The owned halves of a `z_publisher_put_options_t`, TAKEN.
@@ -816,7 +831,7 @@ static PUBLISHER_PUT_DEFAULTS: Defaults = Defaults::of::<z_publisher_put_options
 /// too, declared once here and inherited by every `z_publisher_put`.
 /// R2947 makes it SIX: `reliability` is folded too. This comment used to say
 /// upstream does not put it on the wire, quoting half of upstream's note; the
-/// other half says it IS "a marker on the wire" (see `reliability_from_c`).
+/// other half says it IS "a marker on the wire" (see `reliability_of`).
 ///
 /// # Safety
 /// `session` must be a valid loaned session; `publisher` must be valid and
@@ -908,8 +923,11 @@ pub(crate) unsafe fn declare_publisher_stated(
         // configuration gives the key is the publisher's, over what the declaration states, as
         // upstream's declaration takes it.
         // SAFETY: the caller's contract for `options`.
-        let base = statement
-            .apply(held.publication_options(ke, unsafe { resolve_publisher_options(options) }));
+        let stated = match unsafe { resolve_publisher_options(options) } {
+            Ok(stated) => stated,
+            Err(refusal) => return refusal,
+        };
+        let base = statement.apply(held.publication_options(ke, stated));
         let levels = QosLevels::of_options(&base);
         let encoding = base.encoding.as_ref().map(PublishEncoding::view);
         let Some(word) = FilterFacts::word_of(levels, encoding.map(|encoding| encoding.packed_id))
@@ -1373,7 +1391,8 @@ mod locality_tests {
                 allowed_destination: c_value,
             };
             // SAFETY: a live local whose owned field is null.
-            let resolved = unsafe { resolve_publisher_options(&mut o) };
+            let resolved =
+                unsafe { resolve_publisher_options(&mut o) }.expect("values the enums name");
             assert_eq!(
                 resolved.allowed_destination, expected,
                 "z_publisher_options_t.allowed_destination = {c_value} -> {expected:?}",
@@ -1446,7 +1465,7 @@ mod congestion_tests {
             CongestionControl::BlockFirst,
         ));
         for (c, typed) in arm {
-            assert_eq!(congestion_from_c(c), typed, "{c} -> {typed:?}");
+            assert_eq!(congestion_of(c), Ok(typed), "{c} -> {typed:?}");
             assert_eq!(congestion_to_c(typed), c, "{typed:?} -> {c}");
         }
     }
@@ -1465,7 +1484,7 @@ mod congestion_tests {
             allowed_destination: ZC_LOCALITY_ANY,
         };
         // SAFETY: a live local whose owned field is null.
-        let resolved = unsafe { resolve_publisher_options(&mut o) };
+        let resolved = unsafe { resolve_publisher_options(&mut o) }.expect("values the enums name");
         let qos = resolved.qos.expect("a publisher bundle carries its QoS");
         assert_eq!(qos.congestion(), CongestionControl::BlockFirst);
         assert_eq!(qos.raw & 0x28, 0x20, "block-first flag set, nodrop clear");
@@ -1486,18 +1505,75 @@ mod congestion_tests {
             allowed_destination: ZC_LOCALITY_ANY,
         };
         // SAFETY: a live local whose owned field is null.
-        let resolved = unsafe { resolve_publisher_options(&mut o) };
+        let resolved = unsafe { resolve_publisher_options(&mut o) }.expect("values the enums name");
         assert_eq!(
             resolved.reliability,
             wz_session_core::reliability::Reliability::BestEffort
         );
         assert_eq!(
-            reliability_from_c(Z_RELIABILITY_RELIABLE),
-            wz_session_core::reliability::Reliability::Reliable
+            reliability_of(Z_RELIABILITY_RELIABLE),
+            Ok(wz_session_core::reliability::Reliability::Reliable)
         );
-        assert_eq!(
-            reliability_from_c(7),
-            wz_session_core::reliability::Reliability::Reliable
+        assert_eq!(reliability_of(7), Err(Z_EINVAL));
+    }
+
+    /// A congestion control, a priority, a reliability or a destination zenoh-c's enum does not
+    /// name refuses the publisher's options, `Z_EINVAL`, and the moved encoding is taken all the
+    /// same; the CONTROL is the enums' own values, which are read. Turned red by a field read
+    /// through a conversion that takes every value.
+    #[test]
+    fn a_publishers_options_outside_their_enums_are_refused() {
+        for unnamed in [-1, 3, 7] {
+            assert_eq!(congestion_of(unnamed), Err(Z_EINVAL), "{unnamed}");
+        }
+        #[cfg(feature = "zenoh-c-no-unstable-api")]
+        assert_eq!(congestion_of(2), Err(Z_EINVAL), "BLOCK_FIRST is not named");
+        for unnamed in [-1, 0, 8, 0x7f] {
+            assert_eq!(priority_of(unnamed), Err(Z_EINVAL), "{unnamed}");
+        }
+        for named in 1..=7 {
+            assert!(priority_of(named).is_ok(), "{named}");
+        }
+        let options = |congestion_control, priority, allowed_destination| z_publisher_options_t {
+            encoding: std::ptr::null_mut(),
+            congestion_control,
+            priority,
+            is_express: false,
+            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+            reliability: Z_RELIABILITY_RELIABLE,
+            allowed_destination,
+        };
+        for (field, mut o) in [
+            (
+                "congestion control",
+                options(7, Z_PRIORITY_DATA, ZC_LOCALITY_ANY),
+            ),
+            (
+                "priority",
+                options(Z_CONGESTION_CONTROL_DROP, 0, ZC_LOCALITY_ANY),
+            ),
+            (
+                "destination",
+                options(Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DATA, 3),
+            ),
+        ] {
+            // SAFETY: a live local whose owned field is null.
+            let refused = unsafe { resolve_publisher_options(&mut o) };
+            assert_eq!(refused.err(), Some(Z_EINVAL), "{field}");
+        }
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        {
+            let mut o = options(Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DATA, ZC_LOCALITY_ANY);
+            o.reliability = 2;
+            // SAFETY: a live local whose owned field is null.
+            let refused = unsafe { resolve_publisher_options(&mut o) };
+            assert_eq!(refused.err(), Some(Z_EINVAL), "reliability");
+        }
+        let mut control = options(Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DATA, ZC_LOCALITY_ANY);
+        // SAFETY: a live local whose owned field is null.
+        assert!(
+            unsafe { resolve_publisher_options(&mut control) }.is_ok(),
+            "CONTROL"
         );
     }
 
@@ -1630,6 +1706,11 @@ mod publication_qos_tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_registry_gives_each_publication_what_its_key_is_configured_with() {
         every_case_on("peer");
     }
@@ -1637,6 +1718,11 @@ mod publication_qos_tests {
     /// The same of a router's session, which routes between its faces on the same engine.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_gives_each_publication_what_its_key_is_configured_with() {
         every_case_on("router");
     }
@@ -1686,6 +1772,11 @@ mod engine_tests {
     /// declaration of its own beside its row, or a row that keeps the declaration past its
     /// publisher.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_row_holds_its_keys_declaration_on_its_engine() {
         // SAFETY: a session and a publisher this test declares, loaned for each call.
         unsafe {
@@ -1747,6 +1838,11 @@ mod engine_tests {
     /// red by a row that keeps the packed id where `FilterFacts::encoding` does not read it, or
     /// the schema not kept or not read back.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_encoding_lies_in_its_row_with_its_schema() {
         use crate::abi::z_owned_encoding_t;
         // SAFETY: a session, an encoding and publishers this test declares, loaned for each call;
@@ -1822,6 +1918,11 @@ mod engine_tests {
     /// read back as another.
     #[cfg(feature = "switch-doors")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_statement_lies_in_its_row() {
         let retry = AdmissionRetry::new(3, 20).expect("a further pass");
         // SAFETY: a session and publishers this test declares, loaned for each call.
@@ -1873,6 +1974,11 @@ mod engine_tests {
     /// A closed session refuses a publisher to peers and one to itself alike, and the slot stays
     /// the gravestone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closed_session_declares_no_publisher() {
         for destination in [
             ZC_LOCALITY_ANY,
@@ -1908,6 +2014,11 @@ mod engine_tests {
     /// the publisher's put before the close. Turned red by a closed session's write answered as
     /// sent.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closed_sessions_writes_answer_as_zenoh_cs_do() {
         use crate::abi::{z_moved_bytes_t, z_owned_bytes_t};
         let moved =
@@ -1982,6 +2093,11 @@ mod engine_tests {
     /// own session matches a publisher to both or to the session alone, and not one to the peers
     /// alone.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publisher_is_matched_only_where_it_sends() {
         matched_only_where_it_sends("peer");
     }
@@ -1989,6 +2105,11 @@ mod engine_tests {
     /// The same of a router's publisher.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_publisher_is_matched_only_where_it_sends() {
         matched_only_where_it_sends("router");
     }
@@ -2050,6 +2171,11 @@ mod engine_tests {
     /// the session alone true while it stands and false once it goes, and the listener of a
     /// publisher to the peers alone never hears a match.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_listener_hears_its_own_session_only_where_it_sends() {
         listener_hears_only_where_it_sends("peer");
     }
@@ -2057,6 +2183,11 @@ mod engine_tests {
     /// The same of a router's publisher.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_publishers_listener_hears_its_own_session_only_where_it_sends() {
         listener_hears_only_where_it_sends("router");
     }

@@ -645,7 +645,8 @@ impl AdvMatchHost {
     }
 }
 
-/// The wz options one C `ze_advanced_publisher_options_t` maps to.
+/// The wz options one C `ze_advanced_publisher_options_t` maps to, or `Z_EINVAL` for a value of
+/// an enum field of its cache the enum does not name.
 ///
 /// `sample_miss_detection.is_enabled` selects the SEQUENCING mode, which is the
 /// one mapping worth stating: sequence numbers are what let a subscriber notice
@@ -656,7 +657,7 @@ impl AdvMatchHost {
 /// `options` must be null or a valid options struct.
 unsafe fn advanced_publisher_options(
     options: *const ze_advanced_publisher_options_t,
-) -> AdvancedPublisherOptions {
+) -> Result<AdvancedPublisherOptions, ZResult> {
     let mut out = AdvancedPublisherOptions::default();
     // Upstream's own default has cache + miss detection + detection all OFF, so
     // a NULL options pointer must not inherit wz's richer `Default`.
@@ -675,7 +676,7 @@ unsafe fn advanced_publisher_options(
     out.publisher_detection = false;
     out.sample_miss_detection = MissDetectionConfig::default();
     if options.is_null() {
-        return out;
+        return Ok(out);
     }
     // SAFETY: the caller's contract, for every read below.
     unsafe {
@@ -690,10 +691,10 @@ unsafe fn advanced_publisher_options(
             out.cache = Some(CacheConfig {
                 max_samples: (*options).cache.max_samples.max(1),
                 replies_config: RepliesConfig {
-                    priority: crate::publisher::priority_from_c((*options).cache.priority),
-                    congestion_control: crate::publisher::congestion_from_c(
+                    priority: crate::publisher::priority_of((*options).cache.priority)?,
+                    congestion_control: crate::publisher::congestion_of(
                         (*options).cache.congestion_control,
-                    ),
+                    )?,
                     is_express: (*options).cache.is_express,
                 },
             });
@@ -726,7 +727,7 @@ unsafe fn advanced_publisher_options(
         }
         out.publisher_detection = (*options).publisher_detection;
     }
-    out
+    Ok(out)
 }
 
 /// Declare an advanced publisher (zenoh-c `ze_declare_advanced_publisher`,
@@ -897,7 +898,10 @@ unsafe fn declare_advanced_publisher(
         return Z_EINVAL;
     }
     // SAFETY: the caller's contract.
-    let opts = unsafe { advanced_publisher_options(options) };
+    let opts = match unsafe { advanced_publisher_options(options) } {
+        Ok(opts) => opts,
+        Err(refusal) => return refusal,
+    };
     // A build without the gate refused a stated wait before this, so it has none to hand on.
     #[cfg(feature = "link-history-gate")]
     let opts = {
@@ -2300,6 +2304,11 @@ mod tests {
         /// (`Z_EGENERIC` or a declaration).
         #[cfg(feature = "peer")]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_publisher_link_gate_is_declared_with_the_cache_and_refused_without_it() {
             use std::ffi::CString;
 
@@ -2387,6 +2396,11 @@ mod tests {
     // The test opens a peer that listens, which a build does with `peer`.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn miss_listeners_join_the_set_and_leave_it_one_at_a_time() {
         // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
         let session = unsafe { crate::session::quiet_peer::open() };
@@ -2498,6 +2512,11 @@ mod tests {
     // a session opened by the doors tells its own subscribers of its own tokens.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_detection_of_publishers_subscribes_through_the_port() {
         use std::sync::atomic::Ordering;
         // SAFETY: a session this test opens, closed once the subscriber declared on it is gone.
@@ -2656,6 +2675,11 @@ mod tests {
     /// defaults, so a mapping that dropped any one field, or that filled the
     /// config from `RepliesConfig::default()`, fails on that field.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_cache_reply_qos_options_reach_the_cache_config() {
         // Start from upstream's own default fill, then set the four cache
         // fields this test is about — the shape a C program uses.
@@ -2672,7 +2696,8 @@ mod tests {
         options.cache.is_express = true;
 
         // SAFETY: `options` is a live, fully initialised struct on this frame.
-        let mapped = unsafe { advanced_publisher_options(&options) };
+        let mapped =
+            unsafe { advanced_publisher_options(&options) }.expect("values the enums name");
         let cache = mapped.cache.expect("an enabled cache maps to a config");
         assert_eq!(cache.max_samples, 4);
         assert_eq!(

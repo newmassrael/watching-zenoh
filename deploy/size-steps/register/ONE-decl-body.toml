@@ -9,5 +9,9 @@ owner = "decl-ult-1218"
 # Steps 3 and 3b paid 300 of declare_publisher_part's 461 on api; 178 is the body's call.
 # Section 6's targets: 13,823 to 7,300 on nostd, the undeclaration 3,649 to 2,500.
 estimate = [2800, 7600]
-deletes = ["SessionTables::declare", "SessionTables::declare_own", "session_tables::keyexpr_row_by_id", "Session::undeclare_entity_as"]
+# keyexpr_row_by_id stays: the one search by id, the wire's resolver of ours among its callers,
+# and an id minted unchecked, as zenoh-pico's counter is, names two keys once a u16 wraps.
+# undeclare_entity_as stays: folded into undeclare_row_as, every port's call built a row-or-word
+# Result, and by their symbols nostd grew 119, pdef 123, api 387, ship 323; its one word is less.
+deletes = ["SessionTables::declare", "SessionTables::declare_own"]
 after = ["ONE-decl-layer-3", "ONE-decl-body-1", "ONE-decl-body-2", "ONE-decl-body-2b", "ONE-decl-body-3", "ONE-decl-body-3b"]

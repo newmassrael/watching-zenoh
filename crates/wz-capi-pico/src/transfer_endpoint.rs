@@ -2217,6 +2217,11 @@ mod tests {
     /// its receiver's release is told to the sender before the message is over. Turned red by an
     /// event that drops an offer's number or bit, or a put whose node is not the one named.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_message_sent_through_the_doors_is_received_whole_and_released() {
         let mut link = Link::new();
         let (code, number) = link.send(45);
@@ -2244,6 +2249,11 @@ mod tests {
     /// protocol's `invalid_size`, the end says that cause, and nothing of it is received. Turned
     /// red by a result dropped from the end, or the cause read as another constant.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_message_longer_than_the_place_is_refused_for_its_size() {
         let mut link = Link::new();
         let (code, number) = link.send(PLACE_BYTES + 100);
@@ -2267,6 +2277,11 @@ mod tests {
     /// none of whose samples is put for 500 ms ends stalled. Turned red by
     /// `ZEXT_TRANSFER_PUT_LATER` read as another outcome, or the stalled end as another constant.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_receiver_none_of_whose_puts_is_taken_ends_stalled() {
         let mut link = Link::new();
         let (_, number) = link.send(45);
@@ -2298,6 +2313,11 @@ mod tests {
     /// and is cancelled for the sender; a cancel of a message over finds none. Turned red by a
     /// failure whose reason or bit is dropped.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_message_given_up_fails_for_its_receiver_with_the_reason() {
         let mut link = Link::new();
         let (_, number) = link.send(45);
@@ -2328,6 +2348,11 @@ mod tests {
     /// Each message the endpoint cannot send is refused with its code and a sentence, and sends
     /// nothing. Turned red by a refusal mapped to another code, or one that leaves a put owed.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_message_refused_is_told_and_sends_nothing() {
         let mut link = Link::new();
         let whole = message(30);
@@ -2394,6 +2419,11 @@ mod tests {
     /// refused and move nothing; a channel is found by its name. Turned red by a door that takes a
     /// stray sample as a message.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_sample_that_is_no_message_is_refused() {
         let link = Link::new();
         let this = link.peers[1].loan();
@@ -2429,6 +2459,11 @@ mod tests {
     /// back, and an outcome it does not know is refused. Turned red by a door that answers Z_OK
     /// with nothing written.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn an_idle_endpoint_has_nothing_to_tell() {
         let link = Link::new();
         let this = link.peers[1].loan();
@@ -2471,6 +2506,11 @@ mod tests {
     /// Each endpoint the door cannot make is refused with its code, the gravestone left and, for a
     /// description refused, the reason. Turned red by a refusal mapped to another code.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn an_endpoint_refused_is_the_gravestone() {
         let sends = shape(1, 1);
         let mut storage = vec![0u8; PLACE_BYTES];
@@ -2676,6 +2716,11 @@ mod tests {
     /// program built before `key` is written up to it. Turned red by a door that does not reach
     /// the endpoint's transfers of that node, or a failure mapped to another constant.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_lost_link_ends_the_transfer_for_both_ends() {
         let mut link = Link::new();
         let (_, number) = link.send(45);
@@ -2720,6 +2765,11 @@ mod tests {
     /// A key is refused by a protocol whose messages have no place for one. Turned red by a keyed
     /// send that reaches the endpoint without its key.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_keyed_send_needs_a_protocol_with_keys() {
         let link = Link::new();
         let whole = message(30);
@@ -2752,6 +2802,11 @@ mod tests {
     /// Every door answers a null endpoint and the gravestone without touching either, and a second
     /// drop does nothing. Turned red by a door that reads through a null handle.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn the_gravestone_is_refused_by_every_door() {
         let mut grave = zext_owned_transfer_endpoint_t {
             handle: core::ptr::null_mut(),
@@ -2820,6 +2875,11 @@ mod tests {
     /// one the protocol names no value for, is turned away. Turned red by the receive door telling
     /// the sender before the program says, or `verdict_of` reading a reason as another.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_receiver_whose_program_judges_what_it_receives_does_as_it_says() {
         let judges = zext_transfer_endpoint_options_t {
             judges: 1,
@@ -2872,6 +2932,11 @@ mod tests {
     /// A message the program never judges is given up when its time is over, and its sender told
     /// the reason `lease`. Turned red by a message held for a word that never comes.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_message_the_program_never_judges_is_given_up_for_its_lease() {
         let judges = zext_transfer_endpoint_options_t {
             judges: 1,
@@ -2894,6 +2959,11 @@ mod tests {
     /// word on no transfer, or of no result, is turned away. Turned red by the receive door taking
     /// what the program was to judge, or `admission_of` reading an answer as another.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_receiver_whose_program_judges_answers_what_it_says() {
         let judges = zext_transfer_endpoint_options_t {
             decides: 1,
@@ -2940,6 +3010,11 @@ mod tests {
     /// sender, asked again as often as it asks, ends refused busy. Turned red by a place held for
     /// a word that never comes.
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_transfer_the_program_never_judges_ends_refused_busy() {
         let judges = zext_transfer_endpoint_options_t {
             decides: 1,
@@ -2971,6 +3046,10 @@ mod header_tests {
     /// crate. The config.h is the one `wz_config.py --pico-config-h` renders for that build, the
     /// one its programs compile against; a missing interpreter or compiler fails the test.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test starts python3 and a C compiler, which the interpreter does not"
+    )]
     fn the_whole_extension_header_compiles_with_every_transfer_door() {
         use std::process::Command;
 

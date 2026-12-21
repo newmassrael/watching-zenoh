@@ -3412,6 +3412,36 @@ impl Sim {
         .inspect(|engine| opened_on(engine, host))
     }
 
+    /// [`Self::open_ip`] taken only as far as its first dial (`OpenUntil::DialBegun`): a session
+    /// its program drives over the world's streams, whose handshake the test's steps bring up and
+    /// whose links are given room by those steps alone.
+    #[cfg(all(feature = "push", feature = "app-transport"))]
+    pub(super) fn open_ip_begun(&self, config: crate::tests::Stated) -> EngineHold<IpEngine> {
+        use crate::open_source::OpenSource;
+        opening(&config);
+        let policy = crate::engine::resolve_policy(&config);
+        let storage = crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        };
+        let engine = config
+            .open_with(|input| {
+                Session::assemble(
+                    self.ip_links(SESSION_HOST),
+                    self.clock(),
+                    self.entropy_on(SESSION_HOST),
+                    input,
+                    policy,
+                    crate::OpenKeyIds::none(),
+                    storage,
+                )
+            })
+            .and_then(|engine| Session::open_assembled_until(engine, crate::OpenUntil::DialBegun))
+            .expect("the session opens");
+        opened_on(&engine, SESSION_HOST);
+        engine
+    }
+
     /// The engine's own IP links over the world's sockets, bound on `host`, waited on by their
     /// owner, as [`Self::open_ip`] opens a session over.
     pub(super) fn ip_links<E: wz_session_core::entropy::EntropyHolding + Send + 'static>(
@@ -6072,7 +6102,13 @@ fn steps_bounded_at_nothing_read_a_dial_answered_between_them() {
         sim.steps_with_time(&engine, 0, "the lost link to be dialled again", || {
             dials.count() >= 1
         });
+        let _ = sim.take_waits();
         sim.rest(&engine);
+        let waits = sim.take_waits();
+        assert!(
+            waits.iter().all(|&us| us == 0),
+            "a step bounded at nothing waits for no dial's answer: {waits:?}"
+        );
         assert_eq!(engine.faces_up(), 0, "CONTROL: the dial is not answered");
         let dialled = sim.clock().now_us();
         answer_told_dials();

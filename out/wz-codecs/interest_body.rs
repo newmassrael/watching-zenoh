@@ -690,6 +690,24 @@ pub trait InterestBodyHook<'f>: super::wireexpr::WireexprHook<'f> {
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        <Self as super::wireexpr::WireexprHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
 impl<'f, H: ?Sized> InterestBodyHook<'f> for H where H: super::wireexpr::WireexprHook<'f> {}
@@ -708,6 +726,17 @@ impl<'f, H: ?Sized + InterestBodyHook<'f>> ::sce_forge_runtime::table::TableHook
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as InterestBodyHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn read_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) {
+        <H as InterestBodyHook<'f>>::read_table_body(self.0, reader, admit, entry_of, rank, entry);
     }
 }
 
@@ -811,11 +840,15 @@ impl<'a> InterestBodyView<'a> {
     /// [`Self::read`] into `_out`, the place the caller names
     /// (docs/adr/0227): each field is written there once and each body the
     /// view holds, an arm of its variant or an embedded body, is read where it
-    /// stands in `_out`, in place where `_out` holds that arm or a present
-    /// body already, as a destination read into frame after frame does. An arm
-    /// `_out` does not hold, or a gated body it holds none of, is first made
-    /// holding its body's default, so each body is read by one call, and this
-    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
+    /// 2026-12-13).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     ///

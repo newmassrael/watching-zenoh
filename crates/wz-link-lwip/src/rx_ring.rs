@@ -412,7 +412,8 @@ impl<P: ArmedRxSlots + 'static, const N: usize> MacRxPool for PoolRxRing<P, N> {
     }
 
     fn span(&self) -> (*const u8, usize) {
-        (self.span.0 as *const u8, self.span.1)
+        // An address to check other addresses against, which reaches no byte.
+        (core::ptr::without_provenance(self.span.0), self.span.1)
     }
 
     fn arm_rx(&mut self) -> Option<(usize, *mut u8)> {

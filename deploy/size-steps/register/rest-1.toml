@@ -1,0 +1,12 @@
+title = "step at rest 1: a bound port asked only when a look finds it"
+design = "docs/design/step-at-rest.md"
+section = "4.1"
+status = "branch"
+branch = "tx-put-1221"
+change = "I5d990b24af055f0a17495bd82ce21663588d55dc"
+families = ["links", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Judged on instructions per operation: put/8 -1,000 to -1,500 Ir estimated (note 4.1).
+estimate = [0, 200]
+deletes = ["Port::asked_when_ready"]

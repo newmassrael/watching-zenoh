@@ -598,7 +598,12 @@ mod tests {
         let mut closure = z_owned_closure_matching_status_t::null_value();
         unsafe extern "C" fn cb(_s: *const z_matching_status_t, _c: *mut c_void) {}
         unsafe {
-            z_closure_matching_status(&mut closure, Some(cb), None, 0x1234 as *mut c_void);
+            z_closure_matching_status(
+                &mut closure,
+                Some(cb),
+                None,
+                core::ptr::without_provenance_mut::<c_void>(0x1234),
+            );
             let p = &mut closure as *mut z_owned_closure_matching_status_t;
             assert_eq!(z_closure_matching_status_move(p) as *mut _, p);
             assert_eq!(z_closure_matching_status_loan(p) as *const _, p as *const _);
@@ -609,7 +614,10 @@ mod tests {
                 Z_OK
             );
             assert!(dest.call.is_some(), "take moves the callback across");
-            assert_eq!(dest.context, 0x1234 as *mut c_void);
+            assert_eq!(
+                dest.context,
+                core::ptr::without_provenance_mut::<c_void>(0x1234)
+            );
             assert!(
                 !z_internal_closure_matching_status_check(p),
                 "take must NULL the source so drop cannot run twice"
@@ -665,7 +673,7 @@ mod tests {
         }
 
         let sink = matching_sink(z_owned_closure_matching_status_t {
-            context: 0x5a as *mut c_void,
+            context: core::ptr::without_provenance_mut::<c_void>(0x5a),
             call: Some(cb),
             drop: Some(dropper),
         });
@@ -707,6 +715,11 @@ mod tests {
     /// (`crate::entity_handle::undeclare_code` reading no listener's tag).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_listeners_handle_holds_its_engine_and_its_filter_retires_the_rest() {
         use crate::abi::z_loaned_keyexpr_t;

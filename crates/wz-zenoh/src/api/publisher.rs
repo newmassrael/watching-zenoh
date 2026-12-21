@@ -678,6 +678,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its sockets, \
+                  which the interpreter does not have"
+    )]
     fn sample_kind_integrity_in_publication() {
         use crate::api::session::open;
 
@@ -706,6 +711,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its sockets, \
+                  which the interpreter does not have"
+    )]
     fn sample_kind_integrity_in_put_builder() {
         use crate::api::session::open;
 

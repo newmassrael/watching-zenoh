@@ -190,6 +190,11 @@ where
         self.listener.input_wait()
     }
 
+    // Every connection taken on the port is read off the endpoint's one socket.
+    fn links_wait(&self) -> Option<WaitOn> {
+        self.listener.input_wait()
+    }
+
     fn asked_when_ready(&self) -> bool {
         self.listener.asked_when_ready()
     }

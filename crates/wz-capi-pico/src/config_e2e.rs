@@ -423,8 +423,12 @@ impl SampleJudge for SessionE2e {
 #[cfg(feature = "e2e-supervision")]
 struct Supervision {
     supervisor: crate::stream_supervision::zext_owned_stream_supervisor_t,
-    _slots: Box<[core::mem::MaybeUninit<crate::stream_supervision::zext_stream_slot_t>]>,
-    _values: Box<[u8]>,
+    // Each storage is kept as the pointer its box was leaked to, given back by `Drop` after the
+    // supervisor: a `Box` moved with this value would claim its bytes as its own alone at each
+    // move, which leaves the supervisor's pointer into them no longer valid.
+    _slots:
+        core::ptr::NonNull<[core::mem::MaybeUninit<crate::stream_supervision::zext_stream_slot_t>]>,
+    _values: core::ptr::NonNull<[u8]>,
 }
 
 // SAFETY: the supervisor is reached through its doors alone, each of which runs under its lock,
@@ -455,24 +459,31 @@ impl Supervision {
         if count == 0 {
             return Ok(None);
         }
-        let mut slots = Box::<[zext_stream_slot_t]>::new_uninit_slice(count);
-        let mut values = if crate::stream_supervision::keeps_values() {
+        let values = if crate::stream_supervision::keeps_values() {
             alloc::vec![0u8; count.checked_mul(value_cell).ok_or(Z_EINVAL)?].into_boxed_slice()
         } else {
             Box::default()
         };
-        let mut supervisor = zext_owned_stream_supervisor_t {
-            handle: core::ptr::null_mut(),
+        // Held before the supervisor is made, so a refusal of its door gives the storage back with
+        // the gravestone, whose drop does nothing.
+        let mut held = Self {
+            supervisor: zext_owned_stream_supervisor_t {
+                handle: core::ptr::null_mut(),
+            },
+            _slots: core::ptr::NonNull::from(Box::leak(
+                Box::<[zext_stream_slot_t]>::new_uninit_slice(count),
+            )),
+            _values: core::ptr::NonNull::from(Box::leak(values)),
         };
         // SAFETY: `slots` holds `count` rows and `values` `count` cells of `value_cell` bytes
         // where the build keeps values, both lent to the supervisor, which the returned value
         // drops before them; no time base, so the host's clock.
         let code = unsafe {
             zext_stream_supervisor_new(
-                &mut supervisor,
-                slots.as_mut_ptr().cast::<zext_stream_slot_t>(),
+                &mut held.supervisor,
+                held._slots.as_ptr().cast::<zext_stream_slot_t>(),
                 count,
-                values.as_mut_ptr(),
+                held._values.as_ptr().cast::<u8>(),
                 value_cell,
                 start_delay_ms,
                 core::ptr::null(),
@@ -481,11 +492,6 @@ impl Supervision {
         if code != Z_OK {
             return Err(code);
         }
-        let held = Self {
-            supervisor,
-            _slots: slots,
-            _values: values,
-        };
         let mut first = 0usize;
         for (streams, receive) in rows.iter().zip(receives) {
             for row in streams {
@@ -529,6 +535,11 @@ impl Drop for Supervision {
         use crate::stream_supervision::{zext_stream_supervisor_drop, zext_stream_supervisor_move};
         // SAFETY: the supervisor this value made, dropped once, before the storage it was lent.
         unsafe { zext_stream_supervisor_drop(zext_stream_supervisor_move(&mut self.supervisor)) };
+        // SAFETY: the boxes `over` leaked, which no supervisor reaches any longer, given back once.
+        unsafe {
+            drop(Box::from_raw(self._slots.as_ptr()));
+            drop(Box::from_raw(self._values.as_ptr()));
+        }
     }
 }
 

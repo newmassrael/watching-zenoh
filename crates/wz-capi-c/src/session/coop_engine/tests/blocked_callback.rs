@@ -391,6 +391,11 @@ fn dialers_lost_to_silence() -> usize {
 /// keep-alives the read alone sends (`open_config` stating no `LeaseBesideRead`), a lease turn
 /// that sends none, or dialers that would keep their link to a silent listener as well.
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the test opens a session on the host's network, a free port and its \
+              sockets, which the interpreter does not have"
+)]
 fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() {
     assert_eq!(
         dialers_lost_to_silence(),
@@ -416,6 +421,11 @@ fn a_callback_that_blocks_past_the_lease_leaves_the_peers_hearing_the_session() 
 /// blocks leave a thread that reads a face free, or by a dialer whose session holds the going of a
 /// link its lease ended until the silent peer ends its stream (`SessionLinkActions::close_link`).
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "the test opens a session on the host's network, a free port and its \
+              sockets, which the interpreter does not have"
+)]
 fn a_callback_that_blocks_past_the_lease_silences_a_session_whose_read_keeps_it() {
     assert_eq!(
         dialers_lost_to_silence(),

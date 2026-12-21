@@ -434,6 +434,25 @@ A change of meaning, approved by the owner, 2026-12-15: A target a program reads
 built from, so another library implementing the header can write the same targets.
 '''
 
+[[revision]]
+revision = 32
+major = 1
+records = ["enum-options-refused-capi-c"]
+summary = '''
+Each option of a C enum is read once, where the call is made, into the value it names, and a value
+the enum does not name refuses the call with `Z_EINVAL` before anything is sent or declared: the
+congestion control, the priority (1 to 7), the reliability and the locality of `z_put`,
+`z_delete` and `z_declare_publisher`; the congestion control and the priority of the cache of
+`ze_declare_advanced_publisher`; the target, the consolidation, the congestion control, the
+priority and the locality of `z_get` and `z_declare_querier`; the locality of
+`z_declare_subscriber` and `z_declare_queryable`; and the priority of `wz_capi_c_member_new`.
+Values moved into the call are consumed all the same. A publisher's and a querier's options are read
+where they are declared. Values the enums name are read as before.
+A change of meaning, approved by the owner, 2026-12-21: A value the enum does not name was read as the default or as the nearest value it names, so a
+program's error reached its peers as a statement it never made. It is refused where it is stated,
+as an invalid argument, in every build.
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]

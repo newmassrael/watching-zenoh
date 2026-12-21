@@ -9,6 +9,7 @@ mod client_only_dials_a_listener;
 mod config_verdict_zenohd_interop;
 mod connect_retry_open;
 mod e2e_sender_roundtrip;
+mod enum_options_refused;
 mod fragmentation_roundtrip;
 mod gossip_introduces;
 mod group_roundtrip;

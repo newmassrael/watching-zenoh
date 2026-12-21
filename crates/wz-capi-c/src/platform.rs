@@ -443,6 +443,11 @@ mod tests {
     /// `z_time_now_as_str` writes the host's wall clock into the caller's buffer
     /// and terminates it, cut to the buffer when it is short.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
+                  keeps from its run"
+    )]
     fn time_now_as_str_writes_the_wall_clock_terminated() {
         let (before, _) = wz_host_sync::wall_clock().expect("a host clock after 1970");
         let mut buf = [0x7f as c_char; 64];

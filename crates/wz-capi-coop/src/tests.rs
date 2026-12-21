@@ -3364,7 +3364,7 @@ fn fence(engine: &EngineHold<Engine>, router: &Router, key: &'static str) {
 /// put names it. Turned red by a declaration sent whatever the policy (`declare_own_key`'s
 /// `told`), a put that names a held-back declaration (the told filter of
 /// `SessionTables::named_at`, which every link's put reads), or an entity told before its key
-/// (`SessionTables::declare_own`).
+/// (`SessionTables::declare`).
 #[test]
 #[cfg(feature = "push")]
 fn a_declared_key_goes_on_the_wire_with_its_first_entity_where_the_policy_says() {
@@ -8306,6 +8306,9 @@ mod admission_heap;
 mod advanced;
 #[cfg(all(feature = "app-transport", feature = "listen"))]
 mod app_listen;
+// What a step's report says of the input the program handed in and no step read yet.
+#[cfg(all(feature = "app-transport", feature = "listen", feature = "push"))]
+mod app_step;
 mod arena;
 #[cfg(feature = "routing-namespace")]
 mod namespace;

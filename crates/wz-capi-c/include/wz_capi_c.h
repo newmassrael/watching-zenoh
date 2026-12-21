@@ -2088,7 +2088,11 @@ typedef struct wz_capi_c_session_step_report_t {
 
 /* Step session once on the calling thread, waiting for input at most
  * timeout_ms, and write what it did and left to report when it is not
- * NULL. WZ_CAPI_C_E_READ_TASK_RUNS while its read task runs;
+ * NULL. While a dial is under way timeout_ms bounds the wait for its answer;
+ * a step with 0 returns at once. A step made while another thread's step
+ * reads the session, or inside a callback, reads nothing and returns Z_OK at
+ * once, its report written. WZ_CAPI_C_E_READ_TASK_RUNS while its read task
+ * runs;
  * WZ_CAPI_C_E_NOT_DRIVE_THREAD off its drive thread;
  * WZ_CAPI_C_E_STEP_REENTERED from inside a step or a call into the
  * transport; Z_ESESSION_CLOSED for a closed session; Z_EINVAL for a

@@ -90,9 +90,6 @@ pub(crate) struct PicoSession<'a> {
     pub(crate) handle: &'a PicoSessionHandle,
     pub(crate) engine: &'a EngineHold,
     pub(crate) mode: WhatAmI,
-    /// The session's `entity-key-declaration`, which an entity declared through it declares its
-    /// key by.
-    pub(crate) entity_keys: crate::session_ext::EntityKeys,
 }
 
 #[cfg(any(
@@ -101,14 +98,13 @@ pub(crate) struct PicoSession<'a> {
     all(test, feature = "peer", feature = "link-tcp")
 ))]
 impl<'a> PicoSession<'a> {
-    /// The session behind a borrowed handle: its drive's engine, its role and the rule its
-    /// entities declare their keys by, where the handle keeps them.
+    /// The session behind a borrowed handle: its drive's engine and its role, where the handle
+    /// keeps them.
     pub(crate) fn of(handle: &'a PicoSessionHandle) -> Self {
         Self {
             handle,
             engine: crate::session::engine_held(handle),
             mode: handle.ext.mode,
-            entity_keys: handle.ext.entity_keys(),
         }
     }
 }
@@ -551,6 +547,11 @@ mod tests {
     /// keeps no count of the engine. Turned red by a view kept beside the drive (its engine at
     /// another address), or one that takes a count when it is made.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_door_borrows_the_view_its_session_was_opened_with() {
         let mut session = listening_on_loopback();
@@ -595,6 +596,11 @@ mod tests {
     /// record's, a loan or an id not written in the row (the session's loan and the facts' write
     /// there), or a filter declared matched.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_filtered_key_names_its_declaration_and_starts_held_back() {
         let mut session = listening_on_loopback();

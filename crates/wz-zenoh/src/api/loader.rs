@@ -751,6 +751,11 @@ mod tests {
     /// Turned red by a failed load that leaves no record, a record that claims a version or a
     /// path no library yielded, or a failure that does not name the path or the requirement.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_plugin_whose_path_does_not_open_stays_declared() {
         let mut libraries = Libraries::default();
         let failures = libraries.apply(
@@ -793,6 +798,11 @@ mod tests {
     /// Turned red by a lookup under any other file name than wz's prefix gives, or by one that
     /// leaves no record.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn a_plugin_looked_up_and_not_found_names_the_file_it_looked_for() {
         let mut libraries = Libraries::default();
         // A directory of the test's own, empty, so the lookup reads nothing of the checkout.
@@ -838,6 +848,11 @@ mod tests {
     /// a missing entry.
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_shared_object_that_is_no_plugin_is_refused_at_its_entry() {
         let this: libloading::Library = libloading::os::unix::Library::this().into();
         let refused =
@@ -852,6 +867,11 @@ mod tests {
     /// A library that exports no long version states none, which is no refusal.
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_library_without_the_long_version_symbol_states_none() {
         let this: libloading::Library = libloading::os::unix::Library::this().into();
         let stated = super::stated_long_version(&this, Path::new("this program"));
@@ -862,6 +882,11 @@ mod tests {
     /// does not carry that path and the plugin's versions, a stop that unloads or forgets it, or
     /// a second start that loads it again.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_plugin_named_by_its_path_runs_until_the_section_drops_it() {
         let so = example_plugin();
         let mut libraries = Libraries::default();
@@ -910,6 +935,11 @@ mod tests {
     /// start that is not handed the document, or a refusal that leaves the plugin recorded as
     /// started or the failure not required.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_plugin_that_refuses_to_start_stays_loaded() {
         let so = example_plugin();
         let mut libraries = Libraries::default();
@@ -938,6 +968,11 @@ mod tests {
     /// Turned red by a lookup by name that does not search the listed directory under wz's
     /// prefix, or does not take `__plugin__` as the name.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_plugin_named_without_a_path_is_found_in_the_search_dirs() {
         let so = example_plugin();
         let dir = so
@@ -964,6 +999,11 @@ mod tests {
     /// Turned red by a restart while a path of the list still names the file the plugin runs
     /// from, or by a path that names another one not restarting the library it runs from.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test hands a library to the host's dynamic loader, which the interpreter \
+                  does not have"
+    )]
     fn a_changed_path_restarts_the_library_the_plugin_runs_from() {
         let so = example_plugin();
         let mut libraries = Libraries::default();

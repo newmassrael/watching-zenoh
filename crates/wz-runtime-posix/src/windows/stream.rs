@@ -525,6 +525,12 @@ impl WindowsTcpListener {
     /// The stream a connection taken on `socket` is, written into `into` and set up there as a
     /// dialled one is; nothing to take where it was reset before the set-up.
     fn taken(&self, socket: ws::SOCKET, into: &mut Option<WindowsTcpSocket>) -> Taken {
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "a connection accepted: socket {socket:#x} on listener {:#x} on thread {}",
+            self.socket,
+            thread_id()
+        );
         // Owned by the caller's place from here, so a connection that gave up is closed by
         // emptying the place.
         let unlearnt = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
@@ -716,10 +722,16 @@ impl StreamSocket for WindowsTcpSocket {
     const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
 
     unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
+        let room = buf.len();
         // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
         // posted into it needs.
         match unsafe { self.posted.read(buf) } {
-            Some(Ok(got)) => Ok(got),
+            Some(Ok(got)) => {
+                if got == Some(0) {
+                    self.read_end("posted receive (op READ)", room);
+                }
+                Ok(got)
+            }
             Some(Err(code)) => Err(WindowsNetError::Recv(self.failed("posted receive", code))),
             None => self.try_read(buf),
         }
@@ -807,7 +819,23 @@ impl WindowsTcpSocket {
                 other => Err(WindowsNetError::Recv(self.failed("receive", other))),
             };
         }
+        if got == 0 {
+            self.read_end("receive in the call", buf.len());
+        }
         Ok(Some(got as usize))
+    }
+
+    /// No bytes read by the stream's `what` into a room of `room` bytes, told on the link
+    /// diagnostics at debug level with its handle and the thread: the peer's end where the room
+    /// held any, which a link lost on both ends is traced to beside the close of the end that sent
+    /// it, and a read of no room, which reads no bytes whatever its peer did.
+    fn read_end(&self, what: &'static str, room: usize) {
+        wz_session_core::diag_debug!(
+            target: wz_session_core::diag::LINK_TARGET,
+            "{what} read 0 into a room of {room} on socket {:#x} on thread {}",
+            self.socket,
+            thread_id()
+        );
     }
 
     /// `code`, a failure of the stream's `what`, told on the link diagnostics at debug level

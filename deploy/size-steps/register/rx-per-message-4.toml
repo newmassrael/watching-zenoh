@@ -1,0 +1,13 @@
+title = "a received Push in zenoh-pico's stages, step RX-4: a frame's run asks for no stretch past its end"
+design = "docs/design/rx-per-message.md"
+section = "4.4"
+status = "branch"
+branch = "rx4-1221"
+change = "I278d75b9c2a9ec95d5665f10cc3c59ae9e8bea10"
+families = ["inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl"
+# Step 2 of rx-per-message, judged on instructions per received message in the form with
+# push-runs; the images without push-runs compile no body it changes.
+deletes = ["the stretch a run is asked for past its frame's end"]
+after = ["rx-per-message"]

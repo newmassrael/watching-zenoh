@@ -132,12 +132,7 @@ fn change_of(settings: &zext_entity_settings_t, kind: Kind) -> Result<SettingsCh
         None
     };
     let origin = if settings.stated & ZEXT_ENTITY_SETTINGS_ORIGIN != 0 {
-        let origin = match z_locality_t::from(settings.allowed_origin) {
-            crate::locality::Z_LOCALITY_ANY => Locality::Any,
-            crate::locality::Z_LOCALITY_SESSION_LOCAL => Locality::SessionLocal,
-            crate::locality::Z_LOCALITY_REMOTE => Locality::Remote,
-            _ => return Err(Z_EINVAL),
-        };
+        let origin = crate::locality::locality_of(z_locality_t::from(settings.allowed_origin))?;
         Some(match origin {
             origin if kind.hears_local => origin,
             // Nothing would reach the entity.
@@ -535,6 +530,11 @@ mod tests {
     /// a closed session's refusal read as another.
     #[cfg(all(feature = "peer", feature = "link-tcp", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_open_sessions_entities_are_read_and_changed_through_their_doors() {
         use crate::abi::z_loaned_keyexpr_t;
         use crate::session::{

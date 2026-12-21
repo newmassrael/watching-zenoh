@@ -1144,19 +1144,19 @@ impl<A: TransferSendingActions + 'static> TransferSendingCompiled<A> {
 
     // exits [], runs [], enters [Moving (enter true, initial false, invokes false)], is in Moving
     fn sce_effect_0106f7427374bc03(&mut self) {
-        self.sce_entries_6981c1568ea3a4be();
+        self.policy.sce_enter_1();
         self.run.enter(TransferSendingState::Moving);
     }
 
     // exits [], runs [], enters [Gathering (enter true, initial false, invokes false)], is in Gathering
     fn sce_effect_141ce93fbb625b93(&mut self) {
-        self.sce_entries_ab3833c59be01a26();
+        self.policy.sce_enter_0();
         self.run.enter(TransferSendingState::Gathering);
     }
 
     // exits [], runs [], enters [Over (enter true, initial false, invokes false)], is in Over, ends, exits []
     fn sce_effect_4ebd4eb3d56c8303(&mut self) {
-        self.sce_entries_a9c81b3e821cfe2c();
+        self.policy.sce_enter_3();
         self.run.enter(TransferSendingState::Over);
         self.run.end_in(TransferSendingState::Over);
         self.run.exit();
@@ -1164,24 +1164,8 @@ impl<A: TransferSendingActions + 'static> TransferSendingCompiled<A> {
 
     // exits [], runs [], enters [Releasing (enter true, initial false, invokes false)], is in Releasing
     fn sce_effect_e3a29a1a45f46ae9(&mut self) {
-        self.sce_entries_4d88bdadab551c44();
-        self.run.enter(TransferSendingState::Releasing);
-    }
-
-    fn sce_entries_4d88bdadab551c44(&mut self) {
         self.policy.sce_enter_2();
-    }
-
-    fn sce_entries_6981c1568ea3a4be(&mut self) {
-        self.policy.sce_enter_1();
-    }
-
-    fn sce_entries_a9c81b3e821cfe2c(&mut self) {
-        self.policy.sce_enter_3();
-    }
-
-    fn sce_entries_ab3833c59be01a26(&mut self) {
-        self.policy.sce_enter_0();
+        self.run.enter(TransferSendingState::Releasing);
     }
 }
 

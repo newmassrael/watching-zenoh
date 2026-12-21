@@ -26,9 +26,9 @@ use crate::session_zid::SessionZid;
 #[cfg(doc)]
 use super::FilterFacts;
 use super::{
-    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprDeclared,
-    KeyexprGone, KeyexprHandle, KeyexprRef, LentRule, ListenerAsk, ListenerCallback,
-    OwnDeclaration, Plane, Retraction, RowCallbacks, SessionTables, TakenRow,
+    DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
+    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction,
+    RowCallbacks, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -479,36 +479,11 @@ pub struct Made {
 }
 
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
-    /// Declare `prefix` as the session's own on `links`, or hold the declaration of it the session
-    /// made already once more, under an id `usable` admits: a full table makes room of a
-    /// declaration the session keeps for the peers until its close, written to `evicted`, whose
-    /// retraction is told before anything else of the declaration, refused or not.
-    // Out of line: the program's declaration of a key and every entity's are this body.
-    #[inline(never)]
-    pub fn declare_own(
-        &mut self,
-        prefix: &str,
-        links: RowLinks,
-        usable: impl KeyIdRule,
-        evicted: &mut Option<KeyexprGone>,
-    ) -> Result<KeyexprDeclared, RegisterError> {
-        match self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)) {
-            Err(RegisterError::TableFull) if super::RETIRES => {
-                *evicted = self.evict_retired_keyexpr();
-                match evicted {
-                    Some(_) => self.declare_keyexpr_on(prefix, links, false, LentRule(&usable)),
-                    None => Err(RegisterError::TableFull),
-                }
-            }
-            made => made,
-        }
-    }
-
     /// Declare the entity on `key`, its key named as `stated` says, whose row keeps what `entity`
     /// asks, in one take, in zenoh-pico's order: a set the session honours none of refused by
     /// name (`links`, `None` for every link), the key admitted by the closed key gate in the
     /// entity's role, the entity's own declaration found or made under an id `usable` admits
-    /// ([`Self::declare_own`], which writes `evicted`), a write filter's entity numbered, and the
+    /// ([`Self::declare_keyexpr_on`], which writes `evicted`), a write filter's entity numbered, and the
     /// row, its key named and owned as the declaration left it and retracted as its kind names.
     ///
     /// A listener's ask leaves the caller's place, and its row's callback is made of it by `make`
@@ -564,7 +539,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let own = match cut.named {
             None => {
                 let declared = self
-                    .declare_own(cut.prefix, links, usable, evicted)
+                    .declare_keyexpr_on(cut.prefix, links, false, usable, Some(evicted))
                     .map_err(|why| RefusedAt::Key(Unnamed::Table(why)))?;
                 made = declared.new;
                 taken = Some((declared.handle, declared.at));

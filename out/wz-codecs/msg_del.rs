@@ -153,7 +153,7 @@ impl<S: MsgDelStated> MsgDelIn<S> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 5, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(1) }, ::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, timestamp), ::sce_forge_runtime::table::Form::Nested { table: <super::timestamp::TimestampOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, length: None, inputs: &[] }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<TimestampOwned<S>>::VALUE_OFFSET),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, site: &MSG_DEL_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<MsgDelExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<MsgDelExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &MSG_DEL_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryOwned<S> as ::sce_forge_runtime::table::TableType>::TABLE, held: <S as ::sce_forge_runtime::table::StatesList<MsgDelExtensionsField>>::LIST }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<<S as ::sce_forge_runtime::codec::HoldsList<MsgDelExtensionsField>>::List<ExtEntryOwned<S>>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 
@@ -737,7 +737,7 @@ impl<'a> MsgDelParts<'a> {
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 5, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(1) }, ::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, timestamp), ::sce_forge_runtime::table::Form::Nested { table: <super::timestamp::TimestampParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, length: None, inputs: &[] }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<super::timestamp::TimestampParts<'a>>::VALUE_OFFSET),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, site: &MSG_DEL_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &MSG_DEL_EXTENSIONS_SITE, admit: None, kept: None, entry: <super::ext_entry::ExtEntryParts<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<::sce_forge_runtime::codec::Bounded<::sce_forge_runtime::codec::FrameSlice<'a, super::ext_entry::ExtEntryParts<'a>>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 
@@ -801,7 +801,7 @@ pub static ADMISSION_STRICT: ::sce_forge_runtime::codec::AdmissionSet = ::sce_fo
 /// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
 /// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait MsgDelHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::timestamp::TimestampHook<'f> + super::ext_entry::ExtEntryHook<'f> {
+pub trait MsgDelHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::shared_bodies::SetBodiesHook<'f> + super::timestamp::TimestampHook<'f> + super::ext_entry::ExtEntryHook<'f> {
     /// Show `entry`, an entry of the chain `site` the view's table read, to the
     /// `ChainHook` of its type; `None` for an entry of a type no chain the read
     /// reaches holds.
@@ -825,9 +825,32 @@ pub trait MsgDelHook<'f>: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_e
         }
         None
     }
+
+    /// Read the body of the entry of the chain `entry_of.0` whose identifier
+    /// carrier is `entry_of.1`, which the view's table admitted by `admit` with
+    /// the rank `rank` and which occupies `entry`, by the bodies of its set, and
+    /// show its view to the hook where it looks at it (docs/adr/0225, D7,
+    /// amendments of 2026-12-20 and fifth amendment); a body refused is
+    /// recorded in `reader`. `false` where the read reaches no body of the chain.
+    #[doc(hidden)]
+    fn read_table_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) -> bool {
+        if *entry_of.0 == MSG_DEL_EXTENSIONS_SITE {
+            ::sce_forge_runtime::codec::body_step::<super::shared_bodies::SetBodies, Self>(admit, reader, self, entry_of, rank, entry);
+            return true;
+        }
+        <Self as super::timestamp::TimestampHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+            || <Self as super::ext_entry::ExtEntryHook<'f>>::read_table_body(self, reader, admit, entry_of, rank, entry)
+    }
 }
 
-impl<'f, H: ?Sized> MsgDelHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::timestamp::TimestampHook<'f> + super::ext_entry::ExtEntryHook<'f> {}
+impl<'f, H: ?Sized> MsgDelHook<'f> for H where H: ::sce_forge_runtime::codec::ChainHook<'f, super::ext_entry::ExtEntryView<'f>> + super::shared_bodies::SetBodiesHook<'f> + super::timestamp::TimestampHook<'f> + super::ext_entry::ExtEntryHook<'f> {}
 
 /// A `MsgDelHook` as the hook the table of `MsgDelView` shows each chain entry to
 /// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
@@ -843,6 +866,17 @@ impl<'f, H: ?Sized + MsgDelHook<'f>> ::sce_forge_runtime::table::TableHook<'f> f
         entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
     ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
         <H as MsgDelHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+
+    fn read_body(
+        &mut self,
+        reader: &mut ::sce_forge_runtime::codec::SceReader<'f>,
+        admit: &::sce_forge_runtime::codec::ChainAdmit,
+        entry_of: (&'static ::sce_forge_runtime::codec::ChainSite, u64),
+        rank: Option<u32>,
+        entry: &'f [u8],
+    ) {
+        <H as MsgDelHook<'f>>::read_table_body(self.0, reader, admit, entry_of, rank, entry);
     }
 }
 
@@ -927,24 +961,13 @@ pub const MSG_DEL_EXTENSIONS_SITE: ::sce_forge_runtime::codec::ChainSite = ::sce
 #[allow(dead_code)]
 pub type MsgDelExtensionsWalk = super::ext_entry::ExtEntryWalk;
 
-/// What the chain `extensions` adds to the identities it knows (docs/adr/0199):
-/// the value of its entries' carrier it reserves and the read of each body a
-/// codec of its own reads, which its admission is ruled by.
-const MSG_DEL_EXTENSIONS_RULES: &::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: ::sce_forge_runtime::codec::read_body::<super::source_info_ext::SourceInfoExtWalk> }]);
 
-/// What the chain `extensions` admits of the entries it reads (docs/adr/0173):
-/// the identities it knows, ascending, each with what a second entry of it does;
-/// the bits of the entry's carrier an identity is; and the flag that marks an
-/// entry mandatory. A participant's read judges each entry by it before its
-/// hook is shown the entry.
-static MSG_DEL_EXTENSIONS_ADMIT: ::sce_forge_runtime::codec::ChainAdmit = ::sce_forge_runtime::codec::ChainAdmit::new(
-    &[(0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
-    ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-    ::sce_forge_runtime::codec::Span::range(4, 1),
-).ruled(MSG_DEL_EXTENSIONS_RULES);
+/// The rule of the site of the chain `extensions` (docs/adr/0225, D7): the site
+/// its entries are shown to a hook at, and the places of its scan, of what
+/// it admits and of the slot and the kind its view keeps and notes the
+/// entry of each rank by, which the view's read hands the walk of its hook.
+const MSG_DEL_EXTENSIONS_SITE_RULE: ::sce_forge_runtime::codec::ChainSiteRule<::sce_forge_runtime::codec::AdmitsReading<super::shared_bodies::SetChains, super::shared_bodies::SetBodies>> = ::sce_forge_runtime::codec::ChainSiteRule::new(&MSG_DEL_EXTENSIONS_SITE, super::shared_bodies::SetChains::SCAN_E66935398A102169, ::sce_forge_runtime::codec::AdmitsReading::new(super::shared_bodies::SetChains::ADMIT_2C3CD7285DA73A80).placing(super::shared_bodies::SetChains::PLACES_12C4EEE10B6FEB64, ::sce_forge_runtime::codec::NO_PLACES));
 
-// The chain `extensions` is scanned by the rule other chains of its set state
-// alike, printed once in the set's module of shared bodies (docs/adr/0225, D3).
 #[allow(dead_code)]
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -1049,7 +1072,8 @@ impl<'a> MsgDelView<'a> {
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryHeldWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &MSG_DEL_EXTENSIONS_ADMIT, &MSG_DEL_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { MSG_DEL_EXTENSIONS_ADMIT.kept_by_rank::<2>(&[(0x41, 0), (0x42, 1)]) }, &mut _slots_extensions), None);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryHeldWalk, _, 0>(_hook, cursor, MSG_DEL_EXTENSIONS_SITE_RULE, &mut _keep);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1074,11 +1098,15 @@ impl<'a> MsgDelView<'a> {
     /// [`Self::read_with`] into `_out`, the place the caller names
     /// (docs/adr/0227): each field is written there once and each body the
     /// view holds, an arm of its variant or an embedded body, is read where it
-    /// stands in `_out`, in place where `_out` holds that arm or a present
-    /// body already, as a destination read into frame after frame does. An arm
-    /// `_out` does not hold, or a gated body it holds none of, is first made
-    /// holding its body's default, so each body is read by one call, and this
-    /// is the one body of the view (docs/adr/0227, amendment of 2026-12-13).
+    /// stands in `_out`. A body whose view is read by its value read is
+    /// stored there by that read, an arm made of it once whatever `_out` held
+    /// and a gated body made present holding it, with no default of it made
+    /// first (docs/adr/0227, amendment of 2026-12-18). Any other is read in
+    /// place where `_out` holds that arm or a present body already, as a
+    /// destination read into frame after frame does, and is otherwise first
+    /// made holding its body's default. So each body is read by one call, and
+    /// this is the one body of the view (docs/adr/0227, amendment of
+    /// 2026-12-13).
     /// On a refusal `_out` holds what the reads made of the frame and is not
     /// to be read.
     #[inline(never)]
@@ -1109,7 +1137,8 @@ impl<'a> MsgDelView<'a> {
         let mut _slots_extensions: [::sce_forge_runtime::codec::Maybe<super::ext_entry::ExtEntryView<'a>>; 2] = [::sce_forge_runtime::codec::Maybe::none(), ::sce_forge_runtime::codec::Maybe::none()];
         if (header & 0x80u8) != 0 {
             let _rest = cursor.rest();
-            let ::sce_forge_runtime::codec::ChainScanned { count: _count, .. } = ::sce_forge_runtime::codec::walk_chain_with::<super::ext_entry::ExtEntryWalk, _, _, 0>(cursor, &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, &MSG_DEL_EXTENSIONS_ADMIT, &MSG_DEL_EXTENSIONS_SITE, _hook, ::sce_forge_runtime::codec::ChainScan { args: [] }, ::sce_forge_runtime::codec::Kept::new(&const { MSG_DEL_EXTENSIONS_ADMIT.kept_by_rank::<2>(&[(0x41, 0), (0x42, 1)]) }, &mut _slots_extensions), None);
+            let mut _keep: ::sce_forge_runtime::codec::Kept<'_, super::ext_entry::ExtEntryView<'_>, 0, _, _> = ::sce_forge_runtime::codec::Kept::new([]).keeping(&mut _slots_extensions);
+            let _count = ::sce_forge_runtime::codec::ChainHook::walk::<super::ext_entry::ExtEntryWalk, _, 0>(_hook, cursor, MSG_DEL_EXTENSIONS_SITE_RULE, &mut _keep);
             extensions = cursor.settle(Bounded::new(ListView::new(_rest, _count, [])).ok_or(CodecError::TooManyElements).map(Some));
         } else {
             extensions = None;
@@ -1207,7 +1236,7 @@ impl<'a> MsgDelView<'a> {
     /// beside its admission: the field of each rank, made by the admission, and
     /// the place of each field and of the entry within its `Maybe`.
     const LAYOUT_EXTENSIONS_KEPT: &'static ::sce_forge_runtime::codec::KeptPlaces = &::sce_forge_runtime::codec::KeptPlaces {
-        slot_of: &const { Self::LAYOUT_EXTENSIONS_ADMIT.kept_by_rank::<2>(&[(0x41, 0), (0x42, 1)]) },
+        slot_of: &const { <super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::ADMITS[super::shared_bodies::SetChains::ADMIT_2C3CD7285DA73A80 as usize].kept_by_rank::<2>(&[(0x41, 0), (0x42, 1)]) },
         places: &[
             ::sce_forge_runtime::codec::KeptEntry {
                 at: ::core::mem::offset_of!(Self, source_info),
@@ -1220,26 +1249,12 @@ impl<'a> MsgDelView<'a> {
         ],
     };
 
-    /// What the chain `extensions` adds to the identities it knows
-    /// (docs/adr/0199): the value of its entries' carrier it reserves and the
-    /// read of each body a codec of its own reads, which its admission is
-    /// ruled by.
-    const LAYOUT_EXTENSIONS_RULES: &'static ::sce_forge_runtime::codec::ChainRules = &::sce_forge_runtime::codec::ChainRules::new()    .reserving(::sce_forge_runtime::codec::Span::range(5, 2), 0x3)    .reading(1, &[::sce_forge_runtime::codec::KnownBody { id: 0x41, read: ::sce_forge_runtime::codec::read_body::<super::source_info_ext::SourceInfoExtWalk> }]);
-
-    /// What the chain `extensions` admits of the entries it reads
-    /// (docs/adr/0173 decision 5), which the table's read judges each entry by.
-    const LAYOUT_EXTENSIONS_ADMIT: &'static ::sce_forge_runtime::codec::ChainAdmit = &::sce_forge_runtime::codec::ChainAdmit::new(
-        &[(0x41, ::sce_forge_runtime::codec::Repeat::Last), (0x42, ::sce_forge_runtime::codec::Repeat::Last)],
-        ::sce_forge_runtime::codec::Span { shift: 0, mask: 0x7f },
-        ::sce_forge_runtime::codec::Span::range(4, 1),
-    ).ruled(Self::LAYOUT_EXTENSIONS_RULES);
-
     /// The rows of the value's table, one per field in wire order
     /// (docs/adr/0180, D3).
     const LAYOUT_ROWS: &'static [::sce_forge_runtime::table::CodecRow] = &[
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, header), ::sce_forge_runtime::table::Form::Fixed { bytes: 1, order: ::sce_forge_runtime::table::Order::Big, signed: false, into: Some(<u8 as ::sce_forge_runtime::table::StatedScalar>::SCALAR) }).keeping(0).deriving(&[::sce_forge_runtime::table::Derivation { shift: 5, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(1) }, ::sce_forge_runtime::table::Derivation { shift: 7, width: 1, from: ::sce_forge_runtime::table::DerivedFrom::Present(2) }]),
         ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, timestamp), ::sce_forge_runtime::table::Form::Nested { table: <super::timestamp::TimestampView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, length: None, inputs: &[] }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 5, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<TimestampView<'a>>::VALUE_OFFSET),
-        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &super::shared_bodies::CHAIN_SCAN_CEDD7133C16BC925, site: &MSG_DEL_EXTENSIONS_SITE, admit: Some(Self::LAYOUT_EXTENSIONS_ADMIT), kept: Some(Self::LAYOUT_EXTENSIONS_KEPT), entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
+        ::sce_forge_runtime::table::CodecRow::new(::core::mem::offset_of!(Self, extensions), ::sce_forge_runtime::table::Form::Chain { scan: &<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::SCANS[super::shared_bodies::SetChains::SCAN_E66935398A102169 as usize], site: &MSG_DEL_EXTENSIONS_SITE, admit: Some(&<super::shared_bodies::SetChains as ::sce_forge_runtime::codec::ChainTables>::ADMITS[super::shared_bodies::SetChains::ADMIT_2C3CD7285DA73A80 as usize]), kept: Some(Self::LAYOUT_EXTENSIONS_KEPT), entry: <super::ext_entry::ExtEntryView<'a> as ::sce_forge_runtime::table::TableType>::TABLE, held: <Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1> as ::sce_forge_runtime::table::StatedContainer>::HELD }).gated(::sce_forge_runtime::table::Gate::Set(::sce_forge_runtime::table::Bits { from: ::sce_forge_runtime::table::Source::Row(0), shift: 7, mask: 0x1 }), ::sce_forge_runtime::codec::Maybe::<Bounded<ListView<'a, super::ext_entry::ExtEntryWalk, 0>, { usize::MAX }, 1>>::VALUE_OFFSET),
     ];
 }
 

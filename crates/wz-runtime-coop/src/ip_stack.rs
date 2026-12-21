@@ -1587,6 +1587,10 @@ where
         }
     }
 
+    fn links_wait(&self) -> Option<WaitOn> {
+        self.port.input_wait()
+    }
+
     // A source a wait on the socket finds is taken once the wait found it; one in the book is
     // asked for at every step until a take finds none. An accept that took a source is followed
     // by another while the wait's find stands, so a source past it is taken as well, and no
@@ -1786,6 +1790,10 @@ where
 
     fn input_wait(&self) -> Option<WaitOn> {
         on_port!(self, port => port.input_wait())
+    }
+
+    fn links_wait(&self) -> Option<WaitOn> {
+        on_port!(self, port => port.links_wait())
     }
 
     fn asked_when_ready(&self) -> bool {
@@ -5914,6 +5922,7 @@ mod tests {
         /// waits as a link waits for a buffer, which its owner's next wait reads off the link's row. CONTROL: before the source came and once it is taken, the port names
         /// its socket and is asked once a wait finds it, and the link waits for nothing. Turned red
         /// by a port that names its socket while a source waits (`DatagramPort::input_wait`), one
+        /// that does not tell its links' socket meanwhile (`DatagramPort::links_wait`), one
         /// asked only when ready meanwhile (`DatagramPort::asked_when_ready`), or a link that does
         /// not wait for the port (`StreamFlow::waits_for_buffer`).
         #[cfg(feature = "session-unicast-accept")]
@@ -5947,6 +5956,11 @@ mod tests {
                 listener.input_wait(),
                 None,
                 "no wait on the socket finds B's source"
+            );
+            assert_eq!(
+                listener.links_wait(),
+                on,
+                "the socket its links read is the port's all the same"
             );
             assert!(
                 !listener.asked_when_ready(),

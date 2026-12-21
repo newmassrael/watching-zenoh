@@ -782,6 +782,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// keepalive deadlines read it at every step of the link, and a lock of the row there was a
     /// hold for each. Reached through [`Self::fact_peer_open_lease_ms`].
     peer_open_lease_ms: R::Word,
+    /// The lease and the keep-alives the statement of the node this link answers states
+    /// (`HandshakeFacts::answer_node`), as a word of the runtime's for the reason
+    /// `peer_open_lease_ms` is one: a send that waits and the keep-alive's deadlines read them
+    /// (`Self::lease_terms`). Written with the facts' node, in the same hold (`pace_word`).
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    answered_pace: R::Word,
     /// The peer's gates where the runtime keeps no row of the peer (`SessionRuntime::KernelPeer`);
     /// nothing where it does. Every call that judges or seeds the gates is lent the peer
     /// (`crate::peer_row::PeerCommon`), the row's or this, so the gates are one value: the
@@ -1936,9 +1942,63 @@ impl LinkPriorityRange {
 #[cfg(feature = "transport-multilink")]
 pub struct PubkeyBound(());
 
+/// What a link's lease and keep-alives are read from (`SessionLinkActions::lease_terms`).
+#[derive(Clone, Copy)]
+struct LeaseTerms {
+    /// The lease the link announces in its Open and adopts at most, in milliseconds: the session's,
+    /// or the one the statement of the node it answers states (`link-settings`).
+    own_ms: u64,
+    /// The keep-alives that divide it.
+    keep_alive: crate::session_init_params::KeepAliveConf,
+}
+
 /// A stamp word that holds no stamp. No count of milliseconds on a monotonic clock reaches it; a
 /// stamp written as that count is kept one below it ([`stamp_word`]).
 const NO_STAMP: u64 = u64::MAX;
+
+/// The bits of the word of a node's pace (`SessionLinkActions::answered_pace`) that hold its
+/// lease; the keep-alives lie above them.
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+const PACE_LEASE_BITS: u32 = 40;
+
+/// The bits of the word of a node's pace that hold its lease, and those above them that hold its
+/// keep-alives (`PACE_LEASE_BITS`).
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+const PACE_LEASE: u64 = (1 << PACE_LEASE_BITS) - 1;
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+const PACE_KEEP_ALIVE: u64 = u64::MAX >> PACE_LEASE_BITS;
+
+/// The word of the pace `node` states: its lease in milliseconds, one more, in the low
+/// `PACE_LEASE_BITS`, and its keep-alives in one lease, one more, above them; each 0 where the
+/// node states none, as for no node, and each held at the most its bits hold.
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+fn pace_word(node: Option<&crate::link_settings::LinkSettings>) -> u64 {
+    let Some(node) = node else {
+        return 0;
+    };
+    let field = |stated: Option<u64>, most: u64| {
+        stated.map_or(0, |value| {
+            value.min(most.saturating_sub(1)).saturating_add(1)
+        })
+    };
+    field(node.lease_ms(), PACE_LEASE)
+        | field(node.keep_alive().map(u64::from), PACE_KEEP_ALIVE) << PACE_LEASE_BITS
+}
+
+/// The lease a word of a node's pace holds (`pace_word`), `None` where it states none.
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+fn pace_lease_ms(word: u64) -> Option<u64> {
+    (word & PACE_LEASE).checked_sub(1)
+}
+
+/// The keep-alives in one lease a word of a node's pace holds (`pace_word`), `None` where it
+/// states none.
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+fn pace_keep_alive(word: u64) -> Option<u32> {
+    (word >> PACE_LEASE_BITS)
+        .checked_sub(1)
+        .map(|per_lease| u32::try_from(per_lease).unwrap_or(u32::MAX))
+}
 
 /// The word that holds `stamp`.
 pub(crate) fn stamp_word(stamp: Option<u64>) -> u64 {
@@ -4297,6 +4357,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "routing-namespace")]
                 namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
+                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                answered_pace: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 // No Open admitted, no rule: the gates' seed writes it.
                 kernel_peer: <R::KernelPeer as crate::peer_row::KernelPeer<R::Word>>::of_ring(
                     own_sn_mask,
@@ -5740,7 +5802,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // under the chain's: the two scopes stay disjoint.
                 // Read before the cookie's hold: the lease is read under the same lock.
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-                let lease_ms = self.own_lease_ms();
+                let lease_ms = self.lease_terms().own_ms;
                 let len = over_slice(room, |out| {
                     if echo_inbound_cookie {
                         self.fact_inbound_cookie(|cookie| {
@@ -5948,7 +6010,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Under the condition of its one caller, the read of a unit that is not a Frame.
     #[cfg(all(feature = "codec-close", feature = "codec-frame"))]
     pub(crate) fn answer_peer_close(&self) {
+        self.note_close_sent("the answer to its peer's Close", CloseReason::Expired as u8);
         self.write_close_on_this_link(CloseReason::Expired as u8);
+    }
+
+    /// Tell at debug that this end hands its link a Close of `reason` from `at`, and to which
+    /// peer: the line a peer's end that reads the link as closed by its peer is matched with.
+    #[cfg(feature = "codec-close")]
+    #[inline(always)]
+    pub(crate) fn note_close_sent(&self, at: &str, reason: u8) {
+        crate::diag_debug!(
+            target: crate::diag::LINK_TARGET,
+            "close sent at {at} reason={reason} to {:02x?}",
+            self.peer_session_zid().as_deref()
+        );
     }
 
     /// The one write of a Close of `reason` on this link, counted as the close it is: the
@@ -6934,7 +7009,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params.initial_sn = crate::sn::to_wire(initial_sn);
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
         {
-            params.lease_ms = self.own_lease_ms();
+            params.lease_ms = self.lease_terms().own_ms;
         }
         Some(params)
     }
@@ -7517,6 +7592,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     None
                 }
             };
+            #[cfg(feature = "link-settings")]
+            self.tell_answered_pace(f.handshake.answered_node.as_ref());
             f.handshake.inbound_peer_init_caps = caps;
         });
     }
@@ -7984,6 +8061,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// dropped.
     #[cfg(all(feature = "transport-multilink", feature = "codec-close"))]
     pub fn send_link_close(&self, reason: u8) {
+        self.note_close_sent("the refusal of a link to its session's set", reason);
         self.send_close_bytes(
             reason,
             /*session=*/ false,
@@ -10140,7 +10218,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let caps = if init.is_ack {
             caps
         } else {
-            f.handshake.answer_node(caps)
+            let caps = f.handshake.answer_node(caps);
+            self.tell_answered_pace(f.handshake.answered_node.as_ref());
+            caps
         };
         f.handshake.inbound_peer_init_caps = Some(caps);
     }
@@ -10594,6 +10674,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.note_action(|t| {
                 t.send_close_frame_with_reason = t.send_close_frame_with_reason.saturating_add(1)
             });
+            self.note_close_sent(
+                "the take-down of a session its node does not hold",
+                reason as u8,
+            );
             self.hand_close(reason as u8, crate::transport_tx::Unframed::CloseAtOnce);
         }
         #[cfg(not(all(feature = "codec-close", feature = "transport-keepalive")))]
@@ -10766,7 +10850,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "link-times")]
     pub fn stated_send_wait_us(&self) -> Option<u64> {
         #[cfg(feature = "session-unicast-accept")]
-        let lease_ms = self.own_lease_ms();
+        let lease_ms = self.lease_terms().own_ms;
         self.with_facts(|facts| {
             #[cfg(feature = "session-unicast-accept")]
             if let Some(wait_us) = facts
@@ -11537,11 +11621,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             deadline
         };
-        // A message that may not be dropped holds the link's KeepAlive behind its wait.
+        // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
+        // read where it has a wait to make, so a probe reads none.
         let deadline = if droppable {
             deadline
         } else {
-            deadline.within_us(self.lease_left_us())
+            deadline.within(|| self.lease_left_us())
         };
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let (of_group, deadline) = match stage {
@@ -13150,7 +13235,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
         let mut deadline =
-            PushDeadline::new(false, &self.params.tx_queue).within_us(self.lease_left_us());
+            PushDeadline::new(false, &self.params.tx_queue).within(|| self.lease_left_us());
         self.route()
             .room_within(reliability, priority, false, &mut deadline)
             != crate::link::LinkRoom::Congested
@@ -16487,6 +16572,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`crate::drive::keepalive_wake_deadline`]) read, as every task of zenoh-pico's transport
     /// reads its one `_common._lease`.
     pub fn adopted_lease_ms(&self) -> u64 {
+        self.adopted_lease_of(|| self.lease_terms().own_ms)
+    }
+
+    /// [`Self::adopted_lease_ms`] of a link whose own lease is `own_ms`, read only where the
+    /// session's `link-lease` asks it.
+    fn adopted_lease_of(&self, own_ms: impl FnOnce() -> u64) -> u64 {
         let advertised = crate::runtime_cell::WordCell::load(
             &self.peer_open_lease_ms,
             core::sync::atomic::Ordering::Acquire,
@@ -16494,18 +16585,48 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match self.params.policy.link_lease() {
             crate::policy::LinkLease::Peers if advertised != NO_STAMP => advertised,
             // The word of a peer that advertised none is above every lease, so it leaves the own one.
-            _ => advertised.min(self.own_lease_ms()),
+            _ => advertised.min(own_ms()),
         }
     }
 
-    /// The lease this link announces in its Open and adopts at most: the session's, or the one
-    /// the statement of the node it answers states (`link-settings`).
-    fn own_lease_ms(&self) -> u64 {
+    /// What the link's lease and keep-alives are read from: its own lease and the keep-alives in
+    /// it, the session's, or, where the statement of the node it answers states them
+    /// (`link-settings`), that node's, read off the word its answer wrote (`answered_pace`)
+    /// with no hold of a lock, as zenoh-pico's transport reads its one `_common._lease`.
+    #[inline]
+    fn lease_terms(&self) -> LeaseTerms {
+        // The keep-alives and the lease of the node this link answers, where its statement states
+        // them, divide as the session's do.
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-        if let Some(lease) = self.with_facts(|f| f.handshake.answered_node.as_ref()?.lease_ms()) {
-            return lease;
+        {
+            let pace = crate::runtime_cell::WordCell::load(
+                &self.answered_pace,
+                core::sync::atomic::Ordering::Acquire,
+            );
+            LeaseTerms {
+                own_ms: pace_lease_ms(pace).unwrap_or(self.params.lease_ms),
+                keep_alive: crate::session_init_params::KeepAliveConf {
+                    per_lease: pace_keep_alive(pace).unwrap_or(self.params.keep_alive.per_lease),
+                    ..self.params.keep_alive
+                },
+            }
         }
-        self.params.lease_ms
+        #[cfg(not(all(feature = "link-settings", feature = "session-unicast-accept")))]
+        LeaseTerms {
+            own_ms: self.params.lease_ms,
+            keep_alive: self.params.keep_alive,
+        }
+    }
+
+    /// Tell the word of the node's pace the node this link answers now, `None` for none: by
+    /// every writer of the facts' node, in the same hold.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    fn tell_answered_pace(&self, node: Option<&crate::link_settings::LinkSettings>) {
+        crate::runtime_cell::WordCell::store(
+            &self.answered_pace,
+            pace_word(node),
+            core::sync::atomic::Ordering::Release,
+        );
     }
 
     /// The keepalive interval in milliseconds: the session's
@@ -16515,38 +16636,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wake (`drive::keepalive_wake_deadline`, a build with
     /// `transport-keepalive`) and every pacer read.
     pub fn keepalive_interval_ms(&self) -> u64 {
-        // The keep-alives and the lease of the node this link answers, where its statement states
-        // them, divide as the session's do.
-        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-        if let Some(node) = self.with_facts(|f| f.handshake.answered_node) {
-            let keep_alive = crate::session_init_params::KeepAliveConf {
-                per_lease: node
-                    .keep_alive()
-                    .unwrap_or(self.params.keep_alive.per_lease),
-                ..self.params.keep_alive
-            };
-            return keep_alive.interval_ms(node.lease(self.params.lease_ms), self.paced_lease_ms());
-        }
-        self.params
+        let terms = self.lease_terms();
+        terms
             .keep_alive
-            .interval_ms(self.params.lease_ms, self.paced_lease_ms())
+            .interval_ms(terms.own_ms, self.paced_lease_of(terms.own_ms))
     }
 
-    /// The lease a keepalive paced by the adopted lease divides: the smaller of the link's own and
-    /// the one it holds its peer for ([`Self::adopted_lease_ms`]). The peer lets this end go after
-    /// one of the two leases advertised, the one this end sent under `link-lease` = `peers` and
-    /// possibly its own under `dialler-adopts`, so a pace by the smaller keeps the link under
-    /// either, where the lease held under `peers` may be the longer.
-    fn paced_lease_ms(&self) -> u64 {
-        self.adopted_lease_ms().min(self.own_lease_ms())
+    /// The lease a keepalive paced by the adopted lease divides, for a link whose own lease is
+    /// `own_ms`: the smaller of the link's own and the one it holds its peer for
+    /// ([`Self::adopted_lease_ms`]). The peer lets this end go after one of the two leases
+    /// advertised, the one this end sent under `link-lease` = `peers` and possibly its own under
+    /// `dialler-adopts`, so a pace by the smaller keeps the link under either, where the lease
+    /// held under `peers` may be the longer.
+    fn paced_lease_of(&self, own_ms: u64) -> u64 {
+        self.adopted_lease_of(|| own_ms).min(own_ms)
     }
 
     /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
-    /// its peer for ([`Self::paced_lease_ms`]), leaves past two of its keep-alive intervals
+    /// its peer for ([`Self::paced_lease_of`]), leaves past two of its keep-alive intervals
     /// ([`Self::keepalive_interval_ms`]): the longest a message that may not be dropped keeps the
-    /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]).
+    /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]). Read on every such
+    /// send, from one reading of the terms.
     pub fn lease_left_us(&self) -> u64 {
-        crate::lease::lease_left_us(self.paced_lease_ms(), self.keepalive_interval_ms())
+        let terms = self.lease_terms();
+        let paced = self.paced_lease_of(terms.own_ms);
+        crate::lease::lease_left_us(paced, terms.keep_alive.interval_ms(terms.own_ms, paced))
     }
 
     /// Reconstruct the full literal keyexpr that the peer reads from the wire's
@@ -18270,6 +18384,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // worker emit) must take the same pre-drain.
             #[cfg(feature = "transport-batching")]
             self.flush_open_batch();
+            self.note_close_sent("the session's own ask", reason as u8);
             self.write_close_on_this_link(reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
@@ -18296,6 +18411,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         self.flush_open_batch();
         #[cfg(feature = "codec-close")]
         if self.params.tx_queue.tells_its_end {
+            self.note_close_sent("the link's end told from outside the machine", reason as u8);
             self.write_close_on_this_link(reason as u8);
         }
         #[cfg(not(feature = "codec-close"))]
@@ -18973,6 +19089,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                 {
                     f.handshake.answered_node = None;
+                    self.tell_answered_pace(None);
                 }
                 // R2774 — the peer's region is the PEER's, as `peer_whatami` is:
                 // upstream builds its region state `None` on every link. R2780 —
@@ -20430,6 +20547,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
             if self.inner.ends_establishment_silently() {
                 return;
             }
+            self.inner
+                .note_close_sent("the machine's Closing", staged.unwrap_or_default() as u8);
             // The close rides the link whose drive loop reached Closing, and its scope follows
             // that: the sibling `release_link` action removes only this link.
             self.inner

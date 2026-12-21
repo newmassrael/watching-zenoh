@@ -1283,6 +1283,18 @@ pub struct PeerConnectionCompiled<A: PeerConnectionActions + 'static> {
     run: ::sce_rust_runtime::CompiledRun<PeerConnectionState, PeerConnectionEvent>,
 }
 
+/// The contents `sce_effect_a03e37eaf68ab7d4` runs one of, between its exits
+/// and its entries: one for each effect it takes, which its caller selects
+/// (docs/adr/0168, the amendment of 2026-12-19).
+enum PeerConnectionContenta03e37eaf68ab7d4 {
+    Nothing,
+    T11,
+    T16,
+    T18,
+    T20,
+    T8,
+}
+
 impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
     /// Held when a machine is built: the document of a compiled machine takes
     /// the reactive turn (docs/adr/0148), which the runtime answers from the
@@ -1326,7 +1338,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
     /// refused: the document needs no script engine.
     pub fn initialize(&mut self) -> Result<(), ::core::convert::Infallible> {
         self.run.start();
-        self.sce_effect_8559222810956a7c();
+        self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::Nothing);
         Ok(())
     }
 
@@ -1412,7 +1424,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Passive, 2);
-                    self.sce_effect_8559222810956a7c();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::Nothing);
                     return;
                 }
                 _ => {}
@@ -1425,7 +1437,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::PassiveUp, 2);
-                    self.sce_effect_13b2c2f2755025d4();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::T8);
                     return;
                 }
                 PeerConnectionEvent::SessionLost => {
@@ -1438,7 +1450,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Resolving => match event {
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Resolving, 2);
-                    self.sce_effect_a95d64e2290dc0cc();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::T11);
                     return;
                 }
                 PeerConnectionEvent::ResolveEmpty => {
@@ -1476,7 +1488,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Connecting, 4);
-                    self.sce_effect_55a2c2bb23537415();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::T16);
                     return;
                 }
                 _ => {}
@@ -1484,7 +1496,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Established => match event {
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Established, 1);
-                    self.sce_effect_a29d931c12ce61ca();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::T18);
                     return;
                 }
                 PeerConnectionEvent::SessionLost => {
@@ -1497,7 +1509,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
             PeerConnectionState::Backoff => match event {
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Backoff, 1);
-                    self.sce_effect_fb1595c0e012c2e7();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::T20);
                     return;
                 }
                 PeerConnectionEvent::RetryDue => {
@@ -1525,7 +1537,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Refused, 3);
-                    self.sce_effect_8559222810956a7c();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::Nothing);
                     return;
                 }
                 _ => {}
@@ -1548,7 +1560,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Refused, 3);
-                    self.sce_effect_8559222810956a7c();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::Nothing);
                     return;
                 }
                 _ => {}
@@ -1571,7 +1583,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Refused, 3);
-                    self.sce_effect_8559222810956a7c();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::Nothing);
                     return;
                 }
                 _ => {}
@@ -1594,7 +1606,7 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
                 }
                 PeerConnectionEvent::ManualStop => {
                     self.run.observe(PeerConnectionState::Refused, 3);
-                    self.sce_effect_8559222810956a7c();
+                    self.sce_effect_a03e37eaf68ab7d4(PeerConnectionContenta03e37eaf68ab7d4::Nothing);
                     return;
                 }
                 _ => {}
@@ -1616,12 +1628,6 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
         self.run.exit();
     }
 
-    // exits [], runs [PassiveUp, transition at 118:5], enters [], is in Idle
-    fn sce_effect_13b2c2f2755025d4(&mut self) {
-        self.policy.sce_content_8();
-        self.run.enter(PeerConnectionState::Idle);
-    }
-
     // exits [], runs [], enters [], is in NoLocator
     fn sce_effect_16def105f3544323(&mut self) {
         self.run.enter(PeerConnectionState::NoLocator);
@@ -1632,37 +1638,27 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
         self.run.enter(PeerConnectionState::AuthorityRefused);
     }
 
-    // exits [], runs [Connecting, transition at 142:5], enters [], is in Idle
-    fn sce_effect_55a2c2bb23537415(&mut self) {
-        self.policy.sce_content_16();
-        self.run.enter(PeerConnectionState::Idle);
-    }
-
     // exits [], runs [], enters [], is in NoSlot
     fn sce_effect_6f20febf427542c7(&mut self) {
         self.run.enter(PeerConnectionState::NoSlot);
     }
 
-    // exits [], runs [], enters [], is in Idle
-    fn sce_effect_8559222810956a7c(&mut self) {
-        self.run.enter(PeerConnectionState::Idle);
-    }
-
-    // exits [], runs [Established, transition at 152:5], enters [], is in Idle
-    fn sce_effect_a29d931c12ce61ca(&mut self) {
-        self.policy.sce_content_18();
-        self.run.enter(PeerConnectionState::Idle);
-    }
-
-    // exits [], runs [Resolving, transition at 129:5], enters [], is in Idle
-    fn sce_effect_a95d64e2290dc0cc(&mut self) {
-        self.policy.sce_content_11();
+    // exits [], runs one of [nothing; Resolving, transition at 129:5; Connecting, transition at 142:5; Established, transition at 152:5; Backoff, transition at 162:5; PassiveUp, transition at 118:5], enters [], is in Idle
+    fn sce_effect_a03e37eaf68ab7d4(&mut self, sce_content: PeerConnectionContenta03e37eaf68ab7d4) {
+        match sce_content {
+            PeerConnectionContenta03e37eaf68ab7d4::Nothing => {},
+            PeerConnectionContenta03e37eaf68ab7d4::T11 => self.policy.sce_content_11(),
+            PeerConnectionContenta03e37eaf68ab7d4::T16 => self.policy.sce_content_16(),
+            PeerConnectionContenta03e37eaf68ab7d4::T18 => self.policy.sce_content_18(),
+            PeerConnectionContenta03e37eaf68ab7d4::T20 => self.policy.sce_content_20(),
+            PeerConnectionContenta03e37eaf68ab7d4::T8 => self.policy.sce_content_8(),
+        }
         self.run.enter(PeerConnectionState::Idle);
     }
 
     // exits [], runs [], enters [Resolving (enter true, initial false, invokes false)], is in Resolving
     fn sce_effect_c929a93fccaa36da(&mut self) {
-        self.sce_entries_edc4480678d7a8d4();
+        self.policy.sce_enter_3();
         self.run.enter(PeerConnectionState::Resolving);
     }
 
@@ -1673,19 +1669,19 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
 
     // exits [], runs [], enters [Established (enter true, initial false, invokes false)], is in Established
     fn sce_effect_d2bae0f6d128aeb5(&mut self) {
-        self.sce_entries_e5e91221c264dab8();
+        self.policy.sce_enter_5();
         self.run.enter(PeerConnectionState::Established);
     }
 
     // exits [], runs [], enters [Backoff (enter true, initial false, invokes false)], is in Backoff
     fn sce_effect_dec019100a6b6d1a(&mut self) {
-        self.sce_entries_b7d80009673a903f();
+        self.policy.sce_enter_6();
         self.run.enter(PeerConnectionState::Backoff);
     }
 
     // exits [], runs [], enters [Connecting (enter true, initial false, invokes false)], is in Connecting
     fn sce_effect_e1f6b461280c2fdc(&mut self) {
-        self.sce_entries_1aae54c318473967();
+        self.policy.sce_enter_4();
         self.run.enter(PeerConnectionState::Connecting);
     }
 
@@ -1697,28 +1693,6 @@ impl<A: PeerConnectionActions + 'static> PeerConnectionCompiled<A> {
     // exits [], runs [], enters [], is in IdentityMismatch
     fn sce_effect_f591364c50feffde(&mut self) {
         self.run.enter(PeerConnectionState::IdentityMismatch);
-    }
-
-    // exits [], runs [Backoff, transition at 162:5], enters [], is in Idle
-    fn sce_effect_fb1595c0e012c2e7(&mut self) {
-        self.policy.sce_content_20();
-        self.run.enter(PeerConnectionState::Idle);
-    }
-
-    fn sce_entries_1aae54c318473967(&mut self) {
-        self.policy.sce_enter_4();
-    }
-
-    fn sce_entries_b7d80009673a903f(&mut self) {
-        self.policy.sce_enter_6();
-    }
-
-    fn sce_entries_e5e91221c264dab8(&mut self) {
-        self.policy.sce_enter_5();
-    }
-
-    fn sce_entries_edc4480678d7a8d4(&mut self) {
-        self.policy.sce_enter_3();
     }
 }
 

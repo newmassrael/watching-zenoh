@@ -363,3 +363,31 @@ fn wildcard_ids_are_refused_as_upstream_refuses_them() {
         close(session);
     }
 }
+
+/// A member whose options state a priority outside 1 to 7 is refused, `Z_EINVAL`, and the slot
+/// is left in its gravestone state; the bounds themselves are members. Turned red by a priority
+/// read as some named one.
+#[test]
+fn a_member_priority_outside_its_enum_is_refused() {
+    unsafe {
+        let text = CString::new("a").unwrap();
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, text.as_ptr()), Z_OK);
+        for (priority, want) in [
+            (0, Z_EINVAL),
+            (8, Z_EINVAL),
+            (-1, Z_EINVAL),
+            (1, Z_OK),
+            (7, Z_OK),
+        ] {
+            let mut opts: wz_capi_c_member_options_t = std::mem::zeroed();
+            wz_capi_c_member_options_default(&mut opts);
+            opts.priority = priority;
+            let mut out: wz_capi_c_owned_member_t = std::mem::zeroed();
+            let rc = wz_capi_c_member_new(&mut out, z_view_keyexpr_loan(&ke), &mut opts);
+            assert_eq!(rc, want, "priority {priority}");
+            assert_eq!(wz_capi_c_internal_member_check(&out), want == Z_OK);
+            wz_capi_c_member_drop((&mut out as *mut wz_capi_c_owned_member_t).cast());
+        }
+    }
+}

@@ -1048,6 +1048,10 @@ mod tests {
     /// Turned red by a reservation that does not count in the buffer's own header, or that gives
     /// back a committed reference.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn a_reservation_gives_its_reference_back_unless_committed() {
         let buffer = issued(b"reserved");
         let descriptor = buffer.descriptor();
@@ -1088,6 +1092,10 @@ mod tests {
     /// receiver's release leaves the header at none, and the slot reads reclaimed), or by a put
     /// that keeps the owner's reference past its frames (the last receiver is not alone).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn a_given_up_buffer_is_held_by_its_last_receiver_alone_after_an_earlier_one_let_go() {
         let buffer = issued(b"given up");
         let descriptor = buffer.descriptor();
@@ -1134,6 +1142,10 @@ mod tests {
     /// planned put that gives its reference back to the header (the owner's would then be given
     /// back while the buffer is still to be sent, and the header read none).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn a_reference_a_planned_put_did_not_send_goes_back_to_the_plan() {
         let buffer = issued(b"not sent");
         let descriptor = buffer.descriptor();
@@ -1167,6 +1179,10 @@ mod tests {
     /// view that takes a reference beside the one the plan held for it (the header then counts
     /// two while the view lives).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn the_view_of_a_planned_buffer_is_handed_the_plans_reference() {
         let buffer = issued(b"own view");
         let descriptor = buffer.descriptor();
@@ -1189,6 +1205,10 @@ mod tests {
     /// Turned red by a plan that takes the reference of an owner who did not give the buffer up
     /// (the owner's drop would then give back a receiver's).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn a_buffer_its_owner_kept_or_no_put_planned_takes_each_reference_as_it_goes() {
         let kept = Arc::new(issued(b"kept"));
         let descriptor = kept.descriptor();
@@ -1223,6 +1243,10 @@ mod tests {
     /// The reader of the process reads a buffer this process issued, and the reference the sender
     /// took for it is given back when the read buffer drops.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn the_reader_of_the_process_reads_a_buffer_this_process_issued() {
         let buffer = issued(b"one reader");
         let wire = buffer.wire_reference();
@@ -1250,6 +1274,10 @@ mod tests {
     /// Turned red by a view that shares the owner's reference, or by a provider dropped with its
     /// owner while a view still held its buffer (the slot would read reclaimed).
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn a_held_view_is_a_holder_of_its_own_and_keeps_the_provider() {
         let buffer = issued(b"held");
         let descriptor = buffer.descriptor();
@@ -1279,6 +1307,10 @@ mod tests {
     /// A buffer whose owner let go while a remote receiver held it keeps its provider until the
     /// receiver gives its reference back.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn a_provider_outlives_its_owner_while_a_receiver_holds_its_buffer() {
         let buffer = issued(b"in flight");
         let wire = buffer.wire_reference();
@@ -1327,6 +1359,10 @@ mod tests {
     /// Turned red by a shared view that takes a reference of its own, or by a bytes view that hands
     /// a chunk.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a buffer of its own pool is a POSIX segment, which the interpreter cannot make"
+    )]
     fn the_view_a_session_is_handed_follows_its_kind() {
         let owner = Arc::new(issued(b"view"));
         let holder: Arc<dyn ShmBufHolder> = owner.clone();
@@ -1356,6 +1392,10 @@ mod tests {
     /// The transport's copy holds the bytes and offers a receiver of the session no view; no bytes
     /// are no copy.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a provider's segment is a POSIX one, which the interpreter cannot make"
+    )]
     fn a_transport_copy_holds_the_bytes_and_offers_the_session_no_view() {
         let provider = Arc::new(
             ShmProviderBuilder::default_backend(1usize << 16)
@@ -1382,6 +1422,10 @@ mod tests {
     /// Turned red (by the test's own deadline) when the blocking policy waits with nothing
     /// outstanding.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a provider's segment is a POSIX one, which the interpreter cannot make"
+    )]
     fn a_blocking_allocation_with_nothing_outstanding_fails_rather_than_waits() {
         use zenoh_shm::api::provider::shm_provider::BlockOn;
 
@@ -1408,6 +1452,10 @@ mod tests {
 
     /// A pool does not map a chunk it did not issue: freeing it later would corrupt the allocator.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a provider's segment is a POSIX one, which the interpreter cannot make"
+    )]
     fn a_pool_does_not_map_a_chunk_it_did_not_issue() {
         use std::num::NonZeroUsize;
         use zenoh_shm::api::common::types::PtrInSegment;

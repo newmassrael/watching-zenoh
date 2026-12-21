@@ -1,0 +1,13 @@
+title = "a received Push in zenoh-pico's stages, step RX-5'b: a repeated Push keeps its facts, not a whole sample"
+design = "docs/design/rx-per-message.md"
+section = "4.5'"
+status = "branch"
+branch = "rx5-1221"
+change = "I3c94b2379a9aba5b65a545973e3a242f72cdc352"
+families = ["inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl"
+# Step 4 of rx-per-message, judged on instructions per received message in the form with
+# push-runs; the images without push-runs compile no body it changes.
+deletes = ["RepeatedPush's kept sample", "repeated_push::standing"]
+after = ["rx-per-message-5a"]

@@ -242,12 +242,12 @@ impl HelloState {
 unsafe fn hello_state<'a>(this_: *const z_loaned_hello_t) -> Option<&'a HelloState> {
     // SAFETY: the caller's contract — the first word at `this_` is the state's address, whether
     // `this_` is the state or the owned hello that holds it (`crate::loan_at`).
-    let at = unsafe { crate::loan_at::state_addr(this_ as *const c_void) };
-    if at == 0 {
+    let at = unsafe { crate::loan_at::state_at(this_ as *const c_void) };
+    if at.is_null() {
         return None;
     }
     // SAFETY: a live `HelloState` this crate owns.
-    Some(unsafe { &*(at as *const HelloState) })
+    Some(unsafe { &*at.cast::<HelloState>() })
 }
 
 /// The discovered peer's zid (zenoh-c `z_hello_zid`).
@@ -411,7 +411,7 @@ pub unsafe extern "C" fn z_hello_take_from_loaned(
     match unsafe { crate::loan_at::take_slot(src as *mut c_void, z_owned_hello_t::null_value()) } {
         Some(handle) => {
             // SAFETY: the caller's contract — `dst` is writable. The word moved is not followed.
-            unsafe { *dst = z_owned_hello_t::from_handle(handle as Handle) }
+            unsafe { *dst = z_owned_hello_t::from_handle(handle) }
         }
         // SAFETY: the caller's contract, delegated.
         None => unsafe { z_hello_clone(dst, src as *const z_loaned_hello_t) },
@@ -912,7 +912,9 @@ mod tests {
         // SAFETY: passing NULL is exactly what these guards exist for.
         unsafe {
             assert_eq!(z_hello_whatami(std::ptr::null()), Z_WHATAMI_PEER);
-            let mut arr = z_owned_string_array_t::from_handle(1 as Handle);
+            let mut arr = z_owned_string_array_t::from_handle(core::ptr::without_provenance_mut::<
+                core::ffi::c_void,
+            >(1));
             z_hello_locators(std::ptr::null(), &mut arr);
             assert_eq!(z_string_array_len(z_string_array_loan(&arr)), 0);
             let mut moved = z_moved_string_array_t { _this: arr };

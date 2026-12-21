@@ -535,6 +535,11 @@ impl<'a> ChainHook<'a, ExtEntryView<'a>> for ChainAdmission<'a> {
     }
 }
 
+/// No body of a chain's entries is read to judge it, so every body view is shown nothing.
+impl<'f, B: ?Sized> sce_forge_runtime::codec::BodyHook<'f, B> for ChainAdmission<'_> {
+    const SHOWS: bool = false;
+}
+
 /// The hook shown a Query's chain, whose entries are the Query's own form of an extension, judged
 /// by its document as every other chain's are, by the set its rules choose, and under C33's rules
 /// the hook judges what the document cannot state.

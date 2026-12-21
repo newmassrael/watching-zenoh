@@ -639,9 +639,9 @@
       "fact": "declaration-watches",
       "to": "docs/c-abi-architecture.md section 5 step 6d",
       "sites": [
+        "DeclWatches.rows",
         "Room.heard",
-        "Table.room",
-        "Table.rows"
+        "Table.room"
       ]
     },
     {
@@ -1240,7 +1240,7 @@
         "wz-capi-coop::engine::registry::AppHold.app",
         "wz-capi-core::faces::Inner.tables",
         "wz-session-core::slot_map::Chunked",
-        "wz-session-core::slot_map::SlotRows"
+        "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-decl",
       "lane_owner": "one-owner-1218",
@@ -1270,8 +1270,7 @@
       "placement": [
         "wz-capi-coop::engine::registry::AppHold.app",
         "wz-capi-core::faces::Inner.tables",
-        "wz-session-core::slot_map::Chunked",
-        "wz-session-core::slot_map::SlotRows"
+        "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-sub",
       "lane_owner": "one-owner-1218",
@@ -1294,8 +1293,7 @@
         "wz-session-core::session_tables::WriteFilterRow"
       ],
       "placement": [
-        "wz-session-core::slot_map::Chunked",
-        "wz-session-core::slot_map::SlotRows"
+        "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-put",
       "lane_owner": "one-owner-1218",
@@ -1323,8 +1321,7 @@
         "wz-capi-coop::engine::registry::AppHold.app",
         "wz-capi-core::faces::Inner.tables",
         "wz-session-core::reply_hold::HeldReplies",
-        "wz-session-core::slot_map::Chunked",
-        "wz-session-core::slot_map::SlotRows"
+        "wz-session-core::slot_map::CellRows"
       ],
       "lane": "ONE-query",
       "lane_owner": "one-owner-1218",

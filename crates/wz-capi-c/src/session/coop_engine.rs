@@ -1765,6 +1765,11 @@ mod tests {
     /// CONTROL). Turned red by an open that leaves the key out of the session's defaults.
     #[cfg(all(feature = "peer", feature = "query"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_holds_the_query_timeout_its_configuration_states() {
         let alone = |extra: &[(&str, &str)]| {
             let mut entries = vec![
@@ -1810,6 +1815,11 @@ mod tests {
     /// it and reached nothing. Turned red by a build whose links hold less than the document's
     /// batch (the open is refused before it dials), and by an open that answers without a link.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_of_the_default_document_whose_endpoint_refuses_it_opens_nothing() {
         let dead = wz_host_test_support::refusing_port();
         let endpoint = CString::new(format!("[\"tcp/{}\"]", dead.addr())).unwrap();
@@ -1854,6 +1864,11 @@ mod tests {
     /// library without `peer` that listens because its engine crate can, or by a build that
     /// refuses a role it carries.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_config_the_engine_does_not_carry_is_refused_by_its_key() {
         let peer = || {
             stating(&[
@@ -2058,6 +2073,11 @@ mod tests {
     /// session to nothing, or was refused as a dial.
     #[cfg(feature = "scout")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_lookup_that_finds_nobody_fails_the_open_after_the_timeout() {
         use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
 
@@ -2096,6 +2116,11 @@ mod tests {
     /// its mode.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_that_asks_for_the_lean_transport_opens() {
         let asking = |qos: &str| {
             open_config(
@@ -2125,6 +2150,11 @@ mod tests {
     /// honour (`Z_EINVAL`), which zenoh-c never answers for an open that failed.
     #[cfg(all(feature = "peer-scouting", target_os = "linux"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_peer_whose_scouting_group_the_host_refuses_could_not_be_established() {
         let address = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
         let refused = open_config(
@@ -2154,6 +2184,11 @@ mod tests {
     /// an open that returns before its start condition or its delay.
     #[cfg(feature = "peer-scouting")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_peer_connects_to_the_peer_that_answers_its_scout() {
         use std::time::{Duration, Instant};
 
@@ -2212,6 +2247,11 @@ mod tests {
     /// the open does not hand the engine, or a peer with no face to dial the node it is told of.
     #[cfg(feature = "gossip")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn two_peers_a_third_tells_of_each_other_connect() {
         use wz_session_core::credential_identity::canonical_zid;
 
@@ -2262,6 +2302,11 @@ mod tests {
     /// `start_router` ends. Turned red by a router open that returns before its delay.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_routers_open_is_held_for_its_scouting_delay() {
         let started = std::time::Instant::now();
         let router = open_config(
@@ -2327,6 +2372,11 @@ mod tests {
     /// a session that leaves its group unanswered, whose client's lookup waits out its timeout.
     #[cfg(feature = "peer-scouting")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_finds_a_peer_that_answers_its_scouting_group() {
         a_client_scouts_for_a_peer("239.255.77.34", "5000", |code, found| {
             assert_eq!(code, Z_OK, "the peer opens");
@@ -2341,6 +2391,11 @@ mod tests {
     /// a build whose peer answers. Turned red by a peer that answers with its scouting left out.
     #[cfg(all(feature = "peer", feature = "scout", not(feature = "peer-scouting")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_peer_without_its_scouting_is_found_by_no_client() {
         a_client_scouts_for_a_peer("239.255.77.35", "300", |code, found| {
             assert_eq!(code, Z_OK, "the peer opens");
@@ -2357,6 +2412,11 @@ mod tests {
     /// its group, or by a window that went with the scouting.
     #[cfg(all(feature = "peer", not(feature = "peer-scouting"), target_os = "linux"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_peer_without_its_scouting_listens_dials_and_holds_its_window() {
         use std::time::{Duration, Instant};
 
@@ -2405,6 +2465,11 @@ mod tests {
     /// that does not with it on.
     #[cfg(feature = "peer-scouting")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_looks_again_once_it_lost_its_node_under_the_policy() {
         use std::time::{Duration, Instant};
 
@@ -2477,6 +2542,11 @@ mod tests {
     /// owner. The refusal is a client's with nothing to dial, which every build of this engine
     /// refuses. Turned red by a handle written for a session that was not opened.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_refused_open_leaves_a_gravestone_and_a_missing_slot_is_null() {
         // SAFETY: the pointers are null or locals of the test's.
         unsafe {
@@ -2532,6 +2602,11 @@ mod tests {
     /// which zenoh-c's references cannot be, stays `Z_ENULL`. Turned red by a gravestone answered
     /// as a null pointer.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_dropped_config_is_refused_as_one_not_provided() {
         // SAFETY: the pointers are locals of the test's.
         unsafe {
@@ -2704,6 +2779,11 @@ mod tests {
     /// offers compression and writes its batches uncompressed.
     #[cfg(all(feature = "peer", feature = "transport_compression", feature = "stats"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_that_asks_for_compression_writes_a_repeated_payload_in_fewer_bytes() {
         // Half a batch, carried in one batch the peer reads whole.
         let len = wz_session_core::limits::SessionLimits::defaults().pico_unicast_batch_bytes() / 2;
@@ -2725,6 +2805,11 @@ mod tests {
     /// compression without carrying it.
     #[cfg(not(feature = "transport_compression"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_compression_refuses_a_config_that_asks_for_it() {
         let refused = open_config(
             stating(&[
@@ -2762,6 +2847,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_peer_that_dials_twice_holds_one_transport_over_two_links() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
@@ -2969,6 +3059,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event() {
         use crate::abi::z_moved_session_t;
         use crate::events::{
@@ -3059,6 +3154,11 @@ mod tests {
     /// Turned red by a build whose engine says it carries the extension without carrying it.
     #[cfg(not(feature = "transport_multilink"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_multilink_refuses_a_config_that_asks_for_more_links() {
         let refused = open_config(
             stating(&[
@@ -3232,6 +3332,11 @@ mod tests {
     /// carry an endpoint's QoS metadata, which refuses the endpoint as one its links cannot honour.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_listening_on_an_endpoint_that_states_a_qos_band_opens() {
         let endpoint = format!(
             "[\"tcp/127.0.0.1:{}?prio=1-5;rel=1\"]",
@@ -3422,6 +3527,11 @@ mod tests {
     /// beside the port (a put that reaches no face, a subscriber whose declaration is not sent).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publication_crosses_two_sessions_of_the_engine_each_way() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t,
@@ -3568,6 +3678,11 @@ mod tests {
     /// (`PublisherState::put_bare`).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_bare_put_goes_the_plain_way_with_no_subscriber_declared() {
         use crate::abi::{
             z_moved_keyexpr_t, z_moved_publisher_t, z_moved_session_t, z_owned_keyexpr_t,
@@ -3655,6 +3770,11 @@ mod tests {
     /// carries no time. Turned red by `publisher::declare_publisher_stated` reading no clock.
     #[cfg(all(feature = "peer", feature = "timestamping"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_stamping_sessions_publisher_sends_no_plain_put() {
         use crate::abi::{
             z_moved_publisher_t, z_moved_session_t, z_owned_publisher_t, z_view_keyexpr_t,
@@ -3777,6 +3897,11 @@ mod tests {
     /// forwards between its peers), or a hub that gossips whatever its config says.
     #[cfg(feature = "gossip")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_hub_told_not_to_gossip_introduces_no_one() {
         assert!(
             !leaves_meet(
@@ -3794,6 +3919,11 @@ mod tests {
     /// its policy (`CoopConfig::gossip` left `None`), or whose told node is not dialled.
     #[cfg(feature = "gossip")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_leaf_is_introduced_to_another_by_the_hub_both_dialled() {
         assert!(
             leaves_meet(
@@ -3813,6 +3943,11 @@ mod tests {
     /// whose dial of a `udp/` locator is refused.
     #[cfg(all(feature = "peer", feature = "link-udp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_dials_a_udp_peer_and_its_put_reaches_it() {
         let endpoint = format!("[\"udp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         put_reaches_a_udp_peer(&endpoint);
@@ -3825,6 +3960,11 @@ mod tests {
     /// it did before the engine carried it, or a socket bound where the loopback does not reach.
     #[cfg(all(feature = "peer", feature = "link-udp", target_os = "linux"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_dials_a_udp_peer_through_a_named_device_and_its_put_reaches_it() {
         assert_eq!(
             wz_session_core::policy::UdpInterfaceBind::of_original(
@@ -3942,6 +4082,11 @@ mod tests {
     /// and by an undeclare that leaves the thread running.
     #[cfg(all(feature = "peer", feature = "rx-callback-offload"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_offloaded_callback_that_blocks_holds_up_nothing_but_its_own_lane() {
         use std::sync::atomic::Ordering;
 
@@ -4068,6 +4213,11 @@ mod tests {
     /// its size.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_session_bounds_no_message_and_its_sender_refuses_none_for_size() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
@@ -4250,6 +4400,11 @@ mod tests {
     /// face of the engine, a watch the engine never tells, or a history that is not reported.
     #[cfg(all(feature = "peer", not(feature = "zenoh-c-no-unstable-api")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_transport_and_link_doors_read_the_sessions_faces() {
         use crate::abi::z_moved_session_t;
         use crate::events::{
@@ -4364,6 +4519,11 @@ mod tests {
     /// the endpoint by its scheme.
     #[cfg(all(feature = "peer", feature = "link-udp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_reaches_a_peer_over_udp() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
@@ -4421,6 +4581,11 @@ mod tests {
     /// peer there (`a_client_reaches_a_peer_over_udp`).
     #[cfg(not(feature = "link-udp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_udp_refuses_a_udp_endpoint() {
         let endpoint = format!("[\"udp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: the session is a local of the test's, dropped by move.
@@ -4443,6 +4608,11 @@ mod tests {
     /// handed `StreamBuffers::NONE` in `open_planned`).
     #[cfg(all(feature = "peer", target_os = "linux"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_peers_listener_takes_the_configs_buffers_under_its_endpoints() {
         use wz_host_test_support::socket_buffers::{asked, of_listener};
 
@@ -4581,6 +4751,11 @@ mod tests {
     /// listener the peer's open cannot bind.
     #[cfg(all(feature = "peer", feature = "transport_unixsock-stream", unix))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_reaches_a_peer_over_a_unix_socket() {
         let path = unix_socket_path("put");
         a_put_crosses(&format!("[\"unixsock-stream/{path}\"]"), "wz/coop/unixsock");
@@ -4593,6 +4768,11 @@ mod tests {
     /// (`a_client_reaches_a_peer_over_a_unix_socket`).
     #[cfg(all(feature = "peer", not(feature = "transport_unixsock-stream"), unix))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_unixsock_refuses_a_unixsock_endpoint() {
         let path = unix_socket_path("refused");
         refused_to_listen_and_dial(&format!("[\"unixsock-stream/{path}\"]"));
@@ -4618,6 +4798,11 @@ mod tests {
     /// them, which refuse the endpoint by its scheme, or by a listener the peer's open cannot bind.
     #[cfg(all(feature = "peer", feature = "transport_vsock", target_os = "linux"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_reaches_a_peer_over_vsock() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
@@ -4682,6 +4867,11 @@ mod tests {
         target_os = "linux"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_vsock_refuses_a_vsock_endpoint() {
         let endpoint = vsock_endpoint(1);
         for (mode, key) in [
@@ -4706,6 +4896,11 @@ mod tests {
     /// (`a_client_reaches_a_peer_over_ws`).
     #[cfg(all(feature = "peer", not(feature = "transport_ws")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_ws_refuses_a_ws_endpoint() {
         let port = wz_host_test_support::free_port();
         refused_to_listen_and_dial(&format!("[\"ws/127.0.0.1:{port}\"]"));
@@ -4716,6 +4911,11 @@ mod tests {
     /// (`a_client_reaches_a_peer_over_unixpipe`).
     #[cfg(all(feature = "peer", not(feature = "transport_unixpipe"), unix))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_unixpipe_refuses_a_unixpipe_endpoint() {
         let path = format!("/tmp/wz-cc-{}-pipe-refused", std::process::id());
         refused_to_listen_and_dial(&format!("[\"unixpipe/{path}\"]"));
@@ -4730,6 +4930,11 @@ mod tests {
     /// (`a_serial_listener_opens_on_a_tty_and_refuses_what_is_none`).
     #[cfg(all(feature = "peer", not(feature = "transport_serial")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_serial_refuses_a_serial_endpoint() {
         refused_to_listen_and_dial("[\"serial//dev/wz-no-tty#baudrate=115200\"]");
     }
@@ -4873,6 +5078,11 @@ mod tests {
     /// (`two_peers_on_one_group_carry_a_put`).
     #[cfg(all(feature = "peer", not(feature = "multicast-transport")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_multicast_transport_refuses_a_listened_group() {
         let group = group_endpoint();
         // SAFETY: the session is a local of the test's, dropped by move.
@@ -4896,6 +5106,11 @@ mod tests {
     /// (`two_peers_on_one_compressing_group_carry_a_put`).
     #[cfg(all(feature = "peer", not(feature = "transport_compression")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_compression_refuses_a_compressing_group_by_its_key() {
         let entries = [
             ("mode", "\"peer\"".to_owned()),
@@ -5022,6 +5237,11 @@ mod tests {
     /// caller's text.
     #[cfg(all(feature = "peer", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_queryable_is_declared_and_undeclared_on_a_session_of_the_engine() {
         use crate::abi::{
             z_moved_closure_query_t, z_moved_queryable_t, z_moved_session_t, z_owned_queryable_t,
@@ -5087,6 +5307,11 @@ mod tests {
     /// it keeps ("where it lay"), or a closure let go of twice ("let go of once").
     #[cfg(all(feature = "peer", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_queryables_key_past_the_close_is_lent_until_its_undeclaration() {
         use crate::abi::{
             z_moved_closure_query_t, z_moved_queryable_t, z_moved_session_t, z_owned_queryable_t,
@@ -5352,6 +5577,11 @@ mod tests {
     /// beside the port (a get that reaches no face, a reply that is not sent back).
     #[cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_query_crosses_two_sessions_of_the_engine_each_way() {
         use crate::abi::{
             z_moved_closure_reply_t, z_moved_querier_t, z_moved_queryable_t, z_moved_session_t,
@@ -5653,6 +5883,11 @@ mod tests {
         feature = "peer"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_answers_its_own_transports_under_its_session_space() {
         use crate::abi::z_moved_session_t;
 
@@ -5738,6 +5973,11 @@ mod tests {
         feature = "peer"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_tells_its_own_space_each_transport_that_comes_and_goes() {
         use crate::abi::{
             z_moved_closure_sample_t, z_moved_session_t, z_owned_closure_sample_t,
@@ -5850,6 +6090,11 @@ mod tests {
     /// `Z_OK`.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_declared_key_is_published_by_its_id_and_undeclared_on_its_own_session() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_keyexpr_t, z_moved_session_t, z_moved_subscriber_t,
@@ -6015,6 +6260,11 @@ mod tests {
     /// red by a put that names its key by another session's declaration (`KeyexprState::mapping`).
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_key_declared_on_another_session_is_put_by_its_text() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_keyexpr_t, z_moved_session_t, z_moved_subscriber_t,
@@ -6190,6 +6440,11 @@ mod tests {
     /// or drop does not retract it.
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_peers_token_is_told_to_a_clients_liveliness_subscriber_until_it_goes() {
         use std::sync::atomic::Ordering::SeqCst;
 
@@ -6408,6 +6663,11 @@ mod tests {
     /// read. Turned red by a get the engine refuses, or one whose end never comes.
     #[cfg(all(feature = "peer", feature = "liveliness-get"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_clients_liveliness_get_is_asked_of_its_peer_and_ends() {
         use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
@@ -6451,6 +6711,11 @@ mod tests {
     /// off (a reply).
     #[cfg(all(feature = "interest-answer", feature = "liveliness-get"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_clients_liveliness_get_is_answered_by_its_peer_only_under_the_policy() {
         use crate::abi::{
             z_moved_liveliness_token_t, z_moved_session_t, z_owned_liveliness_token_t,
@@ -6530,6 +6795,11 @@ mod tests {
     /// or a snapshot that asks the session's peers alone.
     #[cfg(all(feature = "peer", feature = "liveliness-get"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_sessions_liveliness_get_finds_its_own_token_until_it_goes() {
         use crate::abi::{
             z_moved_liveliness_token_t, z_moved_session_t, z_owned_liveliness_token_t,
@@ -6619,6 +6889,11 @@ mod tests {
     /// `liveliness_to_self` off, or an engine that tells its own subscribers nothing.
     #[cfg(all(feature = "peer", feature = "liveliness"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_sessions_liveliness_subscriber_hears_its_own_token_come_and_go() {
         use crate::abi::{
             z_moved_closure_sample_t, z_moved_liveliness_token_t, z_moved_session_t,
@@ -6725,6 +7000,11 @@ mod tests {
     /// the open that states it off).
     #[cfg(all(feature = "peer", feature = "local-subscriber"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_sessions_own_put_reaches_its_own_subscriber_only_under_the_policy() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
@@ -6809,6 +7089,11 @@ mod tests {
     /// a time it gave. Turned red by an engine whose node clock does not read the registry.
     #[cfg(all(feature = "peer", feature = "clock-source"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_registered_clock_is_the_stamping_nodes_clock() {
         use crate::abi::z_moved_session_t;
         use crate::clock_source::{
@@ -6883,6 +7168,11 @@ mod tests {
     /// this binary takes one, so the first poll here is the one the period lets through.
     #[cfg(all(feature = "peer", feature = "resource-snapshot"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_snapshot_counts_the_messages_the_session_received() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
@@ -6964,6 +7254,11 @@ mod tests {
     /// session told to name keys by ids it does not hold.
     #[cfg(all(feature = "peer", feature = "shared-key-ids"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_shared_key_form_opens_only_with_its_dictionary() {
         use crate::abi::z_moved_session_t;
 
@@ -7010,6 +7305,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn two_sessions_joined_to_one_group_see_each_other() {
         use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
         use crate::group::{
@@ -7107,6 +7407,11 @@ mod tests {
 
     #[cfg(all(feature = "peer", feature = "auth_usrpwd"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_peer_with_a_dictionary_admits_only_the_password_it_holds() {
         use std::io::Write as _;
 
@@ -7153,6 +7458,11 @@ mod tests {
     /// engine says it carries the method without carrying it.
     #[cfg(not(feature = "auth_usrpwd"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_usrpwd_refuses_a_config_that_states_a_credential() {
         let refused = open_config(
             stating(&[
@@ -7207,6 +7517,11 @@ mod tests {
     /// of the engine's config (every pair opens), or that admits every key it is shown.
     #[cfg(all(feature = "peer", feature = "auth_pubkey"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_pubkey_identity_is_asked_and_presented_on_the_sessions_links() {
         use crate::abi::z_moved_session_t;
 
@@ -7253,6 +7568,11 @@ mod tests {
     /// it carries the method without carrying it.
     #[cfg(not(feature = "auth_pubkey"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_pubkey_refuses_a_config_that_states_an_identity() {
         let refused = open_config(
             stating(&[
@@ -7309,6 +7629,11 @@ mod tests {
     /// leaves the document's policy out of the engine's config.
     #[cfg(all(feature = "peer", feature = "interceptors"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_put_the_configs_access_control_denies_is_handed_to_no_subscriber() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
@@ -7424,6 +7749,11 @@ mod tests {
     /// by a build whose engine says it carries the policy without carrying it.
     #[cfg(not(feature = "interceptors"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_interceptors_refuses_a_config_that_states_an_access_control() {
         let mut entries = vec![
             ("mode", "\"client\"".to_owned()),
@@ -7460,6 +7790,11 @@ mod tests {
     /// on the host's clock beside a time base.
     #[cfg(all(feature = "peer", feature = "time-base"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_opened_on_a_time_base_runs_on_the_programs_time() {
         use crate::abi::z_moved_session_t;
         use crate::time_base::{
@@ -7539,6 +7874,11 @@ mod tests {
     /// received. Turned red by a build whose `stats` does not reach the engine's links.
     #[cfg(all(feature = "peer", feature = "stats"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_counts_what_its_links_sent_and_received() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
@@ -7611,6 +7951,11 @@ mod tests {
     /// from the links the build gives the engine.
     #[cfg(all(feature = "peer", feature = "config-verdict"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_scheme_door_lists_what_the_sessions_links_open() {
         use crate::abi::z_moved_session_t;
         use crate::config_verdict::{
@@ -7704,6 +8049,11 @@ mod tests {
     /// by key that it does not answer, or a filter's answer that does not follow the peers.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publishers_and_a_queriers_matching_follows_the_peers_declarations() {
         use crate::abi::{
             z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t, z_owned_publisher_t,
@@ -7902,6 +8252,11 @@ mod tests {
     /// alone, as zenoh's status reads them (same file, `Locality::Any => {`).
     #[cfg(all(feature = "peer", feature = "local-subscriber"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_entity_to_its_own_session_alone_is_matched_by_that_sessions_own_declarations() {
         use crate::abi::{
             z_moved_publisher_t, z_moved_session_t, z_moved_subscriber_t, z_owned_publisher_t,
@@ -8197,6 +8552,11 @@ mod tests {
     /// write filter whatever the policy (`MatchSubject::answering_filter`).
     #[cfg(all(feature = "query", feature = "queryable"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_remote_queriers_matching_counts_a_peers_queryable_as_the_policy_says() {
         use crate::abi::{
             z_moved_querier_t, z_moved_queryable_t, z_moved_session_t, z_owned_querier_t,
@@ -8344,6 +8704,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_advanced_subscriber_asks_the_source_it_met_each_period() {
         use crate::abi::{
             z_moved_closure_query_t, z_moved_closure_sample_t, z_moved_queryable_t,
@@ -8600,6 +8965,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_advanced_publishers_cache_answers_a_late_subscriber_and_live_samples_follow() {
         use crate::abi::{
             z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
@@ -8813,6 +9183,11 @@ mod tests {
         feature = "timestamping"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_advanced_publisher_is_refused_where_its_options_or_its_session_refuse_it() {
         use crate::abi::{z_moved_session_t, z_view_keyexpr_t};
         use crate::advanced::{
@@ -8903,6 +9278,11 @@ mod tests {
     /// set, a retry, a target or an all-or-none publish it carries, or that sends one it cannot.
     #[cfg(all(feature = "peer", feature = "switch-doors"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_switch_doors_statements_are_carried_where_their_policies_are_on() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_closure_reply_t, z_moved_queryable_t, z_moved_session_t,
@@ -9126,6 +9506,11 @@ mod tests {
     /// subregions from the plan.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_that_keeps_its_south_apart_plans_the_partition_and_opens() {
         use wz_session_core::region_partition::SouthPartition;
 
@@ -9171,6 +9556,11 @@ mod tests {
     /// declares nothing for one.
     #[cfg(all(feature = "router-node", feature = "switch-doors"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_router_session_carries_a_call_that_states_links_or_a_target() {
         use crate::abi::{
             z_moved_liveliness_token_t, z_moved_publisher_t, z_moved_querier_t,
@@ -9389,6 +9779,11 @@ mod tests {
         feature = "local-queryable"
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_sessions_own_get_reaches_its_own_queryable_only_under_the_policy() {
         use crate::abi::{
             z_moved_closure_reply_t, z_moved_queryable_t, z_moved_session_t,
@@ -9530,6 +9925,11 @@ mod tests {
     /// reads the system time beside the clock.
     #[cfg(all(feature = "peer", feature = "timestamping"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_stamping_role_stamps_its_puts_and_its_new_timestamps_off_one_clock() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_owned_subscriber_t,
@@ -9692,6 +10092,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_publication_cache_is_refused_a_session_that_stamps_nothing() {
         use crate::abi::z_moved_session_t;
         use crate::zenoh_ext::ze_internal_publication_cache_check;
@@ -9772,6 +10177,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_owned_closure_sample_t,
@@ -9898,6 +10308,11 @@ mod tests {
     /// as a setting the open cannot honour.
     #[cfg(not(feature = "timestamping"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_timestamping_refuses_a_config_that_enables_it() {
         // SAFETY: the session is a local of the test's, gravestoned by the refusal.
         unsafe {
@@ -9959,6 +10374,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_chunk_put_through_an_advanced_publisher_reaches_a_peer_as_shared_memory() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
@@ -10123,6 +10543,11 @@ mod tests {
         not(feature = "zenoh-c-no-unstable-api")
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory() {
         use crate::abi::{
             z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
@@ -10291,6 +10716,11 @@ mod tests {
     /// material for this engine (`CARRIES.tls`), or by a channel that drops what it carries.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_that_trusts_the_peers_certificate_reaches_it_over_tls() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
         use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
@@ -10346,6 +10776,11 @@ mod tests {
     /// given, or that falls back to the public roots or to no channel.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_that_trusts_another_certificate_does_not_open() {
         use crate::abi::z_moved_session_t;
 
@@ -10380,6 +10815,11 @@ mod tests {
     /// that answers the refusal as a setting refused.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn tls_material_that_makes_no_channel_refuses_the_open() {
         let (cert, _) = wz_host_test_support::localhost_cert_key_pem();
         let (cert, key) = (file_of(&cert), file_of("not a private key"));
@@ -10410,6 +10850,11 @@ mod tests {
     /// zenoh-c original's `tls-material-at-link` off), which refuses both as unreadable material.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_dial_whose_roots_file_is_not_there_is_refused_alone() {
         use crate::abi::z_moved_session_t;
 
@@ -10463,6 +10908,11 @@ mod tests {
     /// (`OpenRefusal::TlsMaterial`) and not as a port.
     #[cfg(all(feature = "peer", feature = "transport_tls"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_tls_listener_whose_key_file_is_not_there_refuses_the_open_as_a_port() {
         use crate::abi::z_moved_session_t;
 
@@ -10516,6 +10966,11 @@ mod tests {
         not(any(feature = "transport_tls", feature = "transport_quic"))
     ))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_tls_refuses_the_tls_material_by_its_keys() {
         let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
         let (cert, key) = (file_of(&cert), file_of(&key));
@@ -10657,6 +11112,11 @@ mod tests {
         /// (`CARRIES.tls`), or by QUIC TLS made of other material than the config's.
         #[cfg(all(feature = "peer", feature = "transport_quic"))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_client_that_trusts_the_peers_certificate_reaches_it_over_quic() {
             puts_cross_a_quic_link("");
         }
@@ -10667,6 +11127,11 @@ mod tests {
         /// by a datagram link that drops what it carries.
         #[cfg(all(feature = "peer", feature = "transport_quic_datagram"))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_client_reaches_its_peer_over_a_link_of_quic_datagrams() {
             puts_cross_a_quic_link("?rel=0");
         }
@@ -10681,6 +11146,11 @@ mod tests {
         /// taken off the socket by the listener.
         #[cfg(all(feature = "peer", feature = "transport_quic"))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn quic_dials_on_the_loopback_open_without_waiting_for_a_late_datagram() {
             use crate::abi::z_moved_session_t;
 
@@ -10719,6 +11189,11 @@ mod tests {
         /// Turned red by a QUIC dial that does not verify the chain against the roots it was given.
         #[cfg(all(feature = "peer", feature = "transport_quic"))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_quic_client_that_trusts_another_certificate_does_not_open() {
             use crate::abi::z_moved_session_t;
 
@@ -10753,6 +11228,11 @@ mod tests {
         /// setting refused.
         #[cfg(all(feature = "peer", feature = "transport_quic"))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn quic_material_that_makes_no_tls_refuses_the_open() {
             let (cert, _) = loopback_identity();
             let key = file_of("not a private key");
@@ -10787,6 +11267,11 @@ mod tests {
             not(feature = "transport_quic_datagram")
         ))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_build_without_quic_datagrams_refuses_a_listener_of_them() {
             use wz_session_core::transport_refusal::{DialRefused, EndpointRefusal, Refusal};
 
@@ -10840,6 +11325,11 @@ mod tests {
     /// told to open.
     #[cfg(all(feature = "peer", not(feature = "transport_quic")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_build_without_quic_refuses_a_quic_endpoint() {
         use wz_session_core::transport_refusal::{DialRefused, EndpointRefusal, Refusal};
 
@@ -10915,6 +11405,11 @@ mod tests {
     /// alters what it carries.
     #[cfg(all(feature = "peer", feature = "transport_ws"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_client_reaches_a_peer_over_ws() {
         use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
         use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
@@ -10981,6 +11476,11 @@ mod tests {
             any(target_os = "linux", target_os = "macos")
         ))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_serial_listener_opens_on_a_tty_and_refuses_what_is_none() {
             use crate::abi::z_moved_session_t;
 
@@ -11050,6 +11550,11 @@ mod tests {
         /// host's serial lines on Windows, under which the scheme itself is refused.
         #[cfg(all(feature = "peer", feature = "transport_serial", windows))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line() {
             use wz_session_core::transport_refusal::{EndpointRefusal, LinkOpenError, Refusal};
 
@@ -11105,6 +11610,11 @@ mod tests {
             any(target_os = "linux", target_os = "macos")
         ))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_client_reaches_a_peer_over_unixpipe() {
             use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t};
             use crate::abi::{z_owned_subscriber_t, z_view_keyexpr_t};
@@ -11168,6 +11678,11 @@ mod tests {
         /// stated mode that does not reach `mkfifo`.
         #[cfg(all(feature = "peer", feature = "transport_unixpipe", target_os = "linux"))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_unixpipe_listeners_fifo_is_owner_only_unless_its_locator_states_a_mode() {
             use crate::abi::z_moved_session_t;
             use std::os::unix::fs::PermissionsExt;
@@ -11203,6 +11718,11 @@ mod tests {
         /// `with_file_mask`), or by the document's mode laid over the locator's.
         #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
         #[test]
+        #[cfg_attr(
+            miri,
+            ignore = "the test opens a session on the host's network, a free port and its \
+                      sockets, which the interpreter does not have"
+        )]
         fn a_unixpipe_listeners_fifo_takes_the_documents_mode() {
             use crate::abi::z_moved_session_t;
             use std::os::unix::fs::PermissionsExt;
@@ -11253,6 +11773,11 @@ mod tests {
     /// absence. Turned red by a listener that reads a session over the bare stream.
     #[cfg(all(feature = "peer", feature = "transport_ws"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_plain_tcp_client_does_not_open_with_a_ws_listener() {
         use crate::abi::z_moved_session_t;
 

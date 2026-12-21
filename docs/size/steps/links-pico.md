@@ -215,7 +215,7 @@ handshake) it sends under the lock the session's sends take (`EventSink::sends`)
 just after its keep-alive's tick began is silent two intervals before its KeepAlive is due, and that
 KeepAlive waits behind one stalled send, so another link hears it within the lease. The relation is
 one function (`lease::lease_left_us`). A link reads it of the lease its peer may hold it for, the
-smaller of its own and its peer's (`SessionLinkActions::lease_left_us`, `paced_lease_ms`), and of its
+smaller of its own and its peer's (`SessionLinkActions::lease_left_us`, `paced_lease_of`), and of its
 keep-alive's interval, and its own waits are bounded by that: its wait in place, `wait_before_close`
 and what the reader owes it. A wait where no one link is read uses the session's configuration
 (`KeepAliveConf::lease_left_us`, capi-coop `blocking_wait_us`).

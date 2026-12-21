@@ -753,7 +753,7 @@ mod tests {
         let text = CString::new(segments).expect("no NUL");
         let values = CString::new("{}").expect("no NUL");
         let mut owned = zext_owned_transfer_sender_t {
-            handle: 0x10 as *mut c_void,
+            handle: core::ptr::without_provenance_mut::<c_void>(0x10),
         };
         let mut refusal: z_owned_string_t = core::mem::zeroed();
         let code = zext_transfer_sender_new(
@@ -834,6 +834,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn the_options_default_and_a_short_options_struct_is_refused() {
         let mut options = zext_transfer_sender_options_t {
             first_transfer: 7,
@@ -861,6 +866,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn the_split_hands_out_the_frames_of_the_core_sender_and_numbers_the_next() {
         // SAFETY: a sender made and dropped here; the message outlives the call.
         unsafe {
@@ -891,6 +901,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_message_refused_before_any_segment_uses_no_number() {
         // SAFETY: as above.
         unsafe {
@@ -925,6 +940,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_visitor_that_fails_part_way_stops_the_transfer_and_its_number_is_used() {
         // SAFETY: as above.
         unsafe {
@@ -943,6 +963,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn the_next_number_is_set_and_the_rollover_is_the_options() {
         // SAFETY: as above.
         unsafe {
@@ -976,6 +1001,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_sender_its_parts_cannot_carry_is_refused_and_the_protection_taken() {
         // SAFETY: local values that outlive each call.
         unsafe {
@@ -1016,6 +1046,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_null_or_dropped_argument_to_new_is_refused_and_the_protection_taken() {
         let text = CString::new(SEGMENTS).expect("no NUL");
         let values = CString::new("{}").expect("no NUL");
@@ -1036,7 +1071,7 @@ mod tests {
             assert!(guard.handle.is_null(), "taken with a null slot");
 
             let mut owned = zext_owned_transfer_sender_t {
-                handle: 0x10 as *mut c_void,
+                handle: core::ptr::without_provenance_mut::<c_void>(0x10),
             };
             let code = zext_transfer_sender_new(
                 &mut owned,
@@ -1073,6 +1108,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_short_result_is_refused_before_anything_is_sent() {
         // SAFETY: as above.
         unsafe {
@@ -1108,6 +1148,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn a_null_publisher_visitor_or_sender_is_refused_with_the_result_zeroed() {
         // SAFETY: as above.
         unsafe {
@@ -1154,6 +1199,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
     fn the_gravestone_answers_null_and_a_second_drop_does_nothing() {
         // SAFETY: local handles.
         unsafe {
@@ -1175,7 +1225,7 @@ mod tests {
                 Z_ERR_NULL
             );
             let mut owned = zext_owned_transfer_sender_t {
-                handle: 0x10 as *mut c_void,
+                handle: core::ptr::without_provenance_mut::<c_void>(0x10),
             };
             zext_internal_transfer_sender_null(&mut owned);
             assert!(owned.handle.is_null());

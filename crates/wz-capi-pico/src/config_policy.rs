@@ -2512,15 +2512,19 @@ mod tests {
         }
     }
 
-    /// The retired `outbound-key-canon` is a name no policy has: the policy door refuses it with
-    /// the code it gives any unknown policy and records nothing. The CONTROL is the same of a name no policy ever had. Turned red by a
-    /// policy brought back under the name.
+    /// The retired `outbound-key-canon` and `congestion-control-check` are names no policy has: the
+    /// policy door refuses each with the code it gives any unknown policy and records nothing. The
+    /// CONTROL is the same of a name no policy ever had. Turned red by a policy brought back under
+    /// one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
-        assert!(POLICIES
-            .iter()
-            .all(|entry| entry.id() != "outbound-key-canon"));
-        for name in ["outbound-key-canon", "no-such-policy"] {
+        let retired = ["outbound-key-canon", "congestion-control-check"];
+        assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
+        for name in [
+            "outbound-key-canon",
+            "congestion-control-check",
+            "no-such-policy",
+        ] {
             for value in ["on", "off"] {
                 let mut config = Config::new();
                 assert_eq!(
@@ -4661,6 +4665,10 @@ mod tests {
     /// it and a name outside ASCII included. Turned red by a file door with a reader of its own.
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which the interpreter keeps from its run"
+    )]
     fn a_file_is_read_as_its_text_is() {
         let file = TestFile::new("every.json5", EVERY_MEMBER.as_bytes());
         let mut config = Config::new();
@@ -4683,6 +4691,11 @@ mod tests {
     /// its bound, or a name zenoh would refuse.
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test writes and reads files in the host's temporary directory, which \
+                  the interpreter keeps from its run"
+    )]
     fn the_file_door_refuses_each_file_it_cannot_take() {
         use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_GENERIC};
         let mut config = Config::new();
@@ -4887,6 +4900,11 @@ mod build_default_tests {
     /// session does not read as its policy says.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_that_states_nothing_is_opened_with_one_reader() {
         if !ConcurrentReads::STATED {
             assert_eq!(opened_has_one_reader(|_| {}), Some(true));

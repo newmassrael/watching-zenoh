@@ -4826,6 +4826,11 @@ mod preset_region_tests {
     /// in a build whose opens walk no plan, which refuse a session that selects another value.
     #[cfg(all(feature = "peer", feature = "config-policy"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_listener_opens_under_each_held_publish_drop_the_build_allows() {
         use super::{z_session_drop, z_session_move};
@@ -5001,6 +5006,11 @@ mod preset_region_tests {
     /// differs from the region's shape in a number the plan reads.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_listener_of_the_preset_reserves_the_arena_of_its_region() {
         use super::{
@@ -7374,10 +7384,10 @@ pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t
 ///
 /// A session has one reader at a time. A `zp_read` made while another reads it (a second
 /// program thread's `zp_read` or step, or a read from inside a callback) reads nothing and
-/// answers `Z_OK`: it waits for the reader to finish for at most the session's wait for input
-/// (pico's socket timeout), so a program reading in a loop does not spin. zenoh-pico's read
-/// waits on its receive mutex with no bound; to a program that reads its session from one
-/// thread, as pico documents, the two are the same.
+/// answers as one that found no input does. Under the `concurrent-reads` policy it waits for the
+/// reader to finish instead, for at most the session's wait for input (pico's socket timeout).
+/// zenoh-pico's read waits on its receive mutex with no bound; to a program that reads its session
+/// from one thread, as pico documents, the two are the same.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read(
@@ -8980,6 +8990,11 @@ mod row_entity_id_tests {
     /// Turned red by a door that reads its id anywhere but its row, or a body that answers one
     /// entity's eid for the other's handle.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_subscriber_and_a_queryable_are_named_by_their_rows_through_one_body() {
         let mut session = listening_on_loopback();
         let key = "demo/row/id";
@@ -9063,6 +9078,11 @@ mod session_place_tests {
     /// as zenoh-pico closes a loan of no session; turned red by a `z_close` that reads the empty
     /// loan as a null pointer.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_session_kept_past_its_drop_is_refused_not_read() {
         // SAFETY: every pointer is to a live owned value of this frame, and the copy is read only
         // while the engine the test holds keeps the session's arena standing.
@@ -9107,6 +9127,11 @@ mod session_place_tests {
     /// same each time it is asked. Turned red by a hold that hands out an engine other than the one
     /// the session's entities keep.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn the_engine_held_for_a_call_is_the_one_its_entities_keep() {
         // SAFETY: the session is live and owned by this frame, and let go of once at the end.
         unsafe {
@@ -9133,6 +9158,11 @@ mod session_place_tests {
     /// closure's drop, or never.
     #[cfg(feature = "query")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_gets_callback_holds_its_session_until_after_its_closures_drop() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -9194,6 +9224,11 @@ mod session_place_tests {
     /// is refused with pico's code for a closed session.
     #[cfg(feature = "query")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_door_reads_an_open_session_and_refuses_a_closed_one() {
         // SAFETY: every pointer is to a live owned value of this frame.
         unsafe {
@@ -9218,6 +9253,11 @@ mod session_place_tests {
     /// before. Turned red by `declaration_prologue` judging the key before the close, or refusing
     /// a closed session for a door that leaves it to the declaration.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_declaration_reads_the_session_then_the_key() {
         use crate::abi::z_view_keyexpr_t;
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
@@ -9579,6 +9619,11 @@ mod session_holder_tests {
     /// that keeps the engine past it.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_closures_hold_of_its_session_keeps_the_engine_until_let_go_of() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame until its drop below, and the hold
@@ -9615,6 +9660,11 @@ mod session_holder_tests {
     /// drop that ends the engine under the callback, or a hold let go of before it.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_session_dropped_inside_its_closures_callback_stands_until_the_closures_hold_goes() {
         struct Seen {
             session: z_owned_session_t,
@@ -9666,6 +9716,11 @@ mod session_holder_tests {
     /// does not hold, or a let-go that leaves the engine standing.
     #[cfg(all(feature = "peer", feature = "link-tcp"))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on a free port of the host's loopback, which it reads from \
+                  /proc and claims through files, and isolation keeps both from the interpreter"
+    )]
     fn a_second_drop_lets_go_of_nothing_and_the_last_hold_ends_the_engine() {
         let mut session = listening_on_loopback();
         // SAFETY: the session is live and owned by this frame until its drops below; its copy is

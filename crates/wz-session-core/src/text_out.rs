@@ -641,9 +641,9 @@ fn address_text(
         len = put_ascii(text, len, b"[");
     }
     let mut held = [0u8; IP_TEXT_ROOM];
-    #[cfg(feature = "host-address-text")]
+    #[cfg(all(feature = "host-address-text", not(miri)))]
     let ip_text = crate::address_text::host::write_ip(ip, &mut held);
-    #[cfg(not(feature = "host-address-text"))]
+    #[cfg(any(not(feature = "host-address-text"), miri))]
     let ip_text = own_ip_text(ip, &mut held);
     len = put_ascii(text, len, ip_text.as_bytes());
     if let Some((port, scope)) = end {
@@ -683,7 +683,7 @@ const _: () = assert!(IP_TEXT_ROOM > IP_TEXT_LEN);
 /// groups of any other). The writer of a build with no C library (an MCU's), and of one whose
 /// links name their ends as zenoh does; a build with `host-address-text` compiles it for its tests
 /// alone, which hold the two forms to one corpus.
-#[cfg(any(test, not(feature = "host-address-text")))]
+#[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
 #[inline(never)]
 fn own_ip_text(ip: IpAddr, text: &mut [u8; IP_TEXT_ROOM]) -> &str {
     let len = match ip {
@@ -700,7 +700,7 @@ fn own_ip_text(ip: IpAddr, text: &mut [u8; IP_TEXT_ROOM]) -> &str {
 }
 
 /// `a.b.c.d` copied into `text` at `len`: the length after it.
-#[cfg(any(test, not(feature = "host-address-text")))]
+#[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
 fn put_ipv4(text: &mut [u8], mut len: usize, ip: core::net::Ipv4Addr) -> usize {
     for (at, octet) in ip.octets().into_iter().enumerate() {
         if at > 0 {
@@ -715,7 +715,7 @@ fn put_ipv4(text: &mut [u8], mut len: usize, ip: core::net::Ipv4Addr) -> usize {
 /// copied to the front of `text`: the length of the text. Written into one buffer and not through
 /// a sink's own `push_str`, where the eight groups, their separators and the `::` were a copy of
 /// the sink's write at each, some 1.5 KB of an image that names its links' ends.
-#[cfg(any(test, not(feature = "host-address-text")))]
+#[cfg(any(test, any(not(feature = "host-address-text"), miri)))]
 fn put_ipv6_groups(text: &mut [u8], groups: [u16; 8]) -> usize {
     // The first longest run of two or more zero groups, which `::` stands for: a later run of the
     // same length keeps the first, as `Display` keeps it.
@@ -1225,7 +1225,7 @@ mod tests {
     /// byte, so the text ends at the NUL the library wrote. Turned red by a host writer handed the
     /// wrong family number or the address's bytes in the wrong order, or one that measures the
     /// text past its NUL.
-    #[cfg(feature = "host-address-text")]
+    #[cfg(all(feature = "host-address-text", not(miri)))]
     #[test]
     fn the_host_writes_every_address_of_the_corpus_as_the_corpus_says() {
         for &(ip, text) in crate::address_text::corpus::ADDRESSES {
@@ -1241,7 +1241,11 @@ mod tests {
     /// The one address the two forms write differently: an IPv4-compatible one, which the GNU
     /// C library writes as `::a.b.c.d` and the core as `Ipv6Addr`'s `Display` does, in groups.
     /// Read back, each text is the same address.
-    #[cfg(all(feature = "host-address-text", target_os = "linux", target_env = "gnu"))]
+    #[cfg(all(
+        all(feature = "host-address-text", not(miri)),
+        target_os = "linux",
+        target_env = "gnu"
+    ))]
     #[test]
     fn an_ipv4_compatible_address_is_the_one_the_two_forms_write_apart() {
         let ip = IpAddr::V6(core::net::Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0xc000, 0x0280));

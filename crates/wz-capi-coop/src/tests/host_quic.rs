@@ -52,6 +52,15 @@ const STALL: Duration = Duration::from_secs(20);
 /// TLS of `material`.
 fn open_on(config: crate::tests::Stated, material: &CapiTlsConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
+    open_with(config, material, policy)
+}
+
+/// [`open_on`] under `policy` and not the one `config` resolves to.
+fn open_with(
+    config: crate::tests::Stated,
+    material: &CapiTlsConfig,
+    policy: wz_session_core::policy::SessionPolicy,
+) -> EngineHold<Engine> {
     let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
@@ -444,4 +453,106 @@ fn input_another_call_took_is_read_without_waiting_out_the_seat() {
         took.iter().all(|took| *took < bound),
         "puts heard only near the wait's bound ({kept} seat waits): {took:?}"
     );
+}
+
+/// Two clients of one port at `endpoint` of a listener whose faces go to a pool of one owner are
+/// each heard, put once a round in turn, and the first is heard on once the second is gone: every
+/// session's read waits on nothing but input, no due of its own inside a round. The owner is given
+/// the listener's faces exactly when `owned`. CONTROL: each client's link is up, its first put
+/// heard.
+#[cfg(wz_owners)]
+fn each_client_of_one_port_is_heard(endpoint: &str, owned: bool) {
+    use wz_session_core::policy::ConcurrentReads;
+
+    const ROUNDS: u32 = 10;
+    const QUIET_MS: u32 = 60_000;
+    let material = tls();
+    // A pool of the test's own, whose one owner holds every face of the listener.
+    let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+    pool.name(core::num::NonZeroUsize::new(1));
+    let quiet = |whatami, zid| {
+        client_config().with(|config| CoopConfig {
+            whatami,
+            zid: config_zid(zid),
+            idle_wait_ms: QUIET_MS,
+            lease_ms: 4 * u64::from(QUIET_MS),
+            ..config
+        })
+    };
+    let config = quiet(WhatAmI::Peer, 0xa1).listen([endpoint]);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_concurrent_reads(ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    let listener = {
+        let material = material.clone();
+        Stepped::open(move || {
+            let listener = open_with(config, &material, policy);
+            listener.use_pool(pool);
+            listener
+        })
+    };
+    let at = bound(&listener);
+    let at_lab = hear(&listener, "lab/**");
+    let [first, second] = [(0xc1, "lab/first/c1"), (0xc2, "lab/first/c2")].map(|(zid, key)| {
+        let client = opened(quiet(WhatAmI::Client, zid).dial([at.clone()]), &material);
+        put_until_heard(&client, key, b"first", &at_lab);
+        (zid, client)
+    });
+    let heard_once = |(zid, client): &(u8, Stepped), n: u32| {
+        let key = format!("lab/{zid}/{n}");
+        let put = key.clone();
+        client.call(move |engine| {
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            engine
+                .publish_on_wire_all(&put, &WireKey::literal(), b"once", &remote)
+                .expect("a put the link carries");
+        });
+        let stalled = Instant::now() + STALL;
+        while !at_lab.lock().unwrap().iter().any(|(at, _)| *at == key) {
+            assert!(Instant::now() < stalled, "STALL: {key} was not heard");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    for n in 0..ROUNDS {
+        heard_once(&first, n);
+        heard_once(&second, n);
+    }
+    let given = listener.takes.faces_owned.load(Ordering::SeqCst);
+    assert!(
+        if owned { given >= 2 } else { given == 0 },
+        "{given} gives of a face of {endpoint} to the owner"
+    );
+    drop(second);
+    for n in ROUNDS..2 * ROUNDS {
+        heard_once(&first, n);
+    }
+}
+
+/// CONTROL for the two below: the links of a `tcp/` port, each a socket of its own, go to the
+/// pool's owner, and both are heard.
+#[cfg(wz_owners)]
+#[test]
+fn each_client_of_one_tcp_port_is_heard_by_an_owner() {
+    each_client_of_one_port_is_heard("tcp/127.0.0.1:0", true);
+}
+
+/// The clients of one `quic/` port are each heard, whichever of them the port's socket was read
+/// for last, and their links stay with the seat. Turned red by a link that reads its port's socket
+/// given to an owner of the pool (`DirectFace::shares_port` unread in `Session::ownable`, or never
+/// set): the owner's set holds a socket once, under one face's key, and lets go of it for both as
+/// the other's link goes.
+#[cfg(wz_owners)]
+#[test]
+fn each_client_of_one_quic_port_is_heard() {
+    each_client_of_one_port_is_heard("quic/127.0.0.1:0", false);
+}
+
+/// The same of a `udp/` port, whose links each read its socket for every peer and queue what came
+/// for the others. Turned red as well by a port that does not tell the socket while a source may
+/// wait in its book, as one may when a link is taken (`LinkListener::links_wait`).
+#[cfg(all(wz_owners, feature = "udp-listen"))]
+#[test]
+fn each_client_of_one_udp_port_is_heard() {
+    each_client_of_one_port_is_heard("udp/127.0.0.1:0", false);
 }

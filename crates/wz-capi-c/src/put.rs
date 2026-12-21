@@ -32,12 +32,12 @@ use crate::ffi::guarded;
 use crate::keyexpr::keyexpr_str;
 use crate::option_defaults::{image, preset, write_defaults, Defaults};
 use crate::publisher::{
-    congestion_from_c, priority_from_c, z_congestion_control_t, z_priority_t, zc_locality_t,
+    congestion_of, priority_of, z_congestion_control_t, z_priority_t, zc_locality_t,
     ZC_LOCALITY_ANY, Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DATA,
 };
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 use crate::publisher::{z_reliability_t, Z_RELIABILITY_RELIABLE};
-use crate::result::{publish_refusal, ZResult, Z_ENULL, Z_OK};
+use crate::result::{publish_refusal, ZResult, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::PublishStatement;
 
@@ -103,15 +103,32 @@ pub struct z_delete_options_t {
 /// found `z_congestion_control_t` INVERTED between them. An agreement that has
 /// been checked is a different thing from one that has been assumed.
 ///
-/// An unrecognized value takes zenoh-c's own default rather than rejecting: the
-/// field is a plain `c_int` on this ABI, so a caller can hand over anything, and
-/// upstream's `z_put_options_default` writes `ZC_LOCALITY_ANY`.
-pub(crate) fn locality_from_c(value: zc_locality_t) -> Locality {
+/// The field is a plain `c_int` on this ABI, so a caller can hand over anything; a value the enum
+/// does not name is refused, `Z_EINVAL`, where the call is made.
+pub(crate) const fn locality_of(value: zc_locality_t) -> Result<Locality, ZResult> {
     match value {
-        crate::publisher::ZC_LOCALITY_SESSION_LOCAL => Locality::SessionLocal,
-        crate::publisher::ZC_LOCALITY_REMOTE => Locality::Remote,
-        _ => Locality::Any,
+        ZC_LOCALITY_ANY => Ok(Locality::Any),
+        crate::publisher::ZC_LOCALITY_SESSION_LOCAL => Ok(Locality::SessionLocal),
+        crate::publisher::ZC_LOCALITY_REMOTE => Ok(Locality::Remote),
+        _ => Err(Z_EINVAL),
     }
+}
+
+/// The levels and the destination an options struct states over `base`, each enum field read
+/// once into the value it names, or `Z_EINVAL` for one the enum does not name: the one body a
+/// put's, a delete's and a publisher's options are read through.
+pub(crate) fn stated_qos(
+    base: PublishOptions<'static>,
+    priority: z_priority_t,
+    congestion_control: z_congestion_control_t,
+    is_express: bool,
+    allowed_destination: zc_locality_t,
+) -> Result<PublishOptions<'static>, ZResult> {
+    Ok(base
+        .with_priority(priority_of(priority)?)
+        .with_congestion_control(congestion_of(congestion_control)?)
+        .with_express(is_express)
+        .with_locality(locality_of(allowed_destination)?))
 }
 
 /// `Locality::Any`, which is what `z_put_options_default` writes into
@@ -134,8 +151,8 @@ pub(crate) fn locality_from_c(value: zc_locality_t) -> Locality {
 fn put_options() -> PublishOptions<'static> {
     PublishOptions::put()
         .with_locality(Locality::Any)
-        .with_priority(priority_from_c(Z_PRIORITY_DATA))
-        .with_congestion_control(congestion_from_c(Z_CONGESTION_CONTROL_DROP))
+        .with_priority(crate::publisher::DEFAULT_PRIORITY)
+        .with_congestion_control(crate::publisher::DEFAULT_CONGESTION)
         .with_express(false)
 }
 
@@ -145,48 +162,55 @@ fn delete_options() -> PublishOptions<'static> {
     put_options().with_kind(SampleKind::Del)
 }
 
-/// Fold a `z_put_options_t` into the wz publish bundle, and the attachment it moved in, which
-/// the caller keeps while the publish borrows it ([`attached`]).
+/// Fold a `z_put_options_t` into the wz publish bundle, or `Z_EINVAL` for a value of an enum
+/// field the enum does not name, and the attachment it moved in, which the caller keeps while the
+/// publish borrows it ([`attached`]). Every owned field is taken whatever the levels read, so a
+/// refused put consumes them as a sent one does.
 ///
 /// # Safety
 /// `options` must be null or a valid put-options struct whose `encoding` /
 /// `attachment` fields are null or valid moved values.
 unsafe fn resolve_put_options(
     options: *mut z_put_options_t,
-) -> (PublishOptions<'static>, Option<Vec<u8>>) {
+) -> (Result<PublishOptions<'static>, ZResult>, Option<Vec<u8>>) {
     let base = put_options();
     if options.is_null() {
-        return (base, None);
+        return (Ok(base), None);
     }
     // SAFETY: the caller's contract.
     let opts = unsafe { &mut *options };
-    let qos = base
-        .with_priority(priority_from_c(opts.priority))
-        .with_congestion_control(congestion_from_c(opts.congestion_control))
-        .with_express(opts.is_express)
-        // R311y554 — HONOURED, no longer read for layout.
-        .with_locality(locality_from_c(opts.allowed_destination));
-    // R2947 — reliability, as upstream's `z_put` folds it (unstable arm only,
-    // where the field exists).
+    let qos = stated_qos(
+        base,
+        opts.priority,
+        opts.congestion_control,
+        opts.is_express,
+        opts.allowed_destination,
+    );
+    // Reliability, as upstream's `z_put` folds it (unstable arm only, where the field exists).
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    let qos = qos.with_reliability(crate::publisher::reliability_from_c(opts.reliability));
+    let qos = qos.and_then(|qos| {
+        crate::publisher::reliability_of(opts.reliability)
+            .map(|reliability| qos.with_reliability(reliability))
+    });
     // SAFETY: as above. TAKEN — an encoding may be heap-owned since R311y564
     // (`z_encoding_from_str`), so a read would leak the caller's label and leave
     // their owned value non-null.
-    let with_encoding = match unsafe { crate::encoding::take_moved_encoding(opts.encoding) } {
+    let encoding = unsafe { crate::encoding::take_moved_encoding(opts.encoding) };
+    let with_encoding = qos.map(|qos| match encoding {
         Some(hint) => qos.with_encoding(hint),
         None => qos,
-    };
+    });
     // R311y557 — the TIMESTAMP, which was carried for layout only until the
     // `z_timestamp_t` family existed to point at. NULL is upstream's "unstamped"
     // and is what `z_put_options_default` writes, so the common path is
     // unchanged; a caller that minted one with `z_timestamp_new` now has it on
     // the wire (the `MsgPut` T-flag) and in this session's own loopback sample.
     // SAFETY: the caller's contract for the pointer.
-    let with_timestamp = match unsafe { crate::timestamp::timestamp_hint(opts.timestamp) } {
-        Some(hint) => with_encoding.with_timestamp(hint),
-        None => with_encoding,
-    };
+    let timestamp = unsafe { crate::timestamp::timestamp_hint(opts.timestamp) };
+    let with_timestamp = with_encoding.map(|qos| match timestamp {
+        Some(hint) => qos.with_timestamp(hint),
+        None => qos,
+    });
     // R311y563 — the SOURCE INFO. Taken, not read: upstream types this field
     // `z_moved_source_info_t*`, so the call transfers ownership and the take
     // must happen on every path (it is unconditional here, before the
@@ -203,10 +227,10 @@ unsafe fn resolve_put_options(
     let taken_source_info = unsafe { crate::source_info::borrowed_source_info(opts.source_info) };
     #[cfg(feature = "zenoh-c-no-unstable-api")]
     let taken_source_info: Option<wz_session_core::sample::SourceInfo> = None;
-    let with_source_info = match taken_source_info {
-        Some(info) => with_timestamp.with_source_info(info),
-        None => with_timestamp,
-    };
+    let with_source_info = with_timestamp.map(|qos| match taken_source_info {
+        Some(info) => qos.with_source_info(info),
+        None => qos,
+    });
     // SAFETY: as above. TAKEN — upstream documents every owned options field as
     // consumed on return.
     (with_source_info, unsafe { take_payload(opts.attachment) })
@@ -220,34 +244,40 @@ fn attached<'a>(publish: PublishOptions<'a>, attachment: Option<&'a [u8]>) -> Pu
     }
 }
 
-/// Fold a `z_delete_options_t` into the wz publish bundle.
+/// Fold a `z_delete_options_t` into the wz publish bundle, or `Z_EINVAL` for a value of an
+/// enum field the enum does not name.
 ///
 /// # Safety
 /// `options` must be null or a valid delete-options struct.
-unsafe fn resolve_delete_options(options: *const z_delete_options_t) -> PublishOptions<'static> {
+unsafe fn resolve_delete_options(
+    options: *const z_delete_options_t,
+) -> Result<PublishOptions<'static>, ZResult> {
     let base = delete_options();
     if options.is_null() {
-        return base;
+        return Ok(base);
     }
     // SAFETY: the caller's contract.
     let opts = unsafe { &*options };
-    let qos = base
-        .with_priority(priority_from_c(opts.priority))
-        .with_congestion_control(congestion_from_c(opts.congestion_control))
-        .with_express(opts.is_express)
-        // R311y554 — HONOURED, as on the put side.
-        .with_locality(locality_from_c(opts.allowed_destination));
-    // R2947 — reliability, as on the put side.
+    let qos = stated_qos(
+        base,
+        opts.priority,
+        opts.congestion_control,
+        opts.is_express,
+        opts.allowed_destination,
+    )?;
+    // Reliability, as on the put side.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    let qos = qos.with_reliability(crate::publisher::reliability_from_c(opts.reliability));
+    let qos = qos.with_reliability(crate::publisher::reliability_of(opts.reliability)?);
     // R311y557 — and the timestamp, as on the put side. A Del body carries the
     // same T-flag a Put does, which is what lets a storage backend order a
     // deletion against the value it deletes.
     // SAFETY: the caller's contract for the pointer.
-    match unsafe { crate::timestamp::timestamp_hint(opts.timestamp) } {
-        Some(hint) => qos.with_timestamp(hint),
-        None => qos,
-    }
+    Ok(
+        match unsafe { crate::timestamp::timestamp_hint(opts.timestamp) } {
+            Some(hint) => qos.with_timestamp(hint),
+            None => qos,
+        },
+    )
 }
 
 /// Fill in the default put options (zenoh-c `z_put_options_default`).
@@ -348,7 +378,10 @@ pub(crate) unsafe fn put_stated(
         let payload = unsafe { take_outbound(payload) };
         // SAFETY: the caller's contract for the options struct.
         let (publish, attachment) = unsafe { resolve_put_options(options) };
-        let publish = attached(publish, attachment.as_deref());
+        let publish = match publish {
+            Ok(publish) => attached(publish, attachment.as_deref()),
+            Err(refusal) => return refusal,
+        };
         let statement = match statement {
             Ok(statement) => statement,
             Err(refusal) => return refusal,
@@ -486,7 +519,10 @@ pub(crate) unsafe fn delete_stated(
             return crate::result::Z_EGENERIC;
         }
         // SAFETY: the caller's contract for the options struct.
-        let publish = unsafe { resolve_delete_options(options) };
+        let publish = match unsafe { resolve_delete_options(options) } {
+            Ok(publish) => publish,
+            Err(refusal) => return refusal,
+        };
         // The QoS the configuration gives the key, over what the call states, as on a put, and
         // what the call states beside it, which an engine that does not carry it refuses.
         let publish = statement.apply(held.publication_options(keyexpr, publish));
@@ -577,7 +613,9 @@ mod tests {
         ] {
             let mut o = put_options_struct(c_value);
             // SAFETY: a live local whose owned fields are all null.
-            let (resolved, _) = unsafe { resolve_put_options(&mut o) };
+            let resolved = unsafe { resolve_put_options(&mut o) }
+                .0
+                .expect("values the enums name");
             assert_eq!(
                 resolved.allowed_destination, expected,
                 "z_put_options_t.allowed_destination = {c_value} must resolve to {expected:?}",
@@ -593,7 +631,7 @@ mod tests {
                 allowed_destination: c_value,
             };
             // SAFETY: a live local with no owned fields.
-            let resolved = unsafe { resolve_delete_options(&d) };
+            let resolved = unsafe { resolve_delete_options(&d) }.expect("values the enums name");
             assert_eq!(
                 resolved.allowed_destination, expected,
                 "z_delete_options_t.allowed_destination = {c_value} must resolve to {expected:?}",
@@ -627,10 +665,60 @@ mod tests {
             Locality::Remote as i32,
             crate::publisher::ZC_LOCALITY_REMOTE
         );
-        // An out-of-range value takes upstream's default rather than panicking
-        // or rejecting: the field is a plain `c_int` on this ABI.
-        assert_eq!(locality_from_c(99), Locality::Any);
-        assert_eq!(locality_from_c(-1), Locality::Any);
+    }
+
+    /// A value an enum field of a put's or a delete's options does not name is refused,
+    /// `Z_EINVAL`, field by field; the CONTROL is each enum's own values, which are read. Turned
+    /// red by a field read through a conversion that takes every value.
+    #[test]
+    fn a_writes_options_outside_their_enums_are_refused() {
+        assert_eq!(locality_of(99), Err(Z_EINVAL));
+        assert_eq!(locality_of(-1), Err(Z_EINVAL));
+        assert_eq!(
+            locality_of(crate::publisher::ZC_LOCALITY_REMOTE),
+            Ok(Locality::Remote)
+        );
+        type Change = fn(&mut z_put_options_t);
+        let changes: [(&str, Change); 6] = [
+            ("priority 0", |o| o.priority = 0),
+            ("priority 8", |o| o.priority = 8),
+            ("congestion control", |o| o.congestion_control = 7),
+            ("congestion control", |o| o.congestion_control = -1),
+            ("destination", |o| o.allowed_destination = 3),
+            ("destination", |o| o.allowed_destination = -1),
+        ];
+        for (field, change) in changes {
+            let mut o = put_options_struct(crate::publisher::ZC_LOCALITY_ANY);
+            change(&mut o);
+            // SAFETY: a live local whose owned fields are all null.
+            let (resolved, attachment) = unsafe { resolve_put_options(&mut o) };
+            assert_eq!(resolved.err(), Some(Z_EINVAL), "z_put: {field}");
+            assert!(attachment.is_none());
+            let d = z_delete_options_t {
+                congestion_control: o.congestion_control,
+                priority: o.priority,
+                is_express: false,
+                timestamp: std::ptr::null(),
+                #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+                reliability: Z_RELIABILITY_RELIABLE,
+                allowed_destination: o.allowed_destination,
+            };
+            // SAFETY: a live local with no owned fields.
+            let refused = unsafe { resolve_delete_options(&d) };
+            assert_eq!(refused.err(), Some(Z_EINVAL), "z_delete: {field}");
+        }
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        {
+            let mut o = put_options_struct(crate::publisher::ZC_LOCALITY_ANY);
+            o.reliability = 2;
+            // SAFETY: a live local whose owned fields are all null.
+            let (resolved, _) = unsafe { resolve_put_options(&mut o) };
+            assert_eq!(resolved.err(), Some(Z_EINVAL), "z_put: reliability");
+        }
+        let mut control = put_options_struct(crate::publisher::ZC_LOCALITY_ANY);
+        // SAFETY: a live local whose owned fields are all null.
+        let (resolved, _) = unsafe { resolve_put_options(&mut control) };
+        assert!(resolved.is_ok(), "CONTROL: values the enums name");
     }
 
     /// R2947 — `reliability` is FOLDED on put and delete, as upstream's
@@ -644,7 +732,9 @@ mod tests {
         let mut o = put_options_struct(crate::publisher::ZC_LOCALITY_ANY);
         o.reliability = Z_RELIABILITY_BEST_EFFORT;
         // SAFETY: a live local whose owned fields are all null.
-        let (resolved, _) = unsafe { resolve_put_options(&mut o) };
+        let resolved = unsafe { resolve_put_options(&mut o) }
+            .0
+            .expect("values the enums name");
         assert_eq!(
             resolved.reliability,
             wz_session_core::reliability::Reliability::BestEffort
@@ -659,7 +749,7 @@ mod tests {
             allowed_destination: crate::publisher::ZC_LOCALITY_ANY,
         };
         // SAFETY: a live local with no owned fields.
-        let resolved = unsafe { resolve_delete_options(&d) };
+        let resolved = unsafe { resolve_delete_options(&d) }.expect("values the enums name");
         assert_eq!(
             resolved.reliability,
             wz_session_core::reliability::Reliability::BestEffort

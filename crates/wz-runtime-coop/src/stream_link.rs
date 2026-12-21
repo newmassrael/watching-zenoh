@@ -509,19 +509,21 @@ pub trait StreamSocket: Sized {
 
     /// What a thread other than the link's waits on for this stream's input
     /// ([`SessionDatagramLink::input_wait`]); `None` when the platform gives none, and then a
-    /// link over the stream waits in its own loop whatever it was asked. A stream that holds
-    /// input of its own the wait does not see (a secure channel's records) tells of it in
+    /// link over the stream waits in its own loop whatever it was asked. A stream that tells
+    /// what it holds unread (a secure channel's records, the program's queue) does so in
     /// [`Self::holds_unread`].
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn input_wait(&self) -> Option<WaitOn> {
         None
     }
 
-    /// Whether the stream holds input it took off what it reads and no read has taken yet, where
-    /// no wait on [`Self::input_wait`] finds it: a secure channel's records the stream below
-    /// delivered and its session did not open, or bytes it opened. A link whose owner waits on
-    /// the stream reads it without a wait then, in a build that asks (`secure-stream`, which a
-    /// crate that makes such a stream turns on). The provided form holds none.
+    /// Whether the stream holds input no read has taken yet, told without a wait and without a
+    /// call of the system's: a secure channel's records the stream below delivered and its
+    /// session did not open, or bytes it opened, which no wait on [`Self::input_wait`] finds; or
+    /// what the program queued on a link of its own transport, which only the engine can tell the
+    /// program of. The link's next read takes it without a wait, in a build that asks
+    /// (`secure-stream`, which a crate that makes such a stream turns on, or `app-link`). The
+    /// provided form holds none: a system's socket is asked by the wait.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn holds_unread(&self) -> bool {
         false
@@ -3384,22 +3386,42 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         {
             return true;
         }
-        // Input the stream holds unread, which its owner's wait on the socket would not find. A
-        // link that waits in its own loop leaves it to the stream's own wait. Only a build that
-        // links a stream holding input of its own asks.
-        #[cfg(all(
-            feature = "secure-stream",
-            feature = "alloc",
-            not(feature = "session-slot")
-        ))]
-        if self.rx.owner_waits && self.stream_socket().holds_unread() {
-            return true;
-        }
-        match self.rx.behind.get() {
+        let held = match self.rx.behind.get() {
             Behind::Whole => true,
             Behind::Unread => false,
             Behind::Part => self.rx.held.get() == self.rx.len.get(),
-        }
+        };
+        held || self.stream_holds_unread()
+    }
+
+    /// Whether the stream holds input unread (`StreamSocket::holds_unread`) the link can read
+    /// now, whoever waits for the link's input: what the link says it holds is what a step's
+    /// report is due by as well as what a wait is passed over for. A link whose pool is dry reads
+    /// none of it until a buffer comes back (`Self::waits_for_buffer`).
+    #[cfg(all(
+        any(feature = "secure-stream", feature = "app-link"),
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    fn stream_holds_unread(&self) -> bool {
+        !self.starved() && self.stream_socket().holds_unread()
+    }
+
+    /// Never: the build links no stream that tells of input it holds.
+    #[cfg(not(all(
+        any(feature = "secure-stream", feature = "app-link"),
+        feature = "alloc",
+        not(feature = "session-slot")
+    )))]
+    #[inline(always)]
+    fn stream_holds_unread(&self) -> bool {
+        false
+    }
+
+    /// Whether the link's last read found its pool dry and it is dry still: it reads nothing its
+    /// socket holds until a buffer comes back.
+    fn starved(&self) -> bool {
+        self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved())
     }
 
     /// Read the stream into `room`, the buffer behind the part of a batch the link holds, as its
@@ -3579,6 +3601,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 // what the link owes written first, and the link ends.
                 // A send that holds the send half now writes what is owed itself.
                 Front::Closed => {
+                    wz_session_core::diag_debug!(
+                        target: wz_session_core::diag::LINK_TARGET,
+                        "closed-by-peer decided at the framing: its peer's end among {held} bytes"
+                    );
                     self.write_rest_last();
                     self.end(LostCause::PeerClosed);
                     break None;
@@ -3634,6 +3660,14 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     let room = self.room_end(bytes, held, need, pooled);
                     match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
+                            // With the room the read was asked for: a read of no room reads no
+                            // bytes whatever its peer did.
+                            wz_session_core::diag_debug!(
+                                target: wz_session_core::diag::LINK_TARGET,
+                                "closed-by-peer decided at the receive's read: 0 bytes into a room \
+                                 of {}, {held} held of a part that needs {need}",
+                                room.saturating_sub(held)
+                            );
                             self.end(LostCause::PeerClosed);
                             break None;
                         }
@@ -3759,6 +3793,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     return true;
                 }
                 Some(Err(())) => {
+                    wz_session_core::diag_debug!(
+                        target: wz_session_core::diag::LINK_TARGET,
+                        "closed-by-peer decided at the opening: its answer refused"
+                    );
                     self.end(LostCause::PeerClosed);
                     return false;
                 }
@@ -3770,8 +3808,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                 self.end(LostCause::Unreadable);
                 return false;
             }
+            let asked = room.len();
             match self.read_room(room, pooled) {
                 Ok(Some(0)) => {
+                    wz_session_core::diag_debug!(
+                        target: wz_session_core::diag::LINK_TARGET,
+                        "closed-by-peer decided at the opening's read: 0 bytes into a room of {asked}"
+                    );
                     self.end(LostCause::PeerClosed);
                     return false;
                 }
@@ -5007,7 +5050,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn waits_for_buffer(&self) -> bool {
-        let starved = self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved());
+        let starved = self.starved();
         // A source the read took off a socket the link shares with its port waits for the port,
         // which no wait on the socket finds (`SessionDatagramLink::waits_for_buffer`).
         #[cfg(feature = "udp-listen")]
@@ -5508,9 +5551,10 @@ mod tests {
         undelivered: Cell<u32>,
         /// Each ask of whether the peer has every byte, and the answer.
         delivery_asks: RefCell<Vec<bool>>,
-        /// The stream holds input unread where no wait finds it, as a secure channel may.
+        /// The stream holds input unread where no wait finds it, as a secure channel or the
+        /// program's queue may.
         #[cfg(all(
-            feature = "secure-stream",
+            any(feature = "secure-stream", feature = "app-link"),
             feature = "alloc",
             not(feature = "session-slot")
         ))]
@@ -6034,19 +6078,19 @@ mod tests {
         assert_eq!(unnamed.held::<Certified>().0 .2.get(), 1);
     }
 
-    /// A link its owner waits for, over a stream that holds input of its own unread (a secure
-    /// channel's records), holds input, so its owner reads it without a wait on the socket, which
-    /// would not find it; once the stream holds none, it holds none either. CONTROL: the same link
-    /// left to its own loop does not ask the stream, whose own wait reads it. Turned red by a link
-    /// that does not ask the stream (`StreamSocket::holds_unread` unread in
-    /// `StreamFlow::input_held`), or an erased socket that does not pass the question on.
+    /// A link over a stream that holds input of its own unread (a secure channel's records, the
+    /// program's queue) holds input, whether its owner waits for it or its own loop does, so its
+    /// reader reads it without a wait and a step's report is due at once; once the stream holds
+    /// none, it holds none either. Turned red by a link that does not ask the stream
+    /// (`StreamSocket::holds_unread` unread in `StreamFlow::input_held`), one that asks it only
+    /// where its owner waits, or an erased socket that does not pass the question on.
     #[cfg(all(
-        feature = "secure-stream",
+        any(feature = "secure-stream", feature = "app-link"),
         feature = "alloc",
         not(feature = "session-slot")
     ))]
     #[test]
-    fn a_link_its_owner_waits_for_holds_what_its_stream_holds_unread() {
+    fn a_link_holds_what_its_stream_holds_unread_whoever_waits_for_it() {
         /// The test's pipe, naming its wait and holding unread what its state says.
         struct Sealed(Pipe);
 
@@ -6090,20 +6134,21 @@ mod tests {
             link_over(Sealed(pipe), buffer(), slots())
         }
 
-        let mut waited = made(true);
-        waited.wait_by_owner();
-        assert!(
-            waited.holds_input(),
-            "what the stream holds unread is input"
-        );
-        waited.held::<Sealed>().0.unread.set(false);
-        assert!(!waited.holds_input(), "and none once it holds none");
-
-        let looped = made(true);
-        assert!(
-            !looped.holds_input(),
-            "CONTROL: a link in its own loop leaves it to the stream's wait"
-        );
+        for owner_waits in [true, false] {
+            let mut link = made(true);
+            if owner_waits {
+                link.wait_by_owner();
+            }
+            assert!(
+                link.holds_input(),
+                "owner waits {owner_waits}: what the stream holds unread is input"
+            );
+            link.held::<Sealed>().0.unread.set(false);
+            assert!(
+                !link.holds_input(),
+                "owner waits {owner_waits}: and none once it holds none"
+            );
+        }
     }
 
     /// A stream that names only its input's handle names its room by the same handle, so a link

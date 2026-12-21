@@ -235,6 +235,11 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test reads the host's date (CLOCK_REALTIME), which the interpreter \
+                  keeps from its run"
+    )]
     fn an_event_written_is_read_back_with_its_integers() {
         a_config_is_made();
         let args = [11u64, 22, 33];

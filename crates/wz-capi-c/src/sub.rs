@@ -207,18 +207,18 @@ pub struct z_subscriber_options_t {
 
 /// The `allowed_origin` a subscriber declaration should carry, defaulting to
 /// upstream's own `z_subscriber_options_default` value when the caller passes
-/// NULL (which `z_sub.c` does).
+/// NULL (which `z_sub.c` does), or `Z_EINVAL` for a value the enum does not name.
 ///
 /// # Safety
 /// `options` must be null or a valid subscriber-options struct.
 unsafe fn subscriber_allowed_origin(
     options: *const z_subscriber_options_t,
-) -> wz_session_core::locality::Locality {
+) -> Result<wz_session_core::locality::Locality, crate::result::ZResult> {
     if options.is_null() {
-        return wz_session_core::locality::Locality::Any;
+        return Ok(wz_session_core::locality::Locality::Any);
     }
     // SAFETY: the caller's contract.
-    crate::put::locality_from_c(unsafe { (*options).allowed_origin })
+    crate::put::locality_of(unsafe { (*options).allowed_origin })
 }
 
 /// Fill in the default subscriber options (zenoh-c
@@ -399,7 +399,10 @@ pub(crate) unsafe fn declare_subscriber_delivered(
         };
 
         // SAFETY: the caller's contract for the options struct.
-        let allowed_origin = unsafe { subscriber_allowed_origin(options) };
+        let allowed_origin = match unsafe { subscriber_allowed_origin(options) } {
+            Ok(origin) => origin,
+            Err(refusal) => return refusal,
+        };
         let closure = Arc::new(cclosure);
         // An offloaded callback runs on a thread of its own behind a lane of its own, which the
         // row's callback feeds; the lane is kept with the subscription and stopped after it.
@@ -653,7 +656,7 @@ mod tests {
         // SAFETY: null is the documented "use defaults" input.
         assert_eq!(
             unsafe { subscriber_allowed_origin(std::ptr::null()) },
-            Locality::Any,
+            Ok(Locality::Any),
             "z_subscriber_options_default writes ZC_LOCALITY_ANY",
         );
         for (c_value, expected) in [
@@ -670,8 +673,20 @@ mod tests {
             // SAFETY: a live local.
             assert_eq!(
                 unsafe { subscriber_allowed_origin(&o) },
-                expected,
+                Ok(expected),
                 "z_subscriber_options_t.allowed_origin = {c_value} -> {expected:?}",
+            );
+        }
+        // An origin the enum does not name is refused, `Z_EINVAL`.
+        for unnamed in [-1, 3, 99] {
+            let o = z_subscriber_options_t {
+                allowed_origin: unnamed,
+            };
+            // SAFETY: a live local.
+            assert_eq!(
+                unsafe { subscriber_allowed_origin(&o) },
+                Err(crate::result::Z_EINVAL),
+                "{unnamed}"
             );
         }
     }
@@ -770,6 +785,11 @@ mod tests {
     // The test opens a peer that listens, which a build does with `peer`.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn an_undeclared_subscriber_has_let_its_closure_go_through_the_engine() {
         use std::ffi::CString;
 
@@ -831,6 +851,11 @@ mod tests {
     /// or an undeclaration that leaves the kept record.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_subscribers_key_is_lent_from_the_engines_record() {
         use std::ffi::CString;
 
@@ -912,6 +937,11 @@ mod tests {
     /// names any zid but the engine's, or none once the session is closed or its handle let go.
     #[cfg(all(feature = "peer", not(feature = "zenoh-c-no-unstable-api")))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     fn a_subscribers_id_names_its_engines_zid_past_close_and_drop() {
         use std::ffi::CString;
 

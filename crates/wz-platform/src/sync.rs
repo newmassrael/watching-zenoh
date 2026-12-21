@@ -276,11 +276,12 @@ mod tests {
         assert_eq!(SessionHeld::held_on_this_thread(at), marks.then_some(true));
         #[cfg(feature = "std")]
         {
-            let address = at as usize;
-            let elsewhere =
-                std::thread::spawn(move || SessionHeld::held_on_this_thread(address as *const ()))
-                    .join()
-                    .expect("the other thread reads its marks");
+            let address = at.addr();
+            let elsewhere = std::thread::spawn(move || {
+                SessionHeld::held_on_this_thread(core::ptr::without_provenance::<()>(address))
+            })
+            .join()
+            .expect("the other thread reads its marks");
             assert_eq!(
                 elsewhere,
                 marks.then_some(false),
@@ -367,6 +368,11 @@ mod tests {
     /// the drop the child set beside it before the process ends.
     #[cfg(all(unix, feature = "std", debug_assertions))]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test runs this binary again as a child process, which the interpreter \
+                  cannot start"
+    )]
     fn a_session_taken_again_while_unwinding_ends_the_process_at_once() {
         use std::os::unix::process::ExitStatusExt;
         // The signal an abort ends a process with on every unix host.

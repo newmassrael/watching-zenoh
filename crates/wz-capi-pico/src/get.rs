@@ -152,7 +152,7 @@ use crate::option_defaults::{write_defaults, Defaults};
 use crate::pubsub::{z_loaned_sample_t, SampleCell, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
-use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold};
 use core::cell::UnsafeCell;
 use wz_capi_port::WireKey;
@@ -392,9 +392,12 @@ impl ReplyMarshal {
         // it, as nothing was there to read.
         unsafe {
             (*at).sample.held = crate::pubsub::Held::OfReply;
-            (*at)
-                .sample
-                .write_cell(UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell)));
+            let cell = UnsafeCell::raw_get(core::ptr::addr_of!((*at).sample_cell));
+            (*at).sample.write_cell(cell);
+            // The handle names the reply, of which the sample is the first field, so a reader of
+            // the reply's fields past the sample reads them through it ([`reply_part_holding`]);
+            // one made of the sample's borrow reaches the sample alone.
+            core::ptr::addr_of_mut!((*cell).handle).write(at.cast::<c_void>());
             UnsafeCell::raw_get(core::ptr::addr_of!((*at).err_cell))
                 .write(crate::abi::Cell::lending(at.cast_const()));
         }
@@ -505,12 +508,19 @@ unsafe fn let_go_of_reply(handle: *mut c_void) -> bool {
 /// replies, bound at its final address. Every door that keeps a reply past its callback makes it,
 /// the reply's and the error's alike, whose cells name the one marshal.
 /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is full or the copy's bytes find no room.
-fn keep_reply_of(
-    marshal: &ReplyMarshal,
+///
+/// # Safety
+/// `at` is a live `ReplyMarshal`'s handle, as the cell that names it holds it.
+unsafe fn keep_reply_of(
+    at: *const ReplyMarshal,
     into: crate::bytes::LayIn<'_>,
 ) -> Result<*mut c_void, ZResult> {
+    // SAFETY: the caller's.
+    let marshal = unsafe { &*at };
     if marshal.holders.hold_once_more()? {
-        return Ok(core::ptr::from_ref(marshal).cast_mut().cast::<c_void>());
+        // The handle as the cell holds it, not one made of the borrow above: the last owner gives
+        // the place back through it.
+        return Ok(at.cast_mut().cast::<c_void>());
     }
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -529,7 +539,7 @@ fn keep_reply_of(
 /// `dst` is a nulled owned reply or error reply.
 pub(crate) unsafe fn keep_reply_into(
     dst: *mut u8,
-    marshal: &ReplyMarshal,
+    marshal: *const ReplyMarshal,
     into: crate::bytes::LayIn<'_>,
 ) -> ZResult {
     match keep_reply_of(marshal, into) {
@@ -547,7 +557,7 @@ pub(crate) unsafe fn keep_reply_into(
 /// `dst` is a nulled owned reply; `src` a reply's cell whose handle is not null, which every
 /// caller has checked, so it is read without a check of its own.
 unsafe fn keep_reply(dst: *mut u8, src: *const c_void, into: crate::bytes::LayIn<'_>) -> ZResult {
-    keep_reply_into(dst, &*src.cast::<*const ReplyMarshal>().read(), into)
+    keep_reply_into(dst, src.cast::<*const ReplyMarshal>().read(), into)
 }
 
 /// How the reply cell `cell` holds the reply it names: an owned reply's is one of the owners of
@@ -1050,7 +1060,7 @@ fn parameters_has_time_selector(parameters: &[u8]) -> bool {
 }
 
 /// The mode pico's `consolidation` names, `None` for AUTO, which each get resolves on its own
-/// parameters ([`write_query`]).
+/// parameters ([`write_query`]), or `Z_EINVAL` for a value the enum does not name.
 ///
 /// pico resolves AUTO on the CLIENT before encoding
 /// (`src/net/primitives.c:567-573`): `_time=` in the selector → NONE (a
@@ -1061,16 +1071,17 @@ fn parameters_has_time_selector(parameters: &[u8]) -> bool {
 /// resolves by; what is pico's here is only the READING of the time range
 /// (`parameters_has_time_selector`, an unanchored `_z_strstr`).
 ///
-/// A value out of pico's enum (a caller writing a raw int) is read as AUTO, a NAMED DIVERGENCE:
-/// pico's encode predicate is `_consolidation != Z_CONSOLIDATION_MODE_DEFAULT`
-/// (`codec/message.c:401`) and DEFAULT is AUTO = -1 (`constants.h:184,188`), so pico writes the
-/// raw byte, which wz's closed enum has no arm for.
-const fn named_consolidation(consolidation: z_consolidation_mode_t) -> Option<ConsolidationMode> {
+/// A value out of pico's enum (a caller writing a raw int) is `Z_EINVAL`: pico would write the raw
+/// byte (`codec/message.c:401` encodes any value but AUTO), which no peer's enum names.
+const fn consolidation_of(
+    consolidation: z_consolidation_mode_t,
+) -> Result<Option<ConsolidationMode>, ZResult> {
     match consolidation {
-        Z_CONSOLIDATION_MODE_NONE => Some(ConsolidationMode::None),
-        Z_CONSOLIDATION_MODE_MONOTONIC => Some(ConsolidationMode::Monotonic),
-        Z_CONSOLIDATION_MODE_LATEST => Some(ConsolidationMode::Latest),
-        _ => None,
+        Z_CONSOLIDATION_MODE_AUTO => Ok(None),
+        Z_CONSOLIDATION_MODE_NONE => Ok(Some(ConsolidationMode::None)),
+        Z_CONSOLIDATION_MODE_MONOTONIC => Ok(Some(ConsolidationMode::Monotonic)),
+        Z_CONSOLIDATION_MODE_LATEST => Ok(Some(ConsolidationMode::Latest)),
+        _ => Err(Z_EINVAL),
     }
 }
 
@@ -1133,8 +1144,8 @@ type MovedBytes = Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>;
 /// once, at the querier's declaration, whose write filter's row keeps it for every get through it
 /// ([`state_query`]).
 ///
-/// `Z_QUERY_TARGET_BEST_MATCHING`, and a value pico does not name, is the default the query leaves
-/// unset; a target set is the get's own, kept with it as pico keeps `pq->_target`, and its
+/// `Z_QUERY_TARGET_BEST_MATCHING` is the default the query leaves unset; a target set is the
+/// get's own, kept with it as pico keeps `pq->_target`, and its
 /// Request carries none where the session's form omits it (`request-target`). Accepting replies
 /// on any key is not a wire field: pico transmits it by APPENDING `_anyke` to the parameter list
 /// (`src/net/primitives.c:575-578` + `codec/message.c:413-425`), which [`write_query`] does. The
@@ -1142,6 +1153,8 @@ type MovedBytes = Result<Option<crate::bytes::ByteBuf>, crate::bytes::NoRoom>;
 /// `_z_n_qos_t` (`vendor/zenoh-pico/src/api/api.c` @
 /// `_z_n_qos_t qos = _z_n_qos_make(opt.is_express, opt.congestion_control == Z_CONGESTION_CONTROL_BLOCK, opt.priority);`).
 /// Out of line: a get of the session and a querier's declaration read it alike, one body for both.
+/// A value an enum field does not name is `Z_EINVAL`; the get it states is refused whole, so what
+/// it wrote into `query` before the field is never sent.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(crate) fn stated_by(
@@ -1154,21 +1167,27 @@ pub(crate) fn stated_by(
     priority: crate::qos::z_priority_t,
     is_express: bool,
     destination: Locality,
-) {
+) -> Result<(), ZResult> {
     query.parts.target = match target {
+        Z_QUERY_TARGET_BEST_MATCHING => None,
         Z_QUERY_TARGET_ALL => Some(QueryTarget::All),
         Z_QUERY_TARGET_ALL_COMPLETE => Some(QueryTarget::AllComplete),
-        _ => None,
+        _ => return Err(Z_EINVAL),
     };
-    query.parts.consolidation = named_consolidation(consolidation);
+    query.parts.consolidation = consolidation_of(consolidation)?;
     query.parts.timeout_ms = get_timeout_ms(timeout_ms);
-    query.parts.anyke = accept_replies == crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY;
+    query.parts.anyke = match accept_replies {
+        crate::reply_keyexpr::Z_REPLY_KEYEXPR_ANY => true,
+        crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY => false,
+        _ => return Err(Z_EINVAL),
+    };
     query.parts.qos = QosLevel::from_parts(
-        crate::qos::priority_from_pico(priority),
-        crate::qos::congestion_from_pico(congestion_control),
+        crate::qos::priority_of(priority)?,
+        crate::qos::congestion_of(congestion_control)?,
         is_express,
     );
     query.allowed_destination = destination;
+    Ok(())
 }
 
 /// Write into `query` what a NULL options pointer of either door states: the values
@@ -1195,27 +1214,31 @@ pub(crate) fn state_defaults(query: &mut QueryAsk<'_>) {
 
 /// Write into the query `$query` what the options `$options` state of it ([`stated_by`]): a
 /// `z_get_options_t` or a `z_querier_options_t`, which declare these fields under one name each.
+/// `Z_EINVAL` for a value of an enum field the enum does not name.
 macro_rules! state_query {
     ($query:expr, $options:expr) => {{
         let options = $options;
         #[cfg(feature = "locality-options-query")]
-        let destination = $crate::locality::locality_from_pico(options.allowed_destination);
+        let destination = $crate::locality::locality_of(options.allowed_destination);
         // Without the field a get takes the locality of every entity of the build: remote only
         // without the delivery, as pico's without `Z_FEATURE_LOCAL_QUERYABLE`, and every one with
         // it, the session's policy deciding.
         #[cfg(not(feature = "locality-options-query"))]
-        let destination = $crate::locality::default_locality!("local-queryable");
-        $crate::get::stated_by(
-            $query,
-            options.target,
-            options.consolidation.mode,
-            options.timeout_ms,
-            options.accept_replies,
-            options.congestion_control,
-            options.priority,
-            options.is_express,
-            destination,
-        )
+        let destination: Result<_, $crate::result::ZResult> =
+            Ok($crate::locality::default_locality!("local-queryable"));
+        destination.and_then(|destination| {
+            $crate::get::stated_by(
+                $query,
+                options.target,
+                options.consolidation.mode,
+                options.timeout_ms,
+                options.accept_replies,
+                options.congestion_control,
+                options.priority,
+                options.is_express,
+                destination,
+            )
+        })
     }};
 }
 
@@ -1427,8 +1450,8 @@ macro_rules! or_answer {
 ///
 /// Where the get is asked from is read next, once. A get of the session has its node and its set
 /// of links admitted before the session is read, as the zenoh-c ABI's statement doors answer
-/// theirs; a closed session issues no get; a query's congestion is admitted by the session's
-/// policy; a key the session's gate refuses is refused up front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
+/// theirs; a closed session issues no get; a value its options state outside an enum is refused
+/// once its closure is adopted; a key the session's gate refuses is refused up front, as the declare paths refuse it: the fan is best-effort per face, so a per-face reject
 /// would be swallowed and the call would report `Z_OK`. A query names the caller's key in its own
 /// wire form, as pico's `_z_query` does (`_z_declared_keyexpr_alias_to_wire(keyexpr, ...)`); a
 /// liveliness snapshot names it whole. The session is held last,
@@ -1465,8 +1488,8 @@ pub(crate) unsafe fn order_get(
     // defaults until its options or its querier's row say otherwise.
     let mut query = QueryAsk::PLAIN;
     state_defaults(&mut query);
-    #[cfg(feature = "congestion-control-check")]
-    let mut congestion = None;
+    // What the options' enum fields were read as: refused once the closure is adopted.
+    let mut options_read = Ok(());
     #[cfg(feature = "liveliness-get")]
     let mut standing_ms = 0;
     // SAFETY: the caller's: each options pointer is null or a live struct of its door.
@@ -1474,11 +1497,7 @@ pub(crate) unsafe fn order_get(
         GetFrom::Session { options, .. } => {
             if let Some(options) = unsafe { options.as_ref() } {
                 at = options.moved_at();
-                state_query!(&mut query, options);
-                #[cfg(feature = "congestion-control-check")]
-                {
-                    congestion = Some(options.congestion_control);
-                }
+                options_read = state_query!(&mut query, options);
             }
         }
         GetFrom::Querier { options, .. } => {
@@ -1517,6 +1536,7 @@ pub(crate) unsafe fn order_get(
     );
     // SAFETY: the caller's.
     let closure = or_answer!(unsafe { adopted(callback, &payload, &attachment) });
+    or_answer!(options_read);
     #[cfg(any(
         feature = "get-options",
         feature = "get-to-peer",
@@ -1554,13 +1574,6 @@ pub(crate) unsafe fn order_get(
             links = or_answer!(on.links.admitted_links());
             // SAFETY: the caller's: a live loan or null.
             let handle = or_answer!(unsafe { crate::session::open_session_handle(on.zs) });
-            #[cfg(feature = "congestion-control-check")]
-            if !tokens {
-                or_answer!(crate::qos::congestion_admitted(
-                    congestion,
-                    &handle.ext.policy
-                ));
-            }
             // SAFETY: the caller's: a live loan or null.
             keyexpr =
                 or_answer!(unsafe { crate::keyexpr::keyexpr_str(on.keyexpr) }
@@ -2162,7 +2175,8 @@ mod tests {
             let roomy = crate::bytes::Reservation::reserve(1, 1024).expect("room");
             let free = arena_free_bytes();
             let mut claim = short.claim().expect("the slot");
-            let refused = lent_reply(&view, |lent| {
+            // SAFETY: a marshal as a callback is lent it, live for the call.
+            let refused = lent_reply(&view, |lent| unsafe {
                 keep_reply_of(lent, crate::bytes::LayIn::slot(&mut claim))
             });
             assert_eq!(refused, Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY));
@@ -2174,7 +2188,8 @@ mod tests {
             );
             drop(claim);
             let mut claim = roomy.claim().expect("the slot");
-            let kept = lent_reply(&view, |lent| {
+            // SAFETY: as above.
+            let kept = lent_reply(&view, |lent| unsafe {
                 keep_reply_of(lent, crate::bytes::LayIn::slot(&mut claim))
             })
             .expect("a copy in the slot");
@@ -2215,7 +2230,7 @@ mod tests {
                 keep_reply_of(lent, crate::bytes::LayIn::ARENA).expect("a copy")
             });
             assert_eq!((*kept.cast::<ReplyMarshal>()).holders.held(), 1);
-            let again = keep_reply_of(&*kept.cast::<ReplyMarshal>(), crate::bytes::LayIn::ARENA)
+            let again = keep_reply_of(kept.cast::<ReplyMarshal>(), crate::bytes::LayIn::ARENA)
                 .expect("one owner more");
             assert_eq!(again, kept, "the one object, no place of its own");
             let mut err = z_owned_reply_err_t {
@@ -3136,7 +3151,8 @@ mod tests {
             priority,
             is_express,
             destination,
-        );
+        )
+        .expect("values the enums name");
         query
     }
 
@@ -3218,10 +3234,10 @@ mod tests {
         );
     }
 
-    /// A named mode is kept, even under a time range, and a value outside
-    /// pico's enum is read as AUTO, by pico's reading of the time range.
+    /// A named mode is kept, even under a time range, and a value outside pico's enum is refused.
+    /// Turned red by a raw value read as AUTO.
     #[test]
-    fn a_named_consolidation_is_kept_and_a_raw_one_is_auto() {
+    fn a_named_consolidation_is_kept_and_a_raw_one_is_refused() {
         let named = |mode, parameters: &str| {
             let shape = stated(mode, crate::reply_keyexpr::Z_REPLY_KEYEXPR_MATCHING_QUERY);
             asked(parameters.as_bytes(), shape, |query| {
@@ -3240,8 +3256,49 @@ mod tests {
             named(Z_CONSOLIDATION_MODE_NONE, ""),
             Some(ConsolidationMode::None)
         );
-        assert_eq!(named(7, ""), Some(ConsolidationMode::Latest));
-        assert_eq!(named(7, "xx_time=1"), Some(ConsolidationMode::None));
+        for raw in [-2, 3, 7] {
+            assert_eq!(consolidation_of(raw), Err(Z_EINVAL), "{raw}");
+        }
+        assert_eq!(consolidation_of(Z_CONSOLIDATION_MODE_AUTO), Ok(None));
+    }
+
+    /// A get's or a querier's options that state a value an enum field does not name are refused,
+    /// `Z_EINVAL`, field by field: the target, the consolidation, the replies it accepts, the
+    /// congestion control, the priority and, with its field, the destination. The CONTROL is the
+    /// default options, which are read. Turned red by a field read through a conversion that takes
+    /// every value.
+    #[test]
+    fn a_gets_options_outside_their_enums_are_refused() {
+        let read = |change: &dyn Fn(&mut z_get_options_t)| {
+            let mut options: z_get_options_t = unsafe { core::mem::zeroed() };
+            // SAFETY: `options` is a live, writable struct.
+            unsafe { z_get_options_default(&mut options) };
+            change(&mut options);
+            let mut query = QueryAsk::PLAIN;
+            state_query!(&mut query, &options)
+        };
+        assert_eq!(read(&|_| ()), Ok(()), "CONTROL: the defaults");
+        assert_eq!(read(&|o| o.target = 3), Err(Z_EINVAL), "target");
+        assert_eq!(
+            read(&|o| o.consolidation.mode = 3),
+            Err(Z_EINVAL),
+            "consolidation"
+        );
+        assert_eq!(read(&|o| o.accept_replies = 2), Err(Z_EINVAL), "replies");
+        assert_eq!(
+            read(&|o| o.congestion_control = 2),
+            Err(Z_EINVAL),
+            "congestion control"
+        );
+        assert_eq!(read(&|o| o.priority = 0), Err(Z_EINVAL), "priority");
+        assert_eq!(read(&|o| o.priority = 8), Err(Z_EINVAL), "priority");
+        #[cfg(feature = "locality-options-query")]
+        assert_eq!(
+            read(&|o| o.allowed_destination = 3),
+            Err(Z_EINVAL),
+            "destination"
+        );
+        assert_eq!(read(&|o| o.priority = 7), Ok(()), "CONTROL: background");
     }
 
     /// A get lies in no place: the session lays out none, and the engine is handed its one
@@ -3250,6 +3307,11 @@ mod tests {
     /// get's place, or by a callback dropped twice or never.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens a session on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
     #[cfg(feature = "link-tcp")]
     fn a_get_takes_no_place_and_its_callback_is_its_end() {
         use crate::object_slot::{Kind, Slot};
@@ -3382,14 +3444,14 @@ mod tests {
     /// red by a default door that writes DROP, or by one that no longer reads the preset's value.
     #[test]
     fn a_default_get_and_querier_ask_at_the_presets_request_qos() {
-        use crate::qos::{congestion_from_pico, Z_CONGESTION_CONTROL_DROP};
+        use crate::qos::{congestion_of, Z_CONGESTION_CONTROL_DROP};
         use crate::querier::{z_querier_options_default, z_querier_options_t};
         use wz_session_core::qos::CongestionControl;
 
-        let contract = CongestionControl::DEFAULT_REQUEST;
+        let contract = Ok(CongestionControl::DEFAULT_REQUEST);
         assert_eq!(
-            congestion_from_pico(Z_CONGESTION_CONTROL_DROP),
-            CongestionControl::Drop,
+            congestion_of(Z_CONGESTION_CONTROL_DROP),
+            Ok(CongestionControl::Drop),
             "CONTROL: DROP reads as Drop"
         );
         // SAFETY: each struct is zeroed, live and writable, and filled by its own door.
@@ -3400,18 +3462,14 @@ mod tests {
             z_querier_options_default(&mut querier);
             (get, querier)
         };
+        assert_eq!(congestion_of(get.congestion_control), contract, "z_get");
         assert_eq!(
-            congestion_from_pico(get.congestion_control),
-            contract,
-            "z_get"
-        );
-        assert_eq!(
-            congestion_from_pico(querier.congestion_control),
+            congestion_of(querier.congestion_control),
             contract,
             "z_querier"
         );
         assert_eq!(
-            defaults().parts.qos.congestion(),
+            Ok(defaults().parts.qos.congestion()),
             contract,
             "a get given no options"
         );
@@ -3426,7 +3484,7 @@ mod tests {
         // SAFETY: `options` is a live, writable struct.
         unsafe { z_get_options_default(&mut options) };
         let mut read = QueryAsk::PLAIN;
-        state_query!(&mut read, &options);
+        state_query!(&mut read, &options).expect("the defaults are values the enums name");
         assert_eq!(shape(&read), shape(&defaults()));
         assert_eq!(
             shape(&stated(
@@ -3453,7 +3511,7 @@ mod tests {
         options.priority = 2;
         options.is_express = true;
         let mut stated = QueryAsk::PLAIN;
-        state_query!(&mut stated, &options);
+        state_query!(&mut stated, &options).expect("values the enums name");
         assert_eq!(stated.parts.target, Some(QueryTarget::All));
         assert_eq!(stated.parts.consolidation, Some(ConsolidationMode::None));
         assert_eq!(stated.parts.timeout_ms, 1234);
@@ -3461,7 +3519,7 @@ mod tests {
         assert_eq!(
             stated.parts.qos,
             QosLevel::from_parts(
-                crate::qos::priority_from_pico(2),
+                wz_session_core::qos::Priority::from_wire(2),
                 wz_session_core::qos::CongestionControl::Drop,
                 true
             )
