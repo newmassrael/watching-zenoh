@@ -3,8 +3,8 @@
 
 //! A link's fragmented messages rejoined in the link's own buffers, one for each reliability, as
 //! zenoh-pico rejoins a peer's (`reassembly-router` off): each buffer claimed of the session's
-//! chain buffers at a message's first fragment and given back once the message is handed on, and a
-//! first fragment that finds none free closes the session.
+//! table of chain buffers at a message's first fragment and given back once the message is handed
+//! on, the table holding a pair for every link, so a first fragment always finds its buffer.
 
 use std::sync::{Arc, Mutex};
 
@@ -52,7 +52,7 @@ fn subscribed(
     let engine = sim.open(
         sim.config()
             .with(|config| CoopConfig {
-                max_faces: 2,
+                max_faces: attached.len().max(2),
                 ..config
             })
             .under(limits),
@@ -155,16 +155,18 @@ fn a_links_messages_rejoin_in_its_own_buffers_each_whole_once() {
     assert_eq!(engine.faces_up(), 1, "the link stays up");
 }
 
-/// A first fragment that finds none of the session's chain buffers free closes the session of its
-/// link, as zenoh-pico drops the peer whose buffer it cannot allocate, and hands the subscriber
-/// nothing of its message: no partial message is walked and no fragment is left unread waiting for
-/// a buffer. The other face is left up. Turned red by a start that is dropped and the link kept
-/// (`Rejoin::NoBuffer` read as a drop in `drive::fragment_in_face`), or left unread as the
-/// Router leaves a reliable one. A build whose chains grow with its peers lends none at open, so
-/// the session's count lowered to none bounds nothing there.
+/// A session that states no chain buffer still rejoins each link's messages in the link's own
+/// buffers: the session's table holds one for each reliability of every link whatever its
+/// `REASSEMBLY_CHAINS` says, as zenoh-pico allocates each peer's at a message's first fragment,
+/// so the message reaches the subscriber whole, no first fragment finds the table empty and no
+/// session is closed. The CONTROL is the fragments read in place: the message crossed in
+/// fragments. Turned red by a table laid out at the stated count (`arena::reassembly_pool`),
+/// where the first fragment finds no buffer and its session is closed
+/// (`Rejoin::NoBuffer` in `drive::fragment_in_face`). A build whose chains grow with its peers
+/// lends none at open, and the count bounds nothing there either.
 #[cfg(not(feature = "grow-with-peers"))]
 #[test]
-fn a_first_fragment_that_finds_no_buffer_closes_the_session() {
+fn a_session_that_states_no_chain_buffer_still_rejoins_in_each_links_own() {
     let sim = Sim::new(SEED);
     let first = sim.stand_in(CatchAll::None);
     let second = sim.stand_in_as(SECOND_AT, 0xc6, CatchAll::None);
@@ -177,35 +179,117 @@ fn a_first_fragment_that_finds_no_buffer_closes_the_session() {
         &[SECOND_AT],
     );
     second.send(Command::Push("demo/in", &SECOND_ONE));
-    let closed = || {
-        [0, 1]
-            .map(|row| {
-                engine
-                    .face_rx_paths(row)
-                    .map_or(0, |paths| paths.fragment_closed)
-            })
-            .iter()
-            .sum::<u32>()
-    };
-    sim.reads_until(
-        &engine,
-        "the session to close at the first fragment",
-        || closed() > 0,
-    );
-    assert_eq!(closed(), 1, "one close, at the message's first fragment");
-    sim.steps_with_time(&engine, 10, "the closed face's link to end", || {
-        engine.faces_up() < 2
+    sim.reads_until(&engine, "the message, or a close", || {
+        let rejoined = rejoined.lock().unwrap();
+        rejoined.whole.len() + rejoined.torn >= 1
+            || paths(&engine, 0).fragment_closed + paths(&engine, 1).fragment_closed > 0
     });
     let rejoined = rejoined.lock().unwrap();
     assert_eq!(
-        (rejoined.whole.len(), rejoined.torn),
-        (0, 0),
-        "nothing of the message reached the subscriber"
+        (rejoined.whole.as_slice(), rejoined.torn),
+        (&[0x21][..], 0),
+        "the message whole, once"
     );
+    assert!(
+        paths(&engine, 1).fragment_in_place > 1,
+        "CONTROL: the message crossed in fragments"
+    );
+    assert_eq!(
+        [0, 1].map(|row| paths(&engine, row).fragment_closed),
+        [0, 0],
+        "no session closed for a buffer"
+    );
+    assert_eq!(engine.faces_up(), 2, "both links stay up");
 }
 
-/// Two links each send two reliable fragmented messages at once over a session with two chain
-/// buffers: each link rejoins its messages in a buffer of its own, so the two chains, however
+/// The faces of a listener's dial role and four it attached each send two reliable fragmented
+/// messages at once over a session that states one chain buffer: each link rejoins in a buffer of
+/// its own, every message reaches the subscriber whole, each face's in the order it was sent, and
+/// no first fragment finds the table empty, closes its session or is left unread. The CONTROL is
+/// that the faces' messages outnumber the stated count, so a table held to it would have closed
+/// a session: the faces rejoin at once, as zenoh-pico's peers each rejoin in their own buffers.
+/// Turned red by a table laid out at the stated count, or at fewer than every link's pair
+/// (`arena::reassembly_pool`, `arena::chains_claimed`).
+#[test]
+fn five_faces_each_rejoin_their_messages_at_once_and_none_is_closed() {
+    /// The faces: the dial role's and those attached beside it.
+    const FACES: u8 = 5;
+    /// Two messages of each face, each told apart by its bytes: the face in the high nibble.
+    fn message(face: u8, nth: u8) -> &'static [u8] {
+        Box::leak(vec![((face + 1) << 4) | nth; FIRST_ONE.len()].into_boxed_slice())
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let attached: Vec<std::net::SocketAddr> = (1..FACES)
+            .map(|face| {
+                std::net::SocketAddr::new(
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3 + face)),
+                    7447,
+                )
+            })
+            .collect();
+        let mut stand_ins = vec![sim.stand_in(CatchAll::None)];
+        for (face, at) in (1..FACES).zip(&attached) {
+            stand_ins.push(sim.stand_in_as(*at, 0xc5 + face, CatchAll::None));
+        }
+        let stated = 1;
+        assert!(
+            usize::from(FACES) * 2 > stated,
+            "CONTROL: the faces' messages outnumber the stated buffers"
+        );
+        let (engine, rejoined) = subscribed(
+            &sim,
+            super::entity_tables::lowered(|l| {
+                l.select_reassembly_chains(wz_session_core::limit_binding::Quota::at_most(stated))
+            }),
+            &stand_ins.iter().collect::<Vec<_>>(),
+            &attached,
+        );
+        for nth in 1..=2 {
+            for (face, stand_in) in (0..FACES).zip(&stand_ins) {
+                stand_in.send(Command::Push("demo/in", message(face, nth)));
+            }
+        }
+        let rows = 0..usize::from(FACES);
+        let closed = || {
+            rows.clone()
+                .map(|row| paths(&engine, row).fragment_closed)
+                .sum::<u32>()
+        };
+        sim.reads_until(&engine, "every message, or a close", || {
+            let rejoined = rejoined.lock().unwrap();
+            rejoined.whole.len() + rejoined.torn >= usize::from(FACES) * 2 || closed() > 0
+        });
+        let rejoined = rejoined.lock().unwrap();
+        assert_eq!(rejoined.torn, 0, "a message reached the subscriber torn");
+        for face in 0..FACES {
+            let of: Vec<u8> = rejoined
+                .whole
+                .iter()
+                .copied()
+                .filter(|byte| byte >> 4 == face + 1)
+                .collect();
+            let sent = [message(face, 1)[0], message(face, 2)[0]];
+            assert_eq!(of, sent, "face {face}'s, whole and in order");
+        }
+        for row in rows.clone() {
+            let paths = paths(&engine, row);
+            assert!(
+                paths.fragment_in_place > 1,
+                "CONTROL: face {row}'s messages crossed in fragments"
+            );
+            assert_eq!(
+                (paths.fragment_closed, paths.fragment_held),
+                (0, 0),
+                "face {row}: no session closed and no fragment left unread for a buffer"
+            );
+        }
+        assert_eq!(engine.faces_up(), usize::from(FACES), "every link stays up");
+    });
+}
+
+/// Two links each send two reliable fragmented messages at once over a session that states two
+/// chain buffers: each link rejoins its messages in a buffer of its own, so the two chains, however
 /// their fragments interleave in the reads, never meet, and every message reaches the subscriber
 /// whole, each link's in the order it was sent, with no session closed. Turned red by links that
 /// share one pair of buffers, where a fragment of the other link is not the next of the chain and
@@ -286,7 +370,10 @@ fn a_growing_session_rejoins_a_first_fragment_of_each_of_four_faces() {
     );
     let source = plan
         .transport()
-        .growing_chains()
+        .growing_chains(
+            #[cfg(feature = "reassembly-router")]
+            false,
+        )
         .expect("the allocator has the table's count");
     let mut faces: Vec<SessionFaceRejoin<Chains>> = (0..FACES)
         .map(|_| {

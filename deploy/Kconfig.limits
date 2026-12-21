@@ -1026,24 +1026,23 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	int "REASSEMBLY_CHAINS"
 	default 3
 	help
-	  How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of a session
-	  share to rejoin fragmented messages in when the library lends them from the
-	  session's memory at open: one pool for the session, whatever its faces. A
-	  chain holds one from its first fragment until it ends, and the message it
-	  rejoined keeps it until its records are handed out. With the reassembly
-	  Router (policy reassembly-router), a reliable first fragment that
-	  finds none free is left unread on its link until a buffer is given back; a
-	  best-effort one is refused and counted, and its message is dropped; the
-	  link stays up either way. Without it, as zenoh-pico, which ends the link
-	  whose buffer it cannot allocate, a first fragment of either reliability
-	  that finds none free closes the session. The default holds a chain of each
-	  reliability and the message the last of them rejoined; 0 rejoins no
-	  fragmented message. The engine lends no more than its links and groups can
-	  hold at once: a link that rejoins in its own buffers holds one for each
-	  reliability, so a session of one such link is lent two. A build whose
-	  chains grow with its peers (grow-with-peers) lends none at open, and this
-	  count does not bound it: each link holds at most one buffer for each
-	  reliability, as zenoh and zenoh-pico bound none across the peers.
+	  How many buffers, each as long as PICO_FRAG_MAX_BYTES, the faces of a session
+	  whose policy reassembly-router is on share to rejoin fragmented messages in:
+	  one pool for the session, whatever its faces. A chain holds one from its
+	  first fragment until it ends, and the message it rejoined keeps it until its
+	  records are handed out. A reliable first fragment that finds none free is
+	  left unread on its link until a buffer is given back; a best-effort one is
+	  refused and counted, and its message is dropped; the link stays up either
+	  way. The default holds a chain of each reliability and the message the last
+	  of them rejoined; 0 rejoins no fragmented message there. With the policy
+	  off, as zenoh-pico, which allocates each peer's buffer at a message's first
+	  fragment, each link rejoins in one buffer for each reliability of its own,
+	  and this count does not bound them: the library lends the session a buffer
+	  for every chain its links and groups claim at once, its pages touched only
+	  as a fragment is written into one, so a first fragment never finds none
+	  free whatever the number of faces. A build whose chains grow with its peers
+	  (grow-with-peers) lends none at open: each link holds at most one buffer for
+	  each reliability, as zenoh and zenoh-pico bound none across the peers.
 
 config WZ_LIMIT_SESSION_MAX_PEER_KEYEXPR_ALIASES
 	int "SESSION_MAX_PEER_KEYEXPR_ALIASES"

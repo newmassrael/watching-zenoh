@@ -314,7 +314,10 @@ fn an_on_use_sessions_chains_are_sized_by_the_plan_and_lent_no_table() {
     assert!(chains > 0, "CONTROL: the plan counts the chains");
     let transport = plan
         .transport()
-        .counted()
+        .counted(
+            #[cfg(feature = "reassembly-router")]
+            false,
+        )
         .expect("the allocator has the count");
     let source = &transport.reassembly;
     assert_eq!(
@@ -343,7 +346,10 @@ fn an_on_use_sessions_links_take_their_batch_of_the_heap() {
     let batch = usize::from(config.batch_size);
     let transport = plan
         .transport()
-        .counted()
+        .counted(
+            #[cfg(feature = "reassembly-router")]
+            false,
+        )
         .expect("the allocator has the count");
     assert_eq!(
         transport.links,
@@ -376,7 +382,10 @@ fn an_on_use_sessions_pipelined_links_take_their_batch_of_the_heap() {
         .expect("the client's limits lay a plan out");
     let transport = plan
         .transport()
-        .counted()
+        .counted(
+            #[cfg(feature = "reassembly-router")]
+            false,
+        )
         .expect("the allocator has the count");
     assert_eq!(
         transport.links,

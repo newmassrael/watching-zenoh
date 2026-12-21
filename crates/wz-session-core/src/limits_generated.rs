@@ -1118,9 +1118,9 @@ const _: LimitDomain = RxPoolBuffers::DOMAIN;
 /// How `RX_POOL_BUFFERS` is held: in no byte when its domain is one value.
 pub type RxPoolBuffersHeld = Limited<RxPoolBuffers, { RxPoolBuffers::HELD }>;
 
-/// `REASSEMBLY_CHAINS`: How many buffers, each as long as PICO_FRAG_MAX_BYTES, the links of
-/// a session share to rejoin fragmented messages in when the library lends them from the
-/// session's memory at open: one pool for the session, whatever its faces.
+/// `REASSEMBLY_CHAINS`: How many buffers, each as long as PICO_FRAG_MAX_BYTES, the faces of
+/// a session whose policy reassembly-router is on share to rejoin fragmented messages in:
+/// one pool for the session, whatever its faces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReassemblyChains;
 
