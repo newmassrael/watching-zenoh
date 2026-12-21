@@ -4819,12 +4819,18 @@ mod tests {
 
     std::thread_local! {
         static MARK: u8 = const { 0 };
+        /// The word the calling thread is read as in place of its own, 0 for its own: another
+        /// thread's, with no thread started.
+        static POSING: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     /// The calling thread's word: the address of its own mark, which no other running thread
-    /// shares, and never 0.
+    /// shares, and never 0; or the word it poses as.
     fn this_thread() -> usize {
-        MARK.with(|mark| core::ptr::from_ref(mark) as usize)
+        match POSING.with(core::cell::Cell::get) {
+            0 => MARK.with(|mark| core::ptr::from_ref(mark) as usize),
+            word => word,
+        }
     }
 
     /// A transport over `Port` that can be bound to a drive thread.
@@ -4862,12 +4868,11 @@ mod tests {
         let (script, transport) = bindable();
         let links = AppLinks::new(session(&transport, 64));
         let link = links.open_initiator(Locator::tcp(PEER)).expect("a stream");
-        // The drive thread's word, which no thread's mark is (`this_thread`): the test's thread
-        // is another thread until it binds.
-        let elsewhere = usize::MAX;
-        transport
-            .with(|table| table.bind_drive(elsewhere))
-            .expect("the other thread binds");
+        // The drive thread's word, which no thread's mark is: the test's thread binds as it, and
+        // is another thread until it binds as itself.
+        POSING.with(|posing| posing.set(usize::MAX));
+        let elsewhere = transport.bind_drive().expect("the other thread binds");
+        POSING.with(|posing| posing.set(0));
         assert_eq!(
             link.pump().send_blocking(b"frame", Reliability::Reliable),
             LinkSendOutcome::Sent,

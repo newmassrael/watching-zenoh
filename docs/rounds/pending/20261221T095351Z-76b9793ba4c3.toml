@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A program step takes fewer locks: whether a run is bound and its wake section are read off words, and an owed Final is read with its shortness in one hold.
+'''
+changes = '''
+ML-1 keeps whether a run is bound in an atomic word; ML-2 keeps the wake section in a word; ML-4a reads owed_at and is_short in one hold; the test binds as another thread without starting one.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2233 passed, 14 known, 0 new, at 91c5c7d49d; 25 unit(s): 25 pass, 0 fail, 0 not measured, 0 skipped; size +0, +0, +0, +0 B, RAM 0; lock_holds put 16 to 12, get 67 to 56.
+'''
+carry = '''
+Structural replacement program-step-locks, steps ML-1, ML-2 and ML-4a.
+'''
