@@ -1946,7 +1946,7 @@ impl PicoLevels for QosLevels {
 
     unsafe fn declared_by(options: *const z_publisher_options_t) -> Result<Self, ZResult> {
         if options.is_null() {
-            return Ok(PICO_LEVELS);
+            return Ok(Self::pico_default());
         }
         // SAFETY: the caller's: a valid options struct.
         let options = unsafe { &*options };
