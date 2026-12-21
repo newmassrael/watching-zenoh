@@ -39,13 +39,14 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::transport_profile::{ExtEntryOwned, ExtEntryOwnedVariant, ExtZbufOwned};
-use sce_forge_runtime::codec::SceCursor;
+use sce_forge_runtime::codec::{CodecError, SceCursor};
 use wz_codecs::ext_unit::ExtUnit;
 use wz_codecs::ext_zint::ExtZint;
 
 use crate::codec_owned::owned_bytes;
-use crate::ext_chain::{decode_ext_chain, encode_ext_chain};
-use crate::ext_header::{EXT_ENC_Z64, EXT_ENC_ZBUF};
+use crate::ext_chain::encode_ext_chain;
+use crate::ext_header::{EXT_ENC_MASK, EXT_ENC_UNIT, EXT_ENC_Z64, EXT_ENC_ZBUF};
+use crate::ext_view::{ExtEntryBytes, ExtEntryView};
 use crate::extauth::{decode_auth_ext, encode_auth_ext};
 
 /// The Z_EXT_AUTH method-id namespace (the wz mirror of zenoh `auth::id`). Each
@@ -108,19 +109,20 @@ impl AuthSubExt {
         })
     }
 
-    /// Project a demuxed wire `ExtEntry` body back into an `AuthSubExt` (the
-    /// kernel's demux step). `None` for an encoding this kernel does not carry.
+    /// Project an entry, as a reader of a chain sees it, into an `AuthSubExt` (the
+    /// kernel's demux step) by the encoding its header names. `None` for an encoding
+    /// this kernel does not carry, and for a body that is not of its header's encoding.
     ///
     /// `pub(crate)` so the UN-wrapped [`extmultilink`](crate::extmultilink)
-    /// 0x4 dispatch reuses the SAME body -> sub-ext projection when demuxing the
+    /// 0x4 dispatch reuses the SAME entry -> sub-ext projection when demuxing the
     /// peer's 0x4 ext (parallel to this kernel's `find_method_sub_ext`).
-    pub(crate) fn from_body(body: &ExtEntryOwnedVariant) -> Option<AuthSubExt> {
-        match body {
-            ExtEntryOwnedVariant::CodecZenohExtUnit(_) => Some(AuthSubExt::Unit),
-            ExtEntryOwnedVariant::CodecZenohExtZint(z) => Some(AuthSubExt::Z64(z.value)),
-            ExtEntryOwnedVariant::CodecZenohExtZbuf(z) => {
-                Some(AuthSubExt::Zbuf(z.value.as_slice().to_vec()))
-            }
+    pub(crate) fn of_entry<E: ExtEntryView>(entry: &E) -> Option<AuthSubExt> {
+        match entry.header() & EXT_ENC_MASK {
+            EXT_ENC_UNIT => Some(AuthSubExt::Unit),
+            EXT_ENC_Z64 => entry.zint().map(AuthSubExt::Z64),
+            EXT_ENC_ZBUF => entry
+                .plain_zbuf()
+                .map(|bytes| AuthSubExt::Zbuf(bytes.to_vec())),
             _ => None,
         }
     }
@@ -436,16 +438,19 @@ impl AuthDispatch {
         Ok(Some(outer))
     }
 
-    /// Demultiplex the peer's establishment ext chain back into the inner
-    /// per-method sub-exts (empty when the peer carried no auth ext).
-    fn demux(peer_exts: &[ExtEntryOwned]) -> Result<Vec<ExtEntryOwned>, AuthError> {
-        match decode_auth_ext(peer_exts) {
-            None => Ok(Vec::new()),
-            Some(inner_bytes) => {
-                let mut cursor = SceCursor::new(inner_bytes);
-                decode_ext_chain(&mut cursor).map_err(|_| AuthError::Decode)
-            }
-        }
+    /// Demultiplex the peer's establishment ext chain into the inner per-method
+    /// sub-exts, read where they lie (none when the peer carried no auth ext). Every
+    /// entry is read once here, before a method is handed its own, so a body that
+    /// does not decode refuses the stage whichever method's entry comes first.
+    fn demux<'c, E: ExtEntryBytes<'c>>(
+        peer_exts: impl IntoIterator<Item = E>,
+    ) -> Result<MethodEntries<'c>, AuthError> {
+        let entries = MethodEntries::of(peer_exts);
+        entries
+            .walk()
+            .try_for_each(|entry| entry.map(|_| ()))
+            .map_err(|_| AuthError::Decode)?;
+        Ok(entries)
     }
 
     /// The single send-stage driver: run `f` over every method, collect the
@@ -466,14 +471,14 @@ impl AuthDispatch {
 
     /// The single recv-stage driver: demux the peer's auth ext, then run `f` over
     /// every method with ITS sub-ext (`None` if the peer sent none for that id).
-    fn recv_stage(
+    fn recv_stage<'c, E: ExtEntryBytes<'c>>(
         &mut self,
-        peer_exts: &[ExtEntryOwned],
+        peer_exts: impl IntoIterator<Item = E>,
         f: impl Fn(&mut dyn AuthMethod, Option<AuthSubExt>) -> Result<(), AuthError>,
     ) -> Result<(), AuthError> {
         let inner = Self::demux(peer_exts)?;
         for m in self.methods.iter_mut() {
-            let sub = find_method_sub_ext(&inner, m.id());
+            let sub = find_method_sub_ext(inner, m.id());
             f(m.as_mut(), sub)?;
         }
         Ok(())
@@ -484,7 +489,10 @@ impl AuthDispatch {
         self.send_stage(|m| m.open_init_syn())
     }
     /// Open side: consume the peer InitAck's auth ext.
-    pub fn open_recv_init_ack(&mut self, peer_exts: &[ExtEntryOwned]) -> Result<(), AuthError> {
+    pub fn open_recv_init_ack<'c, E: ExtEntryBytes<'c>>(
+        &mut self,
+        peer_exts: impl IntoIterator<Item = E>,
+    ) -> Result<(), AuthError> {
         self.recv_stage(peer_exts, |m, s| m.open_recv_init_ack(s))
     }
     /// Open side: produce the OpenSyn auth ext.
@@ -492,12 +500,18 @@ impl AuthDispatch {
         self.send_stage(|m| m.open_open_syn())
     }
     /// Open side: consume the peer OpenAck's auth ext.
-    pub fn open_recv_open_ack(&mut self, peer_exts: &[ExtEntryOwned]) -> Result<(), AuthError> {
+    pub fn open_recv_open_ack<'c, E: ExtEntryBytes<'c>>(
+        &mut self,
+        peer_exts: impl IntoIterator<Item = E>,
+    ) -> Result<(), AuthError> {
         self.recv_stage(peer_exts, |m, s| m.open_recv_open_ack(s))
     }
 
     /// Accept side: consume the peer InitSyn's auth ext.
-    pub fn accept_recv_init_syn(&mut self, peer_exts: &[ExtEntryOwned]) -> Result<(), AuthError> {
+    pub fn accept_recv_init_syn<'c, E: ExtEntryBytes<'c>>(
+        &mut self,
+        peer_exts: impl IntoIterator<Item = E>,
+    ) -> Result<(), AuthError> {
         self.recv_stage(peer_exts, |m, s| m.accept_recv_init_syn(s))
     }
     /// Accept side: produce the InitAck auth ext.
@@ -520,14 +534,14 @@ impl AuthDispatch {
     /// with; two principals for one session is a configuration this kernel has
     /// no rule for, and picking one by iteration order would make the answer
     /// depend on the order methods were installed in.
-    pub fn accept_recv_open_syn(
+    pub fn accept_recv_open_syn<'c, E: ExtEntryBytes<'c>>(
         &mut self,
-        peer_exts: &[ExtEntryOwned],
+        peer_exts: impl IntoIterator<Item = E>,
     ) -> Result<Option<AuthIdentity>, AuthError> {
         let inner = Self::demux(peer_exts)?;
         let mut authenticated: Option<AuthIdentity> = None;
         for m in self.methods.iter_mut() {
-            let sub = find_method_sub_ext(&inner, m.id());
+            let sub = find_method_sub_ext(inner, m.id());
             if let Some(id) = m.accept_recv_open_syn(sub)? {
                 if authenticated.is_some() {
                     return Err(AuthError::Rejected(
@@ -555,7 +569,37 @@ impl Default for AuthDispatch {
     }
 }
 
-/// Find the sub-ext whose id matches `id` in a demuxed inner chain (the
+/// The method entries of a peer's authentication extension, read where they lie in its ZBuf
+/// body: the chain upstream encodes there, each entry decoded as a walk reaches it, to the
+/// entry whose chain flag is clear. `None` for a chain that carries no authentication
+/// extension.
+#[derive(Clone, Copy)]
+struct MethodEntries<'c>(Option<&'c [u8]>);
+
+impl<'c> MethodEntries<'c> {
+    /// The method entries of the authentication extension `peer_exts` carries.
+    fn of<E: ExtEntryBytes<'c>>(peer_exts: impl IntoIterator<Item = E>) -> Self {
+        Self(decode_auth_ext(peer_exts))
+    }
+
+    /// The entries in their order, and the error of the first that does not decode, which ends
+    /// the walk. Each entry consumes at least its header byte, so a body whose last entry keeps
+    /// its chain flag ends at the body's end as a truncated entry.
+    fn walk(
+        self,
+    ) -> impl Iterator<Item = Result<wz_codecs::ext_entry::ExtEntryView<'c>, CodecError>> {
+        let mut body = self.0.map(SceCursor::new);
+        core::iter::from_fn(move || {
+            let read = wz_codecs::ext_entry::ExtEntryView::decode(body.as_mut()?);
+            if !read.as_ref().is_ok_and(|entry| entry.z()) {
+                body = None;
+            }
+            Some(read)
+        })
+    }
+}
+
+/// Find the sub-ext whose id matches `id` among a peer's method entries (the
 /// `ztake!` analogue), projected to an [`AuthSubExt`]. `None` when the peer sent
 /// no sub-ext for that id (or one in an encoding this kernel does not carry).
 ///
@@ -564,11 +608,12 @@ impl Default for AuthDispatch {
 /// list upstream takes from by id, the first match
 /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/mod.rs` @
 /// `.position(|x| x.id & iext::ID_MASK == $id)`).
-fn find_method_sub_ext(entries: &[ExtEntryOwned], id: u8) -> Option<AuthSubExt> {
+fn find_method_sub_ext(entries: MethodEntries<'_>, id: u8) -> Option<AuthSubExt> {
     entries
-        .iter()
+        .walk()
+        .map_while(Result::ok)
         .find(|e| e.ext_id() == id)
-        .and_then(|e| AuthSubExt::from_body(&e.body))
+        .and_then(|e| AuthSubExt::of_entry(&e))
 }
 
 #[cfg(test)]
@@ -847,7 +892,7 @@ mod tests {
             "no methods -> no auth ext"
         );
         // A recv with no peer auth ext admits (no method to reject).
-        d.open_recv_init_ack(&[]).unwrap();
+        d.open_recv_init_ack::<&ExtEntryOwned>(&[]).unwrap();
     }
 
     /// R2631 — an authenticated identity reads as an ACL username exactly when its

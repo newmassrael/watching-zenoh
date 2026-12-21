@@ -207,8 +207,8 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
     // The peer's chain is read once for every reader below: its patch level and its region
     // identity off an Init as one walk answers them (some for every Init; a chain read where it
     // lies answers what the walk of its read found). The readers of the extensions a build
-    // negotiates walk the entries the chain yields (`chain.entries()`), where they lie; the
-    // authentication and multilink stages read the chain made owned once.
+    // negotiates walk the entries the chain yields (`chain.entries()`), where they lie, and
+    // nothing of the chain is copied for them.
     #[cfg(feature = "codec-init-body")]
     let (peer_patch, peer_region) = match facts {
         crate::inbound::ControlFacts::Init(_) => {
@@ -217,16 +217,6 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
         }
         _ => (None, None),
     };
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-extauth", feature = "transport-multilink")
-    ))]
-    let owned_chain = chain.held();
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-extauth", feature = "transport-multilink")
-    ))]
-    let held: &[crate::transport_profile::ExtEntryOwned] = &owned_chain;
     // R311kc — initiator InitAck params validation (zenoh-pico
     // unicast/transport.c:123-140): an InitAck whose size
     // parameters exceed our InitSyn advertisement REJECTS the
@@ -648,11 +638,19 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
             #[cfg(feature = "codec-init-body")]
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: false, ..
-            }) => Some(read_for.actions.with_auth(|d| d.accept_recv_init_syn(held))),
+            }) => Some(
+                read_for
+                    .actions
+                    .with_auth(|d| d.accept_recv_init_syn(chain.entries())),
+            ),
             #[cfg(feature = "codec-init-body")]
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: true, ..
-            }) => Some(read_for.actions.with_auth(|d| d.open_recv_init_ack(held))),
+            }) => Some(
+                read_for
+                    .actions
+                    .with_auth(|d| d.open_recv_init_ack(chain.entries())),
+            ),
             #[cfg(feature = "codec-open-body")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
@@ -664,13 +662,17 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
                 // previous principal instead of leaving it readable.
                 read_for
                     .actions
-                    .with_auth(|d| d.accept_recv_open_syn(held))
+                    .with_auth(|d| d.accept_recv_open_syn(chain.entries()))
                     .map(|id| read_for.actions.set_peer_auth_id(id)),
             ),
             #[cfg(feature = "codec-open-body")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: true, ..
-            }) => Some(read_for.actions.with_auth(|d| d.open_recv_open_ack(held))),
+            }) => Some(
+                read_for
+                    .actions
+                    .with_auth(|d| d.open_recv_open_ack(chain.entries())),
+            ),
             _ => None,
         };
         if let Some(Err(e)) = auth {
@@ -695,25 +697,25 @@ fn decide_admitted<'f, R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtC
                 is_ack: false, ..
             }) => read_for
                 .actions
-                .with_multilink(|d| d.accept_recv_init_syn(held)),
+                .with_multilink(|d| d.accept_recv_init_syn(chain.entries())),
             #[cfg(feature = "codec-init-body")]
             crate::inbound::ControlFacts::Init(crate::inbound::InitFacts {
                 is_ack: true, ..
             }) => read_for
                 .actions
-                .with_multilink(|d| d.open_recv_init_ack(held)),
+                .with_multilink(|d| d.open_recv_init_ack(chain.entries())),
             #[cfg(feature = "codec-open-body")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: false, ..
             }) => read_for
                 .actions
-                .with_multilink(|d| d.accept_recv_open_syn(held)),
+                .with_multilink(|d| d.accept_recv_open_syn(chain.entries())),
             #[cfg(feature = "codec-open-body")]
             crate::inbound::ControlFacts::Open(crate::inbound::OpenFacts {
                 is_ack: true, ..
             }) => read_for
                 .actions
-                .with_multilink(|d| d.open_recv_open_ack(held)),
+                .with_multilink(|d| d.open_recv_open_ack(chain.entries())),
             _ => None,
         };
         if let Some(Err(e)) = ml {

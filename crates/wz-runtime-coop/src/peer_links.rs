@@ -123,11 +123,6 @@ mod tests {
     mod key {
         use super::*;
         use alloc::vec::Vec;
-        use wz_session_core::transport_profile::ExtEntryOwned;
-
-        fn exts(ext: Option<ExtEntryOwned>) -> Vec<ExtEntryOwned> {
-            ext.into_iter().collect()
-        }
 
         fn links(max_links: usize) -> PeerLinks {
             PeerLinks::new(MaxLinks::new(max_links).expect("more than one link")).expect("a key")
@@ -143,13 +138,13 @@ mod tests {
             let mut accept = taker.dispatch(SessionRole::Acceptor);
             accept.set_drawn_challenge(Some(0x0102_0304_0506_0708));
             let init_syn = open.open_init_syn()?;
-            accept.accept_recv_init_syn(&exts(init_syn))?;
+            accept.accept_recv_init_syn(init_syn)?;
             let init_ack = accept.accept_init_ack()?;
-            open.open_recv_init_ack(&exts(init_ack))?;
+            open.open_recv_init_ack(init_ack)?;
             let open_syn = open.open_open_syn()?;
-            accept.accept_recv_open_syn(&exts(open_syn))?;
+            accept.accept_recv_open_syn(open_syn)?;
             let open_ack = accept.accept_open_ack()?;
-            open.open_recv_open_ack(&exts(open_ack))?;
+            open.open_recv_open_ack(open_ack)?;
             Ok((open.captured_peer_pubkey(), accept.captured_peer_pubkey()))
         }
 

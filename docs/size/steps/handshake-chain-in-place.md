@@ -80,7 +80,14 @@ and is the last step (A5).
 Every step keeps the tests green. Each is a behaviour-preserving change of a reader's input.
 A1 and A2 are one commit on `nh-ext-1222`: the entries a chain yields carry the chain's lifetime
 (`ExtChainRead<'f>`, its `Entry: ExtEntryBytes<'f>`), which the shared memory readers that hand
-back the `Shm` body need, so the two steps share the trait's change.
+back the `Shm` body need, so the two steps share the trait's change. A3 and A4 are the next
+commit: once the authentication and multilink stages walk the entries, nothing reads the owned
+copy, so it goes in the same commit. The method entries are walked by `MethodEntries`
+(`auth_dispatch.rs`), which reads the whole body once before a method is handed its entry, so a
+body that does not decode still refuses the stage. The test that held the copy's length
+(`the_chain_read_in_place_answers_the_readers_as_the_held_chain_does`) loses that line, and
+`the_negotiated_extensions_read_in_place_answer_as_the_held_chain_does` (`inbound.rs`) holds
+every reader of the table to the same answer over both forms of one Init's chain.
 
 - **A1**: readers 1 to 8 and 10 take the entries a chain yields. `drive.rs` hands them
   `chain.entries()`. The owned chain is still made for 9, 11 and 12.

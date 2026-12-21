@@ -28,7 +28,7 @@
 //!
 //! Rather than re-derive the `AuthSubExt <-> ExtEntry` mapping, this module
 //! reuses [`AuthSubExt::into_ext_entry`](crate::auth_dispatch::AuthSubExt) (send)
-//! and [`AuthSubExt::from_body`](crate::auth_dispatch::AuthSubExt) (recv) with
+//! and [`AuthSubExt::of_entry`](crate::auth_dispatch::AuthSubExt) (recv) with
 //! [`MULTILINK_EXT_ID`] as the id — the auth kernel and the multilink envelope
 //! share ONE mapping, differing only in the ext id and the un-wrapped framing.
 //! `AuthSubExt::Unit -> ExtEntry` header `0x04`; `AuthSubExt::Zbuf -> ExtEntry`
@@ -50,6 +50,7 @@ use alloc::boxed::Box;
 use crate::transport_profile::ExtEntryOwned;
 
 use crate::auth_dispatch::{AuthError, AuthMethod, AuthSubExt};
+use crate::ext_view::ExtEntryView;
 
 /// Z_EXT_MULTILINK ext id on the Init / Open establishment messages — zenoh
 /// `init.rs` / `open.rs` `zextzbuf!(0x4, false)` (`Z_EXT_MULTILINK`). Distinct
@@ -216,9 +217,9 @@ impl MultiLinkDispatch {
     /// The single recv-stage driver: project the peer's 0x4 ext out of the
     /// establishment ext chain (`None` if absent), then feed it to the method's
     /// recv hook `f`.
-    fn recv_stage(
+    fn recv_stage<E: ExtEntryView>(
         &mut self,
-        peer_exts: &[ExtEntryOwned],
+        peer_exts: impl IntoIterator<Item = E>,
         eid: u8,
         f: impl FnOnce(&mut dyn AuthMethod, Option<AuthSubExt>) -> Result<(), AuthError>,
     ) -> Result<(), AuthError> {
@@ -239,9 +240,9 @@ impl MultiLinkDispatch {
     /// ([`crate::drive`] `DriverLoopOutcome::AuthRejected`), so a stock-zenohd /
     /// `max_links=1` peer that sends no 0x4 would be hard-rejected rather than
     /// falling back to single-link. When PRESENT, drive the method normally.
-    fn recv_stage_first(
+    fn recv_stage_first<E: ExtEntryView>(
         &mut self,
-        peer_exts: &[ExtEntryOwned],
+        peer_exts: impl IntoIterator<Item = E>,
         f: impl FnOnce(&mut dyn AuthMethod, Option<AuthSubExt>) -> Result<(), AuthError>,
     ) -> Result<(), AuthError> {
         if self.disabled {
@@ -263,7 +264,10 @@ impl MultiLinkDispatch {
     }
     /// Open side: consume the peer InitAck's 0x4 ext. This is the open side's
     /// FIRST recv stage — an ABSENT 0x4 gracefully disables multilink (MF-A).
-    pub fn open_recv_init_ack(&mut self, peer_exts: &[ExtEntryOwned]) -> Result<(), AuthError> {
+    pub fn open_recv_init_ack<E: ExtEntryView>(
+        &mut self,
+        peer_exts: impl IntoIterator<Item = E>,
+    ) -> Result<(), AuthError> {
         self.recv_stage_first(peer_exts, |m, s| m.open_recv_init_ack(s))
     }
     /// Open side: produce the OpenSyn 0x4 ext.
@@ -271,7 +275,10 @@ impl MultiLinkDispatch {
         self.send_stage(|m| m.open_open_syn())
     }
     /// Open side: consume the peer OpenAck's 0x4 ext.
-    pub fn open_recv_open_ack(&mut self, peer_exts: &[ExtEntryOwned]) -> Result<(), AuthError> {
+    pub fn open_recv_open_ack<E: ExtEntryView>(
+        &mut self,
+        peer_exts: impl IntoIterator<Item = E>,
+    ) -> Result<(), AuthError> {
         self.recv_stage(peer_exts, MULTILINK_ACK_EXT_EID, |m, s| {
             m.open_recv_open_ack(s)
         })
@@ -281,7 +288,10 @@ impl MultiLinkDispatch {
     /// Accept side: consume the peer InitSyn's 0x4 ext (captures the initiator's
     /// ephemeral pubkey). This is the accept side's FIRST recv stage — an ABSENT
     /// 0x4 gracefully disables multilink (single-link fallback, MF-A).
-    pub fn accept_recv_init_syn(&mut self, peer_exts: &[ExtEntryOwned]) -> Result<(), AuthError> {
+    pub fn accept_recv_init_syn<E: ExtEntryView>(
+        &mut self,
+        peer_exts: impl IntoIterator<Item = E>,
+    ) -> Result<(), AuthError> {
         self.recv_stage_first(peer_exts, |m, s| m.accept_recv_init_syn(s))
     }
     /// Accept side: produce the InitAck 0x4 ext (the challenge).
@@ -300,7 +310,10 @@ impl MultiLinkDispatch {
     /// established on the AUTH ext plane and lives in the session's own slot, so
     /// a second source for it is exactly the "two methods claiming an identity"
     /// ambiguity `AuthDispatch::accept_recv_open_syn` refuses.
-    pub fn accept_recv_open_syn(&mut self, peer_exts: &[ExtEntryOwned]) -> Result<(), AuthError> {
+    pub fn accept_recv_open_syn<E: ExtEntryView>(
+        &mut self,
+        peer_exts: impl IntoIterator<Item = E>,
+    ) -> Result<(), AuthError> {
         self.recv_stage(peer_exts, MULTILINK_EXT_EID, |m, s| {
             m.accept_recv_open_syn(s).map(|_| ())
         })
@@ -326,8 +339,8 @@ impl MultiLinkDispatch {
 
 /// Project the 0x4 multilink sub-ext out of a decoded establishment ext chain —
 /// the parallel of [`decode_auth_ext`](crate::extauth::decode_auth_ext), but for
-/// the UN-wrapped 0x4 ext: the body maps straight to an [`AuthSubExt`] (via the
-/// shared `AuthSubExt::from_body` projection), NO inner method chain to demux.
+/// the UN-wrapped 0x4 ext: the entry maps straight to an [`AuthSubExt`] (via the
+/// shared `AuthSubExt::of_entry` projection), NO inner method chain to demux.
 /// `None` when the peer carried no 0x4 ext (it did not negotiate multilink).
 ///
 /// `eid` is the identity of the extension the STAGE reads, because upstream
@@ -337,15 +350,17 @@ impl MultiLinkDispatch {
 /// `pub type MultiLinkAck = zextunit!(0x4, false);`). An extension of the same id
 /// in any other shape is another extension and is not read; a repeated one is read
 /// by its last entry ([`crate::ext_view::last_by_eid`]).
-pub fn decode_multilink_ext(extensions: &[ExtEntryOwned], eid: u8) -> Option<AuthSubExt> {
-    let ext = crate::ext_view::last_by_eid(extensions, eid)?;
-    AuthSubExt::from_body(&ext.body)
+pub fn decode_multilink_ext<E: ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+    eid: u8,
+) -> Option<AuthSubExt> {
+    AuthSubExt::of_entry(&crate::ext_view::last_by_eid_in(extensions, eid)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ext_chain::{decode_ext_chain, encode_ext_chain};
+    use crate::ext_chain::encode_ext_chain;
     use crate::transport_profile::ExtEntryOwnedVariant;
     use alloc::vec;
     use alloc::vec::Vec;
@@ -479,13 +494,15 @@ mod tests {
             other => panic!("expected a ZBuf 0x4 body, got {other:?}"),
         }
 
-        // Encode into an ext chain and decode it back — the projector recovers
-        // the same sub-ext (peer-side demux parity).
+        // Encode into an ext chain and read it back where it lies, as a peer's
+        // receive does — the projector recovers the same sub-ext (peer-side demux
+        // parity).
         let bytes = encode_ext_chain(&[ext]);
-        let mut cursor = SceCursor::new(&bytes);
-        let peer = decode_ext_chain(&mut cursor).unwrap();
+        let peer = wz_codecs::ext_entry::ExtEntryView::decode(&mut SceCursor::new(&bytes))
+            .expect("the chain's one entry");
+        assert!(!peer.z(), "the chain's one entry is its last");
         assert_eq!(
-            decode_multilink_ext(&peer, MULTILINK_EXT_EID),
+            decode_multilink_ext([peer], MULTILINK_EXT_EID),
             Some(AuthSubExt::Zbuf(body))
         );
     }
@@ -534,7 +551,7 @@ mod tests {
         // and every later send stage then contributes no 0x4 ext.
         let mut accept_none = accept_expecting(None);
         accept_none
-            .accept_recv_init_syn(&[])
+            .accept_recv_init_syn::<&ExtEntryOwned>(&[])
             .expect("absent 0x4 ext -> graceful single-link disable");
         assert!(
             accept_none.accept_init_ack().unwrap().is_none(),

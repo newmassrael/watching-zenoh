@@ -34,7 +34,7 @@
 //! `QoSLink` whose body is not `NoQoS`, so a priority-configured zenohd
 //! advertising `QoSLink` is read as `is_qos = true`, a body of `0` is read as
 //! `NoQoS`, and the z64 body is length-skipped by the generic
-//! `crate::ext_chain::decode_ext_chain` (no Init ext-chain desync). With only
+//! read of an extension chain (no Init ext-chain desync). With only
 //! `transport-qos` on, that is the whole of it and `is_qos` decides just
 //! "per-priority conduits: `Priority::NUM` vs 1". `session-extqos` adds the
 //! BODY's meaning: `qos_state_try_from_u64` reads the band and the reliability
