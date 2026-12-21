@@ -752,9 +752,6 @@ def release_command(manifest: pathlib.Path, crate: str, target: str, feature_arg
                          tool="rustc", rustc_args=(*laid_out, *options.pop("rustc_args", ())), **options)
 
 
-#: The variable the matrix's tool keeps its plans under, by `run_text.plan_key`, so a build a plan was
-#: made of is not traced again (the second build of a reproducibility pair).
-PLAN_STORE_ENV = "PICO_CMP_RUN_TEXT_STORE"
 #: The command that makes the plan of a first link: one run of wz's cells against it under the tracer.
 PACKAGE_PLAN = ("bash", str(ROOT / "scripts" / "pico-compare.sh"), "package-plan")
 
@@ -777,9 +774,9 @@ def own_plan(first: pathlib.Path, include: pathlib.Path, out: pathlib.Path, stor
         raise Refusal(why)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
-    made = runner([*PACKAGE_PLAN, "--first-link", str(first), "--include", str(include), "--out", str(out)],
-                  cwd=ROOT, env={**os.environ, PLAN_STORE_ENV: str(store)}, stdout=subprocess.PIPE,
-                  stderr=subprocess.STDOUT, text=True)
+    made = runner([*PACKAGE_PLAN, "--first-link", str(first.resolve()), "--include", str(include.resolve()),
+                   "--out", str(out.resolve()), "--store", str(store.resolve())],
+                  cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     sys.stderr.write(made.stdout or "")
     if made.returncode != 0:
         raise Refusal(f"no plan of {first.name} was made: {' '.join(PACKAGE_PLAN[1:])} exited {made.returncode}")
@@ -1159,9 +1156,9 @@ def selftest() -> int:
            patched_names('[dependencies]\nx = "1"\n[patch.crates-io]\nring = { path = "a" }\n'
                          'socket2 = { path = "b" }\n[profile.release]\nlto = "thin"\n') == {"ring", "socket2"})
     root = pathlib.Path("/w")
-    script = '"-C", "link-arg=-Wl,-T,crates/wz-capi-pico/link/run-text.ld"'
+    script = f'"-C", "link-arg=-Wl,-T,{DISCARD_UNWIND_SCRIPT}"'
     expect("a configuration's linker script is named by its absolute path, nothing else moves",
-           rendered_config(script, root) == '"-C", "link-arg=-Wl,-T,/w/crates/wz-capi-pico/link/run-text.ld"'
+           rendered_config(script, root) == f'"-C", "link-arg=-Wl,-T,/w/{DISCARD_UNWIND_SCRIPT}"'
            and rendered_config('rustflags = ["-C", "x"]', root) == 'rustflags = ["-C", "x"]')
     linux, windows = "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"
     expect("the release form is every configuration on GNU/Linux but those left out, and none elsewhere",
@@ -1278,8 +1275,8 @@ def selftest() -> int:
                made_plan == plan_out and run_text_lines(plan_out)[1] == run_text_lines(own_list)[1]
                and tuple(cmd[:3]) == PACKAGE_PLAN
                and cmd[3:] == ["--first-link", str(where / "lib.so"), "--include", str(where / "inc"), "--out",
-                               str(plan_out)]
-               and kw["env"][PLAN_STORE_ENV] == str(store) and kw["cwd"] == ROOT
+                               str(plan_out), "--store", str(store)]
+               and kw["cwd"] == ROOT
                and plan_said.getvalue() == "traced\n")
         with contextlib.redirect_stderr(io.StringIO()):
             expect("no tracer, a tool that made no plan, and a plan that lists nothing are refused, and none leaves a "

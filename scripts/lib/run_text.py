@@ -7,7 +7,7 @@ the library's link (docs/size/win-budget/rss.md section 5.4, docs/design/rss-par
 
     run_text.py trace OUT PROGRAM ARG...
     run_text.py make LIBRARY SCRIPT TRACE...
-    run_text.py check LIBRARY [SCRIPT]
+    run_text.py check LIBRARY SCRIPT
     run_text.py order SCRIPT LISTING OUT [--underscored]
     run_text.py same FIRST SECOND
     run_text.py key LIBRARY WORD...
@@ -21,7 +21,7 @@ as it is and from which the order file of a Windows one is made.
 `trace` runs PROGRAM in this process's place under callgrind, its profile written to OUT and the
 process's pid. `make` writes into SCRIPT the list of the functions of LIBRARY that the profiles say ran
 (`-` prints the figures alone; a SCRIPT that does not exist is made, one that does keeps its head).
-`check` says whether SCRIPT, the committed list when not given, still lays LIBRARY out. `order` writes to
+`check` says whether SCRIPT still lays LIBRARY out. `order` writes to
 OUT lld-link's order file (`/ORDER:@OUT`) of the functions SCRIPT lists, by the names LISTING holds: a map
 of the library's first link (`/lldmap` with `/demangle:no`), or a list of names. A 32-bit x86 link writes
 each name behind one underscore and reads an order file without it, which `--underscored` says.
@@ -152,10 +152,6 @@ LOAD_TEXT_SECTION = ".text.load"
 #: What the load section takes: crtbegin's code, by its file as the linkers' own scripts name it for its
 #: constructors (GCC's `crtbeginS.o`, compiler-rt's `clang_rt.crtbegin.o`).
 LOAD_TEXT_INPUT = "*crtbegin*.o(.text)"
-#: The list the Windows release is laid out by (`pico_windows_package.RUN_TEXT_LIST`): a GNU/Linux release is laid out
-#: by a plan of its own build (docs/design/rss-parity.md section 7.6). Its head comment is written by hand and kept,
-#: its SECTIONS statement written by `run-text`.
-RUN_TEXT_SCRIPT = ROOT / "crates" / "wz-capi-pico" / "link" / "run-text.ld"
 #: The head of a list made where there was none.
 NEW_HEAD = ("/* The functions a traced run of the library executed, laid out together by its link. Written by wz's\n"
             " * scripts/lib/run_text.py make. */\n")
@@ -993,14 +989,6 @@ def selftest() -> int:
            and refused_call(lambda: run_text_parts(body.replace("BEFORE", "AFTER")))
            and refused_call(lambda: run_text_parts(body.replace("    *crtbegin*.o(.text)\n", "")))
            and refused_call(lambda: run_text_parts(body + "/* more */\n")))
-    committed = RUN_TEXT_SCRIPT.read_text(encoding="utf-8")
-    try:
-        committed_head, committed_lines = run_text_parts(committed)
-    except Refused:
-        committed_head, committed_lines = "", None
-    expect("the committed run-text script is one run-text writes, under a head that carries the license",
-           committed_lines is not None and "SPDX-License-Identifier:" in committed_head
-           and committed_head + run_text_body(committed_lines) == committed)
     ran, placed, lines = run_text_plan({"tcp ping": {"z_put", hashed, "z_open@plt", "not_in_it"}},
                                        {"z_put": 16, hashed: 64, "z_open@plt": 8, "other": 4})
     expect("the plan keeps the traced names the library defines, places those a pattern takes, a line each",
@@ -1034,10 +1022,13 @@ def selftest() -> int:
            group_spans({"tcp ping": {"z_a", "z_t"}, "mcast pong": {"z_m", "z_a"}, "none": {"zp_other"}},
                        {"z_a": 8, "z_c": 8, "z_t": 16, "z_m": 64}, grouped[2])
            == {"tcp ping": 32, "mcast pong": 96})
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-        no_library = make_listed(ROOT / "no-such-library.so", RUN_TEXT_SCRIPT, [], lambda library: "")
-    expect("run-text refuses a library it cannot read, and writes no script",
-           no_library == 2 and RUN_TEXT_SCRIPT.read_text(encoding="utf-8") == committed)
+    with tempfile.TemporaryDirectory() as kept_dir:
+        kept = pathlib.Path(kept_dir) / "kept.ld"
+        kept.write_text("/* head */\n" + body, encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            no_library = make_listed(ROOT / "no-such-library.so", kept, [], lambda library: "")
+        expect("run-text refuses a library it cannot read, and writes no script",
+               no_library == 2 and kept.read_text(encoding="utf-8") == "/* head */\n" + body)
     expect("a traced probe's threads take valgrind's lock in the order they asked for it, so a spinning ping "
            "cannot keep it from the read task that holds its answer",
            "--fair-sched=yes" in TEXT_TRACE_TOOL)
@@ -1171,8 +1162,8 @@ def main(argv: list[str]) -> int:
         return trace(pathlib.Path(words[1]), words[2:])
     if len(words) >= 4 and words[0] == "make":
         return make(pathlib.Path(words[1]), pathlib.Path(words[2]), [pathlib.Path(w) for w in words[3:]])
-    if len(words) in (2, 3) and words[0] == "check":
-        return check(pathlib.Path(words[1]), pathlib.Path(words[2]) if len(words) == 3 else RUN_TEXT_SCRIPT)
+    if len(words) == 3 and words[0] == "check":
+        return check(pathlib.Path(words[1]), pathlib.Path(words[2]))
     if len(words) == 3 and words[0] == "same":
         return same(pathlib.Path(words[1]), pathlib.Path(words[2]))
     if len(words) >= 2 and words[0] == "key":
