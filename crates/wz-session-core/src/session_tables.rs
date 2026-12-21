@@ -1843,9 +1843,10 @@ impl KeyHold {
     ///
     /// # Safety
     /// `at` is where `row` lies ([`KeyexprRow::held_at`]), and the row stays there while it
-    /// stands and the session's tables do: the engine's table keeps its rows in place (a region,
-    /// what it was lent, or the growable policy's chunks,
-    /// [`Chunked`](crate::slot_map::Chunked)).
+    /// stands and the session's tables do: the engine's table keeps its rows apart from itself (a
+    /// region, what it was lent, or the on-use and the growable policies' pages, [`Keyexprs`]'
+    /// [`ROWS_STAY_APART`](crate::slot_map::SlotMap::ROWS_STAY_APART)), so no borrow of the tables
+    /// reaches the row but through where it lies.
     pub unsafe fn taken(row: KeyexprHandle, at: core::ptr::NonNull<KeyexprFacts>) -> Self {
         Self {
             row: Some(row),
@@ -3977,7 +3978,10 @@ pub struct KeyexprDeclared {
     /// Whether it is new, and so to be declared on every link.
     pub new: bool,
     /// Where the row lies ([`KeyexprRow::held_at`]), read where the hold was taken, so a holder
-    /// names its row with no second look at the table ([`KeyHold::taken`]).
+    /// names its row with no second look at the table ([`KeyHold::taken`]). It reaches the row past
+    /// the tables' borrow only where they keep their rows apart from themselves ([`Keyexprs`]'
+    /// [`ROWS_STAY_APART`](crate::slot_map::SlotMap::ROWS_STAY_APART)); a fixed table's row lies in
+    /// the tables, and the address reaches it only until they are next borrowed to change.
     pub at: core::ptr::NonNull<KeyexprFacts>,
 }
 
@@ -5725,6 +5729,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub unsafe fn row_held<'c>(
         at: core::ptr::NonNull<KeyexprFacts>,
     ) -> KeyexprHeld<'c, P::Key, P::KeyLen> {
+        const {
+            assert!(
+                Keyexprs::<P>::ROWS_STAY_APART,
+                "a declaration's row read at its address with no lock of the session lies out of every &mut of the tables: apart from them"
+            );
+        }
         KeyexprHeld {
             head: at.cast(),
             kind: core::marker::PhantomData,

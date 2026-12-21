@@ -943,11 +943,12 @@ fn a_key_expression_declared_twice_is_held_twice_and_retracted_by_its_last_holde
 
 /// A declaration names where the row its hold was taken in lies, a new row's and one held again
 /// alike, so a holder names its row with no second look at the table, and reads the facts, the key
-/// and its length there. Turned red by another row's place, a hold not taken on the count there, or
-/// a head that no longer leads its row.
+/// and its length there, on tables that keep their rows apart from themselves as an engine's do.
+/// Turned red by another row's place, a hold not taken on the count there, or a head that no longer
+/// leads its row.
 #[test]
 fn a_key_expression_declaration_names_its_row() {
-    let mut tables = of_build::<Calls>();
+    let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
     let first = tables.declare_keyexpr("demo/").unwrap();
     let again = tables.declare_keyexpr("demo/").unwrap();
     let row = tables
@@ -963,8 +964,13 @@ fn a_key_expression_declaration_names_its_row() {
         ),
         "the facts a holder reads lie at the head its slot keeps"
     );
-    // SAFETY: the row stands, held by both declarations, and nothing was put in the table since.
-    let (facts, held) = unsafe { (first.at.as_ref(), Tables::row_held(again.at)) };
+    // SAFETY: the row stands, held by both declarations, apart from the tables.
+    let (facts, held) = unsafe {
+        (
+            first.at.as_ref(),
+            SessionTables::<Calls, crate::bounded::Region>::row_held(again.at),
+        )
+    };
     assert_eq!(facts.count().holds(), 2, "both holds taken on its count");
     assert_eq!(held.key(), "demo/", "its key is read at its address");
     assert_eq!(
@@ -972,6 +978,108 @@ fn a_key_expression_declaration_names_its_row() {
         "demo/".len(),
         "and how much it covers"
     );
+}
+
+/// The session a hold of these tests is given back to: it counts the holds that reach it, each the
+/// last of its declaration, which the tables let go of.
+#[derive(Default)]
+struct GivenBack(core::sync::atomic::AtomicUsize);
+
+impl KeyHolds for GivenBack {
+    fn release_keyexpr(&self, _: KeyexprHandle) {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn declared_prefix(&self, _: KeyexprHandle, _: &str) -> Option<(ExprId, usize)> {
+        None
+    }
+}
+
+/// A hold of a declaration in `tables`, and the facts it reads where its row lies, kept while the
+/// tables change: the declaration held again, a declaration put in the next slot, a walk that takes
+/// and gives back a hold on both rows by the tables' own borrows, and a copy of the hold counted at
+/// the row with no borrow of the tables. The hold then reads its id, its count and its key where its
+/// row lies, and gives itself back there.
+fn a_hold_kept_across_the_tables_writes<P: crate::bounded::Storage>(
+    tables: &mut SessionTables<Calls, P>,
+) {
+    let first = tables.declare_keyexpr("demo/held").unwrap();
+    // SAFETY: the tables keep their rows apart from themselves (`row_held` below refuses tables
+    // that do not), so the row stays where it was put while a hold counts it.
+    let hold = unsafe { KeyHold::taken(first.handle, first.at) };
+    // SAFETY: the tables stand for the test, and the hold counts the row until its facts are last
+    // read.
+    let facts = unsafe { hold.head() }.expect("a hold the tables placed");
+    let again = tables.declare_keyexpr("demo/held").unwrap();
+    assert_eq!((again.handle, again.at), (first.handle, first.at));
+    let other = tables.declare_keyexpr("demo/other").unwrap();
+    assert_ne!(
+        other.at, first.at,
+        "CONTROL: the next declaration has a row of its own"
+    );
+    let mut walked: Vec<KeyexprHandle> = tables
+        .keyexpr_rows()
+        .map(|(handle, row)| {
+            assert_eq!(row.count().retain(handle), Ok(()), "a standing declaration");
+            handle
+        })
+        .collect();
+    walked.sort_by_key(|handle| handle.to_bits());
+    let mut both = [first.handle, other.handle];
+    both.sort_by_key(|handle| handle.to_bits());
+    assert_eq!(walked, both, "one walk touched both rows");
+    for (handle, row) in tables.keyexpr_rows() {
+        assert!(row.count().release_shared(handle), "the walk's own hold");
+    }
+    // SAFETY: as `hold`'s: a copy counted where the row lies.
+    let copied = unsafe { KeyexprFacts::count_at(first.at) }.retain(first.handle);
+    assert_eq!(copied, Ok(()), "room for a copy");
+    // SAFETY: as `hold`'s.
+    let copy = unsafe { KeyHold::taken(first.handle, first.at) };
+    assert_eq!(facts.id(), first.id, "the id read where the row lies");
+    assert_eq!(
+        facts.count().holds(),
+        3,
+        "the hold, the declaration held again and the copy"
+    );
+    // SAFETY: the tables stand and the hold counts the row.
+    assert_eq!(unsafe { hold.mapping_id() }, first.id);
+    // SAFETY: as above.
+    let held = unsafe { SessionTables::<Calls, P>::row_held(first.at) };
+    assert_eq!(held.key(), "demo/held", "the key read at the row's address");
+    let session = GivenBack::default();
+    copy.release(&session);
+    hold.release(&session);
+    assert_eq!(
+        session.0.load(core::sync::atomic::Ordering::Relaxed),
+        0,
+        "neither was the last hold, so neither reached the session"
+    );
+    assert_eq!(facts.count().holds(), 1, "both given back at the row");
+    assert_eq!(tables.undeclare_keyexpr(again.handle), Some(first.id));
+    assert_eq!(tables.undeclare_keyexpr(other.handle), Some(other.id));
+    assert!(tables.keyexprs().is_empty());
+}
+
+/// A hold kept while the tables of the region policy change reads its facts and its key and gives
+/// itself back where its row lies: the tables an engine of the cooperative build lays out. Turned
+/// red by a row put, held, walked or counted through a borrow that reaches the held row's head
+/// (an exclusive borrow of the row's slot, or of every slot of its column), which the interpreter
+/// reads as the end of what the hold's address reaches, or by a hold counted at another place.
+#[test]
+fn a_hold_kept_across_a_region_tables_writes_reads_where_its_row_lies() {
+    let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+    a_hold_kept_across_the_tables_writes(&mut tables);
+}
+
+/// [`a_hold_kept_across_a_region_tables_writes_reads_where_its_row_lies`] on tables of the
+/// growable policy, whose rows lie in pages only ever added: the tables of the engine of the
+/// growable build.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_hold_kept_across_a_growable_tables_writes_reads_where_its_row_lies() {
+    let mut tables = SessionTables::<Calls, crate::bounded::Heap>::new();
+    a_hold_kept_across_the_tables_writes(&mut tables);
 }
 
 /// A hold taken for a copied holder keeps the declaration until that holder lets go too; a handle
@@ -12183,9 +12291,14 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     let declared: Vec<DeclaredEntity> = asks
         .into_iter()
         .map(|ask| {
-            tables
+            let declared = tables
                 .declare_entity("demo/e", KeyForm::default(), ask)
-                .unwrap()
+                .unwrap();
+            // SAFETY: the row the loan lies in stands, and the tables were not borrowed since it was
+            // put: a fixed table's row is reached by its address only until they are next borrowed
+            // to change.
+            assert_eq!(unsafe { KeyLoan::lent_text(declared.loan) }, "demo/e");
+            declared
         })
         .collect();
     assert_eq!(
@@ -12204,8 +12317,6 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     );
     for d in &declared {
         assert_eq!(tables.entity_of(d.row).map(|(id, _)| id), Some(d.id));
-        // SAFETY: the row the loan lies in stands.
-        assert_eq!(unsafe { KeyLoan::lent_text(d.loan) }, "demo/e");
     }
     let mut fixed = SessionTables::<Calls, Static>::new();
     let long = "k".repeat(caps::MAX_KEYEXPR_BYTES + 1);
@@ -14437,8 +14548,10 @@ fn a_declarations_facts_are_read_at_its_counts_address() {
             core::ptr::from_ref(row.head().facts()).cast::<u8>(),
             "the count is the first of the facts"
         );
-        // SAFETY: the row stands for the read.
-        let facts = unsafe { declared.at.as_ref() };
+        // SAFETY: the row stands for the read, at the address the declaration named, reached by
+        // the tables' borrow that reads it: a fixed table's row is reached by an address taken in an
+        // earlier borrow only until the tables are next borrowed to change.
+        let facts = unsafe { row.held_at().as_ref() };
         assert_eq!(facts.id(), declared.id);
         assert!(facts.links() == row.links());
         assert_eq!(facts.count().holds(), 1);

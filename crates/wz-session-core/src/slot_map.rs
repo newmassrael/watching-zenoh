@@ -1282,8 +1282,16 @@ fn place_in(base: *const u8, len: usize, at: usize, stride: usize) -> Option<usi
 
 /// The column a slot map of a policy whose tables keep their rows themselves keeps its rows in
 /// ([`OwnSlots`]): grown by one row at its end, its rows found by where they lie ([`RowLayout`]). A
-/// row stays where it was put while it stands, so a holder may reach it by its address.
+/// row stays where it was put while it stands; a holder reaches it by its address past the table's
+/// borrow only where the column keeps its rows apart from itself ([`Self::ROWS_STAY_APART`]).
 pub trait RowColumn<T> {
+    /// Whether the rows lie apart from the column, behind a pointer, where none moves while it
+    /// stands: no borrow of the table then reaches a row but through that pointer, so an address a
+    /// holder took of a row in one borrow still reaches it in the next. A column that keeps its rows
+    /// in itself is reached whole by every `&mut` of what holds it, which ends what an address taken
+    /// in an earlier borrow may reach.
+    const ROWS_STAY_APART: bool;
+
     /// A column of no rows.
     fn empty() -> Self;
 
@@ -1318,6 +1326,9 @@ pub trait RowColumn<T> {
 // A sequence of a policy that never moves an element to make room: a fixed buffer, or what it was
 // lent.
 impl<T, const N: usize, P: SeqsGrow> RowColumn<T> for BoundedVec<T, N, P> {
+    // The fixed buffer lies in the table; what was lent lies in its set's block.
+    const ROWS_STAY_APART: bool = P::ROWS_STAY_APART;
+
     fn empty() -> Self {
         Self::default()
     }
@@ -1348,6 +1359,8 @@ impl<T, const N: usize, P: SeqsGrow> RowColumn<T> for BoundedVec<T, N, P> {
 // The on-use policy's rows: pages taken as a row first reaches each, read through their list.
 #[cfg(feature = "alloc")]
 impl<T, const N: usize> RowColumn<T> for crate::on_use::PagedRows<T, N> {
+    const ROWS_STAY_APART: bool = true;
+
     fn empty() -> Self {
         Self::counted(N)
     }
@@ -1451,6 +1464,8 @@ impl<T> Drop for Chunked<T> {
 
 #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl<T> RowColumn<T> for Chunked<T> {
+    const ROWS_STAY_APART: bool = true;
+
     fn empty() -> Self {
         Self {
             pages: alloc::vec::Vec::new(),
@@ -1550,6 +1565,8 @@ impl<T> HeapRowsRefused<T> {
 
 #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
 impl<T> RowColumn<T> for HeapRowsRefused<T> {
+    const ROWS_STAY_APART: bool = false;
+
     fn empty() -> Self {
         Self::MADE
     }
@@ -1688,6 +1705,11 @@ pub trait SlotColumns<C> {
     /// See [`Self::META_AT`].
     const ROWS_AT: usize;
 
+    /// Whether the rows lie apart from the columns, where none moves while it stands
+    /// ([`RowColumn::ROWS_STAY_APART`]): in the block their set lends them, or behind the column's
+    /// own pointer.
+    const ROWS_STAY_APART: bool;
+
     /// Whether the columns keep how far their rows are committed beside the rows' span
     /// (`LATE_AFTER_ROWS`): those whose rows their set lends.
     #[cfg(feature = "commit-rows")]
@@ -1823,6 +1845,7 @@ impl<C: SlotCell, const N: usize, P: SeqsGrow, R: RowColumn<C>> SlotColumns<C>
     type Layout = R::Layout;
     const META_AT: usize = core::mem::offset_of!(Self, meta);
     const ROWS_AT: usize = core::mem::offset_of!(Self, rows);
+    const ROWS_STAY_APART: bool = R::ROWS_STAY_APART;
 
     fn empty() -> Self {
         Self {
@@ -2000,6 +2023,7 @@ impl<C, const N: usize> SlotColumns<C> for SpanSlots<C, N> {
         core::mem::offset_of!(Self, cols) + core::mem::offset_of!(SpanCols, meta);
     const ROWS_AT: usize =
         core::mem::offset_of!(Self, cols) + core::mem::offset_of!(SpanCols, rows);
+    const ROWS_STAY_APART: bool = true;
     #[cfg(feature = "commit-rows")]
     const LATE: bool = true;
 
@@ -2347,6 +2371,12 @@ impl<K, T, const N: usize, P: Storage, H: SlotHead> SlotMap<K, T, N, P, H> {
     /// The bytes of one cell of the rows' column ([`RowCell`]), which are also the stride between
     /// two.
     const STRIDE: usize = core::mem::size_of::<RowCell<H, T>>();
+
+    /// Whether the table's rows lie apart from it, where none moves while it stands
+    /// ([`SlotColumns::ROWS_STAY_APART`]): what a holder that keeps the address of a row or of its
+    /// head past the table's borrow ([`SlotsRef::get_headed`], [`Vacant::head`]) needs of its policy.
+    pub const ROWS_STAY_APART: bool =
+        <P::SlotColumns<RowCell<H, T>, N> as SlotColumns<RowCell<H, T>>>::ROWS_STAY_APART;
 
     /// A table of no rows, holding at most `N` on a policy that enforces its capacity and at most
     /// [`MAX_SLOTS`] on the growable one. On the lent and the region policies a table its set lent
