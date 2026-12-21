@@ -2823,6 +2823,9 @@ mod asked {
         EngineHold<Session<AppLinks<E>, C>>: wz_capi_port::EngineHolder,
         <EngineHold<Session<AppLinks<E>, C>> as wz_capi_port::EngineHolder>::Handle: 'static,
     {
+        // The port's method: the session's own is not reached for every source and clock.
+        use wz_capi_port::SessionApi as _;
+
         engine
             .declare_entity_on_wire(
                 keyexpr,
