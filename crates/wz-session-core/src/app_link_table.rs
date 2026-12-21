@@ -67,7 +67,7 @@ use crate::duty_outbox::DutyOutbox;
 use crate::limit_binding::Quota;
 use crate::text_out::TextOut as _;
 use rows::{Mark, Place, Rows};
-pub(crate) use rows::{ReadyWord, Retired, RunKeep};
+pub(crate) use rows::{MarkedIn, ReadyWord, Retired, RunKeep};
 
 /// The id every link's machine is built under (SCE ADR 0045: the host gives a machine its id). A
 /// constant, so the generated constructor never refuses it.
@@ -1791,6 +1791,12 @@ impl AppLinkTable {
         self.rows.ready_of(lender)
     }
 
+    /// Where the rows of the heap are marked while their links have something to read, the first
+    /// [`u32::BITS`] of them: the word stays where it is for as long as the table does.
+    pub(crate) fn heap_ready_word(&self) -> NonNull<ReadyWord> {
+        self.rows.heap_ready()
+    }
+
     /// The rows the table holds in storage sessions lent it (`Self::lend_rows`), free and held
     /// alike: none once every lender has withdrawn its own.
     pub fn lent_rows(&self) -> usize {
@@ -1977,7 +1983,7 @@ impl AppLinkTable {
         row.link.reset(kind, queue);
         row.link.rows_of = lender;
         // What the row's last link left marked is not the new one's, which has nothing to read.
-        Mark::of(lender.and_then(|lender| self.rows.ready_of(lender)), handle).lower();
+        Mark::of(self.rows.word_of(lender, handle), handle).lower();
         Some(handle)
     }
 
