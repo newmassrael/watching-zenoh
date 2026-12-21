@@ -34,6 +34,11 @@ pub(super) fn drain_us() -> u64 {
 /// `keeps` says. A lane of its link holds one batch, as a link of the arena does whatever its queue
 /// says, so a blocking send finds no room where a link has lanes of its own (`link-pipeline`) too.
 pub(super) fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) {
+    opened_holding(sim, keeps, false)
+}
+
+/// [`opened`], the replies of an answer held for its Final as `holds` says.
+fn opened_holding(sim: &Sim, keeps: bool, holds: bool) -> (StandIn, EngineHold<IpEngine>) {
     let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let base = sim.config();
     let client = sim.open_ip(
@@ -43,6 +48,7 @@ pub(super) fn opened(sim: &Sim, keeps: bool) -> (StandIn, EngineHold<IpEngine>) 
                 wait_before_close_us: WAIT_US,
                 no_progress_us: None,
                 expiry_keeps_session: keeps,
+                replies_with_final: holds,
                 batching: false,
                 sizes: [1; wz_session_core::qos::Priority::NUM],
                 ..config.tx_queue
@@ -160,6 +166,261 @@ fn a_peer_that_reads_nothing_holds_the_read_no_longer_than_a_blocking_sends_wait
     }
 }
 
+/// The answers one callback makes to a query whose link takes nothing while the first are made.
+struct Answers {
+    replies: usize,
+    /// The reply the stream takes bytes again before.
+    room_at: usize,
+    /// The payload of the first reply, and of each after it.
+    lens: (usize, usize),
+    /// Each is an Err of the query.
+    errs: bool,
+    /// The stream takes one write first: the first fragment of a reply longer than a batch.
+    one_write: bool,
+}
+
+/// No get ends as answered while a reply its queryable was answered `Ok` for is missing: the
+/// stream takes nothing while the first answers are made, each a message its whole wait lets go of,
+/// and takes all again before the rest, whose Final then leaves. Each answer its link let go of is
+/// refused to the callback in the call that makes it, a reply, an Err and a reply cut after its
+/// first fragment alike, and each after it is heard, though the numbers of the lost are never seen.
+/// CONTROL: an answer was lost. Turned red by an answer its link let go of answered `Ok` with the
+/// Final sent behind it.
+#[test]
+fn no_final_follows_a_lost_reply_answered_as_sent() {
+    let long = 2 * usize::from(super::client_config().batch_size) + 100;
+    let small = Answers {
+        replies: 3,
+        room_at: 1,
+        lens: (64, 64),
+        errs: false,
+        one_write: false,
+    };
+    for case in [
+        Answers {
+            errs: true,
+            ..small
+        },
+        Answers {
+            lens: (long, 64),
+            one_write: true,
+            ..small
+        },
+        // More than a batch together.
+        Answers {
+            replies: 200,
+            room_at: 130,
+            lens: (1024, 1024),
+            ..small
+        },
+        small,
+    ] {
+        answered_through_a_loss(&case);
+    }
+}
+
+fn answered_through_a_loss(case: &Answers) {
+    use wz_session_core::query_sink::{ErrParts, ReplyError, ReplyFrom};
+    let Answers {
+        replies,
+        room_at,
+        lens,
+        errs,
+        one_write,
+    } = *case;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, client) = opened(&sim, true);
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+        let into = made.clone();
+        declare(&client, "demo/lost/**", move |engine, query, row| {
+            for n in 0..replies {
+                if n == room_at {
+                    room_again(STAND_IN_AT);
+                }
+                let payload = vec![0x5a; if n == 0 { lens.0 } else { lens.1 }];
+                let answer = if errs {
+                    let err = ErrParts::new(None, None, &payload);
+                    engine.reply_query(row, query.keyexpr, &err.into(), ReplyFrom::default())
+                } else {
+                    reply_own(engine, query, row, &payload)
+                };
+                into.lock().unwrap().push(answer);
+            }
+        });
+        sim.rest(&client);
+        sim.withhold_room(STAND_IN_AT);
+        if one_write {
+            super::sim::room_for_one_write(STAND_IN_AT);
+        }
+        router.send(Command::Query(70, "demo/lost/a"));
+        sim.steps_until(&client, 0, "every reply to be made", || {
+            made.lock().unwrap().len() == replies
+        });
+        sim.rest(&client);
+        assert!(!SessionDrive::is_closed(&*client), "the session is kept");
+        let made = made.lock().unwrap().clone();
+        let (heard, finals) = router.seen(|s| {
+            let of = |kind: &str| s.answers.iter().filter(|a| **a == kind).count();
+            (of("reply"), of("final"))
+        });
+        assert!(heard < replies, "CONTROL: an answer was lost");
+        let told = made.iter().filter(|answer| answer.is_ok()).count();
+        assert_eq!(
+            (heard, finals),
+            (told, 1),
+            "{replies} answers of {lens:?} B: the answers told as sent, and the Final"
+        );
+        let lost = Err(ReplyError::NoRoom);
+        assert!(
+            made.iter().take(room_at).all(|answer| *answer == lost),
+            "each made while the link took nothing is refused: {made:?}"
+        );
+    });
+}
+
+/// What becomes of one answer whose replies are held for its Final.
+#[cfg(feature = "query-replies-with-final")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loses {
+    /// Nothing: the stream takes every byte.
+    Nothing,
+    /// The one frame of it, as the hold ends.
+    AtTheEnd,
+    /// A frame a reply filled, the stream taking bytes again before the last reply.
+    AFullFrame,
+    /// The open frame, which a put made between two replies sends ahead of itself, the stream
+    /// taking bytes again before the reply after it.
+    BeforeAPut,
+}
+
+/// Where the replies of an answer are held for its Final, a held frame its link let go of carried
+/// replies already told as sent: the query is then ended with no Final, so its requester never takes
+/// a short answer for a whole one, and each reply after the loss is refused, one made later of a kept
+/// query among them. The query after it is answered whole. CONTROL: an answer that loses nothing is
+/// heard whole, its Final after it. Turned red by a Final sent behind a lost frame, by a reply
+/// taken after one, or by a mark that outlives the query.
+#[cfg(feature = "query-replies-with-final")]
+#[test]
+fn no_final_follows_a_held_reply_that_was_lost() {
+    for (loses, keeps_query) in [
+        (Loses::Nothing, false),
+        (Loses::Nothing, true),
+        (Loses::AtTheEnd, false),
+        (Loses::AtTheEnd, true),
+        (Loses::AFullFrame, false),
+        (Loses::BeforeAPut, false),
+        (Loses::BeforeAPut, true),
+    ] {
+        each_seed(|_| held_through_a_loss(loses, keeps_query));
+    }
+}
+
+#[cfg(feature = "query-replies-with-final")]
+fn held_through_a_loss(loses: Loses, keeps_query: bool) {
+    use wz_capi_port::{QueryRow, WireKey};
+    use wz_session_core::publish_options::PublishOptions;
+    use wz_session_core::query_sink::{AnswerParts, ReplyError, ReplyFrom};
+    let batch = usize::from(super::client_config().batch_size);
+    // More than one batch together where a reply is to fill one, none of them a chain of its own.
+    let (replies, len) = match loses {
+        Loses::AFullFrame => (batch / 256 + 4, 256),
+        _ => (3, 64),
+    };
+    let sim = Sim::new(1);
+    let (router, client) = opened_holding(&sim, true, true);
+    let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+    let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+    let (into, slot) = (made.clone(), kept.clone());
+    declare(&client, "demo/held/**", move |engine, query, row| {
+        if keeps_query {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        }
+        for n in 0..replies {
+            if loses == Loses::BeforeAPut && n == 1 {
+                let _ = engine.publish_on_wire_all(
+                    "demo/beside",
+                    &WireKey::literal(),
+                    b"beside",
+                    &PublishOptions::put().with_congestion_control(CongestionControl::Block),
+                );
+            }
+            if (loses == Loses::BeforeAPut && n == 1)
+                || (loses == Loses::AFullFrame && n + 1 == replies)
+            {
+                room_again(STAND_IN_AT);
+            }
+            let answer = reply_own(engine, query, row, &vec![0x5a; len]);
+            into.lock().unwrap().push(answer);
+        }
+    });
+    sim.rest(&client);
+    if loses != Loses::Nothing {
+        sim.withhold_room(STAND_IN_AT);
+    }
+    router.send(Command::Query(70, "demo/held/a"));
+    sim.steps_until(&client, 0, "every reply to be made", || {
+        made.lock().unwrap().len() == replies
+    });
+    sim.rest(&client);
+    sim.give_room(STAND_IN_AT);
+    if let Some(row) = kept.lock().unwrap().take() {
+        let key = "demo/held/a";
+        let late = client.reply_query(
+            row,
+            key,
+            &AnswerParts::keyed(key, b"late").into(),
+            ReplyFrom::default(),
+        );
+        made.lock().unwrap().push(late);
+        client.release_query(row);
+    }
+    sim.rest(&client);
+    assert!(!SessionDrive::is_closed(&*client), "the session is kept");
+    let heard = |of: u32| {
+        router.seen(|s| {
+            let count = |kind: &str| {
+                s.answers
+                    .iter()
+                    .zip(&s.answer_ids)
+                    .filter(|(answer, id)| **answer == kind && **id == of)
+                    .count()
+            };
+            (count("reply"), count("final"))
+        })
+    };
+    let made = made.lock().unwrap().clone();
+    let told = made.iter().filter(|answer| answer.is_ok()).count();
+    let what = format!("{loses:?}, kept: {keeps_query}: {made:?}");
+    if loses == Loses::Nothing {
+        assert_eq!(told, made.len(), "CONTROL: {what}");
+        assert_eq!(heard(70), (told, 1), "CONTROL: {what}");
+    } else {
+        assert!(
+            heard(70).0 < told,
+            "CONTROL: a reply told as sent was lost: {what}"
+        );
+        assert_eq!(heard(70).1, 0, "no Final: {what}");
+        let lost = Err(ReplyError::NoRoom);
+        let last = made.last().copied();
+        if loses == Loses::AtTheEnd && !keeps_query {
+            assert_eq!(told, replies, "CONTROL: each joined the one frame: {what}");
+        } else {
+            assert_eq!(last, Some(lost), "a reply after the loss: {what}");
+        }
+    }
+    // Whole again, and the put of its own that loses nothing this time is not the answer's.
+    let before = router.seen(|s| s.answers.len());
+    router.send(Command::Query(71, "demo/held/b"));
+    sim.rest(&client);
+    if let Some(row) = kept.lock().unwrap().take() {
+        client.release_query(row);
+        sim.rest(&client);
+    }
+    assert!(router.seen(|s| s.answers.len()) > before, "{what}");
+    assert_eq!(heard(71), (replies, 1), "the query after it: {what}");
+}
+
 /// While a program's blocking put waits for its link's room, the session's own lock is free, so
 /// the read of the session's other links goes on. CONTROL: the put waited. Turned red by a put
 /// that waits with the session held.
@@ -257,13 +518,13 @@ fn a_blocking_put_waits_for_room_in_its_call_no_longer_than_the_bound() {
 /// A peer that asks and then reads nothing costs the session's other peer no more than one wait:
 /// the answers behind the first find the stream that took nothing since and wait for none, so the
 /// session's KeepAlive reaches the other peer within the lease. CONTROL: an answer waited its whole
-/// wait, and a wait made for each answer would pass the lease; the link stands, as the expiry policy
-/// keeps it. Turned red by a wait made again on a stream that took nothing since.
+/// wait (`SessionLinkActions::blocking_wait_us`), and a wait made for each answer would pass the lease; the link
+/// stands, as the expiry policy keeps it. Turned red by a wait made again on a stream that took
+/// nothing since.
 #[cfg(all(feature = "listen", not(wz_runtime_link_owes)))]
 #[test]
 fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
     use super::sim::{Sim, SESSION_HOST};
-    use wz_session_core::session_init_params::WAIT_BEFORE_CLOSE_US;
     /// The peer beside the one at [`STAND_IN_AT`], which asks nothing.
     const BESIDE_AT: std::net::SocketAddr = std::net::SocketAddr::new(
         std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
@@ -272,11 +533,14 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
     const QUERIES: u8 = 2;
     /// How far the clock moves at a step.
     const STEP_MS: u32 = 100;
-    let lease_us = super::client_config().lease_ms * 1_000;
-    assert!(
-        2 * u64::from(QUERIES) * WAIT_BEFORE_CLOSE_US > lease_us,
-        "CONTROL"
-    );
+    let config = super::client_config();
+    let lease_us = config.lease_ms * 1_000;
+    // The wait an answer has on a link held for the session's lease (`SessionLinkActions::blocking_wait_us`).
+    let wait_us = config
+        .tx_queue
+        .wait_before_close_us
+        .min(config.keep_alive.lease_left_us(config.lease_ms));
+    assert!(2 * u64::from(QUERIES) * wait_us > lease_us, "CONTROL");
     each_seed(|seed| {
         let sim = Sim::new(seed);
         sim.record_writes_from(SESSION_HOST);
@@ -309,10 +573,7 @@ fn a_peer_that_reads_nothing_leaves_the_sessions_other_peer_its_keep_alives() {
             QUERIES,
             "CONTROL: every query is handed"
         );
-        assert!(
-            silent_us >= WAIT_BEFORE_CLOSE_US,
-            "CONTROL: an answer waited"
-        );
+        assert!(silent_us >= wait_us, "CONTROL: an answer waited");
         assert!(
             silent_us < lease_us,
             "the other peer heard nothing for {silent_us} us (seed {seed:#x})"

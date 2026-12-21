@@ -1,11 +1,16 @@
 title = "the bodies of an owed write that the images still hold"
 design = "docs/size/steps/links-pico.md"
 section = "8"
-status = "not-started"
+status = "branch"
+branch = "links-2b-1221"
+change = "Iaf728b3bb76f321069f822d88fc1baa32f294ebe"
 families = ["links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-owner-1218"
 # Their sum at 021d48e2d3 is 1,137 nostd and 1,222 api; a part of it moves into the bodies that stay.
 estimate = [400, 1000]
+# Step 1 by scripts/size-verdict.sh at ad8ed2a56c against its merge base daa905e1a1, with LNK-2a, LNK-2
+# and the owed reply fix below it, RAM 0 in each; the bodies of the step left both images (section 8).
+measured = ["nostd=-1416", "pdef=-2192", "api=-2384", "ship=-2640"]
 deletes = ["StreamFlow::write_owed", "StreamFlow::tx_slot_abort", "StreamFlow::end_for_failed_write", "LinkBody::send_blocking", "LinkBody::tx_last", "TxRegion::lend", "TxRegion::slotted", "TxRegion::discard", "net::poll_writable"]
 after = ["LNK-2"]

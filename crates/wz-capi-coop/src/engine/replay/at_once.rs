@@ -37,9 +37,9 @@ use wz_session_core::link_restriction::RowLinks;
 use wz_session_core::session_tables::told::Telling;
 use wz_session_core::session_tables::DeclaredRow;
 
-#[cfg(not(wz_in_place))]
-use super::super::{blocking_wait_us, LinkSessionOf, SinkOf, Timing};
 use super::super::{link_sets, tables, CoopLinks, CoopTables, EngineState};
+#[cfg(not(wz_in_place))]
+use super::super::{LinkSessionOf, SinkOf, Timing};
 #[cfg(not(wz_in_place))]
 use super::SendTo;
 use super::{Delta, Legs, OwedSend, PushId, TurnEnd};
@@ -201,17 +201,8 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
             return Sent::Took;
         }
         let now_us = core.now_us();
-        let config = &core.engine.config;
-        let due_us = *due_us.get_or_insert_with(|| {
-            #[cfg(feature = "link-times")]
-            if let Some(wait_us) = wire.actions.stated_send_wait_us() {
-                return now_us.saturating_add(wait_us);
-            }
-            now_us.saturating_add(blocking_wait_us(
-                config.tx_queue.wait_before_close_us,
-                config.lease_ms,
-            ))
-        });
+        let due_us =
+            *due_us.get_or_insert_with(|| now_us.saturating_add(wire.actions.blocking_wait_us()));
         let left_us = due_us.saturating_sub(now_us);
         if left_us == 0 {
             core.engine.transport.links.abort_link(&core.faces, at);

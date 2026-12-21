@@ -2207,7 +2207,7 @@ pub struct StreamFlow<P: PlacedSockets, C: CellFlag = Cell<bool>> {
     tx: TxHalf<C>,
     /// The failure the socket reported first, kept for the deploy to report. Once it holds one,
     /// the link writes nothing more (`Self::unwritable`), while its receive reads what the stream
-    /// still holds, and ends the link once it holds nothing more (`Self::end_for_failed_write`).
+    /// still holds, and ends the link once it holds nothing more (`Self::receive`).
     /// A datagram socket's failure, of a receive or of a send after which it sends no more, is
     /// kept here alike, and its link's loss read from it (`Self::lost`).
     error: FirstError<SocketFault>,
@@ -3651,18 +3651,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                                 continue;
                             }
                         }
-                        // Nothing was added to the part of a batch the front found. A stream that
-                        // failed a write has handed over all it holds, and the link ends.
-                        Ok(None) => {
-                            if self.error.held() {
-                                self.end_for_failed_write();
-                                break None;
+                        // Nothing was added to the part of a batch the front found, or the read
+                        // failed. A stream that failed a write has handed over all it holds, and
+                        // the link ends for its first failure, as it does for a failed read.
+                        read => {
+                            if let Err(e) = read {
+                                self.error.set(e);
                             }
-                            break Some(unit);
-                        }
-                        Err(e) => {
-                            self.error.set(e);
-                            self.end(e.cause());
+                            let Some(first) = self.error.get() else {
+                                break Some(unit);
+                            };
+                            self.end(first.cause());
                             break None;
                         }
                     }
@@ -4001,29 +4000,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     /// The stream failed a write with `error`: the link writes nothing more and what was published
     /// is dropped unwritten. The failure is kept and REPORTED, not swallowed, as the link's cause
-    /// once its receive has read what the stream still holds (`Self::end_for_failed_write`).
+    /// once its receive has read what the stream still holds (`Self::receive`).
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
         self.error.set(error);
         self.discard(tx);
     }
 
     /// Whether the link's stream failed a write and the link stands: its receive has yet to hand
-    /// over what the stream holds and end it (`Self::end_for_failed_write`). A failed read ends
+    /// over what the stream holds and end it (`Self::receive`). A failed read ends
     /// the link where it fails, so this is a write's failure.
     #[cfg(feature = "keeps-rest")]
     fn owes_its_end(&self) -> bool {
         self.stream()
             .is_some_and(|state| self.error.held() && !state.lost.gone())
-    }
-
-    /// End the link for the write its stream failed: asked by the receive once the stream holds
-    /// nothing more for it. Out of line and cold: a link meets it once, at its end.
-    #[cold]
-    #[inline(never)]
-    fn end_for_failed_write(&self) {
-        if let Some(first) = self.error.get() {
-            self.end(first.cause());
-        }
     }
 
     // A sender that asks for room is answered past the frames the link promised

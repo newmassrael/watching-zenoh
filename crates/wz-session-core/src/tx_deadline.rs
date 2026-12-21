@@ -426,6 +426,15 @@ impl PushDeadline {
         }
     }
 
+    /// This deadline with its whole wait no longer than `bound_us`: a message that may not be
+    /// dropped waits no longer than what the lease of its link leaves the link's KeepAlive
+    /// (`SessionLinkActions::lease_left_us`).
+    #[must_use]
+    pub fn within_us(mut self, bound_us: u64) -> Self {
+        self.left_us = self.left_us.min(bound_us);
+        self
+    }
+
     /// How long the message may still wait for room: what is left of its total wait, and, under
     /// the `tx-no-progress-deadline` policy, no more than what is left of its window. Zero once
     /// either is spent.
