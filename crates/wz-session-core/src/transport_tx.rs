@@ -318,7 +318,9 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// upstream's `LinkStats` pair). A write it REFUSED reached no wire: it charges `n_dropped`
     /// and leaves `bytes` and `t_msgs` alone, and upstream's registry has no family for a
     /// driver's refusal. One write is one transport message in this tree (the `crate::stats`
-    /// module docs on `t_msgs`); the bytes travel with a drop because `StatDrop` takes both.
+    /// module docs on `t_msgs`); the bytes travel with a drop because `StatDrop` takes both. A
+    /// group's frame let go for want of room is not charged here but by its sender
+    /// (`Self::told`), so one message is one drop.
     #[cfg(feature = "transport-stats")]
     #[inline]
     pub(crate) fn count_wire(
@@ -349,9 +351,11 @@ impl<R: SessionRuntime> TransportTx<R> {
     /// single seam every send of a session funnels through (the reliability-routed data send and
     /// the per-link keepalive and close), so every TX path stamps the link it actually used.
     ///
-    /// Whether the link wrote the frame, or `None` where a frame in `lent` could not begin yet
+    /// What the link made of the frame, or `None` where a frame in `lent` could not begin yet
     /// ([`crate::tx_lease::TxLease::offer`]), the slot still the lease's, or one handed over as
     /// bytes to begin only now ([`Handover::Offered`]) could not: nothing of it read or counted.
+    /// Where the sender's place gives up a frame let go for want of room (`gives_up_room`), that
+    /// frame is its sender's to count ([`Self::told`]).
     ///
     /// R311y516 — the establishment codecs are ROLE-CONJOINED: both funnels into this seam are
     /// themselves role-gated, so an establishment codec with neither unicast role reaches it from
@@ -360,6 +364,9 @@ impl<R: SessionRuntime> TransportTx<R> {
     // Out of line: every send path ends here, and a copy inlined into each of them cost more
     // than the call.
     #[inline(never)]
+    // The seam takes what each of its callers knows apart: the frame, its lane, how it is handed
+    // over and who counts a room drop of it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit_on_link(
         &self,
         link: &LinkTx<R>,
@@ -368,7 +375,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
-    ) -> Option<bool> {
+        gives_up_room: bool,
+    ) -> Option<crate::link::LinkSendOutcome> {
         // ARCHITECTURE section 9.1 — when the caller encoded the frame into a
         // slot THIS link lent (`lent`), the frame IS that slot's bytes, `bytes`
         // is empty, and the slot is handed to the link instead of a copy of it.
@@ -408,7 +416,9 @@ impl<R: SessionRuntime> TransportTx<R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return Some(false);
+            return Some(crate::link::LinkSendOutcome::Dropped(
+                crate::link::LinkDropCause::NoTxSlot,
+            ));
         }
         #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
         if link.compresses_batches() {
@@ -427,7 +437,15 @@ impl<R: SessionRuntime> TransportTx<R> {
                     crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::WriterGone)
                 }
             };
-            return Some(self.told(link, wrapped.len(), outcome, reliability, priority));
+            self.told(
+                link,
+                wrapped.len(),
+                outcome,
+                reliability,
+                priority,
+                gives_up_room,
+            );
+            return Some(outcome);
         }
         let wire_len = lent.as_ref().map_or(bytes.len(), |slot| slot.wire_len());
         let outcome = match lent {
@@ -445,12 +463,22 @@ impl<R: SessionRuntime> TransportTx<R> {
                 }
             },
         };
-        Some(self.told(link, wire_len, outcome, reliability, priority))
+        self.told(
+            link,
+            wire_len,
+            outcome,
+            reliability,
+            priority,
+            gives_up_room,
+        );
+        Some(outcome)
     }
 
     /// What the link made of a frame of `wire_len` bytes handed to it: charged on the side the
     /// outcome puts it, the line's speech marked for the keepalive's tick, and a link whose writer
-    /// went closed to the sends behind. Whether the link took the frame.
+    /// went closed to the sends behind. A frame let go for want of room by a link whose sender's
+    /// place gives it up (`gives_up_room`) is charged by that sender, as the message its push
+    /// answers congested, so one message is one drop.
     #[cfg(any(wz_emits_bytes, wz_ring_place))]
     fn told(
         &self,
@@ -459,7 +487,8 @@ impl<R: SessionRuntime> TransportTx<R> {
         outcome: crate::link::LinkSendOutcome,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
-    ) -> bool {
+        gives_up_room: bool,
+    ) {
         // The keepalive asks whether the LINE spoke in its tick ([`LinkTx::speaks`]).
         #[cfg(feature = "transport-keepalive")]
         if link.speaks(reliability, priority) {
@@ -468,9 +497,13 @@ impl<R: SessionRuntime> TransportTx<R> {
         #[cfg(not(feature = "transport-keepalive"))]
         let _ = (reliability, priority);
         #[cfg(feature = "transport-stats")]
-        self.count_wire(link, wire_len, outcome);
+        if !(gives_up_room
+            && outcome == crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoRoom))
+        {
+            self.count_wire(link, wire_len, outcome);
+        }
         #[cfg(not(feature = "transport-stats"))]
-        let _ = wire_len;
+        let _ = (wire_len, gives_up_room);
         // R2423 (open-debt item 688) — a REFUSED write also has a LIVENESS
         // meaning, and until this round nothing read it. `WriterGone` is
         // produced by SEVEN production drivers — five tokio pipelines
@@ -507,7 +540,7 @@ impl<R: SessionRuntime> TransportTx<R> {
         // proof that either arm fires).
         {
             let crate::link::LinkSendOutcome::Dropped(cause) = outcome else {
-                return true;
+                return;
             };
             // Every cause is a frame the link did not write, whatever it means for the link.
             #[cfg(feature = "link-loss-count")]
@@ -558,7 +591,6 @@ impl<R: SessionRuntime> TransportTx<R> {
                 crate::link::LinkDropCause::NoRoom => {}
             }
         }
-        false
     }
 
     /// Fixed-memory step S4 — the answer of a lend-only send the link took no slot for: the
@@ -1319,6 +1351,12 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// group's send, made under its own place alone (`DispatchStage::OfGroup`).
     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
     pub waits_in_place: bool,
+    /// Whether a frame its link let go for want of room is given up by its send place as one the
+    /// place found no room for (`send_place::PlaceOffer::NoRoom`), which the push that sent it
+    /// answers congested and its sender counts: a group's send, which never closes for room. A
+    /// unicast session's frame is lost to its link instead, its loss settled by its session.
+    #[cfg(wz_data_send)]
+    pub gives_up_room: bool,
     /// What a link that paces its fragments is told the time by, and the state whose due its
     /// next fragment is held in: a unicast session's, whose own link is established as one that
     /// paces; `None` for every other route.
@@ -1381,15 +1419,37 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
-    ) -> Option<bool> {
+    ) -> Option<crate::link::LinkSendOutcome> {
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
             if link.speaks(reliability, priority) {
                 link.stamp_sent(clock.now_ms());
             }
         }
-        self.tx
-            .emit_on_link(link, bytes, lent, reliability, priority, hand)
+        self.tx.emit_on_link(
+            link,
+            bytes,
+            lent,
+            reliability,
+            priority,
+            hand,
+            self.gives_up_room(),
+        )
+    }
+
+    /// Whether this route's send places give up a frame their link let go for want of room (its
+    /// field of the name); none does in a build that sends no data.
+    #[cfg(any(wz_emits_bytes, wz_ring_place))]
+    #[inline(always)]
+    pub(crate) fn gives_up_room(&self) -> bool {
+        #[cfg(wz_data_send)]
+        {
+            self.gives_up_room
+        }
+        #[cfg(not(wz_data_send))]
+        {
+            false
+        }
     }
 
     /// Tell `driver`, the held driver of `link`, the time, where the route paces and the link
@@ -1666,7 +1726,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         hand: Handover,
-    ) -> Option<bool> {
+    ) -> Option<crate::link::LinkSendOutcome> {
         // R311y205 (transport-multilink IMPL-2b-iii) — reliability-routed data
         // send: an AGGREGATING session (`select_link` -> Some) emits on the
         // reliability-pref link (else first alive = failover) from the shared
@@ -1800,7 +1860,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let sent = self.emit(self.own, bytes, None, reliability, priority, hand);
             #[cfg(feature = "fragment-pacing")]
             self.hold_own_paced_due();
-            sent == Some(true)
+            sent == Some(crate::link::LinkSendOutcome::Sent)
         }
     }
 
@@ -2151,7 +2211,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
     }
 
     /// Commit `record`, `len` bytes of a frame written in it, to the binding's link `driver` is, or
-    /// leave it in its ring for the batches behind it where `parks`. Whether the link took it.
+    /// leave it in its ring for the batches behind it where `parks`. What the link made of it.
     #[cfg(wz_ring_place)]
     #[inline(never)]
     fn commit_record(
@@ -2162,7 +2222,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
         parks: bool,
-    ) -> bool {
+    ) -> crate::link::LinkSendOutcome {
         let link = self.own;
         // The compressed copy of a frame has no heap to be built on here: the frame is refused.
         #[cfg(feature = "transport-compression")]
@@ -2175,7 +2235,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let _ = self.tx.refuse(crate::link::LinkDropCause::NoTxSlot);
-            return false;
+            return crate::link::LinkSendOutcome::Dropped(crate::link::LinkDropCause::NoTxSlot);
         }
         #[cfg(feature = "carries-keep-alive-after-send")]
         if let Some(clock) = self.clock {
@@ -2189,11 +2249,27 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         if parks {
             let outcome =
                 crate::link::BoxedLinkDriver::ring_park(driver, record, len, reliability, priority);
-            return self.tx.told(link, len, outcome, reliability, priority);
+            self.tx.told(
+                link,
+                len,
+                outcome,
+                reliability,
+                priority,
+                self.gives_up_room(),
+            );
+            return outcome;
         }
         let outcome =
             crate::link::BoxedLinkDriver::ring_commit(driver, record, len, reliability, priority);
-        self.tx.told(link, len, outcome, reliability, priority)
+        self.tx.told(
+            link,
+            len,
+            outcome,
+            reliability,
+            priority,
+            self.gives_up_room(),
+        );
+        outcome
     }
 
     /// Whether the link a frame of this route leaves by waits for its room in place: as the
@@ -3015,6 +3091,8 @@ impl<R: SessionRuntime> GroupTx<R> {
             links: &self.no_links,
             #[cfg(all(feature = "session-multicast", feature = "alloc"))]
             waits_in_place: false,
+            #[cfg(wz_data_send)]
+            gives_up_room: true,
             // A group's link paces in its own stage, on the clock its engine lends it.
             #[cfg(feature = "fragment-pacing")]
             pacing: None,
@@ -3266,7 +3344,8 @@ impl<R: SessionRuntime> GroupTx<R> {
         }
         // The group's walk is the unicast one, whose wire tells a loss, and a group's sender counts
         // what it handed its socket as sent, as a group's own wire tells none
-        // (`send_place::PlaceWire::TELLS_LOSS`).
+        // (`send_place::PlaceWire::TELLS_LOSS`); one its socket let go for want of room the place
+        // answers congested (`TxRoute::gives_up_room`).
         pushed.map(|outcome| match outcome {
             PushOutcome::Lost => PushOutcome::Pushed,
             outcome => outcome,

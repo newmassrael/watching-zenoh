@@ -119,6 +119,13 @@
 //! residual named. `LinkSendOutcome` is that
 //! driver-level hook, and `n_dropped` is charged from it.
 //!
+//! One message is one drop. A group's frame its link let go for want of room is
+//! given up by the group's send place and answered congested
+//! (`transport_tx::TxRoute::gives_up_room`), so its sender charges it, as the
+//! message that found no room; the driver's refusal of that frame is not
+//! charged beside it. Every other refusal, and every refusal on a unicast
+//! session's link, is charged from the hook.
+//!
 //! The counter therefore holds upstream's QUANTITY (transport messages the
 //! transport did not put on the wire) under upstream's NAME, for a REASON
 //! upstream does not have. That divergence is recorded here and on

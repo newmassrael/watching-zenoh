@@ -74,6 +74,9 @@ pub enum PlaceOffer {
     Sent,
     /// The link has no room for it now.
     Full,
+    /// The link had no room for it and let it go: given up as one the place found no room for,
+    /// which waiting does not bring back.
+    NoRoom,
     /// The stack failed the send: the datagram is lost, and the next may well leave.
     Failed,
     /// Nothing may be written now: the transport is gone, or its session does not hold it open.
@@ -379,10 +382,11 @@ pub enum WholeFrame {
     Past,
     /// Its codec refused it; the bytes went back.
     Refused(CodecError),
-    /// Written in `len` bytes and handed over; `sent` where the link wrote it.
+    /// Written in `len` bytes and handed over; what the link made of it as `offered` says: sent,
+    /// failed, or let go for want of room.
     Handed {
-        /// Whether the link wrote it.
-        sent: bool,
+        /// What the link made of it.
+        offered: PlaceOffer,
         /// The frame's bytes.
         len: usize,
     },
@@ -1599,7 +1603,7 @@ impl PlaceState {
             }
             let _ = io.wait_room(u64::MAX);
         };
-        let given_up = offered == PlaceOffer::Full;
+        let given_up = matches!(offered, PlaceOffer::Full | PlaceOffer::NoRoom);
         #[cfg(all(feature = "link-loss-count", wz_data_send))]
         if own && given_up {
             self.messages = self.loss.answered(self.messages);
@@ -1996,37 +2000,43 @@ impl PlaceState {
             WholeFrame::NoRoom(LinkRoom::Gone) => Break(Err(writer_gone())),
             WholeFrame::NoRoom(_) => Break(Ok(PushOutcome::Congested)),
             WholeFrame::Refused(error) => Break(Ok(PushOutcome::Refused(error))),
-            WholeFrame::Handed { sent, len } => {
+            WholeFrame::Handed { offered, len } => {
                 let _ = sns.mint(lane.priority, lane.reliable);
-                self.handed_whole(io, lane, sent, len);
-                Break(Ok(self.pushed(io, false)))
+                let given_up = self.handed_whole(io, lane, offered, len);
+                Break(Ok(self.pushed(io, given_up)))
             }
         }
     }
 
     /// A frame of one message on `lane`, `len` bytes long, was written and handed over in one call
-    /// of the lender, which the link sent (`sent`) or lost: what a claimed batch of one message
-    /// settles as it leaves.
+    /// of the lender, which the link made of it as `offered` says: what a claimed batch of one
+    /// message settles as it leaves. Whether it was given up for want of room, which its push
+    /// answers as a batch's (`Self::send_batch`).
     #[cfg(wz_whole_frames)]
     #[inline(always)]
     fn handed_whole<I: PlaceIo + ?Sized>(
         &mut self,
         io: &mut I,
         lane: Lane,
-        sent: bool,
+        offered: PlaceOffer,
         len: usize,
-    ) {
+    ) -> bool {
+        let given_up = offered == PlaceOffer::NoRoom;
         #[cfg(feature = "link-loss-count")]
         {
             self.loss.opened();
-            self.settle_loss(io, lane, sent, 1);
+            let messages = if given_up { self.loss.answered(1) } else { 1 };
+            self.settle_loss(io, lane, offered == PlaceOffer::Sent, messages);
         }
         #[cfg(not(feature = "link-loss-count"))]
         let _ = lane;
-        if !sent {
-            self.lose(io);
+        if offered != PlaceOffer::Sent {
+            if !given_up {
+                self.lose(io);
+            }
             io.gave_up(len);
         }
+        given_up
     }
 
     /// The bytes the batch may fill: the frame budget, no more than a batch the lender lends
@@ -5191,7 +5201,14 @@ mod tests {
                             Ok(len) => {
                                 bytes.truncate(len);
                                 self.handed.push(bytes);
-                                WholeFrame::Handed { sent: written, len }
+                                WholeFrame::Handed {
+                                    offered: if written {
+                                        PlaceOffer::Sent
+                                    } else {
+                                        PlaceOffer::Failed
+                                    },
+                                    len,
+                                }
                             }
                             Err(CodecError::BufferOverflow) => WholeFrame::Past,
                             Err(error) => WholeFrame::Refused(error),

@@ -2597,8 +2597,9 @@ enum DispatchStage {
     /// other lock, so a message that may wait (`waits`) has its link wait for the room in place
     /// whatever the links of its runtime do (`SessionRuntime::LINKS_WAIT_FOR_ROOM`), as
     /// zenoh-pico's multicast put blocks on its socket, and one that may not is sent as one whose
-    /// wait was spent. A message that finds no room is told its sender and closes nothing, blocking
-    /// or not, as a multicast transport deletes nothing for one
+    /// wait was spent, in a runtime whose sends end in their call too. A message that finds no
+    /// room is told its sender and closes nothing, blocking or not, as a multicast transport
+    /// deletes nothing for one
     /// (`io/zenoh-transport/src/multicast/tx.rs` @ `fn schedule_on_link(&self, msg: NetworkMessageRef) -> ZResult<bool> {`).
     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
     OfGroup { waits: bool },
@@ -5589,6 +5590,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             links: &self.links,
             #[cfg(all(feature = "session-multicast", feature = "alloc"))]
             waits_in_place: false,
+            #[cfg(wz_data_send)]
+            gives_up_room: false,
             #[cfg(feature = "fragment-pacing")]
             pacing: self
                 .link
@@ -11207,8 +11210,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: &crate::transport_tx::OutboundMessage<'_>,
     ) -> Result<Dispatched, SendWireError> {
         let DispatchPass { stage, own } = pass;
-        // A send that ends in its call waits for its room there, so it asks one way.
-        let stage = if R::SENDS_END_IN_CALL {
+        // A send that ends in its call waits for its room there, so it asks one way. A group's
+        // asks as its stage says in every runtime: its frame is the group's to give up for room,
+        // and no room it lacks closes the group (`DispatchStage::OfGroup`).
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        let of_group = matches!(stage, DispatchStage::OfGroup { .. });
+        #[cfg(not(all(feature = "session-multicast", feature = "alloc")))]
+        let of_group = false;
+        let stage = if R::SENDS_END_IN_CALL && !of_group {
             DispatchStage::Fresh
         } else {
             stage
@@ -11544,12 +11553,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             deadline.within_us(self.lease_left_us())
         };
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        let (of_group, deadline) = match stage {
-            DispatchStage::OfGroup { waits: false } => {
-                (true, PushDeadline::spent(droppable, &self.params.tx_queue))
-            }
-            DispatchStage::OfGroup { waits: true } => (true, deadline),
-            _ => (false, deadline),
+        let deadline = if stage == (DispatchStage::OfGroup { waits: false }) {
+            PushDeadline::spent(droppable, &self.params.tx_queue)
+        } else {
+            deadline
         };
         #[cfg(wz_chain_to_end)]
         let deadline = match to_end {
@@ -11678,6 +11685,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             waits_in_place: of_group,
+            gives_up_room: of_group,
             ..route
         };
         let pushed = route.push(

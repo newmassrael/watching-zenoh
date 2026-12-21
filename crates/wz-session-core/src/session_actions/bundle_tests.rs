@@ -1051,6 +1051,7 @@ fn a_frame_the_link_did_not_write_is_counted_lost_on_it() {
             Reliability::Reliable,
             crate::qos::Priority::Data,
             crate::transport_tx::Handover::Queued,
+            false,
         );
     };
     emit();
@@ -10466,6 +10467,7 @@ mod link_stamps {
                 class,
                 priority,
                 crate::transport_tx::Handover::Queued,
+                false,
             );
             actions.link.tx.transmitted.spoke()
         };
@@ -13548,12 +13550,13 @@ mod room_ask {
     }
 
     /// A group's message whose frame its link let go for want of room is answered congested,
-    /// waiting or sent at once, whatever the expiry policy: the place gives the frame up as one its
-    /// link had no room for, which a group drops and never closes for, and the message is its
-    /// sender's to count, once, not one the link lost. CONTROL: the frame was handed over, and the
-    /// next message leaves on the number after it. Turned red by a group's message answered pushed,
-    /// by a close ordered for it, by the message counted lost on the link as well, or by its frame
-    /// counted dropped beside the message.
+    /// waiting or sent at once, whatever the expiry policy, on a session whose sends end in their
+    /// call: the place gives the frame up as one its link had no room for, which a group drops and
+    /// never closes for, and the message is its sender's to count, once, not one the link lost.
+    /// CONTROL: the frame was handed over, and the next message leaves on the number after it.
+    /// Turned red by a group's message answered pushed, by a close ordered for it, by the message
+    /// counted lost on the link as well, by its frame counted dropped beside the message, or by a
+    /// group's send asked as a unicast one where sends end in their call.
     #[cfg(feature = "session-multicast")]
     #[test]
     fn a_groups_message_its_link_let_go_for_room_is_congested_and_closes_nothing() {
@@ -13571,7 +13574,7 @@ mod room_ask {
                 crate::qos::CongestionControl::Block,
                 false,
             ),
-            size: 2,
+            size: crate::transport_tx::size_hint(|| 2),
         };
         let body = |out: &mut crate::tx_buf::Layout<'_>| {
             out.bytes(&[0xAA, 0xBB]);
@@ -17216,7 +17219,13 @@ mod sent_whole_lend {
         let link = Lender::new(64, true);
         let mut lend = LinkLend::new();
         let (answer, handed) = send(&link, &mut lend, 8, four);
-        assert_eq!(answer, WholeFrame::Handed { sent: true, len: 4 });
+        assert_eq!(
+            answer,
+            WholeFrame::Handed {
+                offered: crate::send_place::PlaceOffer::Sent,
+                len: 4
+            }
+        );
         assert_eq!(handed, Some(8), "the slot held to the ask");
         assert_eq!(link.sent(), [alloc::vec![1, 2, 3, 4]]);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
