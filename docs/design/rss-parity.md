@@ -741,6 +741,33 @@ with them api and ship come to about -7 to +68 and +9 to +84, and nostd to about
 step of a structural replacement starts on a completion proof that closes in all four images, so
 no further step of C1 starts on this table.
 
+### 10.6 C1's second step alone, and what would take its bytes back
+
+The step the reading of resident memory credited (`db7c09fac7`, code `19f145bd97`: the head's
+rows at the arena's front, each transport table's record in a slot), measured alone against the
+merge base `d9c30d7c65`: nostd +64, pdef +16, api +800, ship +840, RAM +0 in all four. No image is
+at or below 0, so the step does not land by itself either.
+
+| image | grew | shrank |
+|---|---|---|
+| nostd | `PlaceRow::lend` 86, `PicoPlaces::laid` 20, the open 17 | `SharedChunks` take 57, give 41 |
+| pdef | the regions 96 | `SharedChunks` take 41, give 31 |
+| api | `TransportRows::laid` 462, the open 247, `PlaceRow::lend` 103, the regions 96, `PicoPlaces::laid` 32, `lay_peer_pools` 4 | `take_block` 45, `SharedChunks` take 41, give 37 |
+| ship | `TransportRows::laid` 452, the open 245, `PlaceRow::lend` 104, the regions 96, `PicoPlaces::laid` 42, `lay_peer_pools` 9 | `take_block` 41, `SharedChunks` take 53, give 38 |
+
+What would take each growth back, against this step:
+
+| growth | its cause | the body that would go | nostd | pdef | api | ship | basis |
+|---|---|---|---|---|---|---|---|
+| `TransportRows::laid` | five records written inline from a plan the open chose of six, so none folds | the inline writes, for one out-of-line record body in a build that opens by its preset regions (`wz_preset_regions`, which the coop crate would have to be handed), inline where the plan is a constant | 0 | 0 | -448 | -472 | measured in `f45e5aa87d`, whose nostd paid +224 for having it out of line too |
+| the regions | the plan's two sums as `Option<usize>` | the two sums in 32 bits with one mark past them | 0 | -144 | -144 | -144 | measured in `064b2cd815` |
+| the open | the choice of base at each place read, the second base, the check of head plus body | S4 of 10.5 | -20 to -40 | -20 | -110 to -165 | -110 to -165 | estimate |
+| `PlaceRow::lend`, `PicoPlaces::laid` | the cursor of two sections an ABI table steps | S5 of 10.5 | -40 to -60 | 0 | -30 to -50 | -30 to -50 | estimate |
+
+Together, on this step: nostd about -36 to +4, pdef about -148, api about -7 to +68, ship about +9
+to +84. Only pdef is certain to close; the others close only at the favourable end of the two
+estimates, and a step starts on a proof that closes, so C1 stops here and C4 goes first.
+
 ## 11. The code a run executes, together whatever the build (C4)
 
 Status: design, 2026-12-22, after C1 of section 10. Nothing was built or run for this section;
