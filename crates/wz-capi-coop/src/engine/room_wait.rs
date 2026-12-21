@@ -37,19 +37,13 @@ enum PassesEnded {
     ToReader,
 }
 
-// Thin callbacks: each send's pass is one body in the image, not a second copy behind a vtable's
-// `call_once`.
+// A thin callback: the passes after the first are one body in the image, not a second copy behind
+// a vtable's `call_once`.
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 wz_session_core::thin_fn_mut! {
-    /// A pass of [`Session::until_room`]: whether the wait is spent, what the passes before it
-    /// found, and the set it puts the faces that had no room in; what the pass came to.
-    struct SendPass<O>: FnMut(spent: bool, again: Option<&Again>, no_room: &mut DroppedOn) -> O;
-}
-
-#[cfg(all(wz_send_waits, not(wz_one_link)))]
-wz_session_core::thin_fn_mut! {
-    /// A pass of [`Session::passes_until_room`], after the first: as [`SendPass`], with what the
-    /// passes before it found always there and its outcome kept by the caller.
+    /// A pass of [`Session::passes_until_room`], after the first: whether the wait is spent, what
+    /// the passes before it found, and the set it puts the faces that had no room in; its outcome
+    /// kept by the caller.
     struct LaterPass: FnMut(spent: bool, again: &Again, no_room: &mut DroppedOn);
 }
 
@@ -526,26 +520,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of nodes is sent on does, is not the send's last though the wait was spent: the passes after
     /// it go on for what is left of the message, the wait counted anew.
     ///
-    /// `first`, where the send's first pass was made before this wait (a get's request in the
-    /// one-lock form, `Self::own_after_take`): what it came to and the faces it found no room on,
-    /// which the send goes on from in place of a first pass of its own.
+    /// `first` is the send's first pass, made by its caller with no wait (`again` `None`): what
+    /// it came to and the faces it found no room on, which the passes here go on from. The caller
+    /// makes it so a send its links took at once runs no pass behind a callback.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     pub(super) fn until_room<O>(
         &self,
         mark: u64,
         wait: &SendWait,
-        first: Option<(O, DroppedOn)>,
+        first: (O, DroppedOn),
         mut pass: impl FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
-        let mut pass = SendPass::new(&mut pass);
-        let (mut out, no_room) = match first {
-            Some(made) => made,
-            None => {
-                let mut no_room = DroppedOn::none(mark);
-                (pass.call(false, None, &mut no_room), no_room)
-            }
-        };
+        let (mut out, no_room) = first;
         if no_room.is_empty() {
             return out;
         }
@@ -556,7 +543,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             no_room,
             LaterPass::new(&mut |spent, again, no_room| {
-                out = pass.call(spent, Some(again), no_room);
+                out = pass(spent, Some(again), no_room);
             }),
         );
         match ended {
@@ -739,21 +726,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if waited.is_empty() {
             return;
         }
+        let pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+            if spent {
+                return;
+            }
+            let faces = again.map_or(&waited, |again| &again.faces);
+            for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| faces.contains(at)) {
+                if self.passes_over(at, again, || false) {
+                    no_room.insert(at);
+                }
+            }
+        };
+        let mut no_room = DroppedOn::none(waited.as_of());
+        pass(false, None, &mut no_room);
         self.until_room(
             waited.as_of(),
             &SendWait::of(false),
-            None,
-            |spent, again, no_room| {
-                if spent {
-                    return;
-                }
-                let faces = again.map_or(&waited, |again| &again.faces);
-                for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| faces.contains(at)) {
-                    if self.passes_over(at, again, || false) {
-                        no_room.insert(at);
-                    }
-                }
-            },
+            ((), no_room),
+            pass,
             |out| out,
         );
     }
@@ -903,22 +893,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) fn passes_after_the_turn(&self, at: usize, further: usize) -> usize {
         let wait = SendWait::of(false);
         let mut after: Option<usize> = None;
-        self.until_room(
-            0,
-            &wait,
-            None,
-            |spent, _, no_room| {
-                after = after.map(|made| made + 1);
-                if after.is_none() && spent {
-                    wait.go_to_the_end();
-                    after = Some(0);
-                }
-                if after.is_none_or(|made| made < further) {
-                    no_room.insert(at);
-                }
-            },
-            |()| (),
-        );
+        let mut pass = |spent: bool, _: Option<&Again>, no_room: &mut DroppedOn| {
+            after = after.map(|made| made + 1);
+            if after.is_none() && spent {
+                wait.go_to_the_end();
+                after = Some(0);
+            }
+            if after.is_none_or(|made| made < further) {
+                no_room.insert(at);
+            }
+        };
+        let mut no_room = DroppedOn::none(0);
+        pass(false, None, &mut no_room);
+        self.until_room(0, &wait, ((), no_room), pass, |()| ());
         after.unwrap_or(0)
     }
 

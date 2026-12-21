@@ -18751,47 +18751,46 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let sender = self.chain_sender();
         let mut held = Some(held);
         let mut outcome = Ok(0);
-        self.until_room(
-            to.as_of(),
-            wait,
-            None,
-            |spent, again, no_room| {
-                let _send = match held.take() {
-                    Some(send) => send,
-                    None => {
-                        let send = self.send_held();
-                        if self.closed.load(Ordering::Acquire) {
-                            return outcome;
-                        }
-                        send
+        let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+            let _send = match held.take() {
+                Some(send) => send,
+                None => {
+                    let send = self.send_held();
+                    if self.closed.load(Ordering::Acquire) {
+                        return outcome;
                     }
-                };
-                // Marked as a send's holder of the send lock for as long as it holds it.
-                #[cfg(feature = "push")]
-                let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
-                let fan = Fan {
-                    how: if spent {
-                        wz_session_core::face_send::FaceSend::Spent
-                    } else {
-                        wz_session_core::face_send::FaceSend::Probe
-                    },
-                    // Dropped behind a wait ahead of it on its first pass alone, as a droppable
-                    // put's queue profile drops it (`BehindWaiters`).
-                    #[cfg(feature = "push")]
-                    droppable: wait.droppable() && again.is_none(),
-                    again,
-                    no_room: Some(no_room),
-                    sender,
-                    wait: Some(wait),
-                };
-                let sent = self.legs_after_take(leg, fan, again.map_or(to, Again::faces));
-                if sent.is_err() {
-                    outcome = sent;
+                    send
                 }
-                outcome
-            },
-            |_| Err(FanoutError::NoRoom),
-        )
+            };
+            // Marked as a send's holder of the send lock for as long as it holds it.
+            #[cfg(feature = "push")]
+            let _publishing = SendingOn::enter(&self.sending_on, Holder::Publish);
+            let fan = Fan {
+                how: if spent {
+                    wz_session_core::face_send::FaceSend::Spent
+                } else {
+                    wz_session_core::face_send::FaceSend::Probe
+                },
+                // Dropped behind a wait ahead of it on its first pass alone, as a droppable
+                // put's queue profile drops it (`BehindWaiters`).
+                #[cfg(feature = "push")]
+                droppable: wait.droppable() && again.is_none(),
+                again,
+                no_room: Some(no_room),
+                sender,
+                wait: Some(wait),
+            };
+            let sent = self.legs_after_take(leg, fan, again.map_or(to, Again::faces));
+            if sent.is_err() {
+                outcome = sent;
+            }
+            outcome
+        };
+        let mut no_room = DroppedOn::none(to.as_of());
+        let made = pass(false, None, &mut no_room);
+        self.until_room(to.as_of(), wait, (made, no_room), pass, |_| {
+            Err(FanoutError::NoRoom)
+        })
     }
 
     /// The request `send` of a get written to each face of `to` once the take that decided it is
@@ -18833,98 +18832,94 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let wait = SendWait::of(false);
         let sender = self.chain_sender();
-        self.until_room(
-            to.as_of(),
-            &wait,
-            None,
-            |spent, again, no_room| {
-                let how = if spent {
-                    wz_session_core::face_send::FaceSend::Spent
-                } else {
-                    wz_session_core::face_send::FaceSend::Probe
-                };
-                let mut turn = *again.map_or(to, Again::faces);
-                let (mut waits, mut looked) = (false, false);
-                loop {
-                    let mut held = DroppedOn::none(to.as_of());
-                    let mut from = 0;
-                    while let Some(at) = turn.next_from(from) {
-                        from = at.saturating_add(1);
-                        let Some(face) = self.direct.get(at) else {
-                            LegAfterTake::<C, SinkOf<L>>::on_no_link(&leg, at);
+        let pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
+            let how = if spent {
+                wz_session_core::face_send::FaceSend::Spent
+            } else {
+                wz_session_core::face_send::FaceSend::Probe
+            };
+            let mut turn = *again.map_or(to, Again::faces);
+            let (mut waits, mut looked) = (false, false);
+            loop {
+                let mut held = DroppedOn::none(to.as_of());
+                let mut from = 0;
+                while let Some(at) = turn.next_from(from) {
+                    from = at.saturating_add(1);
+                    let Some(face) = self.direct.get(at) else {
+                        LegAfterTake::<C, SinkOf<L>>::on_no_link(&leg, at);
+                        continue;
+                    };
+                    // Read with the link lent, as a put reads it (`Self::face_leg`): a link the
+                    // place was given since the take is not the one the get was decided for.
+                    let step = |actions: &LinkHandle<C, SinkOf<L>>| {
+                        if !direct::SessionRow::reached_by(face, to, at) {
+                            return None;
+                        }
+                        if self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
+                            return Some(LegFate::NoRoom);
+                        }
+                        let kept = again.and_then(|_| actions.kept_chain_sent(sender));
+                        let fate = leg.send_on(at, actions, how, sender).fate;
+                        wait.answered(fate, kept, || actions.kept_chain_sent(sender));
+                        Some(fate)
+                    };
+                    let lent = if waits {
+                        #[cfg(test)]
+                        self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
+                        direct::DirectRow::lend_actions(face, step).map_or(Lend::Empty, Lend::Lent)
+                    } else {
+                        #[cfg(all(test, any(feature = "push", feature = "listen")))]
+                        self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
+                        direct::DirectRow::try_lend_actions(face, step)
+                    };
+                    let fate = match lent {
+                        Lend::Lent(fate) => fate,
+                        Lend::Empty => None,
+                        Lend::Held => {
+                            held.insert(at);
                             continue;
-                        };
-                        // Read with the link lent, as a put reads it (`Self::face_leg`): a link the
-                        // place was given since the take is not the one the get was decided for.
-                        let step = |actions: &LinkHandle<C, SinkOf<L>>| {
-                            if !direct::SessionRow::reached_by(face, to, at) {
-                                return None;
-                            }
-                            if self.passes_over(at, again, || actions.keeps_chain_for(sender)) {
-                                return Some(LegFate::NoRoom);
-                            }
-                            let kept = again.and_then(|_| actions.kept_chain_sent(sender));
-                            let fate = leg.send_on(at, actions, how, sender).fate;
-                            wait.answered(fate, kept, || actions.kept_chain_sent(sender));
-                            Some(fate)
-                        };
-                        let lent = if waits {
-                            #[cfg(test)]
-                            self.takes.plan_place_waits.fetch_add(1, Ordering::Relaxed);
-                            direct::DirectRow::lend_actions(face, step)
-                                .map_or(Lend::Empty, Lend::Lent)
-                        } else {
-                            #[cfg(all(test, any(feature = "push", feature = "listen")))]
-                            self.takes.place_tries.fetch_add(1, Ordering::Relaxed);
-                            direct::DirectRow::try_lend_actions(face, step)
-                        };
-                        let fate = match lent {
-                            Lend::Lent(fate) => fate,
-                            Lend::Empty => None,
-                            Lend::Held => {
-                                held.insert(at);
-                                continue;
-                            }
-                        };
-                        match fate {
-                            Some(LegFate::NoRoom) => {
-                                no_room.insert(at);
-                            }
-                            Some(LegFate::Took) => {}
-                            Some(LegFate::TookNothing) => {
-                                if leg.excludes(at) {
-                                    self.leg_refused(face, at);
-                                }
-                            }
-                            None => {
-                                self.wrote_off_link();
-                                LegAfterTake::<C, SinkOf<L>>::on_no_link(&leg, at);
+                        }
+                    };
+                    match fate {
+                        Some(LegFate::NoRoom) => {
+                            no_room.insert(at);
+                        }
+                        Some(LegFate::Took) => {}
+                        Some(LegFate::TookNothing) => {
+                            if leg.excludes(at) {
+                                self.leg_refused(face, at);
                             }
                         }
-                    }
-                    if held.is_empty() {
-                        break;
-                    }
-                    // A place is waited for only once it is the last one held: while another is
-                    // held too, each is tried again, so the face whose place comes free first is
-                    // written first, whichever comes first in the table. A hold as brief as a
-                    // step's is tried again at once, one that lasts at each look.
-                    waits = held.only().is_some();
-                    if !waits {
-                        if core::mem::replace(&mut looked, true) {
-                            os::pause_us(
-                                u32::try_from(wz_runtime_coop::session_drive::LOOK_US)
-                                    .unwrap_or(u32::MAX),
-                            );
-                        } else {
-                            wz_host_sync::spin_loop();
+                        None => {
+                            self.wrote_off_link();
+                            LegAfterTake::<C, SinkOf<L>>::on_no_link(&leg, at);
                         }
                     }
-                    turn = held;
                 }
-            },
-            |()| (),
-        );
+                if held.is_empty() {
+                    break;
+                }
+                // A place is waited for only once it is the last one held: while another is
+                // held too, each is tried again, so the face whose place comes free first is
+                // written first, whichever comes first in the table. A hold as brief as a
+                // step's is tried again at once, one that lasts at each look.
+                waits = held.only().is_some();
+                if !waits {
+                    if core::mem::replace(&mut looked, true) {
+                        os::pause_us(
+                            u32::try_from(wz_runtime_coop::session_drive::LOOK_US)
+                                .unwrap_or(u32::MAX),
+                        );
+                    } else {
+                        wz_host_sync::spin_loop();
+                    }
+                }
+                turn = held;
+            }
+        };
+        let mut no_room = DroppedOn::none(to.as_of());
+        pass(false, None, &mut no_room);
+        self.until_room(to.as_of(), &wait, ((), no_room), pass, |()| ());
     }
 
     /// The request `send` of a get, as the take's own pass sent it (`RequestNow`) in the one-lock
@@ -18945,7 +18940,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.until_room(
             to.as_of(),
             wait,
-            Some(((), *to)),
+            ((), *to),
             |spent, again, no_room| {
                 let fan = Fan {
                     how: if spent {
