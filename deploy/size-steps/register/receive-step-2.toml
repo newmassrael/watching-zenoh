@@ -1,0 +1,8 @@
+title = "receive step 2a: the session's due word read once in a wait's bound"
+design = "docs/design/receive-step.md"
+section = "3.2"
+status = "withdrawn"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl"
+reason = "one load and one decode a wait, no body deleted: a gain too small to be a step"
