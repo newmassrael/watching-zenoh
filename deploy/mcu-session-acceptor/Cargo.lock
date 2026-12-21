@@ -1401,7 +1401,6 @@ dependencies = [
  "wz-link-cause",
  "wz-package-face",
  "wz-package-slot",
- "wz-platform",
  "wz-runtime-core",
  "zeroize",
 ]
