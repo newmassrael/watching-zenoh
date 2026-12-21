@@ -241,7 +241,7 @@ fn a_declaration_stating_an_option_outside_its_enum_is_refused() {
             change(&mut opts);
             let mut publisher: z_owned_publisher_t = std::mem::zeroed();
             let code = z_declare_publisher(
-                z_session_loan(&session),
+                z_session_loan(&*session),
                 &mut publisher,
                 z_view_keyexpr_loan(&view),
                 &mut opts,
