@@ -3548,15 +3548,7 @@ impl Sim {
     /// thread's, in an order no thread changes.
     #[cfg(all(wz_owners, feature = "driven-reader"))]
     pub(super) fn hand_team(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
-        self.net.state().makes_sets = true;
-        let pool: &'static crate::engine::owners::OwnerPool =
-            Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-        pool.name(core::num::NonZeroUsize::new(width));
-        assert!(
-            pool.drive_owners(Box::new(owner_made)),
-            "a pool made here has no driver yet"
-        );
-        engine.use_pool(pool);
+        self.team_pool(&engine, width);
         let run = engine
             .arm_driven_team()
             .expect("a session with no read task arms a driven read");
@@ -3588,39 +3580,57 @@ impl Sim {
                     };
                 }
             }
-            let mut waits = Vec::new();
-            let made = WORLD.with(|world| world.owners_made.take());
-            let mut owners = turned.borrow_mut();
-            owners.extend(made.into_iter().map(|owner| TurnedOwner {
-                owner,
-                set: None,
-                due_us: 0,
-                ended: false,
-            }));
-            let now_us = clock.now_us();
-            for at in owners.iter_mut().filter(|at| !at.ended) {
-                let ends = at.set.is_none_or(|set| net.state().set_ready(set));
-                if !ends && now_us < at.due_us {
-                    continue;
-                }
-                match at.owner.turn(&mut waits) {
-                    DrivenTurn::Wait { ms } => {
-                        at.set = waits.iter().find_map(|wait| match *wait {
-                            DriveHandle::Set { handle } => Some(handle),
-                            _ => None,
-                        });
-                        at.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
-                    }
-                    DrivenTurn::Stopped => at.ended = true,
-                }
-            }
+            turn_owners(&turned, &clock, &net);
         });
         TeamSession {
             turned: Some(self.beside_stepping(&engine, step)),
             engine,
-            run,
+            run: Some(run),
             owners,
         }
+    }
+
+    /// [`Self::hand_team`] with the seat left to the test: each turn of the world turns the
+    /// owners the pool made, each only where its wait would end, and the test reads the session as
+    /// its read task reads it (`Self::read_task_at_each_rest`), whose seat gives the faces to the
+    /// owners as the library's read task gives them. What a message costs such a team is the read
+    /// task's, where a driven read's seat makes a pass of its own at each turn it is given.
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "push",
+        feature = "std",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn hand_owners(&self, engine: EngineHold<IpEngine>, width: usize) -> TeamSession {
+        self.team_pool(&engine, width);
+        let owners: Rc<RefCell<Vec<TurnedOwner>>> = Rc::default();
+        let (turned, clock, net) = (Rc::clone(&owners), self.clock(), self.net.clone());
+        let step: Rc<dyn Fn()> = Rc::new(move || turn_owners(&turned, &clock, &net));
+        TeamSession {
+            turned: Some(self.beside_stepping(&engine, step)),
+            engine,
+            run: None,
+            owners,
+        }
+    }
+
+    /// A pool `width` owners wide for `engine`, whose owners the world drives (`owner_made`),
+    /// the world's stack making readiness sets from here on.
+    #[cfg(all(wz_owners, feature = "driven-reader"))]
+    fn team_pool(&self, engine: &EngineHold<IpEngine>, width: usize) {
+        self.net.state().makes_sets = true;
+        let pool: &'static crate::engine::owners::OwnerPool =
+            Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+        pool.name(core::num::NonZeroUsize::new(width));
+        assert!(
+            pool.drive_owners(Box::new(owner_made)),
+            "a pool made here has no driver yet"
+        );
+        engine.use_pool(pool);
     }
 
     /// Hand `engine` to the world for as long as the session lasts ([`HandedSession`]).
@@ -4359,7 +4369,8 @@ impl Sim {
         feature = "threads",
         any(
             all(not(wz_one_lock), not(wz_owners)),
-            all(wz_leaders, any(wz_owners, not(feature = "read-team")))
+            all(wz_leaders, any(wz_owners, not(feature = "read-team"))),
+            all(wz_owners, feature = "driven-reader")
         )
     ))]
     pub(super) fn read_task_at_each_rest(
@@ -4982,10 +4993,43 @@ impl Drop for HandedSession {
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 pub(super) struct TeamSession {
     engine: EngineHold<IpEngine>,
-    run: DrivenRun,
+    /// The driven read's run, `None` where the test reads the seat (`Sim::hand_owners`).
+    run: Option<DrivenRun>,
     owners: Rc<RefCell<Vec<TurnedOwner>>>,
     /// The world's hold, let go of before the close, `None` from then on.
     turned: Option<Beside>,
+}
+
+/// Turn each owner of a team the world drives (`Sim::hand_team`, `Sim::hand_owners`) whose wait
+/// would end now: the owners the pool made since taken in first, in the order it made them.
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+fn turn_owners(turned: &RefCell<Vec<TurnedOwner>>, clock: &SetClock, net: &Net) {
+    let mut waits = Vec::new();
+    let made = WORLD.with(|world| world.owners_made.take());
+    let mut owners = turned.borrow_mut();
+    owners.extend(made.into_iter().map(|owner| TurnedOwner {
+        owner,
+        set: None,
+        due_us: 0,
+        ended: false,
+    }));
+    let now_us = clock.now_us();
+    for at in owners.iter_mut().filter(|at| !at.ended) {
+        let ends = at.set.is_none_or(|set| net.state().set_ready(set));
+        if !ends && now_us < at.due_us {
+            continue;
+        }
+        match at.owner.turn(&mut waits) {
+            DrivenTurn::Wait { ms } => {
+                at.set = waits.iter().find_map(|wait| match *wait {
+                    DriveHandle::Set { handle } => Some(handle),
+                    _ => None,
+                });
+                at.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
+            }
+            DrivenTurn::Stopped => at.ended = true,
+        }
+    }
 }
 
 /// An owner of a team the world turns (`Sim::hand_team`): the set its last turn named and the
@@ -5052,7 +5096,9 @@ impl Drop for TeamSession {
         // wait to take back.
         drop(core::mem::take(&mut *self.owners.borrow_mut()));
         drop(WORLD.with(|world| world.owners_made.take()));
-        self.engine.end_driven_reader(self.run);
+        if let Some(run) = self.run {
+            self.engine.end_driven_reader(run);
+        }
         SessionDrive::close(&*self.engine);
     }
 }
