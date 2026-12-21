@@ -1,22 +1,22 @@
-# Structure lane mcast-tx1: one transmit path for a group and a link
+# One transmit path for a group and a link
 
-Status: the reading of what a group sends with, beside what a link sends with and beside
-zenoh-pico's one transmit path; the design that makes the group a destination of the links' writer;
-its steps, each with the bytes it is expected to move on `pico-api-coop-nostd`; and steps T1 and
-T2, which land beside this note. Steps T3 and T4 as first designed are not taken: the code does not
-hold the premise S2 was designed on (section 7); section 9 designs the structure that makes it true
-(one transmit component over one conduit set), and section 10 records the one writer of each control
-message for a link and a group, which lands beside it. Nothing here was built or measured by this lane. Every figure is **read**
-from the library the cost gate's run of 2026-11-27 kept for `pico-api-coop-nostd`
-(`shipped/pico-api-coop-nostd/libwz_capi_pico.so` under the gate's target directory: `nm
---defined-only -S -C` for the bodies, `objdump -d` for who calls each body by its address), or is
-an **estimate** from the code, and says which. It extends `feat-mcast.md` (rows D and E, steps F2,
-F4 to F7) and changes none of it.
+Status: in progress, 2026-12-22.
+
+What a group sends with, beside what a link sends with and beside zenoh-pico's one transmit path
+(sections 1 and 2), the design that makes the group a destination of the links' writer (section 3)
+and its steps. T1 and T2 landed (sections 5 and 6); T3 and T4 as first designed were not taken, as
+the code does not hold their premise (section 7); section 9 designs the structure that makes it true
+(one transmit component over one conduit set), and sections 10 to 20 record its steps as they
+landed, with the readings and rulings that shaped them. A figure is **read** from the library the
+cost gate's run of 2026-11-27 kept for `pico-api-coop-nostd` (`shipped/pico-api-coop-nostd/` under
+the gate's target directory: `nm --defined-only -S -C` for the bodies, `objdump -d` for who calls
+each body), or is an **estimate** from the code, and says which. It extends `feat-mcast.md` (rows D
+and E, steps F2, F4 to F7).
 
 `pico-client-coop-nostd` compiles no group (its row forbids `MULTICAST`; its kept library holds no
 symbol of `multicast_tx`, `multicast_reply_sink` or `group_drive`), so no step here moves its
-bytes or its receive Ir, and none adds a call on any receive path. The gain of this lane is the api
-twin's, and through it the Windows release's.
+bytes or its receive Ir, and none adds a call on any receive path. The gain is the API twin's, and
+through it the Windows build's.
 
 ## 1. zenoh-pico: one transmit path
 
@@ -129,8 +129,8 @@ the same seam's remainder. T3 and T4 are the large ones and are designed with
 - Gates: the stage's declaration writer is compiled under `wz-session-mcu`'s `liveliness-token`, as
   its token reply is, and its final under that crate's `codec-response-final`, which
   `wz-capi-coop`'s `queryable` now forwards beside `codec-response`. A build that joins groups
-  and answers interests without `liveliness-token` keeps the owned declaration replies; the api twin
-  and the Windows release have it.
+  and answers interests without `liveliness-token` keeps the owned declaration replies; the API twin
+  and the optimised Windows build have it.
 
 ## 6. Step T2, as landed
 
@@ -207,50 +207,12 @@ order it was made, behind the beacon, inside the reply quota; taking it out alon
 order. D2 stays as `feat-mcast.md` section 4.1 decides it: one change with F7, whose first step
 is T3. Nothing of T3 or T4 is in the code. Section 9 takes the third form above as the design.
 
-## 8. Verification (the main session's)
+## 8. Verification
 
-- `cargo test -p wz-session-core --lib --features
-  session-multicast,codec-frame,alloc,codec-push,codec-declare,declare-final,declare-subscriber,declare-queryable,declare-undeclare,liveliness-token,codec-response,codec-response-final,transport-stats`
-  for `lent_control::tests`, `multicast_tx::` (`group_declarations_written_from_parts`,
-  `push_tests`) and `multicast_reply_sink::tests`; and again with `liveliness-token` alone of the
-  declaration planes, and with `declare-subscriber` alone, for the gated arms.
-- `cargo test -p wz-session-mcu --lib --features
-  transport-multicast,codec-push,codec-response,codec-response-final,liveliness-token
-  group_drive::stage`; and without `codec-response-final`, and without `liveliness-token`.
-- `wz-capi-coop`'s group tests with `group,query,queryable,liveliness` (`tests::group`: the get
-  answered by a member's queryable and its final, the write filter a member's answer opens, the
-  keyexpr asks).
-- Clippy of each of the three crates with those feature sets.
-- `python3 scripts/lib/size_ledger_gate.py --measure pico-api-coop-nostd`: lower by T1's range; and
-  `nm -C` of its library holds none of `GroupTxStage as ...MulticastReplyEnqueue>::enqueue`,
-  `ItemBody`, `MulticastTxReply>::with_body`, `DeclareWire>::write_source<...DeclareIn<...Heap>`,
-  `QueryWire>::write_source<...QueryIn<...Heap>`, `build_declare_kexpr_reply`.
-- `pico-client-coop-nostd` unchanged to the byte, and the perf matrix's receive Ir of it (arm W)
-  unchanged.
-- T2: `cargo test -p wz-session-core --lib --features
-  session-multicast,codec-frame,alloc,codec-push,codec-declare,declare-final,declare-subscriber,declare-queryable,declare-undeclare,liveliness-token,codec-response,codec-response-final,transport-stats
-  group_declarations_written_from_parts`: 6 tests (5 that were, 1 new); the same with
-  `declare-subscriber` alone of the declaration planes (no `declare-queryable`, no
-  `liveliness-token`): 6 (`a_kind_without_its_plane_is_refused_before_it_is_written` in place of
-  the token reply's); `lent_control::tests::a_token_reply_of_one_kind_is_the_borrowed_reply_of_the_responder`
-  with the first set: 1. Build and clippy of `wz-session-core` with the first set, with
-  `declare-subscriber` alone, and with `codec-declare` and none of the three planes;
-  `wz-session-mcu`'s `group_drive::stage` and `wz-capi-coop`'s group tests as for T1, unchanged;
-  clippy of `wz-capi-coop` with `group`.
-- T2: `python3 scripts/lib/size_ledger_gate.py --measure pico-api-coop-nostd` lower by T2's range,
-  `multicast_tx_token_reply` and every `multicast_tx_declaration::<...DeclarationOf...>` gone from
-  `nm -C`, one `<GroupDeclare as WireWrite>::write_wire`; `pico-client-coop-nostd` unchanged to
-  the byte.
-- The one writer of each control message (section 10): `cargo test -p wz-session-core --lib
-  --features
-  session-multicast,codec-frame,alloc,codec-push,codec-declare,declare-final,declare-subscriber,declare-queryable,declare-undeclare,liveliness-token,codec-response,codec-response-final,transport-stats
-  lent_control` and `group_declarations_written_from_parts`; the same with `declare-subscriber`
-  alone of the planes; `wz-session-core` built and linted with that set, with `tx-lend-only`
-  added, with no default features and `session-slot,session-unicast,liveliness-token,declare-subscriber`
-  (the allocator-free link), and with `codec-declare` and none of the planes;
-  `wz-session-mcu`'s `group_drive::stage` and `wz-capi-coop`'s group tests unchanged; size ledger
-  as section 10 expects, one `<LentDeclaration as WireWrite>::write_wire` and one
-  `<ResponseFinalOf as WireWrite>::write_wire` in `nm -C` of `pico-api-coop-nostd`.
+Each step's commands are in its commit. A step is judged by the size gate's `pico-api-coop-nostd`
+(lower by the step's range, the bodies it removes absent from `nm -C -S`), `pico-client-coop-nostd`
+unchanged to the byte and its receive Ir unchanged, and the group tests of `wz-session-core`,
+`wz-session-mcu` and `wz-capi-coop` green in each build the step gates.
 
 ## 9. The structure that makes T3's premise true: one transmit component, one conduit set
 
@@ -1488,23 +1450,11 @@ Next: T3d over a one-place construction of a group's link, driver and stage.
 
 ### 20.12 The reds of T3c-3 and T3c-4 repaired
 
-- **A group's send gate in a group-only build** (0a7251c3fe). `GroupTx::new` opens its link's
-  send gate at once, and `SendGate::open` was compiled only with `session-unicast` (the doors
-  that settle a unicast link's limits), so a build with `session-multicast` alone did not compile.
-  The gate's opener now takes the transmit state's own gate (`storage-profile` and either
-  transport): a group's limits are its own from the start, so the rule that an open gate has its
-  limits in place holds for it too. Held by the multicast-only build of `wz-session-core`.
-- **The tokio producer's link read compiled for its readers** (3cd7d23cfb). Since a push reaches
-  the link through the shared state (20.9), `MulticastTxProducer::attached` is read only by the
-  batch window and the reservation; it takes `any(transport-batching, codec-push)`.
-- **A pooled frame takes its own class at once** (280e2e65c0). The slot choice is right and the
-  test's premise was the queue walk's: that walk encoded into a small slot first and gave it back
-  when the frame did not fit (`returned` 2). `GroupWriteDriver` asks the pool for the frame's own
-  size and `TxPool::acquire` gives the smallest class that holds it, so no slot goes back
-  unwritten. `every_pooled_multicast_slot_comes_home_through_its_lifecycle` now expects
-  `returned` 0 (red if a frame is tried in a class too small for it first).
-
-Expected: 0 bytes in every build that compiled before; the group-only core build compiles.
+Three fixes, 0 bytes in every build that compiled before: a group's send gate opens with the
+transmit state's own gate, so a build with `session-multicast` alone compiles; the tokio producer's
+link read is compiled only for its readers; and `GroupWriteDriver` asks the pool for the frame's
+own size, so `TxPool::acquire` gives the smallest class that holds it and no slot goes back
+unwritten.
 
 ### 20.13 T3d: a group's link, driver and stage made in one place; the stageless pump read
 
@@ -1642,34 +1592,11 @@ whichever holds the partition).
 
 ### 20.16 The lane onto main after integration j
 
-Main landed the lane at 8794590753 in integration j; the lane's later
-commits were brought onto main by a merge (fd223f83f9), not a rebase. Main's resolutions are the
-ground truth; where the lane and main met, the result reads as follows.
-
-- **Telling a member came or went** (`engine/group.rs`). Main made `MemberRows::came` and
-  `went` hand back the member and `GroupFace::tell_came` / `tell_went` its row, read as
-  `member_row` reads one; the lane holds the members and the label in the join's one value of
-  cells. Both kept: main's bodies read `self.cells().members` and `self.cells().events.label`.
-- **A group's receive buffer** (`app_link.rs`, `raweth_group.rs`). Main gives a group what
-  the session gave it (`GroupBuffer`: lent, sized or the widest) and refuses a buffer the heap
-  does not give before anything is opened; the lane splits a group's transport into the half
-  that sends and the half that receives. Both kept: the buffer is taken first
-  (`GroupRx::of_heap` for the program's transport, `GroupRx::given` for raw Ethernet, whose
-  `new` returns `None` on a refused heap), then the link or the device is opened and shared by
-  the two halves, and the receive half holds the buffer.
-- **Derived files.** The two host profiles keep the lane's `multicast-send-hold` line beside
-  main's comment on the advanced plane's behaviours. `statement_vectors.json` is main's: its
-  digests are computed by `scripts/lib/wz_config.py --emit statement-vectors`, which this lane
-  does not run, so the vectors do not yet name `multicast-send-hold`; main regenerates every
-  derived file with `wz_config.py --write` (the textually merged `items_generated.rs`,
-  `Kconfig.capabilities` and the zenoh-pico defconfig included) before `--check`.
-
-Nothing was built. The tests that hold the two resolutions are main's and the lane's own, unchanged:
-`told_tests` (the member handed back); in `app_link.rs`,
-`a_group_over_a_lent_buffer_reads_into_it_and_drops_what_it_cannot_hold` and
-`links_lent_group_buffers_give_each_group_one`; in `raweth_group.rs`,
-`a_reth_group_opens_its_interface_and_another_is_the_wrapped_joiners` and
-`a_datagram_sent_inside_the_split_receive_leaves_on_the_medium`.
+Where the lane and main met in the merge, both sides were kept: main's `MemberRows::came` and
+`went` hand back the member, read through the join's one value of cells (`self.cells().members`);
+and a group's receive buffer is taken first (`GroupRx::of_heap` for the program's transport,
+`GroupRx::given` for raw Ethernet), then the link or device is opened and shared by the transport's
+sending and receiving halves, the receiving half holding the buffer.
 
 ### 20.17 The lane onto integration k: one shell for a group over the lane's stage
 
@@ -1937,9 +1864,9 @@ read per reply it answers.
 
 Nothing was built or run.
 
-### Register: the MCU group loops take their transport by value
+### 20.21 Open: the MCU group loops take their transport by value
 
-Filed as its own debt item (main files it in the ledger), from 20.13: `run_multicast_session`,
+From 20.13: `run_multicast_session`,
 its shutdown form and `MulticastPump::new` borrow their transport, and the lwIP crate's loops and
 the multicast end-to-end image drive their group through them. Taking it by value would let every
 heap pump own what its stage's driver reaches, make its stage with `GroupTxStage::joined`, and
