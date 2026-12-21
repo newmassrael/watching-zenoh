@@ -443,7 +443,7 @@ mod enforcement {
         );
         assert_eq!(transport.with(|table| table.queued_bytes(link)), least);
         let other = crate::app_transport::SessionTransport::new(
-            std::sync::Arc::clone(transport),
+            crate::app_transport::TransportHold::clone(transport),
             &SessionLimits::defaults(),
         );
         let wide = other

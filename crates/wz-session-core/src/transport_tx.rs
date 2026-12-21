@@ -838,6 +838,130 @@ pub struct LinkTx<R: SessionRuntime> {
     /// ([`Self::framed_data_lost_this_life`]).
     #[cfg(feature = "link-loss-detail")]
     framed_data_lost: R::Word,
+    /// The limits the link's frames are cut and numbered by ([`TxLimits`]): written where the
+    /// link is settled, and read by each send through the link it leaves by ([`TxRoute::own`]).
+    #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+    pub(crate) limits: TxLimits,
+}
+
+/// The limits one link's frames are cut and numbered by: the frame budget of each reliability
+/// class, the sequence number ring and the longest chain this side reassembles. A link's own, as
+/// its batch and its peer's ring are: settled when the link is established (a group's when it is
+/// made), and read by every send that leaves by the link with no lock, so a session of several
+/// links frames each send by the link it leaves by, and a link that goes takes its limits with it.
+///
+/// A class's budget and ring are one 32-bit word, the budget in bits 0-15 (at most 65535: the
+/// batch advertisements are `u16`) and in bits 16-23 how many high bits of [`crate::sn::Sn`]
+/// the ring leaves clear (a ring mask is every bit below its width). One load answers both, so a
+/// frame is never cut by one establishment's budget and numbered on another's ring, and the
+/// word is 32 bits on every target. They are published by the link's send gate
+/// ([`LinkTx::transport_available`]): the link is settled while its gate is shut, and the gate's
+/// opening (a release) is what a send's pass through it (an acquire) reads them after, so the
+/// words themselves are read and written relaxed. A send that passed the gate before a reopen
+/// shut it reads the word of the last life or of the next, whole either way. The reassembly bound
+/// is the host's, set apart from any establishment. A build that sends no data holds the bound
+/// alone.
+#[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+#[derive(Debug)]
+pub(crate) struct TxLimits {
+    #[cfg(wz_data_send)]
+    reliable: core::sync::atomic::AtomicU32,
+    #[cfg(wz_data_send)]
+    best_effort: core::sync::atomic::AtomicU32,
+    #[cfg(feature = "transport-fragmentation")]
+    reassembly: core::sync::atomic::AtomicUsize,
+}
+
+#[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+impl TxLimits {
+    /// Limits not settled, no chain refused.
+    const fn new() -> Self {
+        Self {
+            #[cfg(wz_data_send)]
+            reliable: core::sync::atomic::AtomicU32::new(0),
+            #[cfg(wz_data_send)]
+            best_effort: core::sync::atomic::AtomicU32::new(0),
+            #[cfg(feature = "transport-fragmentation")]
+            reassembly: core::sync::atomic::AtomicUsize::new(usize::MAX),
+        }
+    }
+
+    /// Refuse a chain longer than `bytes` from now on: the longest message this side reassembles.
+    #[cfg(feature = "transport-fragmentation")]
+    pub(crate) fn set_reassembly(&self, bytes: usize) {
+        self.reassembly
+            .store(bytes, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The longest chain a send of the link may cut, `usize::MAX` where none is refused.
+    #[inline(always)]
+    pub(crate) fn reassembly(&self) -> usize {
+        #[cfg(feature = "transport-fragmentation")]
+        {
+            self.reassembly.load(core::sync::atomic::Ordering::Relaxed)
+        }
+        #[cfg(not(feature = "transport-fragmentation"))]
+        {
+            usize::MAX
+        }
+    }
+}
+
+#[cfg(wz_data_send)]
+impl TxLimits {
+    /// Where a class word holds the ring.
+    const RING_SHIFT: u32 = 16;
+
+    fn word(&self, class: crate::reliability::Reliability) -> &core::sync::atomic::AtomicU32 {
+        match class {
+            crate::reliability::Reliability::Reliable => &self.reliable,
+            crate::reliability::Reliability::BestEffort => &self.best_effort,
+        }
+    }
+
+    /// Settle `class` at `budget` bytes a frame, its frames numbered on the ring `mask`. Called
+    /// while the link's send gate is shut, before it opens.
+    pub(crate) fn settle(
+        &self,
+        class: crate::reliability::Reliability,
+        budget: usize,
+        mask: crate::sn::Sn,
+    ) {
+        debug_assert!(
+            mask != 0 && (mask & mask.wrapping_add(1)) == 0,
+            "a ring mask is every bit below its width"
+        );
+        let budget = u32::from(u16::try_from(budget).unwrap_or(u16::MAX));
+        self.word(class).store(
+            (mask.leading_zeros() << Self::RING_SHIFT) | budget,
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// The `(budget, ring mask)` a frame of `class` is cut and numbered by, read by a send its
+    /// link's gate let through.
+    #[inline(always)]
+    pub(crate) fn frame(&self, class: crate::reliability::Reliability) -> (usize, crate::sn::Sn) {
+        let word = self.word(class).load(core::sync::atomic::Ordering::Relaxed);
+        // The ring's count of clear bits is below the width of `Sn`: a ring mask is never 0.
+        (
+            (word & 0xFFFF) as usize,
+            crate::sn::Sn::MAX >> (word >> Self::RING_SHIFT),
+        )
+    }
+
+    /// Settle every class as a group's `limits` frame it: a group has no handshake, so its
+    /// limits are its own from the start.
+    fn settle_group(&self, limits: &GroupTxLimits) {
+        #[cfg(feature = "transport-fragmentation")]
+        self.set_reassembly(limits.max_reassembly_bytes);
+        for class in [
+            crate::reliability::Reliability::Reliable,
+            crate::reliability::Reliability::BestEffort,
+        ] {
+            self.settle(class, limits.frame_budget, limits.sn_mask);
+        }
+    }
 }
 
 /// What a link keeps as a sender of shared memory ([`LinkTx::shm_handoff`]).
@@ -914,6 +1038,8 @@ impl<R: SessionRuntime> LinkTx<R> {
             lost_messages: <R::Word as crate::runtime_cell::WordCell>::new(0),
             #[cfg(feature = "link-loss-detail")]
             framed_data_lost: <R::Word as crate::runtime_cell::WordCell>::new(0),
+            #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
+            limits: TxLimits::new(),
         }
     }
 
@@ -1389,8 +1515,14 @@ impl RouteGroup {
         of: GroupSend::AtOnce,
     };
 
-    /// The route of a message dispatched as a group's where `group`, else a unicast session's.
-    #[cfg(all(feature = "session-multicast", feature = "alloc", wz_data_send))]
+    /// The route of a message dispatched as a group's where `group`, else a unicast session's: a
+    /// unicast session's dispatch is its one caller.
+    #[cfg(all(
+        feature = "session-multicast",
+        feature = "session-unicast",
+        feature = "alloc",
+        wz_data_send
+    ))]
     pub(crate) const fn of_message(group: bool) -> Self {
         Self {
             of: if group {
@@ -1446,6 +1578,149 @@ pub struct TxRoute<'a, R: SessionRuntime> {
     /// route whose keep-alive is kept elsewhere (a group's).
     #[cfg(feature = "carries-keep-alive-after-send")]
     pub clock: Option<&'a dyn SendClock>,
+    /// The link one message's frames leave by, chosen once for the message where its frame is
+    /// written ([`Self::write`]); `None` on every route a frame of no one message is written
+    /// by (a flush, a drain), which chooses each frame's link as it hands it over.
+    #[cfg(all(
+        feature = "transport-multilink",
+        feature = "session-unicast",
+        any(
+            all(
+                not(feature = "tx-lend-only"),
+                any(feature = "codec-init-body", feature = "codec-open-body"),
+                any(feature = "session-unicast-open", feature = "session-unicast-accept")
+            ),
+            wz_data_send
+        )
+    ))]
+    pub(crate) chosen: Option<ChosenLink<'a, R>>,
+}
+
+/// The link [`TxRoute::select_link`] chose for the frames of one reliability and priority:
+/// one of an aggregated session's set, or `None` for the route's own link, which a session
+/// whose set is empty sends by.
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+pub(crate) struct ChosenLink<'a, R: SessionRuntime> {
+    /// The channel the link was chosen for.
+    pub(crate) reliability: crate::reliability::Reliability,
+    /// The conduit the link was chosen for.
+    pub(crate) priority: crate::qos::Priority,
+    /// The link chosen, `None` for the route's own.
+    pub(crate) link: Option<&'a LinkTx<R>>,
+}
+
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+impl<R: SessionRuntime> Clone for ChosenLink<'_, R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+impl<R: SessionRuntime> Copy for ChosenLink<'_, R> {}
+
+// How many times this thread's routes chose a link (`TxRoute::select_link`): what a test of a
+// send holds to one choice a message reads.
+#[cfg(all(
+    test,
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+std::thread_local! {
+    pub(crate) static LINKS_CHOSEN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+impl<'a, R: SessionRuntime> TxRoute<'a, R> {
+    /// The link chosen for the message this route writes, where a frame of `reliability` and
+    /// `priority` is one of its frames: `Some(None)` for the route's own link. `None` where the
+    /// route chose for no message, or for another channel than this frame's, whose link is
+    /// chosen as it is handed over. A build without the per-priority conduits chooses by the
+    /// reliability alone ([`Self::select_link`]), so the priority is not compared there.
+    #[inline]
+    fn chosen_for(
+        &self,
+        reliability: crate::reliability::Reliability,
+        priority: crate::qos::Priority,
+    ) -> Option<Option<&'a LinkTx<R>>> {
+        let chosen = self.chosen?;
+        #[cfg(feature = "transport-qos")]
+        if chosen.priority != priority {
+            return None;
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        let _ = (priority, chosen.priority);
+        (chosen.reliability == reliability).then_some(chosen.link)
+    }
+
+    /// This route, the frames of `chosen`'s channel handed to the link chosen for them.
+    #[cfg(wz_data_send)]
+    pub(crate) fn choosing<'p>(&'p self, chosen: ChosenLink<'p, R>) -> TxRoute<'p, R> {
+        TxRoute {
+            tx: self.tx,
+            own: self.own,
+            links: self.links,
+            #[cfg(any(wz_emits_bytes, wz_ring_place))]
+            group: self.group,
+            #[cfg(feature = "fragment-pacing")]
+            pacing: self.pacing,
+            #[cfg(feature = "carries-keep-alive-after-send")]
+            clock: self.clock,
+            chosen: Some(chosen),
+        }
+    }
 }
 
 /// The reading a send stamps its link's line with: the session's monotonic clock in milliseconds,
@@ -1657,11 +1932,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             wz_data_send
         )
     ))]
-    fn select_link(
+    pub(crate) fn select_link(
         &self,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
     ) -> Option<R::Shared<crate::session_actions::LinkState<R>>> {
+        #[cfg(test)]
+        LINKS_CHOSEN.with(|chosen| chosen.set(chosen.get().wrapping_add(1)));
         let links = self
             .links
             .lock()
@@ -1803,8 +2080,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // R2919 — and in every build it is the key the link's writer orders its
         // queue by (`BoxedLinkDriver::send_prioritized`).
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        if let Some(target) = self.select_link(reliability, priority) {
-            return self.emit(&target.tx, bytes, None, reliability, priority, hand);
+        match self.chosen_for(reliability, priority) {
+            Some(Some(link)) => return self.emit(link, bytes, None, reliability, priority, hand),
+            Some(None) => {}
+            None => {
+                if let Some(target) = self.select_link(reliability, priority) {
+                    return self.emit(&target.tx, bytes, None, reliability, priority, hand);
+                }
+            }
         }
         #[cfg(feature = "fragment-pacing")]
         self.tell_own_time();
@@ -1935,8 +2218,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         f: impl FnOnce(&LinkTx<R>) -> O,
     ) -> O {
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        if let Some(target) = self.select_link(reliability, priority) {
-            return f(&target.tx);
+        match self.chosen_for(reliability, priority) {
+            Some(Some(link)) => return f(link),
+            Some(None) => {}
+            None => {
+                if let Some(target) = self.select_link(reliability, priority) {
+                    return f(&target.tx);
+                }
+            }
         }
         #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
         let _ = (reliability, priority);
@@ -1954,8 +2243,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
     ) -> bool {
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        if let Some(target) = self.select_link(reliability, priority) {
-            return core::ptr::eq(&target.tx, link);
+        match self.chosen_for(reliability, priority) {
+            Some(Some(chosen)) => return core::ptr::eq(chosen, link),
+            Some(None) => {}
+            None => {
+                if let Some(target) = self.select_link(reliability, priority) {
+                    return core::ptr::eq(&target.tx, link);
+                }
+            }
         }
         #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
         let _ = (reliability, priority);
@@ -2410,8 +2705,14 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         priority: crate::qos::Priority,
     ) -> LentOn<'_, R> {
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        if let Some(target) = self.select_link(reliability, priority) {
-            return LentOn::Set(target);
+        match self.chosen_for(reliability, priority) {
+            Some(Some(link)) => return LentOn::Own(link),
+            Some(None) => {}
+            None => {
+                if let Some(target) = self.select_link(reliability, priority) {
+                    return LentOn::Set(target);
+                }
+            }
         }
         #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
         let _ = (reliability, priority);
@@ -2503,9 +2804,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
             if held_drop == crate::session_init_params::HeldDrop::WaitForRoom {
                 let mut spent = left.get();
-                let reliability =
-                    crate::reliability::Reliability::from_reliable_bool(emit.reliable);
-                let room = self.room_within(reliability, on.priority, false, &mut spent);
+                let room = self.room_within(emit.reliability, on.priority, false, &mut spent);
                 left.set(spent);
                 match room {
                     crate::link::LinkRoom::Free => {}
@@ -2513,7 +2812,9 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
                         return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested));
                     }
                     crate::link::LinkRoom::Gone => {
-                        return Pushed::Written(Err(self.writer_gone(reliability, on.priority)));
+                        return Pushed::Written(Err(
+                            self.writer_gone(emit.reliability, on.priority)
+                        ));
                     }
                 }
                 spin_loop();
@@ -2571,15 +2872,42 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             let _ = held;
             false
         };
+        // Framed by the limits of the link the conduit routes to, settled on it once: the place
+        // is the conduit's, which the links of an aggregated session share. An aggregated
+        // session chooses that link once for the message, and its frames are handed to the link
+        // chosen (`ChosenLink`).
+        let class = emit.reliability;
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let (target, choosing);
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let (route, link) = match self.chosen_for(class, priority) {
+            // Chosen by the sender, which counts the message on the same link.
+            Some(link) => (self, link.unwrap_or(self.own)),
+            None => {
+                target = self.select_link(class, priority);
+                choosing = self.choosing(ChosenLink {
+                    reliability: class,
+                    priority,
+                    link: target.as_ref().map(|target| &target.tx),
+                });
+                (
+                    &choosing,
+                    target.as_ref().map_or(self.own, |target| &target.tx),
+                )
+            }
+        };
+        #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
+        let (route, link) = (self, self.own);
+        let (budget, ring) = link.limits.frame(class);
         let place = &mut batch.place;
-        place.frame_by(emit.mtu, emit.sn_mask, emit.max_reassembly_bytes);
-        place.numbers_mut().on_ring(emit.sn_mask);
+        place.frame_by(budget, ring, link.limits.reassembly());
+        place.numbers_mut().on_ring(ring);
         #[cfg(not(feature = "tx-lend-only"))]
         place.lend_mut().size_next_frame(emit.worst_case_payload);
-        let wire = LinkWire::new(self);
+        let wire = LinkWire::new(route);
         let message = PlaceMessage {
             priority,
-            reliable: emit.reliable,
+            reliable: class == crate::reliability::Reliability::Reliable,
             #[cfg(not(feature = "transport-qos"))]
             express: on.express,
             #[cfg(feature = "transport-qos")]
@@ -3112,6 +3440,8 @@ impl<R: SessionRuntime> GroupTx<R> {
         );
         #[cfg(feature = "transport-compression")]
         link.settle_compression(limits.compresses);
+        #[cfg(wz_data_send)]
+        link.limits.settle_group(&limits);
         link.transport_available.open();
         Self {
             tx: TransportTx::new(
@@ -3143,6 +3473,19 @@ impl<R: SessionRuntime> GroupTx<R> {
             // A group's keep-alive is its own tick (`crate::transmitted`).
             #[cfg(feature = "carries-keep-alive-after-send")]
             clock: None,
+            #[cfg(all(
+                feature = "transport-multilink",
+                feature = "session-unicast",
+                any(
+                    all(
+                        not(feature = "tx-lend-only"),
+                        any(feature = "codec-init-body", feature = "codec-open-body"),
+                        any(feature = "session-unicast-open", feature = "session-unicast-accept")
+                    ),
+                    wz_data_send
+                )
+            ))]
+            chosen: None,
         }
     }
 
@@ -3364,10 +3707,9 @@ impl<R: SessionRuntime> GroupTx<R> {
                 lean: false,
             },
             FrameEmit {
-                reliable: message.conduit.reliable,
-                mtu: self.limits.frame_budget,
-                sn_mask: self.limits.sn_mask,
-                max_reassembly_bytes: self.limits.max_reassembly_bytes,
+                reliability: crate::reliability::Reliability::from_reliable_bool(
+                    message.conduit.reliable,
+                ),
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]
                 worst_case_payload: message.size,
@@ -5021,22 +5363,15 @@ pub(crate) enum Pushed {
 }
 
 /// What a sender states with each message its conduit's place writes ([`TxRoute::write`]): the
-/// channel, the limits its frames are cut and numbered by, the deadline it waits within and the
-/// bound of its body. Resolved together before the conduit's lock is taken, by a link's dispatch
-/// and a group's send alike. All `Copy`, so the grouping is free.
+/// channel, the deadline it waits within and the bound of its body. The limits its frames are cut
+/// and numbered by are the link's ([`TxLimits`]), which the place reads off the link the send
+/// leaves by. Resolved together before the conduit's lock is taken, by a link's dispatch and a
+/// group's send alike. All `Copy`, so the grouping is free.
 #[cfg(wz_data_send)]
 #[derive(Clone, Copy)]
 pub(crate) struct FrameEmit {
-    /// Reliable vs best-effort — selects the channel and the frame's R flag.
-    pub(crate) reliable: bool,
-    /// The outbound budget one frame may occupy; over it, the message
-    /// fragments (or is refused where fragmentation is compiled out).
-    pub(crate) mtu: usize,
-    /// The negotiated SN ring the conduit's frames are numbered on.
-    pub(crate) sn_mask: crate::sn::Sn,
-    /// This profile's reassembly cap — a chain longer than this is refused,
-    /// because no same-profile peer could rejoin it. `usize::MAX` = no cap.
-    pub(crate) max_reassembly_bytes: usize,
+    /// Reliable vs best-effort — selects the channel, the frame's R flag and the class's budget.
+    pub(crate) reliability: crate::reliability::Reliability,
     /// R2926 — the message's congestion deadline, what is left of it after the
     /// ask for the first frame's room: a fragment chain asks again before each
     /// further fragment, against the same deadline.
@@ -5246,6 +5581,82 @@ mod window_join_tests {
     }
 }
 
+#[cfg(all(test, wz_data_send))]
+mod tx_limits_tests {
+    use super::{GroupTxLimits, TxLimits};
+    use crate::reliability::Reliability::{BestEffort, Reliable};
+    use crate::sn::{mask_from_res, SN_RES_WIDEST};
+
+    /// Each class is settled apart, and a frame of a class is cut and numbered by the budget and
+    /// ring it was settled at last, both off its one word, for every ring the build runs, the
+    /// budget held to a batch advertisement's width. Turned red by a word that packs the ring or
+    /// the budget into bits the other reads, or a settle of one class that moves the other.
+    #[test]
+    fn a_class_frames_by_the_budget_and_ring_it_was_settled_at() {
+        let limits = TxLimits::new();
+        for code in 0..=SN_RES_WIDEST {
+            let ring = mask_from_res(code);
+            for budget in [0, 1, 1000, usize::from(u16::MAX)] {
+                limits.settle(Reliable, budget, ring);
+                assert_eq!(limits.frame(Reliable), (budget, ring), "ring code {code}");
+            }
+        }
+        limits.settle(BestEffort, 70_000, mask_from_res(0));
+        assert_eq!(
+            limits.frame(BestEffort),
+            (usize::from(u16::MAX), mask_from_res(0)),
+            "a budget past a batch advertisement is the widest one"
+        );
+        limits.settle(Reliable, 128, mask_from_res(2));
+        assert_eq!(
+            limits.frame(Reliable),
+            (128, mask_from_res(2)),
+            "settled anew"
+        );
+        assert_eq!(
+            limits.frame(BestEffort),
+            (usize::from(u16::MAX), mask_from_res(0)),
+            "the other class keeps its budget and its ring"
+        );
+    }
+
+    /// A group's limits are its link's from the start, both classes at the group's budget and
+    /// ring, and its reassembly bound the link's. Turned red by a group link left unsettled, or
+    /// one class settled at another budget.
+    #[test]
+    fn a_group_settles_its_link_at_its_own_limits() {
+        let limits = TxLimits::new();
+        limits.settle_group(&GroupTxLimits {
+            frame_budget: 900,
+            sn_mask: mask_from_res(2),
+            max_reassembly_bytes: 4096,
+            qos: false,
+            compresses: false,
+        });
+        assert_eq!(limits.frame(Reliable), (900, mask_from_res(2)));
+        assert_eq!(limits.frame(BestEffort), (900, mask_from_res(2)));
+        #[cfg(feature = "transport-fragmentation")]
+        assert_eq!(limits.reassembly(), 4096);
+        #[cfg(not(feature = "transport-fragmentation"))]
+        assert_eq!(
+            limits.reassembly(),
+            usize::MAX,
+            "nothing fragments, so nothing is refused"
+        );
+    }
+
+    /// The reassembly bound refuses nothing until the host sets one, and then the one it set.
+    /// Turned red by a bound that starts anywhere but `usize::MAX`, or a set that is not read.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn the_reassembly_bound_is_none_until_the_host_sets_it() {
+        let limits = TxLimits::new();
+        assert_eq!(limits.reassembly(), usize::MAX);
+        limits.set_reassembly(100);
+        assert_eq!(limits.reassembly(), 100);
+    }
+}
+
 #[cfg(test)]
 mod group_conduit_tests {
     use super::{GroupTxLimits, Priority};
@@ -5294,7 +5705,12 @@ mod group_conduit_tests {
             RouteGroup::GROUP.gives_up_room(),
             cfg!(feature = "session-multicast")
         );
-        #[cfg(all(feature = "session-multicast", feature = "alloc", wz_data_send))]
+        #[cfg(all(
+            feature = "session-multicast",
+            feature = "session-unicast",
+            feature = "alloc",
+            wz_data_send
+        ))]
         {
             assert!(RouteGroup::of_message(true).gives_up_room());
             assert_eq!(RouteGroup::of_message(false), RouteGroup::default());

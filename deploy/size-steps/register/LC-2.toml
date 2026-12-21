@@ -12,6 +12,8 @@ owner = "link-pick-1221"
 # The bytes are a guess until the completion table of note 8.
 # Measured, paired with its base, Ir a put of 8 B: b5352837fb +35; 49cd4f1802 +16.4, the face's
 # row read twice a put (BlockRows::row 10 to 20). The step that hands the leg the row its walk
-# holds (LC-3's hand-off, taken here) is measured next.
+# holds (LC-3's hand-off, taken here): 1dfbecbadf -19.7; the last failure kept apart from the
+# answer, 97e43fad2e -27.0. One answer value written only by a failure measured +7.2 against it
+# and was reverted.
 estimate = [0, 300]
 deletes = ["the walk of every row in Session::walk_face_legs", "reached_by asked of a row the take did not reach", "Session::face_owes asked by a put's leg, the face's row read again by its place", "FaceSlots::contains asked of a place read off the set's own bits, twice a face"]
