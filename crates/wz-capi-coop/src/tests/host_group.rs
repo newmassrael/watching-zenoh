@@ -297,8 +297,10 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
 /// same peer listening in no group, which counts no transport. Turned red by a join whose group
 /// the registry does not hold (`EngineState::join_group`, `Session::stats_registry`) or a group
 /// transport that tells no address its datagrams leave from (`GroupTransport::source_addr`).
+/// The CONTROL listens, so the test runs where the build listens.
 #[cfg(all(
     target_os = "linux",
+    feature = "listen",
     feature = "transport-stats",
     feature = "admin-space"
 ))]
