@@ -5002,6 +5002,12 @@ struct TurnedOwner {
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 impl TeamSession {
     /// How many owners its pool made.
+    // Read by the tests of a joined link's owner alone (`tests::multilink_join`).
+    #[cfg(all(
+        wz_face_joins,
+        feature = "connectivity",
+        not(feature = "close-scope-link")
+    ))]
     pub(super) fn owners_made(&self) -> usize {
         self.owners.borrow().len()
     }
@@ -5009,7 +5015,11 @@ impl TeamSession {
     /// How long past `now_us` the latest bound of a wait an owner of the team that has not ended
     /// is in: what a driver that waits on its set would wait at most, its set left quiet. `None`
     /// where no owner waits.
+    // Read by the keep-alive test of an owned face alone (`tests::listen`).
     #[cfg(all(
+        wz_face_joins,
+        feature = "connectivity",
+        not(feature = "close-scope-link"),
         feature = "listen",
         feature = "query",
         feature = "queryable",
