@@ -8879,6 +8879,23 @@
       "carry_forward_bullets": [
         "Defect fix; no residue. No CI leg builds that form as a lib; found by a lane clippy."
       ]
+    },
+    "Round 6765": {
+      "decision_summary": "The PDB reader also reads the module symbol streams' data records (S_LDATA32/S_GDATA32) and the DBI section contribution substream, so a Windows DLL's share can be measured by what one part's object code put into each section. These are added as facts of the one reader; no second PDB parser.",
+      "changes_bullets": [
+        "scripts/lib/pdb_facts.py: Module.data (DataSymbol: segment, offset, type, name, is_global), Module.object_file, Pdb.contributions (Contribution: segment, offset, size, characteristics, module, module_name, object_file); V60 and V2 contribution versions; unknown version, truncated substream and out-of-range module index are refused.",
+        "scripts/lib/size_ledger_gate.py: ten selftest arms with a synthetic PDB builder for both facts."
+      ],
+      "verification_bullets": [
+        "size_ledger_gate.py --selftest: 268/268 arms, 10 new.",
+        "Three real linker-written PDBs (x64 and x86, release and release-st): every existing fact read by the new reader equals the old reader's; 6,887 to 11,143 contributions each, all module indices in range, 219 to 228 data records."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The package's size gate moves to these facts after the pin moves to the landed commit."
+      ]
     }
   },
   "inventory_entries": {
