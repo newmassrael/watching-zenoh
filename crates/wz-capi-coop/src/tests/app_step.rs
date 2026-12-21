@@ -301,9 +301,9 @@ impl World {
                     whatami: WhatAmI::Peer,
                     zid: config_zid(0xa0),
                     max_faces: peers + 1,
-                    limits,
                     ..config
                 })
+                .under(limits)
                 .listen([AT]),
             policy,
             owner_waits,
