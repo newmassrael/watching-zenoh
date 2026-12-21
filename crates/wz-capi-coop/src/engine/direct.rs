@@ -16152,9 +16152,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         leg: &mut (impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError> + ?Sized),
     ) -> Result<usize, FanoutError> {
         let mut tries = droppable;
-        // The answer, `Ok(0)` unless a leg fails: written only by a failure, so a leg that is sent
-        // writes nothing and the walk ends on the answer as it stands.
-        let mut answer = Ok(0);
+        // The last leg's failure, a small value apart from the answer: the answer of a walk that
+        // fails no leg is `Ok(0)`, so the walk keeps no `Result` of the leg's to copy each face.
+        let mut failed = None;
         // A face a blocking send waits on for its room is passed over by a droppable leg before
         // its place is taken (`BehindWaiters`): the room the
         // wait is for is not given to the droppable send that happens to look first.
@@ -16224,18 +16224,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 };
                 if let Err(error) = sent {
-                    answer = Err(error);
+                    failed = Some(error);
                 }
             }
         }
         #[cfg(wz_behind_waiters)]
         if let Some(told) = behind.dropped() {
             self.count_unsent_drop();
-            if told && answer.is_ok() {
-                answer = Err(FanoutError::HeldConduit);
+            if told && failed.is_none() {
+                failed = Some(FanoutError::HeldConduit);
             }
         }
-        answer
+        failed.map_or(Ok(0), Err)
     }
 
     /// [`Self::walk_face_legs`] for the legs of every put that waits for room with nothing held: a
