@@ -1879,10 +1879,12 @@ fn a_lent_hold_back_that_evicts_gives_up_the_wait_when_full() {
             &misses,
         )
     };
+    let lent_range = words.as_ptr_range();
     assert_eq!(
-        state.held.map(|held| words
-            .as_ptr_range()
-            .contains(&(held.first_block_address() as *const u64))),
+        state
+            .held
+            .map(|held| (lent_range.start.addr()..lent_range.end.addr())
+                .contains(&held.first_block_address())),
         Some(true),
         "the hold-back's blocks lie in the lent bytes"
     );
