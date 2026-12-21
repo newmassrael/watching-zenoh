@@ -1,0 +1,11 @@
+title = "step at rest 3: the links' marks read with no lock in every form"
+design = "docs/design/step-at-rest.md"
+section = "4.3"
+status = "not-started"
+families = ["links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-drive-1220"
+# Judged on instructions per operation: the empty step at or below zenoh-pico's (note 4.3).
+estimate = [-100, 100]
+deletes = ["Found::pending's ask of the table at a look that finds nothing"]
+after = ["rest-2"]
