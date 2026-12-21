@@ -4103,6 +4103,15 @@ impl<
         self.held_ports().next().is_some()
     }
 
+    /// Whether `on` is the socket a port the session holds reads together with the links taken on
+    /// it (`LinkListener::links_wait`): the entry of a link that shares its port's socket.
+    #[cfg(all(feature = "listen", not(feature = "session-slot")))]
+    pub fn port_waits_on(&self, on: WaitOn) -> bool {
+        self.held_ports()
+            .filter_map(|listening| listening.listener.as_ref())
+            .any(|listener| listener.links_wait() == Some(on))
+    }
+
     /// Keep `listener`, the port in `row`, its links stated for the endpoint in row `endpoint`.
     #[cfg(feature = "listen")]
     /// A port listened on again takes the place of the one refused in its row, which keeps its

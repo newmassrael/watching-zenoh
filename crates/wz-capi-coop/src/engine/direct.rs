@@ -5997,6 +5997,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     unsafe fn reader_drop_raw(_data: *const ()) {}
 }
 
+/// The wake of every owner that holds a face of the session (`Session::wake_owners`), which the
+/// session's ports and dialled links wake beside its seat (`PortWakers::owners`).
+#[cfg(all(wz_owners, feature = "quic"))]
+struct OwnersWake<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
+    session: NonNull<Session<L, C, Abi>>,
+}
+
+// SAFETY: the session is reached by other threads already, and what a wake reads of it, the pool it
+// gives its faces to and where it lies, any of them reads. It lies where it was made until its
+// drop, which takes this back from the one cell that holds it before a field of the session goes
+// (`PortWakeOwner::wake_owners_with`): a wake under way holds that cell's lock, so none outlives it.
+#[cfg(all(wz_owners, feature = "quic"))]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Send
+    for OwnersWake<L, C, Abi>
+{
+}
+
+// SAFETY: as for `Send`.
+#[cfg(all(wz_owners, feature = "quic"))]
+unsafe impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> Sync
+    for OwnersWake<L, C, Abi>
+{
+}
+
+#[cfg(all(wz_owners, feature = "quic"))]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    alloc::task::Wake for OwnersWake<L, C, Abi>
+{
+    fn wake(self: alloc::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &alloc::sync::Arc<Self>) {
+        // SAFETY: the session outlives every wake made of this (the `Send` above).
+        unsafe { self.session.as_ref() }.wake_owners();
+    }
+}
+
 /// Keep in the place of the face at `at` why `endpoint` came to no link, `why`: what the session
 /// ends with when the face's life ends it. Out of line and cold: each refusal a dial or a
 /// handshake's placing meets is kept here; those the life's effects leave are the look's own
@@ -6371,6 +6409,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).words.routed).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
             addr_of_mut!((*at).words.gated).write(AtomicBool::new(false));
+            #[cfg(wz_owners)]
+            addr_of_mut!((*at).words.shares_port).write(AtomicBool::new(false));
             #[cfg(all(feature = "router", wz_face_joins))]
             addr_of_mut!((*at).words.routed_joined).write(AtomicBool::new(false));
             #[cfg(all(feature = "router", wz_router_resource_snapshot))]
@@ -6673,6 +6713,11 @@ pub(super) struct DirectWords<
     /// go (`Session::gate_face`), its own time served all the same.
     #[cfg(feature = "router")]
     gated: AtomicBool,
+    /// Whether the row's link reads its port's socket beside the port and the links of its other
+    /// peers (`FacePlaces::port_waits_on`), written as the link is placed by the holder of the
+    /// row's read slot, who reads it too (`Session::ownable`).
+    #[cfg(wz_owners)]
+    shares_port: AtomicBool,
     /// Whether the router holds the row's link beside the face it joined, as that face's
     /// (`Session::hold_in_router`), and not as a face of its own: written by the holder of the
     /// row's read slot alone, as `routed` is, which it is set beside.
@@ -7234,6 +7279,8 @@ fn print_the_fields_of_a_face_row() {
     fields.push(("routed", offset_of!(Row, words.routed)));
     #[cfg(feature = "router")]
     fields.push(("gated", offset_of!(Row, words.gated)));
+    #[cfg(wz_owners)]
+    fields.push(("shares_port", offset_of!(Row, words.shares_port)));
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
     fields.push(("last_reading", offset_of!(Row, words.last_reading)));
     #[cfg(any(wz_face_places, wz_send_lock))]
@@ -9502,11 +9549,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// team (`owners`): its link is up and its turns ask nothing a readiness set cannot wait for.
     /// A link that waits for a receive buffer, one whose end is over and, with the engine's router,
     /// one the router does not read now stay with the seat, whose wait leaves their input out
-    /// until it may be read: a set would find it ready at every wait.
+    /// until it may be read: a set would find it ready at every wait. So does a link that reads its
+    /// port's socket (`DirectFace::shares_port`): a set holds a socket once, under one face's key,
+    /// and on Windows on one port alone, while any reader of it takes what came for the others.
     #[cfg(wz_owners)]
     fn ownable(&self, face: &DirectFace<L, C, Abi>) -> bool {
         #[cfg(feature = "router")]
         if face.words.gated.load(Ordering::Acquire) {
+            return false;
+        }
+        if face.words.shares_port.load(Ordering::Relaxed) {
             return false;
         }
         let read = face.site.facts().read();
@@ -9740,6 +9792,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.pool().wake_session(self.pooled_at());
     }
 
+    /// A waker of every owner holding a face of the session, for the session's cell of its ports'
+    /// wake alone (`OwnersWake`).
+    #[cfg(all(wz_owners, feature = "quic"))]
+    pub(super) fn owners_waker(&self) -> core::task::Waker {
+        core::task::Waker::from(alloc::sync::Arc::new(OwnersWake {
+            session: NonNull::from(self),
+        }))
+    }
+
     /// Whether the calling thread is an owner in a turn of this session: a stop or a start of the
     /// read task from it is refused, as one from the seat's thread is.
     #[cfg(wz_owners)]
@@ -9944,7 +10005,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let owes = facts.owes_write();
             #[cfg(not(wz_runtime_link_owes))]
             let owes = false;
-            if !(came || facts.read().holds_input || owes || now_us >= self.row_due_us(face)) {
+            let waits =
+                !(came || facts.read().holds_input || owes || now_us >= self.row_due_us(face));
+            // Input a send over the link took off its socket, or a timer of its stack's, is no
+            // set's to find.
+            #[cfg(feature = "quic")]
+            let waits = waits && !self.stack_due_now(face);
+            if waits {
                 continue;
             }
             #[cfg(test)]
@@ -10052,6 +10119,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return 0;
             }
             until_us = until_us.min(self.row_due_us(face));
+            // A link that owes its stack a write is waited on for its room, and turned at every
+            // wait's end: its input waits for that.
+            #[cfg(all(feature = "quic", wz_runtime_link_owes))]
+            let owes = face.site.facts().owes_write();
+            #[cfg(all(feature = "quic", not(wz_runtime_link_owes)))]
+            let owes = false;
+            #[cfg(feature = "quic")]
+            if !owes {
+                if let Some(left_ms) = self.stack_due_ms(face) {
+                    until_us = until_us.min(now_us.saturating_add(left_ms.saturating_mul(1000)));
+                }
+            }
         }
         if pending {
             return 1;
@@ -11322,6 +11401,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Self::face_quiet(face)
         });
         all && any
+    }
+
+    /// Whether the stack under `face`'s link is due now (`LentLink::step_due_ms`): input a call
+    /// over another user of its socket took off it into the stack, or a timer of the stack's own
+    /// that came due. Read through a try of the face's place: a link another thread holds now is
+    /// that holder's to step, and reads as not due here.
+    #[cfg(all(wz_owners, feature = "quic"))]
+    fn stack_due_now(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        self.stack_due_ms(face) == Some(0)
+    }
+
+    /// How long until the stack under `face`'s link is due (`Self::stack_due_now`), `None` for a
+    /// link whose stack has no timer and holds nothing, or whose place another thread holds.
+    #[cfg(all(wz_owners, feature = "quic"))]
+    fn stack_due_ms(&self, face: &DirectFace<L, C, Abi>) -> Option<u64> {
+        let due = face
+            .site
+            .try_lend(|parts| parts.link().and_then(|link| link.step_due_ms()));
+        match due {
+            Lend::Lent(left_ms) => left_ms,
+            Lend::Held | Lend::Empty => None,
+        }
     }
 
     /// Whether `face` is quiet: its link's session established and its life looked at at no time,
@@ -14684,6 +14785,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(on) = input {
             wz_runtime_coop::session_drive::LinkWaits::attach(state.engine.rooms.waits(), on);
         }
+        #[cfg(wz_owners)]
+        face.words.shares_port.store(
+            input.is_some_and(|on| state.engine.transport.links.port_waits_on(on)),
+            Ordering::Relaxed,
+        );
         #[cfg(any(wz_runtime_resource_snapshot, feature = "link-facts"))]
         let count = KernelCount(session.actions.clone());
         // Input of the link another link's read takes off the socket the two share wakes the row's
