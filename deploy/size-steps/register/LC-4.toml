@@ -1,7 +1,9 @@
 title = "a kept put's riding facts and head read as the take kept them"
 design = "docs/design/put-link-choice.md"
 section = "7"
-status = "not-started"
+status = "branch"
+branch = "lc4-1221"
+change = "I00ef213d6f98326976b3efd6c93c83108cb1f20a"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "link-pick-1221"
@@ -10,6 +12,8 @@ owner = "link-pick-1221"
 # The bytes are a guess until the completion table of note 8.
 # With LC-3 taken in (note 8): target -110 to -120 at the low ends of both, 1,780 to 1,860 Ir a
 # put against LC-1's measured 2,091.9.
+# Step 1 deletes SendPass and until_room's first-pass arm: every send that waits for room
+# makes its first pass itself, so a send its links took at once runs no pass behind a callback.
 estimate = [0, 400]
 deletes = ["Session::prepared_body's rebuild", "LinkLeg::send_as", "drops_put on a kept put", "the form and size asked in put_by of a kept head", "SendPass and its call", "Session::until_room's first-pass arm", "the sender named and named back on each leg"]
 after = ["LC-1"]
