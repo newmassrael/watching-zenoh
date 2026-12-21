@@ -623,6 +623,17 @@ def selftest() -> int:
     else:
         raise AssertionError("a shard of no part was dealt")
 
+    # The aliasing model the interpreter's lane judges by is a variable of its caller's
+    # (`WZ_MIRI_BORROWS`, scripts/verify.sh), and bx gives a run, and keys its call and its kept
+    # verdict by, only the variables bx.toml's `[env] pass` names: one it did not name ran the
+    # default model under the other's key. Red if bx.toml stops passing it, or verify.sh reads the
+    # model by another name.
+    passed = re.search(r"^pass = \[(.*)\]$", (ROOT / "bx.toml").read_text(encoding="utf-8"), re.MULTILINE)
+    verify_text = (ROOT / "scripts" / "verify.sh").read_text(encoding="utf-8")
+    assert "${WZ_MIRI_BORROWS:-stacked}" in verify_text, "verify.sh reads the model by another name"
+    assert passed is not None and '"WZ_MIRI_BORROWS"' in passed.group(1).split(", "), passed and passed.group(1)
+    cases += 1
+
     # The profile's arguments: the shape wz_config prints, the engine, and the list without it.
     args = parse_profile_args("--no-default-features --features os-host,peer,query\n")
     assert args == ("--no-default-features", "--features", "os-host,peer,query"), args

@@ -600,7 +600,7 @@ needed_by = ["pico_upstream_windows_run.py"]
 # `WZ_PICO_PROFILE_FILE` the profile kept outside this tree a run that builds the release package builds it of,
 # and `WZ_SESSION_PROFILES_FILE` the file of the session profiles a build declares (`session-profiles-file` below).
 [env]
-pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_PICO_ARCH", "WZ_PICO_PROFILE_FILE", "WZ_PICO_PROGRAMS", "WZ_SESSION_PROFILES_FILE", "WZ_WIN_TEST"]
+pass = ["WZ_BUILD_SOURCE", "WZ_FUZZ_PROFILE", "WZ_FUZZ_SECONDS", "WZ_MIRI_BORROWS", "WZ_PICO_ARCH", "WZ_PICO_PROFILE_FILE", "WZ_PICO_PROGRAMS", "WZ_SESSION_PROFILES_FILE", "WZ_WIN_TEST"]
 
 # A PROFILE KEPT OUTSIDE THIS TREE, for a run that builds a library from it on another machine (bx
 # RFC 0011): the file the repository that ships the library keeps, put in this checkout by
