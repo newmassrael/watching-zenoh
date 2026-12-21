@@ -1,0 +1,17 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fix a coop clippy red on main: a form with face-send-places and no threads found SessionRow::reached_by, passes_over and owed_first never used after LC-1 removed their last callers there. Each now carries the union of its callers' cfgs; no allow.
+'''
+changes = '''
+crates/wz-capi-coop/src/engine/direct.rs: SessionRow::reached_by cfg is the union of its five callers' cfgs.
+crates/wz-capi-coop/src/engine/room_wait.rs: passes_over and owed_first add any(not(wz_face_places), wz_plans, wz_promises).
+'''
+verification = '''
+Attribution: the failing clippy passes at ff4288a8405, before LC-1 and LC-2; LC-1 removed the callers.
+wz-capi-coop --all-features --lib: 2254 passed, 14 failed, all 14 already failing on main; 0 new.
+nondefault_legs forms --judge: 1 of 1 compile, rc 0.
+clippy -D warnings on 7 coop forms including the failing one: rc 0.
+'''
+carry = '''
+None.
+'''
