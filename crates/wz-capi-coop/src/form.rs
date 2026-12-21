@@ -315,11 +315,14 @@ pub(crate) unsafe fn lend_guarded<'a, T: 'a>(
 ) -> LentGuarded<'a, T> {
     #[cfg(any(test, debug_assertions))]
     {
-        let Some(guard) = <CoopForm as LockForm>::try_lock(lock) else {
-            panic!("a value lent under its caller's guard has another holder: {rank:?}");
-        };
+        let held = <CoopForm as LockForm>::try_lock(lock);
+        debug_assert!(
+            held.is_some(),
+            "a value lent under its caller's guard has another holder: {rank:?}"
+        );
         RankedGuard {
-            guard,
+            // A test built without debug assertions waits for the holder instead of failing.
+            guard: held.unwrap_or_else(|| <CoopForm as LockForm>::lock(lock)),
             _rank: rank_tried(rank),
         }
     }
