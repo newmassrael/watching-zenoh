@@ -3637,10 +3637,9 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     let held = unsafe { &*core.0.as_ptr() }
         .held()
         .expect("a hold-back laid");
+    let lent_range = words.as_ptr_range();
     assert!(
-        words
-            .as_ptr_range()
-            .contains(&(held.first_block_address() as *const u64)),
+        (lent_range.start.addr()..lent_range.end.addr()).contains(&held.first_block_address()),
         "the hold-back's blocks lie in the lent bytes"
     );
 
