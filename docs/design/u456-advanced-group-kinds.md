@@ -8,7 +8,7 @@ and -6,000), read at `def2719abe`; the state of every step is 4.1. It applies
 `docs/c-abi-architecture.md` P1 (one fact, one owner), P3 (region memory), P5 (static composition) and
 P11 (a callback's life a property of its row), and steps past the lanes that own each area:
 `docs/c-abi-migration/advanced-as-kind.md` sections 5 and 10 (B8, S5, U4a to U4g), `group-face.md`
-(G0 to G6, U5a to U5c), `kinds-cost.md` (K1 to K6), `entity-machine.md` (E1 to E5) and `get-querier.md`.
+(G0 to G6, U5a to U5c), `entity-machine.md` (E1 to E5, the kinds' K1 to K6) and `get-querier.md`.
 
 ## 0. Reading
 

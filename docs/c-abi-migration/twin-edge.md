@@ -6,8 +6,7 @@ Why the API twin's connectivity and scouting steps cost more than zenoh-pico's, 
 by cause (sections 1 to 3), the structure that answers it (section 4), its steps (section 5) and
 what is open (section 6). It follows `feat-conn-scout.md` (the planes' structure) and takes over
 `docs/size/win-budget/lang-rt.md` L2 and the first half of L3. The code owns what landed
-(`crates/wz-session-core/src/address_text.rs`, `text_out.rs`, `face.rs`); `ext-connectivity.md`
-carries the connectivity step on from here.
+(`crates/wz-session-core/src/address_text.rs`, `text_out.rs`, `face.rs`).
 
 ## 1. The reading
 
@@ -180,6 +179,6 @@ alone. Not landed: the bound of the buffer is the open's lane's (`open-next`) to
   second half (`FixedText<N>` writing through one body over its bytes, length and count) is left
   to that note, which can now write `FixedText<N>`'s `write_str` as `SliceText`'s over its array
   (TE8).
-- What is left of the excess is read by `ext-connectivity.md` section 1; most of it is the
+- Most of what is left of the excess is the
   cooperative engine's hand-out and rows and the open's group text (TE9), and of scouting the
   window, the machine and the doors.

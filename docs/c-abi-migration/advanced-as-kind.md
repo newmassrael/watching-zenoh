@@ -3,8 +3,8 @@
 Status: in progress, 2026-11-30.
 
 Step B7 of `twin-budget.md` section 4 under the owner's ruling of its section 3.0: advanced is an
-extension on the one session's rows, with no host of its own. It follows `twin-advanced.md` (AS1
-to AS8, the steps that thinned the host in place) and replaces the host where that note trimmed
+extension on the one session's rows, with no host of its own. It follows the advanced lane's AS1
+to AS8 (the steps that thinned the host in place) and replaces the host where that lane trimmed
 it: the advanced publisher and subscriber become kinds of the session's entity rows, and their
 doors the plain pub/sub doors with an option block. This note holds the reading against
 zenoh-pico (sections 1 to 3), the target and what it deletes (sections 4 to 7) and the steps as
