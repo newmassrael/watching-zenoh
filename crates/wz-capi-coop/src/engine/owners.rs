@@ -84,7 +84,7 @@ const STUCK_NS: u64 = 2 * STALL_MS as u64 * 1_000_000;
 /// when it was first seen at that count, on the host's monotonic clock.
 #[derive(Clone, Copy, Default)]
 struct Seen {
-    turns: u64,
+    turns: u32,
     since_ns: u64,
 }
 
@@ -92,7 +92,7 @@ impl Seen {
     /// The count `turns` seen at `now_ns`: whether the turn it is in (an odd count) has been
     /// seen for [`STUCK_NS`] at least, or its owner is marked blocked (`blocked`,
     /// `OwnerPool::block_here`), which is stuck at once; a count that moved seen from here on.
-    fn look(&mut self, turns: u64, now_ns: u64, blocked: bool) -> bool {
+    fn look(&mut self, turns: u32, now_ns: u64, blocked: bool) -> bool {
         let in_turn = turns % 2 == 1;
         if turns != self.turns {
             *self = Self {
@@ -533,7 +533,7 @@ struct OwnerLoop {
     entries: Vec<Entry>,
     keys: [usize; OWNED_KEYS],
     found: usize,
-    share: Option<usize>,
+    share: Option<u32>,
     seen: [Seen; MOST_OWNERS],
     lingered: bool,
     /// Whether another owner was in a turn as the owner's last wait began.
@@ -642,9 +642,10 @@ pub(crate) struct OwnerPool {
     /// Whether each owner's thread runs.
     live: [AtomicBool; MOST_OWNERS],
     /// Moved at every change of an owner's share, which the owner reads its share again at.
-    shares: [AtomicUsize; MOST_OWNERS],
-    /// Each owner's turns, odd while it is in one.
-    turns: [AtomicU64; MOST_OWNERS],
+    shares: [AtomicU32; MOST_OWNERS],
+    /// Each owner's turns, odd while it is in one. Like a share's count, read only for having
+    /// moved between two looks a wait apart, which no count wraps 32 bits within.
+    turns: [AtomicU32; MOST_OWNERS],
     /// The session an owner is in a turn of, `0` for none.
     turning: [AtomicUsize; MOST_OWNERS],
     /// Whether a callback in each owner's turn marked it blocked (`Self::block_here`).
@@ -704,8 +705,8 @@ impl OwnerPool {
             changed: os::StaticCondvar::new(),
             sets: [const { AtomicPtr::new(core::ptr::null_mut()) }; MOST_OWNERS],
             live: [const { AtomicBool::new(false) }; MOST_OWNERS],
-            shares: [const { AtomicUsize::new(0) }; MOST_OWNERS],
-            turns: [const { AtomicU64::new(0) }; MOST_OWNERS],
+            shares: [const { AtomicU32::new(0) }; MOST_OWNERS],
+            turns: [const { AtomicU32::new(0) }; MOST_OWNERS],
             turning: [const { AtomicUsize::new(0) }; MOST_OWNERS],
             blocked: [const { AtomicBool::new(false) }; MOST_OWNERS],
             words: [const { AtomicUsize::new(0) }; MOST_OWNERS],
@@ -1884,6 +1885,27 @@ mod tests {
         let pool = OwnerPool::new();
         assert_eq!(core::mem::size_of_val(&pool.turns), 4 * MOST_OWNERS);
         assert_eq!(core::mem::size_of_val(&pool.shares), 4 * MOST_OWNERS);
+    }
+
+    /// A count of turns that wraps past 32 bits moved: the turn it was in (an odd count) ended,
+    /// and the turn after it is seen afresh. Turned red by a look that reads a count smaller than
+    /// the one it saw as no move, or as an older turn.
+    #[test]
+    fn a_count_of_turns_that_wraps_moved() {
+        let mut seen = Seen::default();
+        assert!(!seen.look(u32::MAX, 0, false), "CONTROL: a turn first seen");
+        assert!(
+            seen.look(u32::MAX, STUCK_NS, false),
+            "CONTROL: the same turn seen for STUCK_NS is stuck"
+        );
+        assert!(
+            !seen.look(0, 2 * STUCK_NS, false),
+            "the wrapped count is between turns"
+        );
+        assert!(
+            !seen.look(1, 2 * STUCK_NS, false),
+            "the turn after it is seen afresh"
+        );
     }
 
     /// A pool of the test's own, as wide as `width`.
