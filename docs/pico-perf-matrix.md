@@ -1,6 +1,8 @@
-# The pico ABI performance matrix: how to run it and how to read it
+# The zenoh-pico C ABI performance matrix
 
-`scripts/pico-compare.sh perf` measures the pico C ABI on a host: round-trip latency, throughput,
+Status: reference, 2026-12-17.
+
+How to run the matrix and how to read it. `scripts/pico-compare.sh perf` measures the pico C ABI on a host: round-trip latency, throughput,
 CPU and peak memory, for each transport a pico program opens and with batching off and on, against
 zenoh-pico built as the same build and, when the environment names one, against an external library of
 the pico API. It writes one machine-readable file per run and judges it by the gate of section 5. This
@@ -16,7 +18,7 @@ API and is compiled from the same source for each arm:
 | arm | library | headers | carries |
 |---|---|---|---|
 | P | zenoh-pico at the submodule's pin, built as the same build (below) | that build's own (`include` of the export with the `config.h` its CMake generated) | tcp, multicast |
-| W | `wz-capi-pico` for zenoh-pico's preset (`configs/zenoh-pico_defconfig`, below) on the engine of the run, in the form the release ships (without `std`), built as the size gate builds that form (below) | arm P's headers, the pinned pico's, with the `config.h` of its own feature list (`wz_config.pico_config_header`) in place of P's | tcp, multicast |
+| W | `wz-capi-pico` for zenoh-pico's preset (`configs/zenoh-pico_defconfig`, below) on the engine of the run, in the library's one form (without `std`), built as the size gate builds that form (below) | arm P's headers, the pinned pico's, with the `config.h` of its own feature list (`wz_config.pico_config_header`) in place of P's | tcp, multicast |
 | W (program transport) | the same build with `app-transport` | the same, for that feature list | the program transport |
 | W (udp) | the same build with `udp-listen` | the same, for that feature list | udp |
 | X | an external library of the pico API, named by the environment (below); measured only when named | its own, with its own `config.h` | tcp, udp, multicast |
@@ -26,7 +28,7 @@ is off adds nothing to a build, so the preset's build is the one the other trans
 measures what it carries beyond the preset on the preset with that capability alone.
 
 **A library of the single-threaded arm.** The same program is built against a library of zenoh-pico's
-single-threaded arm (`Z_FEATURE_MULTI_THREAD 0`: the release's single-threaded library on Windows, and
+single-threaded arm (`Z_FEATURE_MULTI_THREAD 0`: the single-threaded Windows library, and
 zenoh-pico built in that arm as its arm P, which `windows-plan` derives from the package's features). Such a
 library starts no task of its own, so the program steps its session with `zp_spin_once`, as zenoh-pico's
 single-threaded examples do, and every callback runs inside that call: each wait of a role steps the session
@@ -43,7 +45,7 @@ not (advanced, connectivity, the config policy, the conformance digest, the devi
 unstable API); a ratio read from them charges wz for code pico leaves out. `reference.json` records
 the original as `wz_preset`.
 
-**The engine.** Arm W is built on the engine the package for a host ships on, which its profile
+**The engine.** Arm W is built on the engine the library for a host is built on, which its profile
 `configs/profiles/host-peer-ext-admin.conf` chooses on the global axis `engine`, unless `PICO_CMP_ENGINE`
 (`tokio` or `coop`) names the other to compare them. `wz_config.py --bench-engine` is the one place a
 bench learns it, and `--bench-cargo-args` and `--bench-config-h` give the build and its header on it: on
@@ -67,10 +69,10 @@ manifest says it is (`preset`, the package `pico_windows_package.py --build OUT 
 and its features and conformance digest are the preset's, which `windows-plan` holds it to (`wz_preset`); a
 package of a registered profile is planned as none, with `wz_beyond_preset` and `wz_short_of_preset`.
 
-**The standard library.** Arm W is the library the release ships: without `std` (`os-host`,
+**The standard library.** Arm W is the library's one form: without `std` (`os-host`,
 docs/c-abi-engine-and-memory.md phase P4), the one form
 `pico_windows_package.RELEASE_STDLIBS` names, unless `PICO_CMP_STDLIB` (`std` or `nostd`) names the
-other to compare them; `perf_matrix.py bench-stdlib` is where a run learns it, and a release of more than
+other to compare them; `perf_matrix.py bench-stdlib` is where a run learns it, and a list of more than
 one form makes a run name the one it measures. Its feature list is the cooperative engine's on the
 host, `os-host` (`wz_config.preset_named_features`; the Windows package is made by the same engine rule); a capability that turns `std` on is refused by name, and
 so is the form without `std` on the tokio engine. `reference --stdlib` records it (`wz_stdlib` in
@@ -320,7 +322,7 @@ left undecided. The board `pico-linux` (section 7) runs its pair so.
 | `PICO_CMP_PINGS` | `20000` | the round trips counted per rtt cell |
 | `PICO_CMP_PERF_WARMUP_MS` | `3000` | the warm-up of a cell, before its counted part (section 4, where a cell's time goes) |
 | `PICO_CMP_PERF_WINDOW_S` | `5` | a throughput cell's window |
-| `PICO_CMP_STDLIB` | the release's form | arm W's standard library, `std` or `nostd` (section 1) |
+| `PICO_CMP_STDLIB` | the library's one form | arm W's standard library, `std` or `nostd` (section 1) |
 | `WZ_PERF_EXTERNAL_*` | unset | arm X and its table (section 1, section 5) |
 
 A side whose variable is unset is chosen from the host's topology before anything is built, by the one
@@ -513,7 +515,7 @@ bash scripts/pico-compare.sh opcount-pair <commit> get     # arm B, the library 
 bash scripts/opcount-ratchet.sh get                        # the pairs the rows of a lane need, read and judged
 ```
 
-`opcount-pair` checks the commit out, builds its library as that tree builds its release, and reads both libraries in
+`opcount-pair` checks the commit out, builds its library as that tree builds its profile, and reads both libraries in
 one run under the same programs with the instrument at hand; zenoh-pico is not run. Each cell is then judged against
 what that run read of its row's commit. `opcount-ratchet.sh` is one lane: `get`, `send` (the put and the paced loop) or
 `declare` (the declarations and the open). A row written from a pair of another instrument says what that instrument
@@ -539,8 +541,8 @@ callgrind counts in one function with the turns that found a message, so no coun
 paced to have as many of them instead: 200 gets in 20 s is one every 100 ms, as long as the wait, so a wait ended by its
 time or by the answer as the host had it. The smaller count is 400 for that. A run whose waits are a fixed number was
 weighed and is not what is done: the read task is the library's own thread and waits by the clock, its keep-alives too,
-and the release's library takes neither time from a program (`config-document` is not in its preset), so the library
-counted would have been another than the one that ships.
+and the profile's library takes neither time from a program (`config-document` is not in its preset), so the library
+counted would have been another than the one built.
 
 Of the cells other than the get no pair of one source has been read, so the tolerance is not shown to be wider than
 the noise of a shared host there. `declare-recv` has 64 operations between its counts, where 370 instructions more in
@@ -747,7 +749,7 @@ are null until `record` writes them from the log of a run on a quiet host (below
 
 **One table per platform.** A run on Windows is judged against a table of its own, never this one (section 6):
 the reading and the table each state their platform, and the gate refuses a pair that differ. Both committed
-tables are of the library the release ships (`stdlib` `nostd`): a run of the library with `std`
+tables are of the library's one form (`stdlib` `nostd`): a run of the library with `std`
 (`PICO_CMP_STDLIB=std`) compares the two forms and is judged against a table of its own, outside these.
 
 **W over X.** The table holds the external library's figures, so it lives outside the repository: the gate
@@ -795,7 +797,7 @@ while it lasts.
 ## 6. On Windows
 
 The library a Windows program links is the Windows package of the pico C ABI
-(`scripts/lib/pico_windows_package.py`, the zip the release attaches), so the matrix is also run on a Windows
+(`scripts/lib/pico_windows_package.py`, its zip), so the matrix is also run on a Windows
 host against that package. The runner there is `scripts/host-bench/windows/perf_matrix.ps1` (Windows
 PowerShell 5.1 and the MSVC toolchain; it needs no Python of its own). The plan of a run and its gate are
 `perf_matrix.py`'s, made where Python is: in a checkout of the package's commit, as below by hand, or on the
@@ -840,7 +842,7 @@ sampling may stop.
 
 | | Linux | Windows |
 |---|---|---|
-| arm W | `wz-capi-pico` built by the run in the form the release ships, as the size gate builds that form (section 1); its udp cells on the same build with `udp-listen` (`Wudp`) | the package's release DLL as shipped, without `std` as a release ships it; its features are its manifest's, its engine its build statement's and its standard library its manifest's `stdlib`, which `windows-plan` holds its features to; its udp cells on the udp package, the same build with `udp-listen` (`--with udp-listen`), which `windows-plan` holds to the package (`windows_udp_plan`) |
+| arm W | `wz-capi-pico` built by the run in the library's one form, as the size gate builds that form (section 1); its udp cells on the same build with `udp-listen` (`Wudp`) | the package's DLL as built, without `std`; its features are its manifest's, its engine its build statement's and its standard library its manifest's `stdlib`, which `windows-plan` holds its features to; its udp cells on the udp package, the same build with `udp-listen` (`--with udp-listen`), which `windows-plan` holds to the package (`windows_udp_plan`) |
 | arm P | pico as the same build as the bench's build, linked and compiled by the size gate's rule for arm W's form | pico as the same build as the package: its switches derived from the package's features by the same rule (`windows-plan`), built by CMake's Visual Studio generator for the package's width (`-A x64`, or `-A Win32` for x86), Release, shared, without examples and tests; the Windows library without `std` keeps its unwind tables (`crates/.cargo/capi-nostd.toml`), so no flag of the Linux rule for that form is added |
 | what pico was built as | `reference.json` | `record.builds`: the switches asked, any pico built otherwise, and the CMake cache entries of pico's own options and of the build's type, generator and flags (`reference_cache`) |
 | build rule | `build_normalization.py` | none: its words are GCC's |
@@ -881,18 +883,18 @@ refused against the other width's table, since every kernel entry of a 32-bit pr
 switches from this tree's declaration, feature table and pinned pico, and refuses a package whose commit differs
 from the tree in any of them. Arm W is zenoh-pico's preset, as on Linux, so the package is the
 `package-windows-preset` artifact of that commit's Platform run (`pico_windows_package.py --build OUT --preset
-zenoh-pico --arch x64`: x64, the single library without `std`, the form a release ships,
+zenoh-pico --arch x64`: x64, the single library without `std`, the library's one form,
 `docs/c-abi-engine-and-memory.md` E7, of configs/zenoh-pico_defconfig alone). Its manifest states `preset`
 `zenoh-pico`, and `windows-plan` refuses it unless its features and its build statement's digest are the
 preset's, so a plan of it says `wz_preset` `zenoh-pico` and the run's rows are judged against the table. The
-release package (`package-windows`, the profile `host-peer-ext-admin`) runs the same matrix, but its plan states no
+profile package (`package-windows`, the profile `host-peer-ext-admin`) runs the same matrix, but its plan states no
 preset, the runner says so, and the gate judges no row of it against this table. The preset package runs none of
-the examples in its test (they call wz's own doors, which the preset is built without) and no release carries it.
+the examples in its test (they call wz's own doors, which the preset is built without).
 Arm W's udp cells run on a second package of the same commit, the preset with `udp-listen`
 (`package-windows-preset-udp`, `pico_windows_package.py --build OUT --preset zenoh-pico --with udp-listen --arch
 x64`), because the preset has no `udp/` listener (section 1); `windows-plan` takes it beside the preset's package
 and refuses it unless it is that build with the listener alone, and the runner builds `perf_probe_Wudp` against it
-in a directory of its own (`bin\udp`), beside its own DLL. The release package has the listener, so it is its own
+in a directory of its own (`bin\udp`), beside its own DLL. The profile package has the listener, so it is its own
 udp package.
 
 ```sh
@@ -995,7 +997,7 @@ matrix by its gate's, and `rust-engines` the cells of the engine swaps
 (the zenoh-c client and peer swap's were read by the engine pair `parity c-engines`, and the router swap's by
 the engine form of the AP matrix's router pair, until each swap moved them);
 `rust-stock` the same fan-in of large samples as wz's cost over upstream's zenoh in one run; `c` the parity run of the
-zenoh-c family (docs/upstream-parity.md section 5b), each build of the zenoh-c ABI that ships in zenoh-c's place
+zenoh-c family (docs/upstream-parity.md section 5b), each build of the zenoh-c ABI that stands in zenoh-c's place
 as its cost over upstream zenoh-c, the fan-in cells of the engine pair among them.
 `pico-windows-x64` and `pico-windows-x86` read the run of section 6's command of their width, W over P of a
 measured lane's cells, from the perf.json it brought back. A run that measured arm X (only where the environment
