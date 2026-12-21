@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Fix two Miri-found defects in the app link table's runs of rows (app-link, off by default).
+- A run's rows are found before its head is taken to change (Run::parts), in retire_if_done and in Drop for Rows; the head reference was cut by a later shared borrow of the run.
+- Only a run that holds a keep is listed as retired; a run whose storage its lender holds was left listed, and the table read its head after the lender let the storage go.
+- Kind: defect fix, judged by correctness; the feature is off by default, so the images built without it move by 0.
+'''
+changes = '''
+- crates/wz-session-core app_link_table rows: Run::parts takes rows before head; retired list holds keep runs only; test a_run_that_keeps_nothing_is_listed_by_no_retirement and a cfg(test) count of retired runs.
+'''
+verification = '''
+- Miri: a_handle_reaches_its_row_by_its_place_in_a_run_withdrawn_or_not red on origin/main (retag of a cut head); after the first fix two_runs_whose_counts_name_one_tag_are_reached_apart read a freed head; after both, 9 of 9 pass.
+- The new test is red natively on the old code (one retired run listed) and green on the fix.
+- Native app_link_table:: with app-link: 97/97. clippy -D warnings wz-session-core default and app-link: rc 0.
+- size-verdict against 38a6bd7111: nostd, pdef, api, ship +0 flash and +0 RAM.
+- Static gates 14 and wz-verify facade/prose/deterministic/fact_owner --check: rc 0.
+'''
+carry = '''
+- Two lease tests of the heap-at-open step 4 branch run on this fix once that branch is rebased onto main.
+'''

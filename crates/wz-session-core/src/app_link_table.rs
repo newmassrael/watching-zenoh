@@ -4913,6 +4913,33 @@ mod tests {
         assert_eq!(gone.load(Ordering::SeqCst), 2, "each given back once");
     }
 
+    /// A run that keeps nothing is listed by no retirement: its lender may let its storage go as
+    /// soon as the run retires, so the table lists only a run whose keep it still gives back. The
+    /// CONTROL is a run lent with a keep, listed until its keep is taken. Turned red by a
+    /// retirement that lists a run that keeps nothing (`Rows::retire_if_done`), whose head the
+    /// table then reads in storage given back.
+    #[test]
+    fn a_run_that_keeps_nothing_is_listed_by_no_retirement() {
+        let queue = Quota::at_most(64);
+        let gone = Arc::new(AtomicUsize::new(0));
+        let (kept_storage, kept) = lent_storage(1, 0, queue);
+        let (bare_storage, bare) = lent_storage(1, 0, queue);
+        let mut table = AppLinkTable::new();
+        let kept = table
+            .lend_rows(kept, || RunKeep::of(Keep(Arc::clone(&gone))))
+            .expect("a tag");
+        let bare = table.lend_rows(bare, || None).expect("a tag");
+        table.withdraw(bare);
+        assert_eq!(table.rows.retired_runs(), 0, "the run that keeps nothing");
+        drop(bare_storage);
+        table.withdraw(kept);
+        assert_eq!(table.rows.retired_runs(), 1, "CONTROL: the run that keeps");
+        drop(table.take_retired());
+        assert_eq!(gone.load(Ordering::SeqCst), 1, "its keep given back once");
+        assert_eq!(table.rows.retired_runs(), 0, "taken");
+        drop(kept_storage);
+    }
+
     /// A table that goes while a session's rows are still lent to it drops each row where it
     /// lies, and with it what the row kept: a reader's waker is let go once. A run that retires
     /// drops its rows the same way. Turned red by a table whose drop leaves the lent rows
