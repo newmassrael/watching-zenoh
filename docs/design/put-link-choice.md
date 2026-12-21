@@ -141,10 +141,22 @@ than ours; what it does not spend is the walk, the pass and the body built again
 
 ## 8. What each step must show
 
-Each step lands with its size verdict at or under zero in the four images (the ruling of
-2026-12-19), its Ir a put measured by the same paired run, RAM unchanged. The completion table of
-the ruling of 2026-12-18 needs the bytes the deleted bodies link today, by image; they are asked of
-the coordinator, and LC-2's spike measures the new walk before the next step.
+Each step lands with its Ir a put measured by the same paired run below its base, its size verdict
+read against the table below, RAM unchanged. The table is the completion table of the ruling of
+2026-12-18: the bytes each body links today in two images, `pico-api-coop-nostd` / `pico-peer-coop`
+(the symbol census of main after d9c30d7c65). "Whole" are the bodies a step deletes; "shares of"
+are the bodies it takes a part of, given at their whole size, the part measured when the step is.
+
+| step | whole, api / peer | shares of, api / peer |
+|---|---|---|
+| LC-2 | none: `get_legs::first_bit_from` (74 / -) keeps its other walks | `Session::put_on_links` (1,163 / 1,148), where the walk is inlined |
+| LC-3 | none: `SendPass`'s call is inlined | `Session::put_on_links` |
+| LC-1 | none | `SessionLinkActions::dispatch_network_message_in` (1,161 / 840) |
+| LC-4 with `ONE-put` | `write_family` 1,382 / 1,520, `batch_door` 1,099 / 474, `SendParts::options` 427 / 358, `SendParts::of` 167 / 167, `SendParts`'s drop 55 / 55, `PlaceState::send_batch` 218 / 103, `LinkLeg::send_as` - / 617: 3,348 / 3,294 | `Session::call_pinned` (3,311 / 176, and its closure - / 779), `Session::pin_walk` (1,530 / 380), `Session::put_on_links` |
+| LC-5 | `TxRoute::push` on the way of a held place (262 / 1,833) | `TxRoute::send_lent_on` (249 / 238), `commit_record` (106 / 80), `flush_conduit` (71 / 30) |
+
+LC-4's bodies deleted whole link 3,348 B in the API image and 3,294 B in the peer's, before what
+the one put body adds back.
 
 ## 9. Lanes this touches
 
@@ -162,5 +174,5 @@ the coordinator, and LC-2's spike measures the new walk before the next step.
 
 1. Answered: the per-line annotation of the run and the reference's twelve functions by stage
    (sections 3 and 7).
-2. The linked bytes of each body section 7 deletes, by image, for the completion table.
+2. Answered: the linked bytes of each body, by image (section 8).
 3. Answered: `ONE-put` is taken into LC-4's step (section 9).
