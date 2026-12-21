@@ -27,18 +27,8 @@ section 4) **L**. Of the read, two parts have no body at all in zenoh-pico: the 
 the session's own turn. zenoh-pico's read task closes the transport where a read fails, and its lease task
 expires a silent peer; nothing looks at a link that brought nothing.
 
-The bodies of those two parts, by the symbol sizes of the api image built at `2cf7227fdc` **R**:
-
-| body | bytes |
-|---|---:|
-| `Session::look` | 7,100 |
-| `SessionState::look` (the carry loop inlined in it) | 4,971 |
-| `DirectFace::begin_look`, `DirectFace::step_look` and its closures | 1,489 |
-| `Session::row_turn` | 780 |
-| `Session::session_turn` | 5,105 |
-
-`Session::pump` (4,546) and `Session::link_wait` (2,949) are the pass and its wait, which zenoh-pico has as
-well (its read task and its socket wait); they stay, and are not counted here.
+Their bodies are read in 1.1. `Session::pump` and `Session::link_wait` are the pass and its wait, which
+zenoh-pico has as well (its read task and its socket wait); they stay.
 
 ### 1.1 The L0 reading
 
@@ -63,14 +53,7 @@ zenoh-pico's read task, `src/transport/unicast/read.c` holds 1,300 B and `transp
 whose read failed, 40 B (`src/transport/unicast/read.c` @ `_z_connectivity_peer_disconnected(`). No
 line of it, nor of the lease task, looks at a link that brought nothing.
 
-The cells this replacement moves, per case on the api image:
-
-| cell | wz now | zenoh-pico | target after L4 |
-|---|---:|---|---:|
-| the look (`Session::look`, `SessionState::look`) | 6,876 | none | 0 as bodies; the carry stays |
-| the session's own turn (`session_turn`) | 5,025 | none (the lease task, 726) | the entries and marks that replace it, at most 1,000 |
-| the pass (`pump`, `row_turn`) | 6,554 | read task and its calls, 2,991 | unchanged here; the pass is the read turn's other steps |
-
+The targets per case, on the later readings, are 8.4's.
 
 ## 2. The contract
 
@@ -78,8 +61,7 @@ A link's life is told an input only where the input happens, and the read looks 
 
 1. **A loss at its step.** The step that reads a link's end (`Session::walk`: the pump ended, the peer's
    Close, a receive's error) carries the loss there, under one take of the session's lock, in the same read
-   that read it, as zenoh-pico's read task closes the transport on the read that failed. Today the step arms
-   the life due at once (`arm_life(face, now_us)`) and the second look of the same turn carries it.
+   that read it, as zenoh-pico's read task closes the transport on the read that failed.
 2. **A due as an entry.** What the life answers as its next time (`Effects::wake_at`: the lease, the
    keep-alive, a handshake's or a dial's bound, a redial's pace) is a timer entry of the row. The pass serves
    the entries that came and carries `LinkInput::Tick` for each. A row whose entry did not come is not
@@ -277,15 +259,11 @@ read before its ready bit, and `FINAL` set exactly while a slot is taken.
 
 ## 5. The estimate
 
-Two readings, which differ, and the step is judged on the image:
-
-| reading | L1 to L4 | why |
-|---|---:|---|
-| the `read_pass` cell | -9,000 to -11,000 B | the cell counts `session_turn` whole, so the accept (2,555 B) and the ticker (1,396 B) it inlines leave the cell when they leave `session_turn` |
-| the api image | not read yet, far less than the cell | the accept and the ticker move to cells of their own and stay; what goes is the look's bodies (L1 to L3) and the session's wiring (L4: about 560 B of `session_turn`'s own, `seen`'s 281 B, the ready mark); each step's measurement reads it |
-
-The accept (`accept_at` 1,234 B against zenoh-pico's `_z_tcp_accept`, accept task and `_z_unicast_handshake_listen`)
-and the ticker (1,396 B) are cells of their own, with lanes of their own, not this replacement's.
+The `read_pass` cell counts `session_turn` whole, so L1 to L4 read -9,000 to -11,000 B there: the accept
+(`accept_at` 1,234 B against zenoh-pico's `_z_tcp_accept`, accept task and `_z_unicast_handshake_listen`)
+and the ticker (1,396 B) it inlines leave the cell when they leave `session_turn`. The image keeps them, as
+cells of their own with lanes of their own; what the image loses is the look's bodies and the session's
+wiring, at most about 1 KB in the api and the peer by 8.4 and more by 8.4.2's line reading.
 
 ### 5.1 The next replacement: the standing wait and the read with no look (W2)
 
@@ -410,8 +388,7 @@ l3-readturn the read's wait (W2 (a)). Read from the size ledger's explain report
 `3123ff3d5f` (zenoh-pico pin `6a881c21dad1`), bytes given as api / client / peer
 (`pico-api-coop-nostd`, `pico-client-coop-nostd` whose image is the verdict's `nostd`,
 `pico-peer-coop`). A body's bytes are its symbol's summed over the areas the report splits it into
-**L**; a line's bytes are **M**, asked in 8.6; **R** is read from the code. Nothing here was
-measured by this lane.
+**L**; a line's bytes are **M**, asked in 8.6; **R** is read from the code.
 
 ### 8.1 zenoh-pico's same work, by line
 
@@ -730,9 +707,9 @@ lines and lands first; the code of (2) that moves `session_turn` is written on i
 ### 8.5 The proof
 
 A step of W1 starts only where (b) - (a) is at most 0 in every verdict image and RAM does not grow
-(owner, 2026-12-18). By 8.4 **R**: api -880 to -130, peer -780 to -80, client -280 to +370, pdef
-and ship **M**. The client is not proven, so the first commit of W1 is a spike measured before
-anything lands: the look deleted in the client's form (no `listen`, no `group`), its bookkeeping
+(owner, 2026-12-18). By 8.4.2's line reading: api -2,100 to -1,950, peer -1,414 to -1,264, client
+-600 to -250, before the carry's call each `direct::look` keeps is counted back; pdef and ship **M**.
+So the first commit of W1 is a spike measured before anything lands: the look deleted in the client's form (no `listen`, no `group`), its bookkeeping
 an entry of its own, every event calling the carry with its input, one body each, no closure and no
 `dyn`, measured by the verdict against its merge base in the four images. Where it grows the client,
 W1 is closed with what it is (8.2) and no step of it lands; where it does not, the steps of 8.6 follow.
@@ -750,7 +727,7 @@ seat, `FoundPorts`, `end_wait`, `session_turn`'s `back` and `told`), and W1 edit
    - wz: `Session<.*>::(look|look_input|row_turn|session_turn|end_wait|close_row|open_links)$|SessionState<.*>::look|DirectFace<.*>::next_input`
    - zenoh-pico: `_z_read$|_zp_read$|_zp_unicast_read$|_z_unicast_recv_t_msg|_z_unicast_client_read|_z_unicast_process_messages|_zp_unicast_read_task_fn|_zp_unicast_lease_task_fn|_zp_unicast_failed_result|_zp_unicast_keep_alive_task_fn`
 
-   It replaces the **R** bounds of 8.4 (a) by the lines' bytes.
+   Read in 8.4.2: it replaced the **R** bounds of 8.4 (a) by the lines' bytes.
 2. The spike of 8.5, measured (**M2**). It decides whether W1 goes on.
 3. L4 (d): `session_turn`'s wiring, after W2 (a)2B.
 4. The look deleted in every form: `look_input` and `next_input` folded into the events that make
