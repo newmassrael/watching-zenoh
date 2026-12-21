@@ -152,8 +152,8 @@ As section 3.0 of `twin-budget.md` writes it, for advanced:
 - **Shared state holds data only**: the block is data; what a call needs (the engine, the key) is
   passed down from the row, never copied into the block.
 
-When the L3 entity tables land (`docs/c-abi-migration/kinds-cost.md` on the client-transport
-lane: K1 `SessionTables::release_drained_row`, a declaration as `DeclaredRow` of a
+When the L3 entity tables land (`docs/c-abi-migration/entity-machine.md`; K1
+`SessionTables::release_drained_row` is landed, a declaration as `DeclaredRow` of a
 `DeclaredTable`), the advanced kinds become variants of that table's row kind and their blocks
 its columns; this lane writes its rows on the doors' and the port's existing entity rows
 (`PlainPublisher`, `PlainQueryable`, `EntityRow`) and edits none of that lane's files.

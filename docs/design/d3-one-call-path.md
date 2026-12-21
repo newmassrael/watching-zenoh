@@ -281,7 +281,7 @@ open's request and region assembly are U1 R1 and U2 S1/S2, interlocks.
 ### 2.10 Process objects (bytes, encodings, configs, hellos, strings)
 
 No session is crossed; nothing of D3 applies. Their excess is `doors/payload` and the language row, the
-lanes `docs/c-abi-migration/twin-doors-data.md` and S11 of the report.
+lane of S11 of the report.
 
 ### 2.11 Advanced (`ze_*`)
 

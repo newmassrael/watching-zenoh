@@ -11,8 +11,9 @@ each job and what it spends, lists the wz bodies the structure deletes with thei
 byte target per case before any code, and settles the one behaviour the structure would change
 (a peer token's report, section 4).
 
-It replaces nothing of `kinds-cost.md`: K1 stands (landed), and K2 to K6 are steps of section 5
-here, renumbered E1 to E6 in the order the structure needs them.
+K1 of the kinds' cost reading (one let-go walk, `SessionTables::release_drained_row`) is landed;
+its K2 to K6 are steps of section 5 here, renumbered E1 to E6 in the order the structure needs
+them.
 
 ## 1. Readings
 
