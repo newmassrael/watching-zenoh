@@ -476,7 +476,7 @@ mod counted_when_lost {
         ) -> Result<GroupHalves<Sender>, LinkOpenError> {
             let carrier = uncounted(|| {
                 let kept = joined
-                    .port_of(udp, false)
+                    .port_of(false)
                     .expect("one group, on no other's port");
                 if kept.is_none() {
                     joined.keep(GIVEN_PORT);
