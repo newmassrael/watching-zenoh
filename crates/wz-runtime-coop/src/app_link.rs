@@ -4012,6 +4012,10 @@ mod tests {
             quiet.held.as_ref().unwrap().handle,
             fed.held.as_ref().unwrap().handle,
         );
+        // A link joined is marked by its answer until a read finds it empty, as every row is.
+        for handle in [quiet, fed] {
+            let _ = transport.with(|table| table.read_datagram(handle, None, |_| ()));
+        }
         let input = |handle| LinkWait::input(WaitOn::AppLink(handle));
         let socket = LinkWait::input(WaitOn::Socket(3));
         let mut on = [input(quiet), input(fed), socket];

@@ -1142,10 +1142,11 @@ mod tests {
         let _ = transport.with(|table| table.read_stream(first, &mut [0u8; 8], None));
         assert_eq!(marked(first), Some(false), "read empty");
 
-        let past = (2..=u32::BITS)
-            .map(|_| dial())
-            .last()
-            .expect("a row past the bits");
+        let mut past = second;
+        // Rows 2 to 32: the last is the first past the word's bits.
+        for _ in 2..=u32::BITS {
+            past = dial();
+        }
         transport.received(past, b"abc", None).unwrap();
         assert_eq!(marked(past), None, "a row past the word's bits");
         assert_eq!(
