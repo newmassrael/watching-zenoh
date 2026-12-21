@@ -3669,7 +3669,8 @@ impl Sim {
         self.net.state().makes_sets = true;
         let pool: &'static crate::engine::owners::OwnerPool =
             Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
-        pool.name(core::num::NonZeroUsize::new(width));
+        pool.name(core::num::NonZeroUsize::new(width))
+            .expect("the build holds that many owners");
         let key: PoolKey = core::ptr::from_ref(pool) as usize;
         assert!(
             pool.drive_owners(Box::new(move |owner: Box<dyn DrivenOwner>| {
