@@ -850,11 +850,10 @@ pub struct LinkTx<R: SessionRuntime> {
 /// made), and read by every send that leaves by the link with no lock, so a session of several
 /// links frames each send by the link it leaves by, and a link that goes takes its limits with it.
 ///
-/// A class's budget and ring are one 32-bit word, the budget in bits 0-15 (at most 65535: the
-/// batch advertisements are `u16`) and in bits 16-23 how many high bits of [`crate::sn::Sn`]
-/// the ring leaves clear (a ring mask is every bit below its width). One load answers both, so a
-/// frame is never cut by one establishment's budget and numbered on another's ring, and the
-/// word is 32 bits on every target. They are published by the link's send gate
+/// A class's budget and ring are one word (`ClassWord`), indexed by the class's own value, the
+/// budget held to 65535 (the batch advertisements are `u16`). One load answers both, so a frame
+/// is never cut by one establishment's budget and numbered on another's ring, and no target takes
+/// a lock to read it. They are published by the link's send gate
 /// ([`LinkTx::transport_available`]): the link is settled while its gate is shut, and the gate's
 /// opening (a release) is what a send's pass through it (an acquire) reads them after, so the
 /// words themselves are read and written relaxed. A send that passed the gate before a reopen
@@ -864,23 +863,87 @@ pub struct LinkTx<R: SessionRuntime> {
 #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
 #[derive(Debug)]
 pub(crate) struct TxLimits {
+    /// One word a class, at the class's value ([`crate::reliability::Reliability`] is `repr(u8)`).
     #[cfg(wz_data_send)]
-    reliable: core::sync::atomic::AtomicU32,
-    #[cfg(wz_data_send)]
-    best_effort: core::sync::atomic::AtomicU32,
+    words: [<crate::sn::Sn as ClassWord>::Word; 2],
     #[cfg(feature = "transport-fragmentation")]
     reassembly: core::sync::atomic::AtomicUsize,
 }
 
+/// How one class's budget and ring are held in one atomic word, by the build's sequence-number
+/// word ([`crate::sn::Sn`]): the ring mask itself where it fits beside the budget in an atomic
+/// the target has, so a frame reads it with no ring to rebuild; elsewhere how many high bits of
+/// the sequence-number word the ring leaves clear (a ring mask is every bit below its width),
+/// which fits beside the budget in 32 bits on every target.
+#[cfg(wz_data_send)]
+trait ClassWord: Sized {
+    /// The word: zero is a class not settled.
+    type Word: Default;
+    /// Hold `budget` and the ring `mask` in `word`.
+    fn settle(word: &Self::Word, budget: u16, mask: Self);
+    /// The `(budget, ring mask)` `word` holds.
+    fn frame(word: &Self::Word) -> (usize, Self);
+}
+
+/// A 32-bit ring where the target has 64-bit atomics: the mask in the high half, the budget in
+/// the low 16 bits.
+#[cfg(all(wz_data_send, target_has_atomic = "64"))]
+impl ClassWord for u32 {
+    type Word = core::sync::atomic::AtomicU64;
+
+    #[inline(always)]
+    fn settle(word: &Self::Word, budget: u16, mask: u32) {
+        word.store(
+            (u64::from(mask) << 32) | u64::from(budget),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    #[inline(always)]
+    fn frame(word: &Self::Word) -> (usize, u32) {
+        let word = word.load(core::sync::atomic::Ordering::Relaxed);
+        (usize::from(word as u16), (word >> 32) as u32)
+    }
+}
+
+/// A ring as the count of the high bits it leaves clear, in bits 16-23 of a 32-bit word, the
+/// budget in bits 0-15: the form of a 64-bit ring, whose mask leaves no room for the budget, and
+/// of any ring where the target has no 64-bit atomics.
+macro_rules! cleared_bits_class_word {
+    ($sn:ty) => {
+        impl ClassWord for $sn {
+            type Word = core::sync::atomic::AtomicU32;
+
+            #[inline(always)]
+            fn settle(word: &Self::Word, budget: u16, mask: $sn) {
+                word.store(
+                    (mask.leading_zeros() << 16) | u32::from(budget),
+                    core::sync::atomic::Ordering::Relaxed,
+                );
+            }
+
+            #[inline(always)]
+            fn frame(word: &Self::Word) -> (usize, $sn) {
+                let word = word.load(core::sync::atomic::Ordering::Relaxed);
+                // The count of clear bits is below the width of the word: a ring mask is never 0.
+                (usize::from(word as u16), <$sn>::MAX >> (word >> 16))
+            }
+        }
+    };
+}
+
+#[cfg(all(wz_data_send, not(target_has_atomic = "64")))]
+cleared_bits_class_word!(u32);
+#[cfg(wz_data_send)]
+cleared_bits_class_word!(u64);
+
 #[cfg(any(wz_data_send, feature = "transport-fragmentation"))]
 impl TxLimits {
     /// Limits not settled, no chain refused.
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             #[cfg(wz_data_send)]
-            reliable: core::sync::atomic::AtomicU32::new(0),
-            #[cfg(wz_data_send)]
-            best_effort: core::sync::atomic::AtomicU32::new(0),
+            words: Default::default(),
             #[cfg(feature = "transport-fragmentation")]
             reassembly: core::sync::atomic::AtomicUsize::new(usize::MAX),
         }
@@ -909,16 +972,6 @@ impl TxLimits {
 
 #[cfg(wz_data_send)]
 impl TxLimits {
-    /// Where a class word holds the ring.
-    const RING_SHIFT: u32 = 16;
-
-    fn word(&self, class: crate::reliability::Reliability) -> &core::sync::atomic::AtomicU32 {
-        match class {
-            crate::reliability::Reliability::Reliable => &self.reliable,
-            crate::reliability::Reliability::BestEffort => &self.best_effort,
-        }
-    }
-
     /// Settle `class` at `budget` bytes a frame, its frames numbered on the ring `mask`. Called
     /// while the link's send gate is shut, before it opens.
     pub(crate) fn settle(
@@ -931,23 +984,23 @@ impl TxLimits {
             mask != 0 && (mask & mask.wrapping_add(1)) == 0,
             "a ring mask is every bit below its width"
         );
-        let budget = u32::from(u16::try_from(budget).unwrap_or(u16::MAX));
-        self.word(class).store(
-            (mask.leading_zeros() << Self::RING_SHIFT) | budget,
-            core::sync::atomic::Ordering::Relaxed,
-        );
+        // Every value of the class is an index of the words: the lookup is total, and folds away.
+        if let Some(word) = self.words.get(class as usize) {
+            <crate::sn::Sn as ClassWord>::settle(
+                word,
+                u16::try_from(budget).unwrap_or(u16::MAX),
+                mask,
+            );
+        }
     }
 
     /// The `(budget, ring mask)` a frame of `class` is cut and numbered by, read by a send its
     /// link's gate let through.
     #[inline(always)]
     pub(crate) fn frame(&self, class: crate::reliability::Reliability) -> (usize, crate::sn::Sn) {
-        let word = self.word(class).load(core::sync::atomic::Ordering::Relaxed);
-        // The ring's count of clear bits is below the width of `Sn`: a ring mask is never 0.
-        (
-            (word & 0xFFFF) as usize,
-            crate::sn::Sn::MAX >> (word >> Self::RING_SHIFT),
-        )
+        self.words
+            .get(class as usize)
+            .map_or((0, 0), <crate::sn::Sn as ClassWord>::frame)
     }
 
     /// Settle every class as a group's `limits` frame it: a group has no handshake, so its
@@ -5618,6 +5671,35 @@ mod tx_limits_tests {
             (usize::from(u16::MAX), mask_from_res(0)),
             "the other class keeps its budget and its ring"
         );
+    }
+
+    /// Each form a class word takes holds every ring of its width beside every budget, whatever
+    /// the build's sequence-number word: a 32-bit ring in the form the target has, and a 64-bit
+    /// ring, which leaves no room for the budget beside its mask. Turned red by a form whose
+    /// budget and ring share a bit, or a ring rebuilt one bit off.
+    #[test]
+    fn each_class_word_form_holds_every_ring_of_its_width() {
+        use super::ClassWord;
+        let rings32 = [0x7F, 0x3FFF, 0x0FFF_FFFF, u32::MAX >> 1];
+        let rings64 = [0x7F, 0x3FFF, 0x0FFF_FFFF, u64::MAX >> 1];
+        for budget in [0, 1, 1000, u16::MAX] {
+            for ring in rings32 {
+                let word = <u32 as ClassWord>::Word::default();
+                <u32 as ClassWord>::settle(&word, budget, ring);
+                assert_eq!(
+                    <u32 as ClassWord>::frame(&word),
+                    (usize::from(budget), ring)
+                );
+            }
+            for ring in rings64 {
+                let word = <u64 as ClassWord>::Word::default();
+                <u64 as ClassWord>::settle(&word, budget, ring);
+                assert_eq!(
+                    <u64 as ClassWord>::frame(&word),
+                    (usize::from(budget), ring)
+                );
+            }
+        }
     }
 
     /// A group's limits are its link's from the start, both classes at the group's budget and

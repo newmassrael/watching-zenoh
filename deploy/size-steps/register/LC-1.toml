@@ -12,7 +12,8 @@ owner = "link-pick-1221"
 # The limits are the link's, not the conduit's: the places of a session's links share their
 # conduits, so a place keeps no link's limits, and each send reads them off the link it leaves by.
 # frame_by and on_ring stay in TxRoute::write for that reason.
-# A class's budget and ring are one relaxed 32-bit word, published by the link's send gate
+# A class's budget and ring are one relaxed word, the mask itself where the target holds it in a
+# 64-bit atomic, published by the link's send gate
 # (note 7). The packed word with its settled bit cost write +23 Ir (2,107.1 measured).
 estimate = [100, 500]
 deletes = ["the per-message reads of negotiated_tx_limits_for and max_reassembly_bytes", "mask_from_res a message", "FrameEmit's mtu, sn_mask and max_reassembly_bytes", "SessionCore::max_reassembly_bytes and LinkState::tx_limits", "conduit_priority", "the packed limits word: its pack, unpack and settled bit"]
