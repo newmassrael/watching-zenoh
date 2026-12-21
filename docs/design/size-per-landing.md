@@ -1,14 +1,12 @@
 # The four images read at every landing of main
 
-Status: design and its first implementation, 2026-12-17, on `origin/main` `14e16e0989`, branch
-`size-per-landing-1217`. Nothing here was built or measured by this note: the lane's first runs on
-main give its first readings and its time.
+Status: built (the steps of section 5). The lane's runs on main give its readings and its time.
 
 ## 1. The problem
 
 Whether a landing is a structural win is read from the four images a landing is judged by: `nostd`
 (`pico-client-coop-nostd`), `pdef` (`pico-default`), `api` (`pico-api-coop-nostd`) and `ship`
-(the DLL of the pico C ABI, `host-peer-admin` for x64 Windows), each by its flash and its static RAM
+(the x64 Windows build of the pico C ABI, profile `host-peer-admin`), each by its flash and its static RAM
 (`scripts/lib/size_verdict.py`, "What is judged"). Today that reading of a landed change is made by
 hand: the coordinator picks a base and a head and runs `scripts/size-verdict.sh --base B --head H`
 as a job of its own. Three things go wrong with it:
@@ -38,8 +36,8 @@ history, not a choice.
   defect 626 is on that path.
 - **The image builds**: `scripts/lib/size_image.py` holds the program that builds a case of the cost
   gate (`IMAGE_PROGRAM`, `capability_cost_gate.build`, the build Layer C1cs and C1tw make) and the one
-  that links the release DLL (`ship_image.py`, the link of Layer C1pd); `size_verdict.Receipt` reads
-  what they print into parts, flash, RAM, symbols and the fingerprint of the tools that built it.
+  that links the x64 Windows build of the pico C ABI (`ship_image.py`, the link of Layer C1pd);
+  `size_verdict.Receipt` reads what they print into parts, flash, RAM, symbols and the fingerprint of the tools that built it.
 - **The register's landed rows** (`deploy/size-steps/landed.toml`): the landing's derive `size-file`
   writes a row per step an item lands, named by the Change-Id of the change that carries it.
 
@@ -67,12 +65,12 @@ number. An image whose build or receipt fails is a red of the lane: a landing th
 a defect, and its size is not known.
 
 The entry in `scripts/lib/lanes.toml`: `class = "E"` (the images' bytes are linked with the machine's
-C start files and linker driver, and the DLL's profile is resolved with kconfiglib, which the key does
+C start files and linker driver, and the Windows build's profile is resolved with kconfiglib, which the key does
 not hold, as for C1pd), `tier = "postsubmit"`, `cadence = "change"`,
-`packages = [".:wz-capi-pico-lib"]` and the DLL's profile and cargo configuration as `decl`. Every
+`packages = [".:wz-capi-pico-lib"]` and that build's profile and cargo configuration as `decl`. Every
 lane is a step of a hosted workflow (`unwired_lane_lint.py`); it is the one lane of ci.yml's job
 `landing-size`, on the night's run as `capability-cost` is. Not a step of that job: each of its two
-shards runs near its 1,200 s budget, and four release builds more would take a shard past it. The
+shards runs near its 1,200 s budget, and four optimised image builds more would take a shard past it. The
 job has no apt step and does not run in the build image, as `pico-client-only`: the cases' graph
 reaches no `bindgen`, `cmake` or `pkg-config`; the readings a landing record keeps are the fleet's,
 and a reading names its tools in its fingerprint.
@@ -108,7 +106,7 @@ tree):
    a number). It prints the same as a table.
 
 `landing_size.py show --landing <commit>` prints the record of any landing again. The coordinator
-reads a landing's kind (diet, structural replacement, defect fix, release feature) from its report
+reads a landing's kind (diet, structural replacement, defect fix, required feature) from its report
 and applies that kind's rule to these numbers; the lane judges nothing, it measures.
 
 ### 3.4 Machines
@@ -159,8 +157,8 @@ Decided by the coordinator on 2026-12-17:
   records.
 - **D2, `size-verdict.sh` stays**, for the author's reading before landing against the merge base a
   command computes (3.6).
-- **D3, no split.** The DLL is of one profile of zenoh-pico's features. A landing that moves the
-  features it resolves to is recorded with the whole DLL's move and the names that changed.
+- **D3, no split.** The `ship` image is one profile of zenoh-pico's features. A landing that moves
+  the features it resolves to is recorded with the whole image's move and the names that changed.
 
 ## 5. Steps
 
@@ -175,7 +173,7 @@ Decided by the coordinator on 2026-12-17:
 
 ## 6. What this note does not claim
 
-- How long `C1ls` takes: four release builds where nothing was built before, fewer after C1cs on one
+- How long `C1ls` takes: four optimised builds where nothing was built before, fewer after C1cs on one
   machine. Its first postsubmit runs measure it, and the first hosted run of `landing-size` sets its
   budget; its 30 minutes are a ceiling until then.
 - That two fleet machines always read one tree alike: the fingerprint says when they did not, and the
