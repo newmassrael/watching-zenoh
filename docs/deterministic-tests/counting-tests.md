@@ -189,6 +189,9 @@ move lowers its row, and the table ends empty.
    one and from two clients and over a run of gets, the waits past a look over a run on a `tcp/`
    and a `udp/` port, the readings of the faces' dues, and the look a step owes a link that ends.
    The harness's read as a task (`Sim::read_task_at_each_rest`) is built wherever the read is,
-   the one-lock form among them. Read and left on the host: a chain staged in a face's Router
+   the one-lock form among them. Two of `tests.rs`'s Interests moved to `tests::peer_interests`:
+   a FUTURE Interest answered by a later declaration, read with the world turning the peer alone,
+   and a link that answers no Interest, its absence read once the world rested. Read and left on
+   the host: a chain staged in a face's Router
    beside the read, which reaches the face's slot from a second thread, and the tests whose subject
    is the team's threads, the owners, a lead and its followers, or a place held while a read runs.
