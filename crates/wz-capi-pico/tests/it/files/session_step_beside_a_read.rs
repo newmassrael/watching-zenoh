@@ -51,6 +51,8 @@ struct Loaned(*const z_loaned_session_t);
 // SAFETY: the session outlives every thread the test hands it to, and its doors take it from any
 // thread of a multi-threaded build.
 unsafe impl Send for Loaned {}
+// SAFETY: as `Send`: the pointer is only handed to the doors, which take it from any thread.
+unsafe impl Sync for Loaned {}
 
 impl Loaned {
     fn get(self) -> *const z_loaned_session_t {
