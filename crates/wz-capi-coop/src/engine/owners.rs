@@ -3494,14 +3494,14 @@ mod tests {
             );
         }
 
-        /// A stop of the run beside its owner's turn: the stop returns once no row is marked and
-        /// none is on its way back, each row given back to the seat once, and once the owner
-        /// turned again its set holds nothing and its entries are empty. CONTROL: the rows are
-        /// held before the stop. Turned red by a stop that returns with a row marked or a give-back
-        /// under way (`OwnerPool::reclaim`, `Registered::leaving`), a row given back twice
+        /// A stop of the run beside its owner's leave of it, as the owner's turn leaves a run it
+        /// finds over (`OwnerPool::leave`): the stop returns once no row is marked and none is on
+        /// its way back, each row given back to the seat once, and once the owner turned again its
+        /// set holds nothing and its entries are empty. CONTROL: the rows are held before the stop.
+        /// Turned red by a stop that returns with a row marked or a give-back under way (`OwnerPool::reclaim`, `Registered::leaving`), a row given back twice
         /// (`OwnerPool::leave`), or a set left holding a row of the stopped run (`OwnerPool::sync`).
         #[test]
-        fn a_stop_beside_its_owners_turn_returns_with_every_row_back_once() {
+        fn a_stop_beside_its_owners_leave_returns_with_every_row_back_once() {
             check_with(search(), || {
                 let (pool, sets, session) = owners_made(1);
                 for at in 0..2 {
@@ -3536,9 +3536,13 @@ mod tests {
                             "each row given back to the seat once"
                         );
                     });
-                    let turning = threads.spawn(|| turn(pool, &mut owner));
+                    let leaving = threads.spawn(|| {
+                        for entry in &mut owner.entries {
+                            pool.leave(0, entry, |_| true);
+                        }
+                    });
                     seat.join();
-                    turning.join();
+                    leaving.join();
                 });
                 turn(pool, &mut owner);
                 assert!(
