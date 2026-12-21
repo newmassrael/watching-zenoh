@@ -1670,6 +1670,25 @@ impl<R: SessionRuntime> Clone for ChosenLink<'_, R> {
 ))]
 impl<R: SessionRuntime> Copy for ChosenLink<'_, R> {}
 
+// How many times this thread's routes chose a link (`TxRoute::select_link`): what a test of a
+// send holds to one choice a message reads.
+#[cfg(all(
+    test,
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    any(
+        all(
+            not(feature = "tx-lend-only"),
+            any(feature = "codec-init-body", feature = "codec-open-body"),
+            any(feature = "session-unicast-open", feature = "session-unicast-accept")
+        ),
+        wz_data_send
+    )
+))]
+std::thread_local! {
+    pub(crate) static LINKS_CHOSEN: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 #[cfg(all(
     feature = "transport-multilink",
     feature = "session-unicast",
@@ -1706,7 +1725,7 @@ impl<'a, R: SessionRuntime> TxRoute<'a, R> {
 
     /// This route, the frames of `chosen`'s channel handed to the link chosen for them.
     #[cfg(wz_data_send)]
-    fn choosing<'p>(&'p self, chosen: ChosenLink<'p, R>) -> TxRoute<'p, R> {
+    pub(crate) fn choosing<'p>(&'p self, chosen: ChosenLink<'p, R>) -> TxRoute<'p, R> {
         TxRoute {
             tx: self.tx,
             own: self.own,
@@ -1931,11 +1950,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             wz_data_send
         )
     ))]
-    fn select_link(
+    pub(crate) fn select_link(
         &self,
         reliability: crate::reliability::Reliability,
         priority: crate::qos::Priority,
     ) -> Option<R::Shared<crate::session_actions::LinkState<R>>> {
+        #[cfg(test)]
+        LINKS_CHOSEN.with(|chosen| chosen.set(chosen.get().wrapping_add(1)));
         let links = self
             .links
             .lock()
@@ -2875,18 +2896,24 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         // chosen (`ChosenLink`).
         let class = crate::reliability::Reliability::from_reliable_bool(emit.reliable);
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        let target = self.select_link(class, priority);
+        let (target, choosing);
         #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        let route = self.choosing(ChosenLink {
-            reliability: class,
-            priority,
-            link: target.as_ref().map(|target| &target.tx),
-        });
-        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
-        let (route, link) = (
-            &route,
-            target.as_ref().map_or(self.own, |target| &target.tx),
-        );
+        let (route, link) = match self.chosen_for(class, priority) {
+            // Chosen by the sender, which counts the message on the same link.
+            Some(link) => (self, link.unwrap_or(self.own)),
+            None => {
+                target = self.select_link(class, priority);
+                choosing = self.choosing(ChosenLink {
+                    reliability: class,
+                    priority,
+                    link: target.as_ref().map(|target| &target.tx),
+                });
+                (
+                    &choosing,
+                    target.as_ref().map_or(self.own, |target| &target.tx),
+                )
+            }
+        };
         #[cfg(not(all(feature = "transport-multilink", feature = "session-unicast")))]
         let (route, link) = (self, self.own);
         let (budget, ring) = link.limits.frame(class);

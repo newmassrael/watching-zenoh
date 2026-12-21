@@ -5235,9 +5235,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// One message the session answered as sent that no frame carried, counted lost on the link
     /// its conduit routes to ([`crate::transport_tx::LinkTx::messages_lost_this_life`]).
     #[cfg(all(feature = "link-loss-count", wz_data_send))]
-    fn count_lost_message(&self, reliability: crate::reliability::Reliability, route: Priority) {
-        self.route()
-            .with_conduit_link(reliability, route, |link| link.count_lost_messages(1));
+    fn count_lost_message(
+        &self,
+        on: &crate::transport_tx::TxRoute<'_, R>,
+        reliability: crate::reliability::Reliability,
+        route: Priority,
+    ) {
+        on.with_conduit_link(reliability, route, |link| link.count_lost_messages(1));
     }
 
     /// R2952 — a congestion drop, counted: upstream's `tx_n_dropped` is the
@@ -5251,6 +5255,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(all(feature = "transport-stats", wz_data_send))]
     fn count_congestion_drop(
         &self,
+        on: &crate::transport_tx::TxRoute<'_, R>,
         reliability: crate::reliability::Reliability,
         route: Priority,
         class: &crate::stats::NetworkStatsClass,
@@ -5259,7 +5264,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             .stats
             .inc_tx_drop(crate::stats::StatDrop::Transport, 1, 0);
         // Labelled by the band of the conduit the message's frame was to ride.
-        self.route().with_conduit_link(reliability, route, |link| {
+        on.with_conduit_link(reliability, route, |link| {
             self.drop_for_congestion(link, route, class)
         });
     }
@@ -5322,9 +5327,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             });
         if !granted {
             #[cfg(feature = "transport-stats")]
-            self.count_congestion_drop(wire_reliability, route, count.class());
+            self.count_congestion_drop(&self.route(), wire_reliability, route, count.class());
             #[cfg(feature = "link-loss-count")]
-            self.count_lost_message(wire_reliability, route);
+            self.count_lost_message(&self.route(), wire_reliability, route);
             return Ok(true);
         }
         let mut body = Vec::with_capacity(worst_case_payload);
@@ -11373,6 +11378,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.drop_for_no_link(priority, _count.class());
             return Err(SendWireError::TransportUnavailable);
         }
+        // The link the message leaves by is chosen once (`TxRoute::select_link`), here: its frame
+        // is written on it, and the message is counted, dropped or lost on it.
+        let route = self.route();
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let target = route.select_link(wire_reliability, priority);
+        #[cfg(all(feature = "transport-multilink", feature = "session-unicast"))]
+        let route = route.choosing(crate::transport_tx::ChosenLink {
+            reliability: wire_reliability,
+            priority,
+            link: target.as_ref().map(|target| &target.tx),
+        });
         // R2825 — the network-message counter, on the link this message's
         // conduit is routed to: the same `(reliability, priority)` choice the
         // frame carrying it will make in `send_wire`, so a message and its
@@ -11396,15 +11412,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             #[cfg(feature = "transport-stats")]
             self.tx.stats.inc_tx_network(_count.class());
             #[cfg(feature = "transport-stats")]
-            self.route()
-                .with_conduit_link(wire_reliability, priority, |link| {
-                    self.count_network_message(
-                        crate::stats_registry::StatsDirection::Tx,
-                        link,
-                        priority,
-                        _count.class(),
-                    )
-                });
+            route.with_conduit_link(wire_reliability, priority, |link| {
+                self.count_network_message(
+                    crate::stats_registry::StatsDirection::Tx,
+                    link,
+                    priority,
+                    _count.class(),
+                )
+            });
         };
         // transport-lowlatency — the lean send path (zenoh
         // `TransportBodyLowLatencyRef::Network(b) => write the bare
@@ -11599,12 +11614,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // peer before the puts that name what it undeclares. The link is told that what it holds
         // leaves before the Control frame does.
         if priority == Priority::Control {
-            self.route()
-                .with_conduit_link(wire_reliability, priority, |link| {
-                    if let Some(driver) = link.hold() {
-                        driver.tx_fence();
-                    }
-                });
+            route.with_conduit_link(wire_reliability, priority, |link| {
+                if let Some(driver) = link.hold() {
+                    driver.tx_fence();
+                }
+            });
         }
         // From the lock on, the message is the transmit state's: the conduit's windows decide
         // whether it joins the open frame, and it is written in one walk for every build and both
@@ -11649,7 +11663,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let take = crate::transport_tx::ConduitTake::Wait;
         use crate::transport_tx::Pushed;
         use crate::tx_deadline::PushOutcome;
-        let route = self.route();
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let route = crate::transport_tx::TxRoute {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
@@ -11746,7 +11759,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(wire_reliability, priority, _count.class());
+                self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
                 #[cfg(feature = "alloc")]
                 if held_dropped {
                     return Err(SendWireError::HeldConduit);
@@ -11761,7 +11774,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // Answered as sent and on no wire: lost on the link it was for. A sender told of
                 // its drop above holds no message the session accepted.
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost_message(wire_reliability, priority);
+                self.count_lost_message(&route, wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
@@ -11772,7 +11785,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Ok(Dispatched::NoRoom);
                 }
                 #[cfg(feature = "transport-stats")]
-                self.count_congestion_drop(wire_reliability, priority, _count.class());
+                self.count_congestion_drop(&route, wire_reliability, priority, _count.class());
                 #[cfg(all(feature = "session-multicast", feature = "alloc"))]
                 if of_group {
                     return Ok(Dispatched::NoRoom);
@@ -11781,7 +11794,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(self.kept_expiry());
                 }
                 #[cfg(feature = "link-loss-count")]
-                self.count_lost_message(wire_reliability, priority);
+                self.count_lost_message(&route, wire_reliability, priority);
                 Ok(Dispatched::Sent)
             }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):

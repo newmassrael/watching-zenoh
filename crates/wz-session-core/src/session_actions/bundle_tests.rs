@@ -18325,3 +18325,37 @@ fn only_an_accepted_link_and_one_dialled_to_a_peer_wait_for_the_peers_declaratio
         assert_eq!(holds, 0, "the role is read under no lock");
     }
 }
+
+/// A message's link is chosen once: the frame it is written in and the count of it read the one
+/// choice. Turned red by a send that chooses again to count the message, or to write its frame.
+#[cfg(all(
+    feature = "transport-multilink",
+    feature = "session-unicast",
+    feature = "transport-stats",
+    feature = "codec-push",
+    not(feature = "tx-lend-only")
+))]
+mod one_link_choice {
+    use super::bundle;
+    use crate::transport_tx::LINKS_CHOSEN;
+
+    #[test]
+    fn a_message_counted_on_its_link_chooses_the_link_once() {
+        let (actions, _link) = bundle();
+        actions.set_peer_init_caps(Some(crate::peer_init_caps::PeerInitCaps {
+            seq_num_res: 2,
+            req_id_res: 2,
+            batch_size: 1024,
+        }));
+        actions.enter_established();
+        for (n, reliable) in [(1, true), (2, false), (3, true)] {
+            LINKS_CHOSEN.with(|chosen| chosen.set(0));
+            assert_eq!(actions.send_push_literal("a/b", b"x", reliable), Ok(()));
+            assert_eq!(
+                LINKS_CHOSEN.with(core::cell::Cell::get),
+                1,
+                "message {n} chose its link once"
+            );
+        }
+    }
+}
