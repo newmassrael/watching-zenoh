@@ -2687,4 +2687,251 @@ mod under_way {
         drop(engine);
         transport.release_drive(word);
     }
+
+    /// Two sessions over one program, each on a transport bound to the test's thread and stepped
+    /// by it, as an application drives its sessions: the program's port is up at once, a dial is
+    /// that port's accept, and what one side sends is handed in on the other's link before the
+    /// send returns.
+    #[cfg(feature = "push")]
+    mod at_rest {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{OnceLock, Weak};
+
+        use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::sink::SampleRef;
+        use wz_session_core::WhatAmI;
+
+        use super::*;
+        use crate::tests::config_zid;
+
+        /// The locator the listener listens on and the dialler dials: the program's.
+        const AT: &str = "tcp/192.0.2.9:7447";
+
+        /// The key the listener puts on and the dialler subscribes to.
+        const KEY: &str = "demo/app/at-rest";
+
+        /// The rounds of steps the two sessions take at most to bring the dial up and the first
+        /// put heard: a guard against a run that never gets there, never a verdict.
+        const ROUNDS: usize = 64;
+
+        /// The program between the two sessions: each side's transport, the listener's port, and
+        /// the link on the other side each stream link carries its bytes to.
+        #[derive(Default)]
+        struct Carry {
+            listener: OnceLock<Weak<AppTransport>>,
+            dialler: OnceLock<Weak<AppTransport>>,
+            port: Mutex<Option<LinkHandle>>,
+            /// Each stream link by its side (`true` for the listener's) and the link it carries
+            /// to.
+            peers: Mutex<Vec<((bool, LinkHandle), LinkHandle)>>,
+        }
+
+        impl Carry {
+            /// The transport of the listener's side or the dialler's, while it lasts.
+            fn transport(&self, listener: bool) -> Option<Arc<AppTransport>> {
+                let held = if listener {
+                    &self.listener
+                } else {
+                    &self.dialler
+                };
+                held.get()?.upgrade()
+            }
+
+            /// The link on the other side that `link` of a side carries its bytes to.
+            fn peer(&self, listener: bool, link: LinkHandle) -> Option<LinkHandle> {
+                self.peers
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|(end, _)| *end == (listener, link))
+                    .map(|(_, peer)| *peer)
+            }
+        }
+
+        /// The program as one side's transport sees it: the listener's when `.1`.
+        struct End(Arc<Carry>, bool);
+
+        impl AppPort for End {
+            fn open(&self, link: LinkHandle, kind: AppLinkKind, _locator: &str) -> ProgramOpen {
+                let Self(carry, listener) = self;
+                match (*listener, kind) {
+                    (true, AppLinkKind::StreamListen) => {
+                        *carry.port.lock().unwrap() = Some(link);
+                        ProgramOpen::Up
+                    }
+                    (false, AppLinkKind::StreamDial) => {
+                        let port = *carry.port.lock().unwrap();
+                        let (Some(port), Some(other)) = (port, carry.transport(true)) else {
+                            return ProgramOpen::Refused;
+                        };
+                        let Ok(accepted) = other.accepted(port, "tcp/198.51.100.3:50000") else {
+                            return ProgramOpen::Refused;
+                        };
+                        let mut peers = carry.peers.lock().unwrap();
+                        peers.push(((false, link), accepted));
+                        peers.push(((true, accepted), link));
+                        ProgramOpen::Up
+                    }
+                    _ => ProgramOpen::Refused,
+                }
+            }
+
+            fn send(&self, link: LinkHandle, bytes: &[u8]) -> ProgramSend {
+                let Self(carry, listener) = self;
+                let (Some(peer), Some(other)) =
+                    (carry.peer(*listener, link), carry.transport(!*listener))
+                else {
+                    return ProgramSend::Closed;
+                };
+                match other.received(peer, bytes, None) {
+                    Ok(()) => ProgramSend::Wrote(bytes.len()),
+                    Err(_) => ProgramSend::Failed,
+                }
+            }
+
+            fn close(&self, link: LinkHandle) {
+                let Self(carry, listener) = self;
+                let peer = {
+                    let mut peers = carry.peers.lock().unwrap();
+                    let at = peers.iter().position(|(end, _)| *end == (*listener, link));
+                    at.map(|at| peers.remove(at).1)
+                };
+                if let (Some(peer), Some(other)) = (peer, carry.transport(!*listener)) {
+                    let _ = other.event(peer, ProgramEvent::Closed);
+                }
+            }
+        }
+
+        /// The transport of a side of `carry` (the listener's when `listener`), bound to the
+        /// test's thread as the open of a session the application drives binds it, and the word it
+        /// was bound by.
+        fn bound_to(carry: &Arc<Carry>, listener: bool) -> (Arc<AppTransport>, usize) {
+            let transport = Arc::new(
+                AppTransport::new(
+                    AppLinkTable::new(),
+                    Box::new(End(Arc::clone(carry), listener)),
+                )
+                .with_thread_reader(this_thread),
+            );
+            let held = if listener {
+                &carry.listener
+            } else {
+                &carry.dialler
+            };
+            assert!(
+                held.set(Arc::downgrade(&transport)).is_ok(),
+                "one session a side"
+            );
+            let word = transport.bind_drive().expect("the test's thread binds");
+            (transport, word)
+        }
+
+        /// The listener's own turns at its steps (`Session::session_turn`), the one body that asks
+        /// its ports for a connection (`Session::accept_links`).
+        fn turns(engine: &Held) -> usize {
+            engine.takes.session_turns.load(Ordering::SeqCst)
+        }
+
+        /// A listening session an application drives, its one face up, takes no turn of its own
+        /// at a step at which nothing was handed in: its port, on a transport bound to the drive
+        /// thread, is asked once the step's look finds the program's accept by the port's mark, as
+        /// every link of the transport is found, and not at every step. So a put and the two steps
+        /// after it, as a program puts and steps its sessions, cost the sender no turn of the
+        /// session and no ask of its port. CONTROL: the listener took the dial's connection, and
+        /// the dialler hears every put. Turned red by a port asked at every step
+        /// (`AppListener::asked_when_ready` false on a bound transport), whose every step turns the
+        /// session.
+        #[test]
+        fn a_driven_listener_s_steps_with_nothing_handed_in_take_no_turn() {
+            const PUTS: usize = 8;
+            let sim = Sim::new(SEED);
+            let carry = Arc::new(Carry::default());
+            let (listening, listen_word) = bound_to(&carry, true);
+            let listener = open_with(
+                &sim,
+                &listening,
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa1),
+                        ..config
+                    })
+                    .listen(vec![AT.to_owned()]),
+            )
+            .expect("the listener opens");
+            let (dialling, dial_word) = bound_to(&carry, false);
+            let dialler = open_begun(
+                &sim,
+                &dialling,
+                client_config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xc1),
+                        ..config
+                    })
+                    .dial(vec![AT.to_owned()]),
+            )
+            .expect("the open begins the dial");
+            let heard = Arc::new(AtomicUsize::new(0));
+            let count = Arc::clone(&heard);
+            dialler
+                .declare_entity_on_wire(
+                    KEY,
+                    WireKey::literal(),
+                    None,
+                    ListenerAsk::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }),
+                    ),
+                )
+                .expect("the dialler declares the subscriber");
+            let round = || {
+                assert_eq!(SessionDrive::step_once(&*listener, 0), Ok(()));
+                assert_eq!(SessionDrive::step_once(&*dialler, 0), Ok(()));
+            };
+            let remote = PublishOptions::put().with_locality(Locality::Remote);
+            let mut rounds = 0;
+            while heard.load(Ordering::SeqCst) == 0 {
+                assert!(rounds < ROUNDS, "the dial came up and a put was heard");
+                // Refused until the dial is up and the subscriber declared.
+                let _ = listener.publish_on_wire_all(KEY, &WireKey::literal(), b"first", &remote);
+                round();
+                rounds += 1;
+            }
+            assert_eq!(
+                listener.faces_up(),
+                1,
+                "CONTROL: the listener took the dial's connection"
+            );
+            for _ in 0..4 {
+                round();
+            }
+            let before = turns(&listener);
+            for put in 1..=PUTS {
+                let was = heard.load(Ordering::SeqCst);
+                listener
+                    .publish_on_wire_all(KEY, &WireKey::literal(), b"8 bytes!", &remote)
+                    .expect("a put the link carries");
+                round();
+                round();
+                assert_eq!(
+                    heard.load(Ordering::SeqCst),
+                    was + 1,
+                    "CONTROL: put {put} heard"
+                );
+            }
+            assert_eq!(
+                turns(&listener),
+                before,
+                "the session's turns at the listener's steps"
+            );
+            drop(dialler);
+            drop(listener);
+            dialling.release_drive(dial_word);
+            listening.release_drive(listen_word);
+        }
+    }
 }
