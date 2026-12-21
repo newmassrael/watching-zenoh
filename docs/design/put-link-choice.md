@@ -45,22 +45,24 @@ coordinator (section 10), and the table above is completed from the per-line ann
 ## 3. How wz chooses it today, function by function
 
 The way of a put whose filter's plan is kept (`Session::put_prepared`), every put of the gate's run
-after the first. Per-line counts are asked of the coordinator (section 10); the column "moves"
-says where each piece of the choice belongs.
+after the first. The counts are the calling thread's own instructions in each function, from an
+annotation of that run line by line (861,440 puts); the column "by line" names the lines that carry
+them and the step that takes each share, and "moves" says where each piece of the choice belongs.
 
-| function | Ir | what the put does there | moves |
-|---|---:|---|---|
-| `SessionLinkActions::dispatch_network_message_in` | 231 | the deferral flag; the conduit's band (`conduit_priority`, the QoS read); the payload class; the gate and the link's frame budget and number ring (`negotiated_tx_limits_for`); the reassembly bound; the deadline chosen among five forms; the lease bound of a message that may not be dropped; the barrier halves of a control message; how the conduit is taken; the answer matched | the budget, ring and bound to the link's settling (LC-1); the band, deadline and take to the keep (LC-4); the gate stays, one load |
-| `Session::walk_lent_legs` | 205 | every row up to the last held one walked (`PumpRows::walked_at`), each asked whether the take reached it (`reached_by`) and whether a blocking send waits on it (`BehindWaiters::drops`) | the faces named by the kept set's bits alone (LC-2) |
-| `Session::put_on_links` | 148 | the router form asked; whether the put drops (`drops_put`); the kept slot read under the puts' lock; the key named; the put's body built again from the kept facts (`prepared_body`); the reached set copied | the body read as kept, not built (LC-4) |
-| `SessionLinkActions::put_by` | 143 | the form asked of the parts; whether the link rewrites keys; the QoS made; the stats class; the Push's writer; its size worked out; the stage; the message made; the room asked of the owner (`asked_pass`) | the form, rewrite and size of a kept head to the keep (LC-4) |
-| `Session::legs_unheld` and its closure | 89 + 92 | a sender's name minted (`chain_sender`, an atomic add a put); the pass's closure; the first-pass questions that a first pass answers with no (`passes_over`, `kept_before`); the leg's fate noted | the first pass called by its put, its questions gone (LC-3) |
-| `SendPass::new::call` | 58 | the thin callback the first pass is called through | deleted: the put calls its first pass (LC-3) |
-| `SiteSend::drop`, `faces::told_owes`, `owes_held` | 32 + 23 + 8 | what the write left owed, told to the face | the link lane's (`LNK`), not this one |
-| `FaceSite::hold_send`, `Session::leg_place_of` | 18 + 14 | the face's place tried | stays: zenoh-pico's transmit lock |
-| `DynCount::retain_live` | 24 | the link's session lent by a count | stays |
-| `BlockRows::row` | 10 | a row of the walk | gone with the walk (LC-2) |
-| the link's sender named and named back (`LinkLeg::send_to`, `set_chain_sender` twice) | in `send_as` | the leg's sender written on the link and restored | named once for the put (LC-3) |
+| function | Ir | what the put does there | by line | moves |
+|---|---:|---|---|---|
+| `SessionLinkActions::dispatch_network_message_in` | 231 | the deferral flag; the conduit's band (`conduit_priority`, the QoS read); the payload class; the gate and the link's frame budget and number ring (`negotiated_tx_limits_for`); the reassembly bound; the deadline chosen among five forms; the lease bound of a message that may not be dropped; the barrier halves of a control message; how the conduit is taken; the answer matched | 39 the link's facts (`FrameEmit` built 24, `mask_from_res` 9, the limits word 5); 62 the message's ride (`TxDeadline` 19 and its two matches 4, the stage's matches 15, the Control test 6, the take 9, `from_flags` 4); 52 the push and its answer (the call 20, `route` 4, `NotTaken` and the probe 11, `match pushed` 17); 78 stays (frame 24, atomics 18, no line 26) | LC-1 the 39; LC-4 the 62; LC-5 the push's 52 but the call |
+| `Session::walk_lent_legs` | 205 | every row up to the last held one walked (`PumpRows::walked_at`), each asked whether the take reached it (`reached_by`) and whether a blocking send waits on it (`BehindWaiters::drops`) | 70 the walk (`Take` 36, range, compare, index, bound 23, `reached_by` 11); 60 the leg's way (`face_leg` and its answer 20, `leg_place_of` called 13, `FaceTx` built 15, the frame 17); 8 `BehindWaiters::drops`; the rest no line | LC-2 the walk; LC-3 the leg's way |
+| `Session::put_on_links` | 148 | the router form asked; whether the put drops (`drops_put`); the kept slot read under the puts' lock; the key named; the put's body built again from the kept facts (`prepared_body`); the reached set copied | 58 the body built again (`PutBody` 10, the kept reads 13, the by-arms 7, `drops` 4, the set 4, the groups test 3, key and QoS 9); 26 the pass made (`SendPass` 8, `LinkLeg` 8, its outcome 8); 64 stays (frame 26, the lock 4, the rest no line) | LC-4 the 58; LC-3 the 26 |
+| `SessionLinkActions::put_by` | 143 | the form asked of the parts; whether the link rewrites keys; the QoS made; the stats class; the Push's writer; its size worked out; the stage; the message made; the room asked of the owner (`asked_pass`) | 50 the kept head's form (`PushWire` 8, the stage 12, metadata and key 15, the rewrite test 7, the sample's class 8); 11 the pass told its sender; 82 stays (frame 41, the dispatch call and its answer 20) | LC-4 the 50; LC-3 the 11 |
+| `Session::legs_unheld` and its closure | 89 + 92 | a sender's name minted (`chain_sender`, an atomic add a put); the pass's closure; the first-pass questions that a first pass answers with no (`passes_over`, `kept_before`); the leg's fate noted | 89: the pass's questions (`room_wait` 22, the set 12, deliveries and seat 7), frame 20, the atomic 10; 92: the closure's frame 35, `passes_over` and `send_alone` 8, the report 7, `send_as` 6 | LC-3 all but `send_as` (LC-4) |
+| `SendPass::new::call` | 58 | the thin callback the first pass is called through | the thin call 19, the closure `on` 12, `walk_lent_legs` called 9, the first-pass test 6 | deleted: the put calls its first pass (LC-3) |
+| `SiteSend::drop`, `faces::told_owes`, `owes_held` | 32 + 23 + 8 | what the write left owed, told to the face | frames 12, the owed write 3, the hold tried 4 | the link lane's (`LNK`), not this one |
+| `FaceSite::hold_send`, `Session::leg_place_of` | 18 + 14 | the face's place tried | the place matched 2, the CAS 3, frames 14 | stays: zenoh-pico's transmit lock |
+| `DynCount::retain_live`, `release`, `Owed::drop` | 14 + 10 + 2 | the link's session lent by a count | the count's two tests 8 | stays |
+| `BlockRows::row` | 10 | the row of the face | the made bit 2, the bound 2 | stays: the face is read by its place |
+| `handed::count_bits` | 4 | the set's size asked by a pass | | LC-3 |
+| the link's sender named and named back (`LinkLeg::send_to`, `set_chain_sender` twice) | in `send_as` | the leg's sender written on the link and restored | | named once for the put (LC-3) |
 
 ## 4. Where each piece of the choice belongs
 
@@ -106,17 +108,36 @@ the payload (28) are the codec lane's.
 
 ## 7. Steps
 
+The estimates read the shares of section 3, less what a step adds back (`first_bit_from` in LC-2,
+the first pass's call in LC-3). The walk's own share is 70 of the 205 of `walk_lent_legs`, not the
+whole: the rest is the leg's way, LC-3's.
+
 | step | what | deletes | estimate, Ir a put |
 |---|---|---|---:|
-| LC-1 | the link's limits written on its conduits' places when it is settled | the per-message reads of `negotiated_tx_limits_for`, `max_reassembly_bytes`, `conduit_priority`; `FrameEmit`'s `mtu`, `sn_mask`, `max_reassembly_bytes`; the calls of `frame_by` and `on_ring` in `TxRoute::write` | -60 to -100 |
-| LC-2 | the faces of a put walked by the bits of its set | the walk of every row in `walk_face_legs` and `reached_by` asked of each | -120 to -160 |
-| LC-3 | a put's first pass called by it | `SendPass` and its `call`; `until_room`'s first-pass arm (its callers hand the first pass made); the per-leg naming of the sender | -90 to -130 |
-| LC-4 | a kept put's riding facts read as kept, one put body from the door to `put_by`, with `ONE-put` | `prepared_body`'s rebuild, `drops_put` on a kept put, the form and size asked in `put_by` of a kept head, `send_as`, and `ONE-put`'s deletes (section 9) | -100 to -150, and A's share of `ONE-put` |
-| LC-5 | the conduit reached by the holder of its face's place | `TxRoute::push`'s try on that way, `SenderInside` there | -50 to -80 |
+| LC-1 | the link's limits written on its conduits' places when it is settled | the per-message reads of `negotiated_tx_limits_for`, `max_reassembly_bytes`, `conduit_priority`; `FrameEmit`'s `mtu`, `sn_mask`, `max_reassembly_bytes`; the calls of `frame_by` and `on_ring` in `TxRoute::write` | -40 to -60 |
+| LC-2 | the faces of a put walked by the bits of its set | the walk of every row in `walk_face_legs` and `reached_by` asked of each | -50 to -70 |
+| LC-3 | a put's first pass called by it | `SendPass` and its `call`; `until_room`'s first-pass arm (its callers hand the first pass made); the per-leg naming of the sender; the leg's way through `face_leg` | -110 to -150 |
+| LC-4 | a kept put's riding facts read as kept, one put body from the door to `put_by`, with `ONE-put` | `prepared_body`'s rebuild, `drops_put` on a kept put, the form and size asked in `put_by` of a kept head, `send_as`, and `ONE-put`'s deletes (section 9) | -120 to -160, and A's share of `ONE-put` |
+| LC-5 | the conduit reached by the holder of its face's place | `TxRoute::push`'s try on that way, `SenderInside` there | -30 to -45 |
 
-Together -420 to -620 a put: from 2,137 to some 1,520 to 1,720 (1.13 to 1.28 of the reference).
-C alone from 1,101 to some 650. The order is LC-2, LC-3, LC-1, LC-4, LC-5: the first two touch one
-crate each and are the largest.
+Together -350 to -485 a put in C: from 1,101 to some 615 to 750, against the reference's 597.
+
+The same work in the reference, by the stages of its one send body and the eleven functions it
+calls (calling thread, 922,048 puts):
+
+| work | reference | wz now | wz after | steps |
+|---|---:|---:|---:|---|
+| the route kept for the put checked by its generation and address, the transport pinned, the link's kind, the key's filter, the route's leave asked three times | 204 | 245 | 175 | LC-2 |
+| the direct send made ready, one send, the payload's class | 124 | 530 | 270 | LC-3, LC-4 |
+| the batch appended to, its state, the transport's failure and its reliability, the session's close | 63 | 231 | 100 | LC-1, LC-4, LC-5 |
+| the send lock's section and its wrapper, the atomic reads | 86 | 32 | 32 | stays |
+| the result tidied: the peer's lock left, the leave given back | 29 | 63 | 63 | `LNK` |
+| the retry loop's door, frames, the API shell, the filter's switch | 91 | | | in the rows above |
+| C | 597 | 1,101 | some 640 | |
+
+The reference keeps the route of a put written beforehand and checks it with one generation compare
+a put; the kept set of LC-2 and the kept head of LC-4 are that record. Its send lock costs more
+than ours; what it does not spend is the walk, the pass and the body built again a put.
 
 ## 8. What each step must show
 
@@ -139,7 +160,7 @@ the coordinator, and LC-2's spike measures the new walk before the next step.
 
 ## 10. Asked of the coordinator
 
-1. The per-line annotation of the run (`callgrind_annotate --auto=yes` over the sources of the 17
-   functions), and the names and lines of the reference's twelve functions under C.
+1. Answered: the per-line annotation of the run and the reference's twelve functions by stage
+   (sections 3 and 7).
 2. The linked bytes of each body section 7 deletes, by image, for the completion table.
 3. Answered: `ONE-put` is taken into LC-4's step (section 9).
