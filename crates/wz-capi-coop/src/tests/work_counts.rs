@@ -375,3 +375,128 @@ fn a_stepped_session_keeps_its_lease() {
         });
     });
 }
+
+/// A Push the link lends is handed to the subscribers' plane alone, and what follows it (the
+/// subscribers' tables reconciled, the drains, the Finals owed) is done under the one lookup of
+/// its face its dispatch made: the fan over every plane is handed none of them. The CONTROL is
+/// the subscriber's count of the samples it was handed. Run under each seed of `SEEDS`.
+#[test]
+#[cfg(feature = "push")]
+fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    const SAMPLES: usize = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let received = Arc::new(AtomicUsize::new(0));
+        let count = received.clone();
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the stand-in to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        let (alone, lookups, fanned) = engine.push_dispatches();
+        for _ in 0..SAMPLES {
+            router.push("demo/a", b"x");
+        }
+        sim.reads_until(&engine, "the pushes", || {
+            received.load(Ordering::SeqCst) == SAMPLES
+        });
+        let (alone_after, lookups_after, fanned_after) = engine.push_dispatches();
+        assert_eq!(
+            alone_after - alone,
+            SAMPLES,
+            "each Push to the subscribers' plane alone"
+        );
+        // A read that hands a link's Push with nothing of the session held looks the face up for
+        // none of them but the first, which keeps what the others are read by.
+        assert!(
+            lookups_after - lookups <= SAMPLES,
+            "more than one lookup of the face a Push, its drains included"
+        );
+        assert_eq!(
+            fanned_after, fanned,
+            "the fan over every plane was handed a Push"
+        );
+    });
+}
+
+/// A subscriber that undeclares itself from inside its callback is handed nothing more, though the
+/// delivery kept its callback and the lane still holds samples for it: the removal from the table
+/// ends what the delivery kept, as a look in the table for each sample would have found nothing.
+/// Run under each seed of `SEEDS`: the eight Pushes reach the session's socket in one turn of
+/// the world, before the read that hands the third.
+#[test]
+#[cfg(feature = "push")]
+fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Mutex};
+
+    use crate::EngineHold;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let received = Arc::new(AtomicUsize::new(0));
+        let count = received.clone();
+        let own: Arc<Mutex<Option<wz_capi_port::EntityRow>>> = Arc::new(Mutex::new(None));
+        let own_id = own.clone();
+        let session = EngineHold::downgrade(&engine);
+        let declares_before = router.seen(|s| s.declares);
+        let id = engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
+                            let id = own_id.lock().unwrap().take();
+                            if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                                engine.undeclare_entity(id);
+                            }
+                        }
+                    }),
+                ),
+            )
+            .expect("declared")
+            .id;
+        *own.lock().unwrap() = Some(id);
+        sim.reads_until(&engine, "the stand-in to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        for _ in 0..8 {
+            router.push("demo/a", b"x");
+        }
+        sim.turn();
+        sim.reads_until(&engine, "the third push", || {
+            received.load(Ordering::SeqCst) >= 3
+        });
+        // What is left of the pushes is read and passed over.
+        for _ in 0..10 {
+            let _ = SessionDrive::read(&*engine, false);
+        }
+        assert_eq!(
+            received.load(Ordering::SeqCst),
+            3,
+            "nothing is handed to a subscriber after its undeclaration"
+        );
+    });
+}
