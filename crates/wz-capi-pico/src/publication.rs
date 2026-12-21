@@ -15,7 +15,8 @@
 //! the attachment and the report, `publish-retry` for the retry and `switch-doors` for the set.
 //! A member whose capability the build lacks, set, is refused with `ZEXT_ERR_UNSUPPORTED`, and
 //! so is a reserved byte set. The bodies the twins share take the statements as
-//! `WriteStatements`, which every upstream door hands as `WriteStatements::none`.
+//! `WriteStatements`, of which an upstream door hands none (`None`): its write reads no
+//! statements.
 //!
 //! A destination is admitted on a session's write by that session's `targeted-publication`
 //! policy (`ZEXT_ERR_POLICY_OFF` while it is off). A publisher's write states none: a publisher's
@@ -1291,8 +1292,13 @@ pub(crate) struct WriteStatements {
 }
 
 impl WriteStatements {
-    /// Nothing stated: what every upstream door hands.
-    pub(crate) const fn none() -> Self {
+    /// Nothing stated: a twin's NULL options.
+    #[cfg(any(
+        feature = "publication-options",
+        feature = "publish-retry",
+        feature = "switch-doors"
+    ))]
+    const fn none() -> Self {
         Self {
             #[cfg(feature = "publication-options")]
             stated: Ok(Stated {
@@ -1865,7 +1871,7 @@ unsafe fn write_stated(
         (Some(members), WriteSource::Advanced(_)) => retry_shaped(members.retry),
     };
     // SAFETY: the caller's.
-    let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, stated) };
+    let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, Some(stated)) };
     stated.finish(code)
 }
 
