@@ -49,6 +49,8 @@ from typing import Iterable, NamedTuple
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DIRS = ("scripts/", ".githooks/")
+#: This file names the commands as data (its tables and its selftest's scripts), and runs none.
+SELF = "scripts/lib/scratch_objects_gate.py"
 WRITERS = ("write-tree", "commit-tree", "mktree", "merge-tree")
 HASH_WRITE = "hash-object -w"
 #: The scopes a `with` opens around a write: git_tree's two, and a fixture repository of its own.
@@ -275,7 +277,7 @@ def tracked(root: pathlib.Path) -> list[tuple[str, str]]:
     tree = git_tree.WorkTree(root)
     out = []
     for path in tree.paths():
-        if not path.startswith(DIRS):
+        if not path.startswith(DIRS) or path == SELF:
             continue
         data = tree.read(path)
         if data is None:
