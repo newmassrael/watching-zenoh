@@ -782,6 +782,12 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// keepalive deadlines read it at every step of the link, and a lock of the row there was a
     /// hold for each. Reached through [`Self::fact_peer_open_lease_ms`].
     peer_open_lease_ms: R::Word,
+    /// The lease and the keep-alives the statement of the node this link answers states
+    /// (`HandshakeFacts::answer_node`), as a word of the runtime's for the reason
+    /// `peer_open_lease_ms` is one: a send that waits and the keep-alive's deadlines read them
+    /// (`Self::lease_terms`). Written with the facts' node, in the same hold (`pace_word`).
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    answered_pace: R::Word,
     /// The peer's gates where the runtime keeps no row of the peer (`SessionRuntime::KernelPeer`);
     /// nothing where it does. Every call that judges or seeds the gates is lent the peer
     /// (`crate::peer_row::PeerCommon`), the row's or this, so the gates are one value: the
@@ -1949,6 +1955,50 @@ struct LeaseTerms {
 /// A stamp word that holds no stamp. No count of milliseconds on a monotonic clock reaches it; a
 /// stamp written as that count is kept one below it ([`stamp_word`]).
 const NO_STAMP: u64 = u64::MAX;
+
+/// The bits of the word of a node's pace (`SessionLinkActions::answered_pace`) that hold its
+/// lease; the keep-alives lie above them.
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+const PACE_LEASE_BITS: u32 = 40;
+
+/// The bits of the word of a node's pace that hold its lease, and those above them that hold its
+/// keep-alives (`PACE_LEASE_BITS`).
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+const PACE_LEASE: u64 = (1 << PACE_LEASE_BITS) - 1;
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+const PACE_KEEP_ALIVE: u64 = u64::MAX >> PACE_LEASE_BITS;
+
+/// The word of the pace `node` states: its lease in milliseconds, one more, in the low
+/// `PACE_LEASE_BITS`, and its keep-alives in one lease, one more, above them; each 0 where the
+/// node states none, as for no node, and each held at the most its bits hold.
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+fn pace_word(node: Option<&crate::link_settings::LinkSettings>) -> u64 {
+    let Some(node) = node else {
+        return 0;
+    };
+    let field = |stated: Option<u64>, most: u64| {
+        stated.map_or(0, |value| {
+            value.min(most.saturating_sub(1)).saturating_add(1)
+        })
+    };
+    field(node.lease_ms(), PACE_LEASE)
+        | field(node.keep_alive().map(u64::from), PACE_KEEP_ALIVE) << PACE_LEASE_BITS
+}
+
+/// The lease a word of a node's pace holds (`pace_word`), `None` where it states none.
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+fn pace_lease_ms(word: u64) -> Option<u64> {
+    (word & PACE_LEASE).checked_sub(1)
+}
+
+/// The keep-alives in one lease a word of a node's pace holds (`pace_word`), `None` where it
+/// states none.
+#[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+fn pace_keep_alive(word: u64) -> Option<u32> {
+    (word >> PACE_LEASE_BITS)
+        .checked_sub(1)
+        .map(|per_lease| u32::try_from(per_lease).unwrap_or(u32::MAX))
+}
 
 /// The word that holds `stamp`.
 pub(crate) fn stamp_word(stamp: Option<u64>) -> u64 {
@@ -4307,6 +4357,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "routing-namespace")]
                 namespace_egress: namespace_egress,
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
+                #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+                answered_pace: <R::Word as crate::runtime_cell::WordCell>::new(0),
                 // No Open admitted, no rule: the gates' seed writes it.
                 kernel_peer: <R::KernelPeer as crate::peer_row::KernelPeer<R::Word>>::of_ring(
                     own_sn_mask,
@@ -7527,6 +7579,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     None
                 }
             };
+            #[cfg(feature = "link-settings")]
+            self.tell_answered_pace(f.handshake.answered_node.as_ref());
             f.handshake.inbound_peer_init_caps = caps;
         });
     }
@@ -10150,7 +10204,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let caps = if init.is_ack {
             caps
         } else {
-            f.handshake.answer_node(caps)
+            let caps = f.handshake.answer_node(caps);
+            self.tell_answered_pace(f.handshake.answered_node.as_ref());
+            caps
         };
         f.handshake.inbound_peer_init_caps = Some(caps);
     }
@@ -16517,28 +16573,42 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// What the link's lease and keep-alives are read from: its own lease and the keep-alives in
     /// it, the session's, or, where the statement of the node it answers states them
-    /// (`link-settings`), that node's, read in one hold of the facts, so a reader of several of
-    /// them takes the facts once.
+    /// (`link-settings`), that node's, read off the word its answer wrote (`answered_pace`)
+    /// with no hold of a lock, as zenoh-pico's transport reads its one `_common._lease`.
     #[inline]
     fn lease_terms(&self) -> LeaseTerms {
         // The keep-alives and the lease of the node this link answers, where its statement states
         // them, divide as the session's do.
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-        if let Some(node) = self.with_facts(|f| f.handshake.answered_node) {
-            return LeaseTerms {
-                own_ms: node.lease(self.params.lease_ms),
+        {
+            let pace = crate::runtime_cell::WordCell::load(
+                &self.answered_pace,
+                core::sync::atomic::Ordering::Acquire,
+            );
+            LeaseTerms {
+                own_ms: pace_lease_ms(pace).unwrap_or(self.params.lease_ms),
                 keep_alive: crate::session_init_params::KeepAliveConf {
-                    per_lease: node
-                        .keep_alive()
-                        .unwrap_or(self.params.keep_alive.per_lease),
+                    per_lease: pace_keep_alive(pace).unwrap_or(self.params.keep_alive.per_lease),
                     ..self.params.keep_alive
                 },
-            };
+            }
         }
+        #[cfg(not(all(feature = "link-settings", feature = "session-unicast-accept")))]
         LeaseTerms {
             own_ms: self.params.lease_ms,
             keep_alive: self.params.keep_alive,
         }
+    }
+
+    /// Tell the word of the node's pace the node this link answers now, `None` for none: by
+    /// every writer of the facts' node, in the same hold.
+    #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
+    fn tell_answered_pace(&self, node: Option<&crate::link_settings::LinkSettings>) {
+        crate::runtime_cell::WordCell::store(
+            &self.answered_pace,
+            pace_word(node),
+            core::sync::atomic::Ordering::Release,
+        );
     }
 
     /// The keepalive interval in milliseconds: the session's
@@ -18999,6 +19069,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
                 {
                     f.handshake.answered_node = None;
+                    self.tell_answered_pace(None);
                 }
                 // R2774 — the peer's region is the PEER's, as `peer_whatami` is:
                 // upstream builds its region state `None` on every link. R2780 —
