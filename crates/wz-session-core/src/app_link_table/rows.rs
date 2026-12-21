@@ -77,35 +77,51 @@ impl Place {
 ///
 /// The word has a bit for each of 32 rows. A run of more has no word ([`Run::ready_word`]): a bit
 /// rows shared could not be lowered by the read of one, so the table is asked for each of them at
-/// every look, as it is for the heap's.
+/// every look. The heap's rows have one word ([`Rows`]), whose bits are its first 32 rows': a row
+/// past them has none, and the table is asked for it.
 pub(crate) struct ReadyWord(AtomicU32);
+
+/// Which word marks the row of a link's handle ([`ReadyWord::marked_in`]).
+pub(crate) enum MarkedIn {
+    /// The word of the table's rows of the heap.
+    Heap,
+    /// The word of the run the row lies in, where that run has one.
+    Run,
+    /// None: a row of the heap past its word's bits.
+    Table,
+}
 
 impl ReadyWord {
     pub(super) const fn new() -> Self {
         Self(AtomicU32::new(0))
     }
 
-    /// The bit of the row of `handle` in its run's word.
+    /// The bit of the row of `handle` in its word.
     fn bit_of(handle: LinkHandle) -> u32 {
-        // A run with a word has no row past its bits, so no shift wraps.
+        // A run with a word has no row past its bits, and a row of the heap past them no word
+        // (`Rows::heap_word`), so no shift wraps.
         1u32.wrapping_shl(Place::of(handle).1 as u32)
     }
 
-    /// Whether the row of `handle`, one of the word's run, may have something to read. One found
+    /// Whether the row of `handle` may have something to read, its word this one. One found
     /// marked shows what was written before the mark.
     pub(crate) fn marked(&self, handle: LinkHandle) -> bool {
-        debug_assert_ne!(
-            Place::of(handle).0,
-            HEAP_TAG,
-            "the heap's rows have no word"
-        );
         self.0.load(Ordering::Acquire) & Self::bit_of(handle) != 0
+    }
+
+    /// Which word marks the row of `handle`.
+    pub(crate) fn marked_in(handle: LinkHandle) -> MarkedIn {
+        match Place::of(handle) {
+            (HEAP_TAG, index) if index < u32::BITS as usize => MarkedIn::Heap,
+            (HEAP_TAG, _) => MarkedIn::Table,
+            _ => MarkedIn::Run,
+        }
     }
 }
 
-/// Where a row is marked as having something to read: its run's word and the row's bit there. A row
-/// of the heap, or of a run of more rows than a word has bits, has no word: the table is asked for
-/// it.
+/// Where a row is marked as having something to read: its word, its run's or the heap's, and the
+/// row's bit there. A row of the heap past the heap's word's bits, or of a run of more rows than a
+/// word has bits, has no word: the table is asked for it.
 #[derive(Clone, Copy)]
 pub(super) struct Mark {
     word: Option<NonNull<ReadyWord>>,
@@ -293,6 +309,11 @@ pub(super) struct Rows {
     /// What gives back the keep of every run ([`RunKeep`]), as the first lend that kept one
     /// stated it.
     let_go: Option<unsafe fn(NonNull<()>)>,
+    /// The rows of the heap whose link had something come since it was last read, as a run's word
+    /// holds its rows' ([`Run`]): the first [`u32::BITS`] rows' alone ([`Self::heap_word`]). It
+    /// lies beside the heap and not in it, so a row the heap moves as it grows leaves it where it
+    /// is, for as long as the table is.
+    heap_ready: ReadyWord,
 }
 
 // SAFETY: the runs are the table's alone from the lend until they retire (`Rows::lend`), reached
@@ -343,6 +364,31 @@ impl Rows {
             lent: None,
             retired: None,
             let_go: None,
+            heap_ready: ReadyWord::new(),
+        }
+    }
+
+    /// The word of the heap's rows, where the row of `handle`, one of the heap, has a bit in it.
+    fn heap_word(&self, handle: LinkHandle) -> Option<NonNull<ReadyWord>> {
+        matches!(ReadyWord::marked_in(handle), MarkedIn::Heap)
+            .then(|| NonNull::from(&self.heap_ready))
+    }
+
+    /// The word of the heap's rows, standing for as long as the table does.
+    pub(super) fn heap_ready(&self) -> NonNull<ReadyWord> {
+        NonNull::from(&self.heap_ready)
+    }
+
+    /// The word the row of `handle` is marked in, the rows of `lender`'s run or, for `None`, the
+    /// heap's.
+    pub(super) fn word_of(
+        &self,
+        lender: Option<Lender>,
+        handle: LinkHandle,
+    ) -> Option<NonNull<ReadyWord>> {
+        match lender {
+            Some(lender) => self.ready_of(lender),
+            None => self.heap_word(handle),
         }
     }
 
@@ -384,17 +430,26 @@ impl Rows {
         })
     }
 
-    /// [`Self::iter_mut`], each row with the word of its run where it has one, whose bit of the
-    /// row's [`Mark`] its handle names.
+    /// [`Self::iter_mut`], each row with its word where it has one, its run's or the heap's, whose
+    /// bit of the row's [`Mark`] its handle names.
     pub(super) fn iter_marked_mut(
         &mut self,
     ) -> impl Iterator<Item = (&mut Row, Option<NonNull<ReadyWord>>)> {
+        let heap_ready = self.heap_ready();
         let heap = self.heap.as_mut_ptr();
         let mut walk = self.walk(heap);
         core::iter::from_fn(move || {
             let row = walk.step()?;
-            // SAFETY: the walk is in a linked run's rows (`Walk::step`).
-            let word = walk.run.and_then(|run| unsafe { Run::ready_word(run) });
+            let word = match walk.run {
+                // SAFETY: the walk is in a linked run's rows (`Walk::step`).
+                Some(run) => unsafe { Run::ready_word(run) },
+                // SAFETY: as `Self::iter` states: the row is written.
+                None => matches!(
+                    ReadyWord::marked_in(unsafe { row.as_ref() }.handle),
+                    MarkedIn::Heap
+                )
+                .then_some(heap_ready),
+            };
             // SAFETY: as `Self::iter_mut` states.
             Some((unsafe { &mut *row.as_ptr() }, word))
         })
@@ -419,8 +474,12 @@ impl Rows {
     pub(super) fn find_marked(&mut self, handle: LinkHandle) -> Option<(&mut Row, Mark)> {
         let heap = self.heap.as_mut_ptr();
         let (mut row, run) = self.reach(heap, handle)?;
-        // SAFETY: the run the row was reached in is linked.
-        let mark = Mark::of(run.and_then(|run| unsafe { Run::ready_word(run) }), handle);
+        let word = match run {
+            // SAFETY: the run the row was reached in is linked.
+            Some(run) => unsafe { Run::ready_word(run) },
+            None => self.heap_word(handle),
+        };
+        let mark = Mark::of(word, handle);
         // SAFETY: as `Self::iter_mut` states; the row is handed out once, for as long as `&mut self`
         // is borrowed.
         Some((unsafe { row.as_mut() }, mark))

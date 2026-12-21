@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A look with nothing to find takes no lock in the pico forms too: the table's own rows are marked in a word a look reads.
+'''
+changes = '''
+Rows::heap_ready marks the first 32 heap rows; a session's waits carry it beside its lent rows' word; Found::pending reads the words when every entry is covered and falls back to the table hold otherwise.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2241 passed, 14 known, 0 new, at 85a32d5185; 4 unit(s): 4 pass, 0 fail, 0 not measured, 0 skipped; size +0, +0, +0, +0 B (nostd, pdef, api, ship), RAM 0, 0, 0, 0 B.
+'''
+carry = '''
+Structural replacement step-at-rest, step 3 of 3 (register row rest-3).
+'''
