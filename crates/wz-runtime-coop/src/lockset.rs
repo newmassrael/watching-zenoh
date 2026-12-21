@@ -34,7 +34,10 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 const NEAR_HELD: usize = 8;
 
 std::thread_local! {
-    /// The locks this thread holds, by address, in the order it took them.
+    /// The locks this thread holds, by address, in the order it took them. Dropped as the thread
+    /// ends, its list having a heap part, where other storage of the thread's may still take locks
+    /// and values in its own drop (a session such storage keeps is closed there): those takes are
+    /// left unchecked, with no list of the thread's locks to narrow a set by.
     static HELD: RefCell<Locks> = const { RefCell::new(Locks::new()) };
     /// This thread's name, given at its first take of a value; zero before it.
     #[cfg(feature = "runtime")]
@@ -47,14 +50,16 @@ std::thread_local! {
 #[cfg(feature = "runtime")]
 static NAMED: AtomicUsize = AtomicUsize::new(0);
 
-/// Mark the lock at `at` held by the calling thread, until [`leave`].
+/// Mark the lock at `at` held by the calling thread, until [`leave`]: nothing once the thread's
+/// list is gone as it ends ([`HELD`]).
 pub(crate) fn enter(at: usize) {
-    HELD.with_borrow_mut(|held| held.push(at));
+    let _ = HELD.try_with(|held| held.borrow_mut().push(at));
 }
 
-/// Let go of the calling thread's last mark of the lock at `at`.
+/// Let go of the calling thread's last mark of the lock at `at`: nothing once the thread's list
+/// is gone as it ends ([`HELD`]).
 pub(crate) fn leave(at: usize) {
-    HELD.with_borrow_mut(|held| held.remove_last(at));
+    let _ = HELD.try_with(|held| held.borrow_mut().remove_last(at));
 }
 
 /// Locks by address, in the order they were taken: the first [`NEAR_HELD`] beside each other, the
@@ -207,7 +212,8 @@ impl Lockset {
     pub(crate) fn take(&self, what: &'static str) -> Serial<'_> {
         let serial = Serial::take(&self.serial);
         let me = this_thread();
-        let empty = HELD.with_borrow(|held| {
+        let Ok(empty) = HELD.try_with(|held| {
+            let held = &*held.borrow();
             while self
                 .busy
                 .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -237,7 +243,9 @@ impl Lockset {
             }
             self.busy.store(false, Ordering::Release);
             empty
-        });
+        }) else {
+            return serial;
+        };
         if empty && reported(what) {
             return serial;
         }
