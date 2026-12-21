@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_codecs::declare::DeclareVariantIn;
+use wz_runtime_coop::ClockSource;
 use wz_session_core::frame_encode::encode_frame_with_interest;
 use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
 use wz_session_core::interest_build::{build_interest_exact, InterestKinds};
@@ -26,9 +27,14 @@ use wz_session_core::wire_const::T_MID_JOIN;
 use wz_session_core::WhatAmI;
 
 use super::group_stack::{source, Engine, Network};
+use crate::{CoopLinks, Session};
 
-/// Declare a subscriber on `keyexpr` of `engine`, and the payloads it is handed, in order.
-pub(super) fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
+/// Declare a subscriber on `keyexpr` of `engine`, a member on the host's clock or on the world's,
+/// and the payloads it is handed, in order.
+pub(super) fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &Session<L, C>,
+    keyexpr: &str,
+) -> Arc<Mutex<Vec<Vec<u8>>>> {
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
     let into = Arc::clone(&heard);
     engine

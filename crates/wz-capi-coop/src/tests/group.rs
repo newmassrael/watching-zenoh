@@ -27,8 +27,10 @@ use wz_session_core::sink::SampleRef;
 
 use super::group_said::subscribe;
 use super::group_stack::{
-    member_config, open_member, open_member_under, profile, source, Engine, Network, GROUP,
+    member_config, open_member, open_member_under, profile, source, Engine, Network, Turns,
+    WorldMember, GROUP,
 };
+use super::sim::each_seed;
 use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
 use crate::{CoopConfig, OpenError, Session};
@@ -116,47 +118,49 @@ fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not()
     }
 }
 
+/// Two members learn each other from their JOINs alone, each by its zid, as a member of the group
+/// and not a peer of a link; a put crosses the group; a close tells the group the member leaves,
+/// which the other hears before any lease runs out, and lets its stack leave the group. CONTROL:
+/// each session asked its stack to join the group and dialled nothing. Turned red by a member
+/// listed off a link's peer, a put the group does not carry, or a close that leaves the group
+/// unsaid. Run under each seed of `SEEDS`, both members stepped by the test's turns.
 #[test]
 fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
-    let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-    assert_eq!(
-        network.joined.lock().unwrap().len(),
-        2,
-        "each session asked its stack to join the group, and dialled nothing"
-    );
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |member| member_config(member, GROUP));
+        assert_eq!(
+            network.joined.lock().unwrap().len(),
+            2,
+            "CONTROL: each session asked its stack to join the group, and dialled nothing"
+        );
+        members_know_each_other(&turns, &first, &second);
+        assert!(first.peer_identities().is_empty() && second.peer_identities().is_empty());
 
-    // Each member is known to the other from the other's JOIN alone, by its zid, and as a
-    // member of the group and not a peer of a link.
-    until_members_know_each_other(&first, &second);
-    assert!(first.peer_identities().is_empty() && second.peer_identities().is_empty());
+        let heard = subscribe(&second, "demo/group/**");
+        world_put(&first, "demo/group/a", b"over-the-group");
+        turns.until("the second member to hear the put", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|payload| payload == b"over-the-group")
+        });
 
-    let heard = subscribe(&second, "demo/group/**");
-    put_beside_the_reads(&first, "demo/group/a", b"over-the-group");
-    eventually("the second member to hear the put", || {
-        heard
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|payload| payload == b"over-the-group")
+        SessionDrive::close(&*second);
+        assert_eq!(
+            network.leaves.load(Ordering::SeqCst),
+            1,
+            "the closed session's stack left the group"
+        );
+        turns.until("the first member to lose the second", || {
+            first.group_member_zids().is_empty()
+        });
+        SessionDrive::close(&*first);
+        assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
     });
-
-    // Closing the second session tells the group it leaves, which the first hears before any
-    // lease runs out, and lets its stack leave the group.
-    SessionDrive::close(&*second);
-    assert_eq!(
-        network.leaves.load(Ordering::SeqCst),
-        1,
-        "the closed session's stack left the group"
-    );
-    eventually("the first member to lose the second", || {
-        first.group_member_zids().is_empty()
-    });
-    SessionDrive::close(&*first);
-    assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
 }
 
 /// A close lets go of every link of the session's table of faces: the group's link goes with its
@@ -164,26 +168,27 @@ fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
 /// a link or a dial after, as the close's let-go of each face leaves none (`links_held`).
 /// CONTROL: the members learned each other, so the group stood and left nothing before the close.
 /// Turned red by a close that leaves a place holding a link, or a group whose stack it does not
-/// let leave.
+/// let leave. Run under each seed of `SEEDS`, both members stepped by the test's turns.
 #[test]
 fn a_close_leaves_no_link_in_the_table_and_its_group_left() {
-    let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    assert_eq!(
-        network.leaves.load(Ordering::SeqCst),
-        0,
-        "CONTROL: no stack left the group before the close"
-    );
-    SessionDrive::close(&*first);
-    assert_eq!(first.links_held(), 0, "the closed session holds no link");
-    assert_eq!(network.leaves.load(Ordering::SeqCst), 1);
-    SessionDrive::close(&*second);
-    assert_eq!(second.links_held(), 0);
-    assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |member| member_config(member, GROUP));
+        members_know_each_other(&turns, &first, &second);
+        assert_eq!(
+            network.leaves.load(Ordering::SeqCst),
+            0,
+            "CONTROL: no stack left the group before the close"
+        );
+        SessionDrive::close(&*first);
+        assert_eq!(first.links_held(), 0, "the closed session holds no link");
+        assert_eq!(network.leaves.load(Ordering::SeqCst), 1);
+        SessionDrive::close(&*second);
+        assert_eq!(second.links_held(), 0);
+        assert_eq!(network.leaves.load(Ordering::SeqCst), 2);
+    });
 }
 
 /// A member let go of with no close asked leaves its group once: its last holder closes the
@@ -551,44 +556,46 @@ fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
 /// no member, nor a count over every life, as no face of its own holds the group's joins; the
 /// session counts the group's link once beside the walk of its rows. Turned red by a member read
 /// as the port's unstated facts, or an engine that answers the port's provided counts, which keep
-/// none, or a member that reports its group's join as a face's every life.
+/// none, or a member that reports its group's join as a face's every life. Run under each seed of
+/// `SEEDS`, both members stepped by the test's turns.
 #[cfg(feature = "link-facts")]
 #[test]
 fn lost_messages_of_a_group_member_are_its_group_links() {
     use wz_capi_port::{LinkRole, SessionApi};
 
-    let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |member| member_config(member, GROUP));
+        members_know_each_other(&turns, &first, &second);
 
-    let (row, _, facts) = SessionApi::face_link_facts_at(&*first, 0).expect("the member's row");
-    assert!(row.is_multicast, "CONTROL: the row is the member's");
-    assert_eq!(facts.role, LinkRole::Group);
-    assert_eq!(facts.lost_frames, None, "no member's frames are counted");
-    assert_eq!(
-        facts.messages_lost_this_life,
-        Some(0),
-        "the group's link's count, kept and nothing lost"
-    );
-    assert_eq!(
-        facts.messages_lost_every_life, None,
-        "no member's count over every life"
-    );
-    assert_eq!(
-        SessionApi::session_link_counts(&*first).groups_messages_lost_this_life,
-        Some(0),
-        "the group's link counted by the session"
-    );
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
-    assert_eq!(
-        SessionApi::session_link_counts(&*first),
-        wz_capi_port::SessionLinkCounts::default(),
-        "a closed session counts nothing"
-    );
+        let (row, _, facts) = SessionApi::face_link_facts_at(&*first, 0).expect("the member's row");
+        assert!(row.is_multicast, "CONTROL: the row is the member's");
+        assert_eq!(facts.role, LinkRole::Group);
+        assert_eq!(facts.lost_frames, None, "no member's frames are counted");
+        assert_eq!(
+            facts.messages_lost_this_life,
+            Some(0),
+            "the group's link's count, kept and nothing lost"
+        );
+        assert_eq!(
+            facts.messages_lost_every_life, None,
+            "no member's count over every life"
+        );
+        assert_eq!(
+            SessionApi::session_link_counts(&*first).groups_messages_lost_this_life,
+            Some(0),
+            "the group's link counted by the session"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+        assert_eq!(
+            SessionApi::session_link_counts(&*first),
+            wz_capi_port::SessionLinkCounts::default(),
+            "a closed session counts nothing"
+        );
+    });
 }
 
 /// A session told to join a group past its task cells is refused for want of a task cell, as its
@@ -2339,53 +2346,54 @@ fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_th
 /// join is replaced by a join again: the new join counts on from what the ended one had counted.
 /// Turned red by counts of the joins up alone, or by a join whose end was read with its counts
 /// not retired (`EngineHalf::retired_group_totals`), or read again from the join that ended
-/// (the join's totals read for a join whose end was read).
+/// (the join's totals read for a join whose end was read). Run under each seed of `SEEDS`, both
+/// members stepped by the test's turns.
 #[cfg(feature = "session-counts")]
 #[test]
 fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
-    let network = Arc::new(Network::default());
-    let redialling =
-        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
-    let counts = |member: &Session<AppLinks, host::Clock>| {
+    let counts = |member: &WorldMember| {
         wz_capi_port::SessionApi::session_counts(member).expect("an open member reads its counts")
     };
-    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
-    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    let heard = subscribe(&second, "demo/group/**");
-    eventually("three puts to cross the group", || {
-        put(&first, "demo/group/counted", b"counted");
-        heard.lock().unwrap().len() >= 3
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) = two_world_members(&turns, &network, |member| {
+            member_config(member, GROUP).under(crate::tests::rejoined_after(100))
+        });
+        members_know_each_other(&turns, &first, &second);
+        let heard = subscribe(&second, "demo/group/**");
+        turns.until("three puts to cross the group", || {
+            world_put(&first, "demo/group/counted", b"counted");
+            heard.lock().unwrap().len() >= 3
+        });
+        let before = counts(&second);
+        assert!(
+            before.rx_n_msgs >= 3 && before.rx_bytes > 0,
+            "the first's puts were received on the group and counted: {before:?}"
+        );
+
+        network.cut(2);
+        turns.until(
+            "the second member's stack to be asked to join again",
+            || network.joins_of(2) == 2,
+        );
+        members_know_each_other(&turns, &first, &second);
+        let again = counts(&second);
+        assert!(
+            again.rx_bytes > before.rx_bytes && again.rx_n_msgs >= before.rx_n_msgs,
+            "the join replaced kept its counts, and the new join counted on: {again:?} after \
+             {before:?}"
+        );
+        assert_eq!(again.links_lost, 0, "a group's join is no unicast link");
+
+        SessionDrive::close(&*second);
+        assert_eq!(
+            wz_capi_port::SessionApi::session_counts(&*second),
+            None,
+            "CONTROL: a closed member reads none"
+        );
+        SessionDrive::close(&*first);
     });
-    let before = counts(&second);
-    assert!(
-        before.rx_n_msgs >= 3 && before.rx_bytes > 0,
-        "the first's puts were received on the group and counted: {before:?}"
-    );
-
-    network.cut(2);
-    eventually(
-        "the second member's stack to be asked to join again",
-        || network.joins_of(2) == 2,
-    );
-    until_members_know_each_other(&first, &second);
-    let again = counts(&second);
-    assert!(
-        again.rx_bytes > before.rx_bytes && again.rx_n_msgs >= before.rx_n_msgs,
-        "the join replaced kept its counts, and the new join counted on: {again:?} after \
-         {before:?}"
-    );
-    assert_eq!(again.links_lost, 0, "a group's join is no unicast link");
-
-    SessionDrive::close(&*second);
-    assert_eq!(
-        wz_capi_port::SessionApi::session_counts(&*second),
-        None,
-        "CONTROL: a closed member reads none"
-    );
-    SessionDrive::close(&*first);
 }
 
 /// A subscriber a member declares is announced on the group, as zenoh-pico declares its entities
@@ -2643,6 +2651,37 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
     member.undeclare_entity(subscriber);
     assert_eq!(sent() - before, 1, "and no retraction at the undeclaration");
     SessionDrive::close(&*member);
+}
+
+/// Two members of the group, 1 and 2, each of `config` of its number, stepped by `turns`.
+fn two_world_members(
+    turns: &Turns,
+    network: &Arc<Network>,
+    config: impl Fn(u8) -> crate::tests::Stated,
+) -> (EngineHold<WorldMember>, EngineHold<WorldMember>) {
+    let first = turns.open(network, 1, config(1)).expect("the first joins");
+    let second = turns.open(network, 2, config(2)).expect("the second joins");
+    (first, second)
+}
+
+/// Turn until the two members each list the other ([`until_members_know_each_other`]).
+fn members_know_each_other(turns: &Turns, first: &WorldMember, second: &WorldMember) {
+    turns.until("each member to list the other", || {
+        first.group_member_zids() == [vec![2u8; 4]] && second.group_member_zids() == [vec![1u8; 4]]
+    });
+}
+
+/// Put `payload` on `keyexpr` from `member`, for its peers alone: no step of it runs beside the
+/// put, which the turns alone make, so none holds the group's conduit.
+fn world_put(member: &WorldMember, keyexpr: &str, payload: &[u8]) {
+    member
+        .publish_on_wire_all(
+            keyexpr,
+            &WireKey::literal(),
+            payload,
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the group carries");
 }
 
 /// Wait until the two members each list the other, which is when a member reads what the other
