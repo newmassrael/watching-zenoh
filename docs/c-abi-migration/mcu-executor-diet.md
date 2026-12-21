@@ -1,9 +1,12 @@
-# The MCU image's runtime: reserved for its one task (mcu-executor-diet)
+# The MCU demo image's runtime reserved for one task
+
+Status: reference, 2026-12-22.
 
 The Layer Q image `deploy/mcu-qemu-demo` (thumbv7m-none-eabi, mps2-an385; the bare lwIP UDP
 floor of `scripts/check-footprint.sh`, artifact `qemu-demo`) is a single-task image. This note
-states the form its runtime takes and what of the runtime's code it does not take back. The
-figures of each target are the `qemu-demo` rows of `scripts/check-footprint.sh`.
+states the form its runtime takes (step 3 of the executor diet) and what of the runtime's code it
+does not take back. The figures of each target are the `qemu-demo` rows of
+`scripts/check-footprint.sh`; the code is `deploy/mcu-qemu-demo/src/main.rs`.
 
 The image spawns one task (`echo_task`) and sleeps it 1 ms at a time
 (`deploy/mcu-qemu-demo/src/main.rs`): one cell and one timer entry.

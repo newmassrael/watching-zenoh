@@ -1,12 +1,15 @@
-# One row store for the session's relations (rowstore)
+# One row store for the session's relations
 
-A closed structural replacement under the owner's ruling of `twin-budget.md` section 3.0 (L3: one
-session, every face a row, entities and gets rows, the kind data; shared state holds data only)
-and its section 3.5 ("the tables' code one non-generic slot core and, per row type, a column's
-move in and out"). Section 2 reads how zenoh-pico holds its rows, section 6 names the steps, and
-section 10 states what replaced what. The step-by-step readings are the commits and the ledger.
+Status: reference, 2026-12-22.
 
-## 2. How zenoh-pico holds its rows, and what it spends
+The closed structural replacement that put every row of an arena-lent session in one store, the
+slot core, under the owner's ruling of `twin-budget.md` section 3.0 (L3: one session, every face a
+row, entities and gets rows, the kind data) and its section 3.5. Section 1 reads how zenoh-pico
+holds its rows, section 2 names the steps (RS2 to RS5), section 3 states what replaced what and the
+measured sizes. The code (`slot_map`, `id_map`, `bounded`) owns the store; the commits and the
+ledger own the step-by-step readings.
+
+## 1. How zenoh-pico holds its rows, and what it spends
 
 - **One list body for every element type, the size a value.** A singly linked list's push, find,
   drop and filter are compiled once and take the element's size and its copy and clear functions
@@ -42,24 +45,24 @@ What those bodies cost (zenoh-pico's language area, the explain runs above):
 The rows themselves are `malloc`ed, with no bound: no wz case may compile that (P3), so a wz
 store also carries a bound, a refusal and the arena's lend, which zenoh-pico has none of.
 
-## 6. The steps
+## 2. The steps
 
 RS2 and RS3 landed as written; RS4 landed as RS4a to RS4d (the directory as data, the one shared
 walk, the pooled tables' bodies one per value type); RS4's region form and RS5 were not taken,
-for the reason section 10 gives.
+for the reason section 3 gives.
 
-| step | the structure | deletes |
-|---|---|---|
-| RS2 | one form of the peer relation: a lent session's peer rows lie in the session's pools whatever its faces, a session of one face the same pools with one face in them | the own-span form (`OwnSpans`, `RowSpace::lent_own`) |
-| RS3 | the pools on the slot core: a peer relation is a slot table shared by the faces, each face's table a chain head into it, reached through the session's directory as now | `row_pool.rs`, `PooledIdMap`, `LentIds`, `PeerSpaces` |
-| RS4 | the region form: the client's peer id tables and sequences one relation laid in its region on the slot core | `FixedIdMap` as a peer table, the peer side's static sequences |
-| RS5 | the heap and on-use forms of the same relation (the tokio engine's `GrowableIdMap`, `CountedIdMap`), `Storage::Ids` and `Storage::Pooled` one relation type | `GrowableIdMap`, `CountedIdMap`, `CountedSeq` |
+| step | the structure |
+|---|---|
+| RS2 | one form of the peer relation: a lent session's peer rows lie in the session's pools whatever its faces, a session of one face the same pools with one face in them |
+| RS3 | the pools on the slot core: a peer relation is a slot table shared by the faces, each face's table a chain head into it, reached through the session's directory as now |
+| RS4 | the region form: the client's peer id tables and sequences one relation laid in its region on the slot core |
+| RS5 | the heap and on-use forms of the same relation (the tokio engine's `GrowableIdMap`, `CountedIdMap`), `Storage::Ids` and `Storage::Pooled` one relation type |
 
 RS2's cost in memory: a lent session of one face keeps a link in each peer row (four bytes, in the
 row's padding where it has any) and one pool state per pool, where its own spans kept neither; a
 session of many faces is unchanged.
 
-## 10. The replacement, closed
+## 3. The replacement, closed
 
 **What was replaced.** Before this lane the rows of the session lived in three stores: the
 session's own tables (`slot_map`, a meta column and a row column over one untyped core), the

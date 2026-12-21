@@ -1,7 +1,14 @@
-# Lane port-bind: a listener binds port 0 and its dialler is told where it bound
+# Test listeners bound to port 0
 
-The hook's whole-crate leg of `wz-capi-c` (`--features clock-source,event-ring,supervision,
-resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload`,
+Status: in progress, 2026-12-22.
+
+How a test's listener binds port 0 and its dialler is told where it bound, so that no port number
+exists before the bind (P1 landed for the `interceptors` files of `wz-capi-c`; section 4 is the
+open order for the other users of `free_port`). The fact of where a listener bound is
+`wz-capi-core`'s (section 2).
+
+The reason: the hook's whole-crate leg of `wz-capi-c` (`--features
+clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload`,
 183 tests at once) went red in
 `files::interceptors::a_low_pass_filter_drops_a_payload_past_its_limit_on_both_paths`: the
 listener's `z_open` answered `Z_ENETWORK` (-4) at "the listener opens with its policy". The same
