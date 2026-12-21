@@ -9672,7 +9672,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 feature = "listen",
                 any(
                     all(feature = "query", feature = "queryable", feature = "threads"),
-                    feature = "driven-reader"
+                    feature = "driven-reader",
+                    all(feature = "quic", feature = "push")
                 )
             ),
             all(feature = "group-host", target_os = "linux"),
