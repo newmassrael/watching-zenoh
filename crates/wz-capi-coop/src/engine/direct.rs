@@ -13221,9 +13221,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.takes.input_held.load(Ordering::Relaxed) {
             return true;
         }
+        #[cfg(feature = "router")]
         let unread = self.unread_rows(NONE_LENT);
         let holds = |face: &DirectFace<L, C, Abi>| {
-            !unread.holds(face.at()) && face.site.facts().read().holds_input
+            #[cfg(feature = "router")]
+            if unread.holds(face.at()) {
+                return false;
+            }
+            face.site.facts().read().holds_input
         };
         #[cfg(any(feature = "listen", feature = "group"))]
         {
@@ -13269,8 +13274,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.gated_rows(lent)
     }
 
-    /// `lent` itself: no router holds back a face's read.
-    #[cfg(not(feature = "router"))]
+    /// `lent` itself: no router holds back a group's read.
+    #[cfg(all(feature = "group", not(feature = "router")))]
     #[inline(always)]
     fn unread_rows<R: RowsLent>(&self, lent: R) -> R {
         lent
