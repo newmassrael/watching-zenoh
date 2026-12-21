@@ -1,5 +1,7 @@
 # The build image
 
+Status: reference, 2026-12-13.
+
 The build image is the environment this tree's builds run in: one Ubuntu root filesystem holding
 the Rust toolchain `rust-toolchain.toml` pins and the C toolchains, build systems and linters the lanes
 build and lint with. A commit names the image by digest, so the same commit builds with the same
