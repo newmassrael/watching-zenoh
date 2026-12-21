@@ -5750,7 +5750,7 @@ unsafe fn place_session(
     #[cfg(not(feature = "time-base"))]
     let time_base = None;
     let assembled = Engine::assemble_timed(
-        wz_capi_coop::session_time::SessionTime {
+        wz_capi_coop::session_time::TimedLinks {
             time_base,
             host: crate::coop_host::clock(),
             links: LinkSources {

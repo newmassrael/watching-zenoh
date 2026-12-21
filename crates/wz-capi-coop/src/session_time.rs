@@ -5,7 +5,7 @@
 //! session reads, the program's word that it moved (`time-base`), and the links made over that
 //! clock as the argument of the one engine the open assembles of them
 //! ([`Session::assemble_timed`]). A scout's window, which lives no longer than its call, runs on
-//! the same clock ([`SessionTime::within_call`]).
+//! the same clock ([`TimedLinks::within_call`]).
 //!
 //! A clock on the program's time base reads it through a reference that holds nothing
 //! ([`crate::time_base::TimeBaseClock`]): the session's hold of the time base is the room its word
@@ -29,16 +29,16 @@ pub type SessionClock<H> = crate::time_base::TimeBaseClock<H>;
 #[cfg(not(feature = "time-base"))]
 pub type SessionClock<H> = H;
 
-/// The program's time base a session's open is handed ([`SessionTime::time_base`]).
+/// The program's time base a session's open is handed ([`TimedLinks::time_base`]).
 #[cfg(feature = "time-base")]
 pub type TimeBaseHold = wz_node_time::time_base::TimeBaseHold;
-/// What [`SessionTime::time_base`] holds in a build without `time-base`: no program supplies a
+/// What [`TimedLinks::time_base`] holds in a build without `time-base`: no program supplies a
 /// time base, so the type has no value and an open hands `None`, the same text in either build.
 #[cfg(not(feature = "time-base"))]
 pub enum TimeBaseHold {}
 
 /// What makes the links of a session over the clock its timers read: each ABI's own links, or a
-/// scout's window, which runs within its call ([`SessionTime::within_call`]).
+/// scout's window, which runs within its call ([`TimedLinks::within_call`]).
 ///
 /// # Safety
 ///
@@ -60,7 +60,7 @@ pub unsafe trait MakeLinks<C> {
 /// clock where it hands none, and what makes the links over that clock. Nothing is made of it
 /// until the engine is assembled ([`Session::assemble_timed`]), whose argument the links are made
 /// as, or a scout's window is run ([`Self::within_call`]).
-pub struct SessionTime<'t, H, M> {
+pub struct TimedLinks<'t, H, M> {
     /// The program's time base, or `None` for a session on the host's clock.
     pub time_base: Option<&'t TimeBaseHold>,
     /// The host's clock, which a session handed no time base reads.
@@ -108,14 +108,14 @@ unsafe fn clock_of<H>(time_base: Option<&TimeBaseHold>, host: H) -> SessionClock
     host
 }
 
-impl<H, M> SessionTime<'_, H, M>
+impl<H, M> TimedLinks<'_, H, M>
 where
     M: MakeLinks<SessionClock<H>, Links = ()>,
 {
     /// Run the maker over the session's clock within this call, as a scout's window runs: no word
     /// is set aside, as the borrow of the time base holds it for the call.
     pub fn within_call(self) -> Result<(), M::Refused> {
-        let SessionTime {
+        let TimedLinks {
             time_base,
             host,
             links,
@@ -139,7 +139,7 @@ where
     /// any C ABI is assembled.
     #[inline]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
-        time: SessionTime<'_, H, M>,
+        time: TimedLinks<'_, H, M>,
         entropy: <L as LinksEntropy>::Source,
         mut input: OpenInput<'_>,
         policy: SessionPolicy,
@@ -149,7 +149,7 @@ where
     where
         M: MakeLinks<SessionClock<H>, Links = L>,
     {
-        let SessionTime {
+        let TimedLinks {
             time_base,
             host,
             links,
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn a_window_given_no_time_base_runs_on_the_hosts_clock() {
         let read = Cell::new(None);
-        let time = SessionTime {
+        let time = TimedLinks {
             time_base: None,
             host: Host(5),
             links: Window {
@@ -233,7 +233,7 @@ mod tests {
         };
         assert_eq!(time.within_call(), Ok(()));
         assert_eq!(read.get(), Some(5), "the window read the host's clock");
-        let refused = SessionTime {
+        let refused = TimedLinks {
             time_base: None,
             host: Host(5),
             links: Window {
@@ -261,7 +261,7 @@ mod tests {
         // SAFETY: `now_ns` outlives every hold of the time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, now, None) };
         let read = Cell::new(None);
-        let time = SessionTime {
+        let time = TimedLinks {
             time_base: Some(&time_base),
             host: Host(5),
             links: Window {

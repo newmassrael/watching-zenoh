@@ -701,7 +701,7 @@ pub(crate) fn survey<F>(
 ) where
     F: FnMut(&wz_session_core::scouting_host::ScoutedHello) -> bool,
 {
-    match (wz_capi_coop::session_time::SessionTime {
+    match (wz_capi_coop::session_time::TimedLinks {
         time_base,
         host: host::clock(),
         links: Survey { ask, sockets, each },
@@ -1570,7 +1570,7 @@ fn open_planned(
         .map(|join| join.with_endpoint(String::as_str))
         .collect();
     let engine = Engine::assemble_timed(
-        wz_capi_coop::session_time::SessionTime {
+        wz_capi_coop::session_time::TimedLinks {
             time_base,
             host: host::clock(),
             links: HostMade {

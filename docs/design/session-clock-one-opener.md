@@ -16,7 +16,7 @@ safety argument for why no copy escaped. This replacement makes the three one.
   The implementor carries the contract (the clock and its copies stay in the links it answers),
   the standard form for a contract the caller of a generic cannot check. Each ABI's existing body
   that makes its links becomes the trait's `make`; no new link-making body is written.
-- `SessionTime { time_base, host, links }`: what an open hands, the time base or none, the host's
+- `TimedLinks { time_base, host, links }`: what an open hands, the time base or none, the host's
   clock, and the ABI's maker. Nothing is made of it before the engine is assembled.
 - `Session::assemble_timed(time, ..)`: sets aside the word's room first (a heap that refuses it
   refuses the open before a link is made), then makes the clock by the one `TimeBaseClock::of`
@@ -25,7 +25,7 @@ safety argument for why no copy escaped. This replacement makes the three one.
   config the word. An ABI's maker therefore holds what its links are made of at the assembly:
   the zenoh ABI takes its certificate material out of the plan (`links::HostPlan`) before the
   plan becomes the engine's config.
-- `SessionTime::within_call`: a maker whose links are `()` (a scout's window) runs on the same
+- `TimedLinks::within_call`: a maker whose links are `()` (a scout's window) runs on the same
   clock within its call, with no word: the borrow of the time base holds it for the call.
 - `scout::scouted::start_on_session_clock`: the one start of a session's scouting, on a copy of
   the engine's own clock, taken in the thread that holds the engine. For a session on no time

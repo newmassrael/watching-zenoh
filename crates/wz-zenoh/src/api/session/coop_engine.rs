@@ -32,7 +32,7 @@ use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::scout::autoconnect::Connecting;
 use wz_capi_coop::scout::scouted::ScoutedPlan;
-use wz_capi_coop::session_time::{NotAssembled, SessionTime};
+use wz_capi_coop::session_time::{NotAssembled, TimedLinks};
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
 use wz_capi_coop::{CoopDrive, LeaseBesideRead, OpenError, OpenKeyIds, Session};
@@ -531,7 +531,7 @@ impl CoopSession {
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
         let engine = match Session::assemble_timed(
-            SessionTime {
+            TimedLinks {
                 time_base,
                 host: host::clock(),
                 links: links::Made {

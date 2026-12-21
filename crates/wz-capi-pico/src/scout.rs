@@ -167,7 +167,7 @@ mod window {
     }
 
     /// A window over the clock the scout's call runs it on
-    /// (`wz_capi_coop::session_time::SessionTime::within_call`): its ask, what it leaves by, and
+    /// (`wz_capi_coop::session_time::TimedLinks::within_call`): its ask, what it leaves by, and
     /// the table it records the peers that answered in.
     pub(super) struct Window<'a, 't> {
         pub(super) ask: ScoutAsk,
@@ -1033,7 +1033,7 @@ unsafe fn scout_for(
     };
     // The window runs on the clock of the time base the config names, which `cfg` holds and the
     // caller keeps for this call, or on the system's.
-    match (wz_capi_coop::session_time::SessionTime {
+    match (wz_capi_coop::session_time::TimedLinks {
         time_base: window::time_base(cfg),
         host: crate::coop_host::clock(),
         links: window::Window {
