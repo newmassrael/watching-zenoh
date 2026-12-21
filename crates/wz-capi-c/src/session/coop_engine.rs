@@ -1270,6 +1270,9 @@ unsafe impl wz_capi_coop::session_time::MakeLinks<SessionClock> for HostMade<'_>
             #[cfg(all(feature = "app-transport", feature = "time-base"))]
             time_base,
         } = self;
+        // Only the `tls/` links' handshake counts on the session's clock among the host's links.
+        #[cfg(not(feature = "transport_tls"))]
+        let _ = clock;
         let links = host::links(policy, link_socket_buffers.tcp());
         // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
         // material that cannot make one (a key that is not a key, roots that hold no certificate)

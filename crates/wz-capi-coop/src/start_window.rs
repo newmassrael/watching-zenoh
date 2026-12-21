@@ -84,8 +84,9 @@ impl StartWindow {
         }
     }
 
-    /// A router's window of `hold`, which a test holds an open for without a plan.
-    #[cfg(test)]
+    /// A router's window of `hold`, which a test holds an open for without a plan; its one reader is
+    /// among the tests of a session's scouting clock.
+    #[cfg(all(test, feature = "std", feature = "scout-autoconnect"))]
     pub(crate) fn router_held_for(hold: Duration) -> Self {
         Self {
             window: None,
