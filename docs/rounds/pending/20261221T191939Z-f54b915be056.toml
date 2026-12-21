@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+SCE pin moves from 46a07cb7954 to dc6069b804: the C11 and C CBOR runtime gains null, an empty case and a byte string that may be absent; regenerating wz from its sources changes no file.
+'''
+changes = '''
+vendor/sce pointer only; scripts/regen-codegen.sh over the new pin leaves out/ unchanged.
+'''
+verification = '''
+regen-codegen: 0 files changed; size 0 on nostd, pdef, api, ship; RAM 0; wz-capi-coop --all-features --lib: 2249 passed, 14 known failures, 0 new.
+'''
+carry = '''
+SCE is told the pin moved once this lands.
+'''
