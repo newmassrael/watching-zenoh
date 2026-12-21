@@ -2708,8 +2708,8 @@ mod asked {
     use super::super::group_stack::{open_in_world, WorldMember};
     use super::super::sim::{SetClock, Sim};
     use super::{
-        eventually, member_config, open_member, until_members_know_each_other, Engine, Network,
-        GROUP,
+        each_seed, eventually, member_config, members_know_each_other, open_member,
+        two_world_members, until_members_know_each_other, Engine, Network, Turns, GROUP,
     };
     use crate::tests::AppLinks;
     use crate::{EngineHold, Session};
@@ -2736,13 +2736,22 @@ mod asked {
     }
 
     /// Ask the peers of `engine` on `keyexpr`, with a deadline long past the test's waits.
-    fn ask(engine: &Engine, keyexpr: &str) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
+    fn ask<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: ClockSource + Clone + 'static,
+    >(
+        engine: &Session<AppLinks<E>, C>,
+        keyexpr: &str,
+    ) -> (Result<usize, Refusal>, Arc<Mutex<Seen>>) {
         ask_under(engine, keyexpr, Locality::Remote, None)
     }
 
     /// [`ask`] of `destination`, under `token` when there is one.
-    fn ask_under(
-        engine: &Engine,
+    fn ask_under<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: ClockSource + Clone + 'static,
+    >(
+        engine: &Session<AppLinks<E>, C>,
         keyexpr: &str,
         destination: Locality,
         token: Option<wz_capi_port::cancellation::TokenRef>,
@@ -2754,8 +2763,11 @@ mod asked {
     }
 
     /// Ask the peers of `engine` on `keyexpr` with `opts`, under `token` when there is one.
-    fn ask_with(
-        engine: &Engine,
+    fn ask_with<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: ClockSource + Clone + 'static,
+    >(
+        engine: &Session<AppLinks<E>, C>,
         keyexpr: &str,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         token: Option<wz_capi_port::cancellation::TokenRef>,
@@ -2798,8 +2810,19 @@ mod asked {
         )
     }
 
-    /// Declare a queryable on `keyexpr` of `engine` that answers each query with `payload`.
-    fn serve(engine: &crate::EngineHold<Engine>, keyexpr: &str, payload: &'static [u8]) {
+    /// Declare a queryable on `keyexpr` of `engine`, a member on the host's clock or on the
+    /// world's, that answers each query with `payload`.
+    fn serve<
+        E: wz_session_core::entropy::EntropyHolding + Send + 'static,
+        C: ClockSource + Clone + 'static,
+    >(
+        engine: &EngineHold<Session<AppLinks<E>, C>>,
+        keyexpr: &str,
+        payload: &'static [u8],
+    ) where
+        EngineHold<Session<AppLinks<E>, C>>: wz_capi_port::EngineHolder,
+        <EngineHold<Session<AppLinks<E>, C>> as wz_capi_port::EngineHolder>::Handle: 'static,
+    {
         engine
             .declare_entity_on_wire(
                 keyexpr,
@@ -3393,31 +3416,33 @@ mod asked {
     /// A get's leg to a group holds the group row's send place, as a put's leg does, before it
     /// takes the session and writes the query, and the get is answered as before. Turned red by a
     /// leg written through the join's stage with the row's place not held
-    /// (`Session::ask_legs`).
+    /// (`Session::ask_legs`). Run under each seed of `SEEDS`, both members stepped by the
+    /// test's turns.
     #[test]
     fn a_gets_leg_to_a_group_holds_the_group_rows_send_place() {
         use std::sync::atomic::Ordering::Relaxed;
 
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        serve(&second, "demo/group/**", b"through-the-held-place");
-        until_members_know_each_other(&first, &second);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let (first, second) =
+                two_world_members(&turns, &network, |member| member_config(member, GROUP));
+            serve(&second, "demo/group/**", b"through-the-held-place");
+            members_know_each_other(&turns, &first, &second);
 
-        let held = first.takes.group_places_held.load(Relaxed);
-        let (issued, seen) = ask(&first, "demo/group/ask");
-        assert_eq!(issued, Ok(1), "one leg: the group");
-        assert_eq!(
-            first.takes.group_places_held.load(Relaxed),
-            held + 1,
-            "the group's leg held its row's send place once"
-        );
-        eventually("the leg to end", || seen.lock().unwrap().ended);
-        assert_eq!(seen.lock().unwrap().replies.len(), 1, "the member's answer");
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+            let held = first.takes.group_places_held.load(Relaxed);
+            let (issued, seen) = ask(&first, "demo/group/ask");
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            assert_eq!(
+                first.takes.group_places_held.load(Relaxed),
+                held + 1,
+                "the group's leg held its row's send place once"
+            );
+            turns.until("the leg to end", || seen.lock().unwrap().ended);
+            assert_eq!(seen.lock().unwrap().replies.len(), 1, "the member's answer");
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// A get of the group alone, whose issue hands out what its holds ended between its first hold
@@ -3426,46 +3451,48 @@ mod asked {
     /// end the get. The CONTROL is the hand-out, which runs inside the issue. Turned red by an
     /// issue whose first hold leaves the row owed nothing before its group is asked
     /// (`Session::ask_legs`): the hand-out retires the get, the group is asked of no row, and the
-    /// get ends with no reply.
+    /// get ends with no reply. Run under each seed of `SEEDS`, both members stepped by the test's
+    /// turns.
     #[cfg(feature = "std")]
     #[test]
     fn a_get_of_the_group_handed_out_between_its_issues_holds_is_answered_by_the_member() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
-        let network = Arc::new(Network::default());
-        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-        serve(&second, "demo/group/**", b"answer-past-the-hand-out");
-        until_members_know_each_other(&first, &second);
+        each_seed(|seed| {
+            let turns = Turns::new(seed);
+            let network = Arc::new(Network::default());
+            let (first, second) =
+                two_world_members(&turns, &network, |member| member_config(member, GROUP));
+            serve(&second, "demo/group/**", b"answer-past-the-hand-out");
+            members_know_each_other(&turns, &first, &second);
 
-        let handed = Arc::new(AtomicUsize::new(0));
-        let counts = Arc::clone(&handed);
-        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
-            counts.fetch_add(1, SeqCst);
-        }));
-        first.takes.hands_out_mid_issue.store(true, SeqCst);
-        let (issued, seen) = ask(&first, "demo/group/ask");
-        first.takes.hands_out_mid_issue.store(false, SeqCst);
-        assert_eq!(
-            handed.load(SeqCst),
-            1,
-            "CONTROL: the hand-out ran inside the issue"
-        );
-        assert_eq!(issued, Ok(1), "one leg: the group");
-        eventually("the get to end", || seen.lock().unwrap().ended);
-        assert_eq!(
-            seen.lock().unwrap().replies,
-            vec![(
-                ReplyKind::Put,
-                "demo/group/ask".to_owned(),
-                b"answer-past-the-hand-out".to_vec()
-            )],
-            "the member's answer reached the get"
-        );
-        SessionDrive::close(&*second);
-        SessionDrive::close(&*first);
+            let handed = Arc::new(AtomicUsize::new(0));
+            let counts = Arc::clone(&handed);
+            *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+                counts.fetch_add(1, SeqCst);
+            }));
+            first.takes.hands_out_mid_issue.store(true, SeqCst);
+            let (issued, seen) = ask(&first, "demo/group/ask");
+            first.takes.hands_out_mid_issue.store(false, SeqCst);
+            assert_eq!(
+                handed.load(SeqCst),
+                1,
+                "CONTROL: the hand-out ran inside the issue"
+            );
+            assert_eq!(issued, Ok(1), "one leg: the group");
+            turns.until("the get to end", || seen.lock().unwrap().ended);
+            assert_eq!(
+                seen.lock().unwrap().replies,
+                vec![(
+                    ReplyKind::Put,
+                    "demo/group/ask".to_owned(),
+                    b"answer-past-the-hand-out".to_vec()
+                )],
+                "the member's answer reached the get"
+            );
+            SessionDrive::close(&*second);
+            SessionDrive::close(&*first);
+        });
     }
 
     /// A get of the group whose member leaves between the issue's first hold, of a group of two
