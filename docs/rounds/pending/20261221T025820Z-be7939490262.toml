@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Observation for the Windows link drop: a link this side closes says so, and a declaration change that ends a link warns first.
+'''
+changes = '''
+LostCause::ClosedHere and a debug log on the send shutdown; a warning before the two aborts of a declaration change; main and item 3295 merged in.
+'''
+verification = '''
+cargo test -p wz-capi-coop --all-features --lib 2224 passed, 14 known, 0 new, at be79394902; 5 unit(s): 5 pass, 0 fail, 0 not measured, 0 skipped.
+'''
+carry = '''
+Observation only; the deterministic test and the fix in pico's form follow on the red lane.
+'''
