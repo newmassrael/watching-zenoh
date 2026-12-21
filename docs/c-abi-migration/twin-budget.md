@@ -47,7 +47,7 @@ named in section 1; every number marked "est." is an estimate with its basis bes
 | main's `pico-compare.sh opprofile` and `subprofile` readings (callgrind Ir, W/P) | open 1.04 to 1.06, get 0.94, put 0.79 to 0.83, declare 0.59 to 0.72, receive tcp 0.79, the zenoh-c family's receive 1.36 to 1.45 (section 5) |
 | the measure branch `sce-0159-1128` (SCE ADR 0159's prototype) as main read it | client -4,693 B, transport -4,860 B, open 46,083 Ir against P 50,684 (section 6) |
 | Layer Q's `qemu-demo` on thumbv7m at `cd4e64b41a` | 26,520 B against the 11-23 row's 24,876 (`mcu-executor-diet.md` section 2) |
-| the lane designs: `twin-sessions.md`, `twin-doors.md`, `twin-driver.md`, `twin-query.md`, `twin-edge.md`, `client-transport.md`, `open-next.md`, `capi-c-engine.md` (each on its lane branch), `docs/c-abi-architecture.md`, `docs/c-abi-l3-tables.md` | the causes and the priced steps cited below |
+| the lane designs: `twin-sessions.md`, `twin-doors.md`, `twin-driver.md`, `twin-query.md`, `twin-edge.md`, `base-transport.md`, `open-next.md`, `capi-c-engine.md` (each on its lane branch), `docs/c-abi-architecture.md`, `docs/c-abi-l3-tables.md` | the causes and the priced steps cited below |
 
 The explain run reads the client's transport 27,063 and codec 30,114 where main's totals read
 27,069 and 30,108 (the write buffer's halves, ruled R-1, moved 6 B between the two); the tables
@@ -338,8 +338,8 @@ The twin builds six machines on SCE's Rust runtime (`SessionFsmUnicast`, `Unicas
 `ReassemblySlot`, `MulticastPeer`, `SessionFsmMulticast`, `Scouting`), the client three. SCE runtime
 bodies by name: 8,337 B in the twin, 4,942 in the client; transport by origin 7,676 and 4,608. The
 copies beyond the first: `run_turn` 780, `process_event` 670, `new_in_place` 496, `initialize`
-330, `queue` 207, `store` 171 (2,654 B in the twin; 1,100 in the client, `client-transport.md`
-section 7). On the open, the interpretation is 9,626 Ir of W's 53,454 (`open-next.md` section 1).
+330, `queue` 207, `store` 171 (2,654 B in the twin; 1,100 in the client, `base-transport.md`
+section 7.3). On the open, the interpretation is 9,626 Ir of W's 53,454 (`open-next.md` section 1).
 zenoh-pico writes its transport's states as plain C. The structure is SCE ADR 0159: a document of the
 compiled class is printed as its own transition body; twelve of wz-session-core's documents are of
 the class (the measure branch's C0), `scouting` is not. Section 6 asks for it.

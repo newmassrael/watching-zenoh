@@ -10,7 +10,7 @@ be read on that document after the merge.
 
 The explain document of `pico-client-coop-nostd` (`wz-capi-pico-lib`, `os-host,link-udp`,
 profile `capi-nostd`) dated 2026-11-27 (schema 5, pin `6a881c21dad1`), read on `main` with the
-put lane (`arch-put.md`) landed: the case is 205,921 against zenoh-pico's 170,500. The sessions
+put lane (`arch-engine-own.md` section 6) landed: the case is 205,921 against zenoh-pico's 170,500. The sessions
 lane (`base-sessions.md`, branch `base-sessions`) counts the put **hot** at +4,356 in the sessions
 area. The nine bodies its row names add to 4,557 bytes there; two more are the put's too:
 `write_filter_row_open` 304 (shared with the matching status) and `publish_filtered` 78.

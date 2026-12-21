@@ -550,7 +550,7 @@ lane's from the bodies of section 1, each to be read by line before it is promis
 
 ### 5.1 K1 read to the line
 
-K1 as section 5's row states it is two changes the code shows apart (`arch-l3-rows.md` 6.6 and 6.9,
+K1 as section 5's row states it is two changes the code shows apart (`arch-l3-rows.md` 6.6,
 `peer-rows.md` 7.6):
 
 - **The faces' sets.** Most of the registry's bytes are its composition of a face's set: the
@@ -1175,7 +1175,7 @@ frames (`wz_capi_port::lodge`) are 2,278 B, in three holders of values shared by
 
 | holder | frames (B) | what it shares, and why by counts | goes with |
 |---|---:|---|---|
-| the advanced subscriber's host | 1,136 (`declare_subscriber_state` 283, `periodic_job` 269, `GetCancel`'s drop 123, `end_get` 121, `let_go` 112, `drop_advanced_subscriber` 103, `ze_declare_background_advanced_subscriber` 103, `let_go_weak` 22) | `Shared<E>`: the per-source machine behind the host's own lock, reached by the subscriber's callbacks, jobs and gets | advanced-as-kind 9.8 (B7, its S5) |
+| the advanced subscriber's host | 1,136 (`declare_subscriber_state` 283, `periodic_job` 269, `GetCancel`'s drop 123, `end_get` 121, `let_go` 112, `drop_advanced_subscriber` 103, `ze_declare_background_advanced_subscriber` 103, `let_go_weak` 22) | `Shared<E>`: the per-source machine behind the host's own lock, reached by the subscriber's callbacks, jobs and gets | advanced-as-kind 9.3 (B7, its S5) |
 | the connectivity hub | 704 (`z_open` 449, `release_raw::<HubWatch>` 116, `PicoSessionExt`'s drop 76, `ListenerState`'s drop 63) | the listeners' table, reached by the session, by each listener's handle (which may outlive the session's) and by the engine's watch of its faces (whose sink is copied out of the engine's lock before it is told) | L1 below |
 | the cancellation token | 306 (`get_door` 162, `register` 63, `z_cancellation_token_new` 35, `release_token` 26, `end_get` 20) | zenoh-pico's token is counted (`_Z_OWNED_TYPE_RC`): a clone and its original are one cancel | stays: the count is the token's meaning |
 

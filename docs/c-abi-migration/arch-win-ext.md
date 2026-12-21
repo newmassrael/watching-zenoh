@@ -1,4 +1,6 @@
-# Windows lane (arch-win-ext): the DLL's growth, its link, and the extension doors
+# The Windows DLL's growth, its link and the extension doors
+
+Status: in progress, 2026-11-28.
 
 The Windows rows of `deploy/pico_host_ceiling.json` grade the read-only sections of the DLL (its
 code, constants, unwind data and export table, `pico_windows_package.py` `pe_sizes`) against
@@ -8,24 +10,20 @@ each extension door costs, and it states the steps that remove bytes, each landa
 extends `docs/c-abi-architecture.md` (principles P1 to P12, layers L0 to L4, migration section 5),
 `docs/c-abi-size-diet.md` and `docs/size/win-budget/size.md`; it changes none of them.
 
-## 1. What of the migration has landed (read from `git log origin/main`)
+## 1. The migration at this reading
 
-| step of section 5 | state on main | what it means for the Windows DLL |
-|---|---|---|
-| 1 ledger gate | landed (`scripts/lib/size_ledger_gate.py`, `deploy/size_ledger.json`) | Linux only: the ledger reads ELF line tables; the Windows rows grade section sizes, no area |
-| 2 totality lints | landed with a register (`scripts/lib/totality_debt_gate.py`) | same code on both hosts |
-| 3 transport views | landed | same |
-| 4 one table set | partly: the slot maps and the session's one table set (`session_tables.rs`, 2026-11-23), the region's lent tables (`bounded.rs` `TableLender`, `wz-capi-coop/src/arena.rs`, 2026-11-25); the engine's registry still holds its own tables | lane arch-l3-rows |
-| 5 thin facade | not landed: `wz-capi-port` is still in the release graph (`cargo tree -p wz-capi-pico-lib` for the host-peer features) | lane arch-l4-facade |
-| 6 thin driver | 6a partly (a session's region reserved with its arena, 2026-11-25); 6b to 6d open | lane arch-l0-driver |
-| 7 SCE codegen totality | open | SCE |
+The migration's steps are `docs/c-abi-architecture.md` section 5's. At this reading (2026-11-27)
+steps 1 to 3 had landed (the ledger gate, the totality lints, the transport views), step 4 (one
+table set) and 6 (thin driver) had landed in part, and 5 (thin facade) and 7 (SCE codegen totality)
+were open. The ledger reads ELF line tables only, so the Windows rows grade section sizes and no area.
 
 ## 2. The growth of 2026-11-25 to 2026-11-27, attributed
 
 ### 2.1 The readings
 
-`pico-api-windows-x64` (the release profile without wz's doors, `LIKE_PROFILE = "host-peer"`, as it
-was until D-API-1 of `api-size.md` section 4.1 made it the preset with the release's four switches), from
+`pico-api-windows-x64` (the `host-peer` profile without wz's doors, `LIKE_PROFILE = "host-peer"`, as it
+was until D-API-1 of `api-size.md` section 4.1 made it the zenoh-pico preset with four of
+`host-peer`'s switches), from
 the job log of each completed Platform run between the two rows (`gh api
 repos/{owner}/{repo}/actions/jobs/<job>/logs`, the lines `pico-api-windows-x64: text=`), with the
 size gate's client on the same host:
@@ -58,14 +56,14 @@ wz's +19,447 bytes.
 | 20ee0c0a19..4f8c806a44 | +15,724 | the int-fix and int191 to int195 integrations (395 source commits): the fixed session's state in its region (`feat(capi-coop): Keep a fixed session's ... in its region`), the one-link and direct reads (`sz-direct`, `struct-*`), handing samples, queries and replies one row at a time from the read, the SCE pin `b616325c65` with its regenerated codecs |
 | 4f8c806a44..cf6ca09636 | +4,936 | the int196 to int204 integrations (116 source commits): the clocks' and the sleep's one body, the lease and handshake bounds counted from the end of a millisecond, the size ledger's line-table ruler |
 | cf6ca09636..b405504697 | +1,574 | the C library crate and the host engine: `058afaed50` (`Split the C library artifact from the ABI rlib`), `e5ccf14226` (`Name os-host as the pico base's engine feature`), `451e94b75c` (`Build the Windows pico DLL as the C library crate`): .text +15,808, .rdata -9,218, .pdata -5,016 (418 fewer unwound functions) |
-| d3ce0c261b..9d2add546c | -16,764 | int206 and `b41ebe855e` (`Compile the cookie MAC's SHA-256 small on a host`): `sha2::sha256::compress256` 11,594 to 693 bytes in the release DLL; the table walks by stride (`c0f4cb0ffd`, `3cc981fc43`) |
+| d3ce0c261b..9d2add546c | -16,764 | int206 and `b41ebe855e` (`Compile the cookie MAC's SHA-256 small on a host`): `sha2::sha256::compress256` 11,594 to 693 bytes in the all-doors DLL; the table walks by stride (`c0f4cb0ffd`, `3cc981fc43`) |
 | 9d2add546c..6879b6e18d | +19,717 | the direct read of every face (`23c219abbd` `Hold every face's send place for an operation`, `edfad95157` `Send a direct publish to each face on its own hold`, `284bcb7501` `Read every direct face after one wait`), whose operation body is the 22 copies of 2.3; the C runtime in the library (`1efd7e1f01`, `f5e2976475`: `wz-msvc-runtime` +5,025 bytes of functions, Visual Studio's startup bodies about -2,900), the group read of the multicast lane (`88710f3c2f` to `ba5926333f`: `group_drive::step_reading` 13,938, `HeldSession::build` 7,521 and `GroupPump::step` 6,180 new, `group_drive::step` 9,080 and `GroupTxStage::held_to` 4,786 gone), `df0fbc3340` (`Read a quiet face alone to its look's deadline`) |
 | 6879b6e18d..9136bec74d | -5,756 | `43277507df`, `41a6aa071a` (one body for the endpoint texts and the lazy sample views), `e849cc60a6`, `997327ce1e` |
 
-### 2.3 The release DLL by owner, function by function
+### 2.3 The all-doors DLL by owner, function by function
 
-No hosted run uploads the like-for-like DLL; the release DLL (host-peer and every door) is uploaded
-with its PDB (`pico-windows-package-x64-single[-nostd]`). Its function bytes (each body once, by its
+No hosted run uploads the like-for-like DLL; the all-doors DLL (`host-peer` and every door) is
+uploaded with its PDB (`pico-windows-package-x64-single[-nostd]`). Its function bytes (each body once, by its
 address, from `llvm-pdbutil dump --symbols`), run 45556149010 against run 45923879841: 3,705 bodies
 of 1,428,408 bytes against 3,020 of 1,520,749; the read-only sections 1,649,918 against 1,703,725.
 
@@ -105,7 +103,7 @@ generic bodies of the direct read multiplied: `wz_capi_coop::engine::direct::...
 
 ### 2.5 Commands for a symbol diff
 
-From the hosted artifacts (any Linux host with `gh` and `llvm-pdbutil`; the release DLL and its PDB):
+From the hosted artifacts (any Linux host with `gh` and `llvm-pdbutil`; the all-doors DLL and its PDB):
 
 ```sh
 gh run download 45556149010 -n pico-windows-package-x64-single-nostd -D old
@@ -154,8 +152,8 @@ What the linker was given is in the PDB (`S_ENVBLOCK` of the linker's module, ru
 | relative relocations | packed (T6) | `.reloc` is discardable and not graded | not applicable |
 | section and file alignment | not graded | the rows read each section's size in memory, not its aligned extent | not applicable |
 | jump tables | LLVM's floor (the floor of 8 was taken back, `74968fff53`) | same | held |
-| alignment of innermost loops | 16 bytes, padded with no-ops | 16 bytes; 18,867 bytes of no-ops of two bytes or more in the x64 release DLL (`llvm-objdump -d`, 2,399 of them) | **missing: step W1** |
-| alignment of functions | 16 bytes, between bodies; not in the ledger, in the section | 16 bytes, 21,860 bytes of `int3` in the x64 release DLL | **missing: step W2** |
+| alignment of innermost loops | 16 bytes, padded with no-ops | 16 bytes; 18,867 bytes of no-ops of two bytes or more in the x64 all-doors DLL (`llvm-objdump -d`, 2,399 of them) | **missing: step W1** |
+| alignment of functions | 16 bytes, between bodies; not in the ledger, in the section | 16 bytes, 21,860 bytes of `int3` in the x64 all-doors DLL | **missing: step W2** |
 
 The 554 one-byte no-ops are the x64 rule that a call must not end in an epilogue; they stay.
 
@@ -186,9 +184,9 @@ Each row is host-peer with one door, against host-peer (`--size-features`, "adds
 
 The doors over `wz-app-frame` (e2e-sender, e2e-receiver, instance-key, message-catalog,
 message-payload, replay-cache) each pay for the frame crate's common part again in their own row,
-since each row is host-peer with that door alone. Of that crate's reach in the release DLL, the
+since each row is host-peer with that door alone. Of that crate's reach in the all-doors DLL, the
 largest parts that no sample's own work runs are its JSON reader of profiles (`wz_app_schema::e2e_profile`, 23,609 bytes, `Profile::from_tree` 8,498
-of them), `alloc`'s ordered map (`alloc::collections`, 22,603 in the release DLL) and the
+of them), `alloc`'s ordered map (`alloc::collections`, 22,603 in the all-doors DLL) and the
 formatting machinery of refusals written as text (`core::fmt`, 9,393).
 
 ### 4.2 The layers that hold one fact twice, in these doors
@@ -229,37 +227,27 @@ Each lands alone; the bytes are estimates from the readings above unless marked 
 
 | step | change | bytes (estimate) | receive Ir (about 3,073 per message) | held by |
 |---|---|---|---|---|
-| **W1 (landed here)** | no innermost loop aligned on x86 and x64 (`-x86-experimental-pref-innermost-loop-alignment=0`, `crates/.cargo/capi-nostd.toml`) | pico-client-coop-nostd ledger -1.3 to -2.7 KB (1.2% of text is loop padding); api x64 -6 to -12 KB; release x64 up to -18.9 KB | no-ops removed from loop entries: equal or lower, never higher; no call added | the cost gate's selftest (`config_rustflags` of the file per target, and the flag in the built case's flags); the ledger and the Windows rows read the bytes; the perf matrix reads Ir and cycles |
-| W2 | functions at 2-byte boundaries (`-align-all-functions=1`) on x86 and x64 | api x64 -8 to -12 KB; release x64 about -19 KB; nothing in the ledger, which counts no padding | none: padding between bodies is never executed; cycles read on pc3-win and the Linux matrix before it lands | as W1 |
-| D1 (done) | the `FileDescriptorSet` reader into `wz-app-schema`, reading the bytes in place: no schema of `descriptor.proto` built and no listing of the set made | the reader with the nanopb options 42,225 (x64 release), to under 20,000 | none (run once per schema); the wire's steps, which a payload's reader shares, inline in each crate | `wz-app-frame`'s `proto_descriptor_tests`, which hold its walk of the bytes to the typed reader's; the payload doors' tests |
+| **W1 (landed here)** | no innermost loop aligned on x86 and x64 (`-x86-experimental-pref-innermost-loop-alignment=0`, `crates/.cargo/capi-nostd.toml`) | pico-client-coop-nostd ledger -1.3 to -2.7 KB (1.2% of text is loop padding); api x64 -6 to -12 KB; all-doors x64 up to -18.9 KB | no-ops removed from loop entries: equal or lower, never higher; no call added | the cost gate's selftest (`config_rustflags` of the file per target, and the flag in the built case's flags); the ledger and the Windows rows read the bytes; the perf matrix reads Ir and cycles |
+| W2 | functions at 2-byte boundaries (`-align-all-functions=1`) on x86 and x64 | api x64 -8 to -12 KB; all-doors x64 about -19 KB; nothing in the ledger, which counts no padding | none: padding between bodies is never executed; cycles read on pc3-win and the Linux matrix before it lands | as W1 |
+| D1 (done) | the `FileDescriptorSet` reader into `wz-app-schema`, reading the bytes in place: no schema of `descriptor.proto` built and no listing of the set made | the reader with the nanopb options 42,225 (x64, all doors), to under 20,000 | none (run once per schema); the wire's steps, which a payload's reader shares, inline in each crate | `wz-app-frame`'s `proto_descriptor_tests`, which hold its walk of the bytes to the typed reader's; the payload doors' tests |
 | D2 | the catalog read by `wz-app-schema` into fixed tables, keys stored once | message-catalog -15 to -25 KB, every door implying it the same | none | `message_catalog_tests`; `wz-capi-pico`'s catalog door tests |
 | D3 | refusals as typed causes, one text writer at the door | -6 to -10 KB in each `wz-app-frame` door that is the build's only user of `core::fmt` | none | the refusal tests of each reader, by cause and path |
 | D4 | the payload's value doors through one body per kind, the path resolved once | message-payload -10 to -20 KB | per value set or read: lower (no path walk) | `message_payload_tests`, the door tests |
 | D5 | replay state in the session core's rows; joins in the lent place | replay-cache -20 to -35 KB | none on a plain sample; a replayed one lower (no copy) | the replay round tests of the core and the door |
-| D6 (done) | the bodies that join the pieces of a message in an image through one, `wz-app-schema`'s `piece_runs`: the runs of bytes that arrived, and a piece put where it stands. The transfer endpoint and the replay joiner use it, the joiner keeping what is its own (the live and the replayed streams, and the bound on what they hold). Not on it: `transfer_reassembly::Reassembler`, which promises to join whatever the order and the gaps, from a bit for each segment in storage whose size is in its C door, where runs are a bounded number of gaps; and `segment_chain`'s ledger, which tells a capture's reader of each piece and which no C ABI's library links now | the bodies 9.7 KB (release x64), to 4 KB at most beside the reassembler's 1,929 | per piece: equal or lower (`message_ir`'s `join` and `pieces_received`) | `piece_runs::tests`, `replay_pieces::tests`, `transfer_endpoint::tests`, and `message_ir` |
-| D7 (done) | the node of a transfer protocol into `wz-app-schema`: what runs a few times for each message built for size, what every piece runs `#[inline]` and so built where it is called, and no call from the one into the other while a piece is neither the first nor the last | the node and its messages 34,148 (x64 release), to under 22,000 | per piece: equal or lower (`message_ir`'s `pieces_sent`, `pieces_received` and `transfer`) | the node's own tests (`transfer_endpoint::tests`), and `message_ir` |
-| D8 (done) | the reader of a transfer protocol's description takes each member through one body of its key and kind (`json_doc::Members`), in place of the steps written out at each member; a record's and a protobuf message's fields are one loop, and so are `when` and `roles` | the reader 21,725 (x64 release), to 13,000 | none (run once) | `transfer_protocol_tests`, every refusal by its place |
-| D9 (done) | the C doors of the transfer node: each call of the node that no piece makes is one body built for size, as are the protocol and the slots it borrows (`transfer_endpoint::Parts`), and every door takes the locked state by one call | the doors 19,270 (x64 release), to 14,000 | none on a piece's way | `wz-capi-pico`'s `transfer_endpoint` tests |
+| D6 (done) | the bodies that join the pieces of a message in an image through one, `wz-app-schema`'s `piece_runs`: the runs of bytes that arrived, and a piece put where it stands. The transfer endpoint and the replay joiner use it, the joiner keeping what is its own (the live and the replayed streams, and the bound on what they hold). Not on it: `transfer_reassembly::Reassembler`, which promises to join whatever the order and the gaps, from a bit for each segment in storage whose size is in its C door, where runs are a bounded number of gaps; and `segment_chain`'s ledger, which tells a capture's reader of each piece and which no C ABI's library links now | the bodies 9.7 KB (x64, all doors), to 4 KB at most beside the reassembler's 1,929 | per piece: equal or lower (`message_ir`'s `join` and `pieces_received`) | `piece_runs::tests`, `replay_pieces::tests`, `transfer_endpoint::tests`, and `message_ir` |
+| D7 (done) | the node of a transfer protocol into `wz-app-schema`: what runs a few times for each message built for size, what every piece runs `#[inline]` and so built where it is called, and no call from the one into the other while a piece is neither the first nor the last | the node and its messages 34,148 (x64, all doors), to under 22,000 | per piece: equal or lower (`message_ir`'s `pieces_sent`, `pieces_received` and `transfer`) | the node's own tests (`transfer_endpoint::tests`), and `message_ir` |
+| D8 (done) | the reader of a transfer protocol's description takes each member through one body of its key and kind (`json_doc::Members`), in place of the steps written out at each member; a record's and a protobuf message's fields are one loop, and so are `when` and `roles` | the reader 21,725 (x64, all doors), to 13,000 | none (run once) | `transfer_protocol_tests`, every refusal by its place |
+| D9 (done) | the C doors of the transfer node: each call of the node that no piece makes is one body built for size, as are the protocol and the slots it borrows (`transfer_endpoint::Parts`), and every door takes the locked state by one call | the doors 19,270 (x64, all doors), to 14,000 | none on a piece's way | `wz-capi-pico`'s `transfer_endpoint` tests |
 | E1 | one entropy body on Windows (`WindowsEntropy`) for wz's own callers | under 1 KB; the doors stop naming `getrandom` (the SCE runtime's remains an SCE item) | none | the scout and session id tests on Windows |
 
 The generic copies of the direct read (`engine::direct::...::run` x22, `tx_buf::...::write_wire` x20)
 are the engine's and the session core's send side, lane arch-engine-own; each copy costs the Windows
 rows about 30 bytes beyond its body (2.4).
 
-## 6. Verification of W1 (the main session's)
-
-- Layer C1cs: `pico-client-coop-nostd`'s ledger total and every area at or under their rows; its
-  multi-byte no-ops counted before and after (`objdump -d --no-show-raw-insn <lib> | grep -c
-  'nop[wl]'`).
-- The cost gate's selftest (`capability_cost_gate.py --selftest`).
-- The perf matrix's arm W, receive Ir per message against the last reading (about 3,073): equal or
-  lower.
-- Platform's Windows package job: `pico-api-windows-*` and `pico-release-windows-*` read lower.
-
 ## 7. The eight doors with no design: readings, budgets and steps
 
 The owner's ruling of 2026-11-28: the single-door rows (`pico-api-windows-WIDTH-with-DOOR`) and the
-release rows are not cells to win against zenoh-pico, which has no counterpart of any of these doors;
+all-doors rows are not cells to win against zenoh-pico, which has no counterpart of any of these doors;
 each door has a size budget of its own, at x64 and at x86, proposed here with its reasons, approved
 by the owner and then held by a gate row. The win target stays the zenoh-pico preset's bundle
 (`pico-api-windows-WIDTH`, `pico-api-coop-nostd`, the client and peer cases). This section reads
@@ -284,11 +272,11 @@ Platform run 46074485298 (head `ab79e5a6a8`, 2026-11-28), the Windows package jo
 | remote-declaration-watch | 14,956 | 14,704 | 132 | 120 | 14,068 | 14,000 | 68 | 2.4209 / 2.9056 |
 | e2e-supervision | 13,624 | 11,776 | 1,584 | 264 | 12,840 | 11,520 | 1,320 | 2.4177 / 2.9018 |
 
-No hosted run uploads a single-door DLL, so the bodies are read in the release DLL of the same run
+No hosted run uploads a single-door DLL, so the bodies are read in the all-doors DLL of the same run
 (`pico-windows-package-WIDTH-single`, every door, its PDB): each body once by its address, placed by
 its path with the generic arguments left out (2.5's command). A body that only a door's module names
 is the door's; what the row adds beyond those bodies ("rest") is code of other layers the door
-widens or calls a second time, and the `.pdata` and `.xdata` of every body. In the release DLL a
+widens or calls a second time, and the `.pdata` and `.xdata` of every body. In the all-doors DLL a
 body may be shared with another door (noted where it is), so "named" is an upper bound for the
 door's own modules and "rest" a lower bound for what lies elsewhere.
 
@@ -373,7 +361,7 @@ Each lands alone, behind M0 for the estimates marked "per M0".
 | TB1 | time-base | the session's clock one value read by one out-of-line body: the host's clock is a time base whose read is the host's (a `(context, now)` pair), so no enum arm is cloned, dropped or matched in the engine's generic bodies | -6 to -12 KB, per M0 | one indirect call per clock read, in builds with the door only | the time base tests (`time_base.rs`), the open of a session on each clock |
 | TB2 | time-base | the program's word through one slot of the time base's room read by the read's wait, not an `Arc<dyn ClockMoves>` with a lock of its own | -1 to -3 KB | none | `clock_moves_tests` |
 | AT1 | app-transport | the program's links one kind of the host's stack (the per-kind dispatch where a stream and a datagram link differ gains one arm), not `EitherLinks` over two stacks around every engine body | -15 to -25 KB, per M0 | none on the host's links (no second arm at their sites) | the app transport doors' tests and the engine's tests over app links |
-| AT3 (landed with AT1, `56583e681f`) | app-transport | the links' waits (`wait_writable`, `wait_for_room`, `wait_readable`, `wait_parked`, 6 KB) through the runtime's link waits, as every other link kind's; landed as one body, `until` over `wait_parked`, which stays as the program's links' wait of one link (`feature-cells.md` 3.10 R2) | -3 to -5 KB; read -2,976 on the x64 release DLL | none | the would-block and writable tests of `app_link` |
+| AT3 (landed with AT1, `56583e681f`) | app-transport | the links' waits (`wait_writable`, `wait_for_room`, `wait_readable`, `wait_parked`, 6 KB) through the runtime's link waits, as every other link kind's; landed as one body, `until` over `wait_parked`, which stays as the program's links' wait of one link (`feature-cells.md` 3.10 R2) | -3 to -5 KB; read -2,976 on the x64 all-doors DLL | none | the would-block and writable tests of `app_link` |
 | AT4 (dropped, below) | app-transport | the receive ring that grows (`RxRing::grow_for`) a row of the region sized by the link's batch | -0.5 to -1 KB; no allocation after open | none | the no-heap-after-open test with the door |
 | CP1 | config-policy | the names of the policies, values and profiles as one string and a table of `(offset, length)` | .rdata -3 to -5 KB on x64, -1 to -2 KB on x86 | none (run at a door and at open) | the name lookup tests of `policy_binding` |
 | CP2 | config-policy | each field's `select_*` as one select over a domain table, not a body per field inlined into the open | per M0 | none | `policy_document` resolution tests |

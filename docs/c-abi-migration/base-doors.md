@@ -1,12 +1,14 @@
-# Migration lane base-doors: the doors area of the minimal case
+# The doors area of the minimal client build, body by body
 
-Status: a reading of the `doors` area of the size ledger's case `pico-client-coop-nostd`
-(`wz-capi-pico-lib`, `os-host,link-udp`, profile `capi-nostd`), each wz body paired with what
-zenoh-pico 1.10.2 does the same work with, the steps that take the area's bytes in byte order, and
-the first step that needs no decision built (section 5). Nothing here was built, run or measured
-by this lane: every figure is read from the explain document of the case (main at the arch-put
-landing, 2026-11-27: the case 205,921 B against 170,500 B, 1.21; the area 40,715 B against
-19,034 B, +21,681), and every figure a step is expected to move is an **estimate** from the code.
+Status: reference, 2026-11-27.
+
+The `doors` area of the size ledger's case `pico-client-coop-nostd` (`wz-capi-pico-lib`,
+`os-host,link-udp`, profile `capi-nostd`), each wz body paired with what zenoh-pico 1.10.2 does
+the same work with, the steps W1, W2 and F1 to F3 that took the area's form, and the target
+layering of thin doors (section 6). Figures are read from the case's explain document at
+2026-11-27 (the case 205,921 B against 170,500 B, 1.21; the area 40,715 B against 19,034 B,
++21,681); a step's figure is an estimate from the code. Current figures are the size register's
+(`docs/size/README.md`).
 
 ## 1. How the area is counted
 
@@ -127,34 +129,18 @@ The steps, largest first. Estimates are of the case's bytes, read off the bodies
 | F2 | form, moved by value | a kept sample's marshal written once, over its parts in place, not unbound first | -80 to -150 | none |
 | F3 | form, overlapping layer | a string array entry in one place, its view beside its bytes | -50 to -100 | none |
 
-W1 decides what a session of a build without the key opens at. `config_limits.rs` and `zext.h` hold
-that the zenoh-pico preset has the key, because a session that is not laid out by a region
-(`OPENS_BY_REGION` false: `peer`, `multicast-transport` or `config-policy`) opens its tables at
-`SessionLimits::PICO_PRESET` and the key is the only way to raise them to `PICO_PRESET_BOUND`. Off,
-such a session either stays at the preset (a program holding more than zenoh-pico's examples
-declare is refused; the perf probe states two subscribers, two publishers and four keys through the
-key) or opens at the bound (every session's arena and the pools sized for it: the RSS the case
-already loses). The minimal case is a region build, where the key only lowers quotas and states the
-held counts, so the bytes are the same either way; the choice is for the preset's peer builds. The
-change also names the capability in `crates/wz-capi-pico/Cargo.toml`, `crates/wz-capi-core/Cargo.toml`,
-`crates/wz-fuzz/pico-ext/Cargo.toml`, the host profiles and the tokio legs of
-`scripts/lib/nondefault-tests-gate.sh`, and regenerates the files `wz_config.py --emit` writes.
-
-The owner decided the opening on 2026-12-01: every session that states nothing opens at the build's
-bound, `SessionLimits::PICO_PRESET` (the pico preset's value where the build holds it, else the
-build's own), in every build, with or without the key; `[limit.pico_open]` and
-`PICO_PRESET_BOUND` are gone, and the key only lowers (a count above what a session opens with is
-refused). A build that needs fewer states fewer in its Kconfig. W1 so no longer decides what a
-session opens at, only whether a program can lower it.
+W1 does not decide what a session opens at. The owner decided the opening on 2026-12-01: every
+session that states nothing opens at the build's bound, `SessionLimits::PICO_PRESET` (the pico
+preset's value where the build holds it, else the build's own), in every build, with or without
+the key; `[limit.pico_open]` and `PICO_PRESET_BOUND` are gone, and the key only lowers (a count
+above what a session opens with is refused). A build that needs fewer states fewer in its Kconfig.
+W1 so decides only whether a program can lower it.
 
 W2 is wire-visible both ways: zenoh-pico sends whatever text its key holds, and the pico-safe half
 of the gate keeps a zenoh-pico peer's canonizer from aborting on a key in canon form. A switch would
 take the canon refusal alone or both; that is the owner's to say.
 
 ## 5. The steps landed
-
-Nothing below was built or measured by this lane; each expected figure is an estimate from the
-code, and the main session's verification reads it.
 
 | step | commits | what it does | what its tests hold |
 |---|---|---|---|
@@ -164,28 +150,7 @@ code, and the main session's verification reads it.
 | W2 | `a21febc337` (session core), `1a7e35bf79` (capability) | `outbound-key-canon`, one switch over the doors' judgement of a key and the session's; retired by `docs/size/steps/key-form.md` (KF-3): a key is judged where it is made, and neither a door nor the session judges it again | retired with it |
 | F3 | `d2f414463a` | a string array entry is one heap block, its view then its bytes (`StringArrayEntry(NonNull<z_loaned_string_t>)`), where it was a box of the view and a box of the bytes; the `vec_box` allow and `bytes::try_boxed_bytes` go | `an_entrys_bytes_lie_right_after_its_view` (red if the bytes are copied apart from the view); the pointer-stability and clone tests already there |
 
-Expected: W1's and F1's absence checks move no byte (both were already off in the case); F2 takes
-the unbound marshal's write and the move of the parts (about 80 to 150 B of `doors`, and one copy
-of the parts' some 200 bytes off each clone's path); F3 takes one allocation, its refusal path and
-one drop from each entry (about 50 to 100 B), and halves the heap blocks a string array holds. No
-receive path is touched.
-
-Verification for the main session: `cargo test --manifest-path crates/Cargo.toml -p wz-capi-pico
---lib pubsub`, the same with `string_array` and `config`; `cargo clippy --manifest-path
-crates/Cargo.toml -p wz-capi-pico --all-targets -- -D warnings`, the same with
-`--no-default-features --features os-host,link-udp` and with `--features query`;
-`capability_cost_gate.py --check`; `size_ledger_gate.py --measure pico-client-coop-nostd
-pico-api-coop-nostd`.
-
-## 6. W2, retired
-
-W2 switched one judgement of a key at two layers, the doors' and the session's, because a session
-declares per face at its best and swallows a face's refusal: a door that judged less than its
-session answered `Z_OK` for a declaration no face announced. Neither layer judges a key now. Its
-form is judged where it is made (`docs/size/steps/key-form.md`), so a door and its session cannot
-disagree on it.
-
-## 7. Target layering: doors thin by construction
+## 6. Target layering: doors thin by construction
 
 The owner's direction (2026-11-28): a door converts the ABI's types and calls ONE operation of the
 layer that owns the work; the work is that layer's, shared by every door that needs it. Moving a
@@ -218,9 +183,9 @@ The first row is shared with the sessions area's own declaration path (lane `ses
 collapses the engine's four layers into one); its door half should land on that lane's result, not
 beside it, so step 2 waits for that lane's trait shape or is designed with it.
 
-### 7.1 Step 1, read: the sequence each door holds
+### 6.1 Step 1, read: the sequence each door holds
 
-Read on this branch's tree (`wz-capi-pico`), each door in its order of work; the codes are the
+Read on the tree of 2026-11-28 (`wz-capi-pico`), each door in its order of work; the codes are the
 ones each step answers.
 
 | door | before the session | session | key | place | declare and fill |

@@ -1,19 +1,20 @@
-# Migration lane base-transport: the transport area against zenoh-pico, body by body
+# The client case's transport area against zenoh-pico
 
-Status: the reading, the steps and the first step built (B1, commit `248c36d42d`). Nothing here
-was built, run or measured by this lane: every byte and instruction figure of a step is an
-**estimate** from the code, to be read on the size ledger's explain document of the case and on
-the perf matrix's receive line. Section 5 reads B3's and B4's bodies line by line in a built
-library, splits each step by what the lines hold, and records B3a, the first of them, as built.
-Section 6 records the work steps as they were built against the code.
+Status: in progress, 2026-11-28.
 
-The case is `pico-client-coop-nostd` (`wz-capi-pico` without its defaults, `os-host,link-udp`,
-profile `capi-nostd`): one thread, the dial face alone, the four send behaviours beyond
-zenoh-pico's transport off (`tx-probe`, `tx-expiry-run`, `tx-fragment-credit`, `tx-held-wait`),
-`transport-qos` off. The reading is the size ledger's explain document of 2026-11-27 (main at the
-arch-put landing, case total 205,921 against 170,500, 1.21): the transport area is 28,108 bytes in
-146 bodies against zenoh-pico's 13,951 in 100, +14,157. A body's bytes are those of its lines the
-area rule places here, so a body inlined across areas is counted in each by its lines.
+What wz's transport area costs in `pico-client-coop-nostd` against zenoh-pico's, body by body,
+the steps that take the form out, and why the steps not taken were declined. Current figures are
+the size register's (`docs/size/README.md`, generated from `deploy/size-steps/register`); the
+tables below are the reading of 2026-11-27 the steps were chosen from, and the estimates are
+estimates.
+
+The case is `wz-capi-pico` without its defaults, `os-host,link-udp`, profile `capi-nostd`: one
+thread, the dial face alone, the four send behaviours beyond zenoh-pico's transport off
+(`tx-probe`, `tx-expiry-run`, `tx-fragment-credit`, `tx-held-wait`), `transport-qos` off.
+The reading is the size ledger's explain document of 2026-11-27 (case total 205,921 B against
+170,500 B): the transport area is 28,108 B in 146 bodies against zenoh-pico's 13,951 B in 100. A
+body's bytes are those of its lines the area rule places here, so a body inlined across areas is
+counted in each by its lines.
 
 ## 1. The table
 
@@ -51,40 +52,6 @@ value moved) or **work** (a behaviour wz has and zenoh-pico does not).
 | work, the losing rows | T3, T5, T9 | about 1,050 to 1,800 |
 | the won rows | T6, T12, T13 | -3,991 |
 
-## 2. What the earlier readings said, against this one
-
-- The transport reading of 2026-11-25 (kept outside the repository) measured a build with `std`
-  by symbol (40,839 against 14,742); its totals do not compare with this document's (by symbol
-  here 32,964 against 14,742, pico's the same). Its items, against this build:
-  - static descent of the machines: **landed in part** (the row walk of SCE ADR 0135:
-    `select_transition_from_rows`, `enter_states_from_rows`, `exit_states_from_rows`); what is
-    left is SCE's: `docs/size/win-budget/size.md` section 6.4 and the reactive turn that branch
-    `sz-transport2` adds to it as its section 10.3 (`7d8239bfb5`, not on main) (S-SCE below);
-  - the session's entity messages out of the transport: **not done, and not a cut**: T10 and T11
-    are an area move, as that reading said;
-  - one send frame path: **landed** (`write_n_msg`, `docs/size/win-budget/size.md` section 6.1); what
-    is left of T7 is the slot lend under it (B3);
-  - folding the receive's outcome layers: the receive of this build is in place (`rx-in-place`)
-    and links none of the copying path's outcome report; what is left is T2 (hot path, no step)
-    and T4's router (B4);
-  - handshake data handed to the machine (SCE ADR 0124): **not in this build**: an OpenAck is
-    admitted by the machine's step (`judge_handshake_step`) and its facts by `admit_open_ack`;
-  - single-thread forms of the runtime's words: **landed in part** (the send windows are
-    `Cell<u64>`: `set_window::<Cell<u64>>`, `begin_drain::<Cell<u64>>`);
-  - the client's fixed extension chain: what is left of it here is 105 bytes (`read_walk` 53,
-    `extpatch` 52), nothing to walk.
-- `docs/size/win-budget/size.md` section 6.3 (one body gives the session machine its events):
-  **landed** (`deliver_session_event`, 164).
-- No Control barrier on one conduit (branch `sz-transport2`, its `docs/size/win-budget/size.md`
-  section 10.2 and commit `3c25c9e036`): **not on main**; this build has `transport-qos` off, so
-  it compiles the barrier (B5).
-- The four send behaviours beyond pico: **landed** (`2d08b9b104`, `d8ed7786a4`) and off in this
-  build; the dispatch is now under pico's (T6).
-- The timers rows were **too low**: `docs/size/win-budget/size.md` section 2.3 (`transport_timers`
-  786 and `keepalive_deadlines` 511 against 626) and branch `sz-transport2`'s section 10 (786
-  against 626, +160) counted owners' lines, which are part of three bodies; by bodies the timers
-  are 2,487 against 677 (T5).
-
 ## 3. The steps, by expected bytes on this case's transport row
 
 Work steps follow the owner's ruling of 2026-11-27: a behaviour zenoh-pico does not have is a
@@ -95,14 +62,14 @@ too: the preset's contract is zenoh-pico's.
 
 | step | rows | kind | what | expected | receive Ir | before it |
 |------|------|------|------|---------:|------------|-----------|
-| S-SCE | T1 | form, SCE's | the reactive turn, exit paths beside entry paths, `process_event` out of line and the per-machine halves folded (`docs/size/win-budget/size.md` section 6.4; the reactive turn of branch `sz-transport2`, section 10.3) | -2,000 to -2,900 | none per sample | an SCE session |
-| B3 | T7, T8, T9 | form | for a single-threaded lend-only build, a frame written in place into the link's one batch slot held for the batch: no counting pass (`CountTxBuf`, `try_encoded_len`), no per-frame `TxLease`; a fragment written into the same slot. Split by its lines into B3a to B3d (section 5.3) | -640 to -1,105 | none (send only) | B3a built; B3b first, with a build loop (section 5.3) |
-| B4 | T4 | form | for a session of one peer, the rejoin of a fragment chain into one lent chain per reliability, with the slot machine kept (P8) and the router's ingest folded into it. Split into B4a and B4b (section 5.3) | -350 to -650 | none per sample (a fragment is the cold path) | a line reading of the case's own Router, which the build read in section 5 cannot give (section 5.2) |
-| B1 | T5 (and T7's `emit_on_link`) | form | the four write facts of a link driver (whether it reports its writes, its last write, a class carried apart, that carriage's last write) compiled only with `link-wire-reports`, which only the tokio runtime names | -350 to -500 | lower: no clock read and four indirect calls fewer at each keep-alive deadline read; two fewer at each frame handed over | **built, `248c36d42d`** |
+| S-SCE | T1 | form, SCE's | the reactive turn, exit paths beside entry paths, `process_event` out of line and the per-machine halves folded (`docs/size/win-budget/size.md` section 6.4; the reactive turn of branch `sz-transport2`, section 10.3) | -1,000 to -1,100 (section 7.3 corrects -2,000 to -2,900) | none per sample | an SCE session |
+| B3 | T7, T8, T9 | form | for a single-threaded lend-only build, a frame written in place into the link's one batch slot held for the batch: no counting pass (`CountTxBuf`, `try_encoded_len`), no per-frame `TxLease`; a fragment written into the same slot. Split by its lines into B3a to B3d (section 5.3) | -640 to -1,105 | none (send only) | B3a, B3b and B3d built; B3c declined (sections 5.5, 7.2) |
+| B4 | T4 | form | for a session of one peer, the rejoin of a fragment chain into one lent chain per reliability, with the slot machine kept (P8) and the router's ingest folded into it. Split into B4a and B4b (section 5.3) | -350 to -650 | none per sample (a fragment is the cold path) | built as section 5.6 corrects it (5.7) |
+| B1 | T5 (and T7's `emit_on_link`) | form | the four write facts of a link driver (whether it reports its writes, its last write, a class carried apart, that carriage's last write) compiled only with `link-wire-reports`, which only the tokio runtime names | -350 to -500 | lower: no clock read and four indirect calls fewer at each keep-alive deadline read; two fewer at each frame handed over | **built** (section 4) |
 | W1 | T3, T9 | work | the handshake's regions: the peer's region name and remote bound read and refused when malformed, the bound the session decides and stages on its Open | -250 to -450 | none | **built** (section 6.1) |
 | W5 | T5 | work | the watch of the peer's initial declarations (its deadline in the lease, its expiry in `judge_lease`) | -250 to -400 | none | **built, changed** (section 6.2): form, not work; a feature only the tokio runtime names |
 | W2 | T3 | work | the node's admission of a link (`LinkAdmission`, `LinkLease`) and the `MaxLinks` close | -200 to -400 | none | **built** (section 6.3), under the capability `link-admission` |
-| B2 | T5 | form | the lease's deadlines read once, out of line, for `fire_due` and `next_due_ms` | -150 to -300 | must not rise: a call per turn is added, so only with a per-turn Ir reading | the perf matrix arm W |
+| B2 | T5 | form | the lease's deadlines read once, out of line, for `fire_due` and `next_due_ms` | -150 to -300 | none: both readers run only when a held reading no longer holds | **built** (CT2, section 7.1) |
 | W4 | T3 | work | the stray-message policy's replay of a held answer | -100 to -200 | none | **stopped** (section 6.4): already a switch, the policy's domain |
 | B5 | T6 | form | no Control barrier on one conduit | -60 to -150 | none | merging `sz-transport2` |
 | W3 | T3 | work | a dial's expected peer (the InitAck's zid against the node the dial was made for) | -80 to -150 | none | **stopped** (section 6.5): the MCU shell's dialer names it; its split is the shell's step |
@@ -111,47 +78,16 @@ Together, the wz steps (B and W) are about -2,430 to -4,305 on the row with B3 a
 5.3 splits them (-2,850 to -4,850 before that reading), S-SCE another -2,000 to -2,900; the rest of
 the gap is attribution (T10, T11) and the hot receive walk (T2).
 
-**Why B1 is the step built first, though B3 and B4 are larger by estimate.** B3 and B4 each change
-a send or a receive form, and their bytes lie in lines inlined into bodies this document does not
-split (`write_n_msg`, `fragment_in_place`): their ranges are guesses until those lines are read
-(the "before it" column), and B3 moves the send's instructions, which only the perf matrix reads.
-B1 removes code that is named whole (the driver's four methods, their calls in
-`keepalive_deadlines`, `judge_keepalive` and `emit_on_link`, the companion field), cannot reach
-any driver of this build, and adds no instruction anywhere, so it is the largest step that could be
-built without a measurement first. It is not the largest step; the order above is.
-
 ## 4. B1 as built
 
-`link::BoxedLinkDriver`'s `reports_wire_writes`, `ms_since_wire_write`, `carries_apart` and
-`ms_since_wire_write_for` exist only with `wz-session-core`'s `link-wire-reports` (a default of
-the crate; `wz-runtime-tokio` names it, whose writer queues and QUIC companion implement them). A
-build without it (every cooperative and MCU build, which take the crate without its defaults):
-
-- `emit_on_link` marks the line at every frame handed over, as zenoh-pico sets its transmitted
-  flag at every write it flushes (`vendor/zenoh-pico/src/transport/common/tx.c` @
-  `static z_result_t _z_transport_tx_flush_buffer(`); before, it asked the driver
-  twice per frame and got the same answer from every driver of the build;
-- `keepalive_deadlines` counts the link's deadline from the establishment and the tick alone,
-  reads no clock and asks the driver nothing; `KeepaliveDeadlines` has no companion, and
-  `judge_keepalive` sends no companion keepalive;
-- the reconnect seam's two forwarding drivers (`SwappableLink`, `LocalSwappableLink`) forward
-  the four only where they exist;
-- a driver of such a build cannot answer any of the four (the trait has none), so no write report
-  can be given that the session would not read.
-
-A build with it is unchanged. Tests (`session_actions::bundle_tests::link_stamps`):
-
-- `every_frame_handed_to_a_link_that_writes_inline_marks_its_line` (both builds): a reliable
-  data frame, a best-effort data frame and a best-effort control frame each mark the line, and the
-  keep-alive deadline is one interval after the establishment. Red if the line's mark is compiled
-  only with the feature, or the deadline reads anything but the two stamps. Run without the
-  feature by the new leg of `scripts/lib/nondefault-tests-gate.sh`, the zenoh-pico preset's
-  session core.
-- `a_link_that_reports_its_writes_keeps_each_carriage_by_its_own_writes` (with the feature): on
-  a driver that queues its writes and carries best-effort apart, a queued data frame and a frame
-  carried apart mark nothing, a control frame marks, and one judge at the end of the first tick
-  sends one keepalive on the link and one on the companion. Red if the feature's build loses the
-  driver's answers or the companion's keepalive.
+`link::BoxedLinkDriver`'s four write facts (`reports_wire_writes`, `ms_since_wire_write`,
+`carries_apart`, `ms_since_wire_write_for`) exist only with `wz-session-core`'s
+`link-wire-reports`, which only `wz-runtime-tokio` names. Without it `emit_on_link` marks the
+line at every frame handed over, as zenoh-pico sets its transmitted flag at every write it flushes
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`),
+and the keep-alive deadline is counted from the establishment and the tick alone. The feature's
+comment in `crates/wz-session-core/Cargo.toml` and the tests of
+`session_actions::bundle_tests::link_stamps` hold both builds.
 
 ## 5. B3 and B4 read line by line
 
@@ -228,8 +164,8 @@ lent chain, after for a borrowed one).
 |------|------|---------:|---------|------------|-----------|
 | B3a | **built** (commit "Borrow the open frame's lease into its send"): the open frame's lease lent to `send_lent_batch` by reference, so a message that does not join the open frame copies no lease whole (the 52 of 5.1) | -40 to -55 | lower: one 56-byte copy fewer on that message, no call added | none | built |
 | B3b | the conduit's open frame written where it lies: one write cursor over the slot's memory, the one `TxBuf` table of a lent frame, which the lease holds as a field, so neither the pick-up nor the put-down copies the frame's state (its change read in 5.4) | -150 to -250 | lower | none | **built** (5.5) |
-| B3c | the slot held for the batch: a single-conduit lend-only link lends the batch one slot, and a frame that does not join leaves before the next opens in it, as zenoh-pico's batch does; no per-frame `acquire`, no holder record | -250 to -500 | lower: no lend per frame | none | B3b; the cooperative link's slot pool (driver area) |
-| B3d | the chain's length read off its first fragment's run (`BodyWindow` counts the message's position already): no counting pass, so `emit_fragments_encoded`, `try_encoded_len` and `CountTxBuf`'s table leave the lend-only build | -200 to -300 | none (a chain only) | none | B3b; the cap's refusal moved between the first fragment's write and its emit |
+| B3c | the slot held for the batch: a single-conduit lend-only link lends the batch one slot, and a frame that does not join leaves before the next opens in it, as zenoh-pico's batch does; no per-frame `acquire`, no holder record | -250 to -500 | lower: no lend per frame | none | **declined** (section 7.2) |
+| B3d | the chain's length read off its first fragment's run (`BodyWindow` counts the message's position already): no counting pass, so `emit_fragments_encoded`, `try_encoded_len` and `CountTxBuf`'s table leave the lend-only build | -200 to -300 | none (a chain only) | none | **built** (section 7.2) |
 | B4a | one open chain per reliability in a `OnePeer` Router: the slot is the reliability's index, so no search, no free-slot walk and no quota count | -150 to -250 | none | none per sample (a fragment is the cold path) | a line reading of the case's own Router |
 | B4b | the ingest one body: the admissions and the drive without the `Judged` and `admitted` hand-offs, one hand-up order | -200 to -400 | none | none per sample | B4a |
 
@@ -237,76 +173,18 @@ B3 is -640 to -1,105 by these lines, below the earlier -800 to -1,300 at both en
 to -650, below the earlier -600 to -1,000. None of the steps touches the receive's hot path (a
 frame's records are walked as before), and none adds a call to the send path.
 
-### 5.4 B3b's change, read in the code (not built)
+### 5.5 B3b as built
 
-What the 360 bytes of 5.1 copy is the frame's write state: `TxLease` is `{ driver, slot, base,
-total, headroom, len, sent }` and `OpenSlot` `{ slot, base, total, headroom, len }`
-(`wz-session-core/src/tx_lease.rs`), so `pick_up` builds a lease of seven words out of the five
-the stage keeps (`BatchStage::lent`, `session_actions.rs`) and `keep_open` copies five back, at
-every message that joins the open frame; the holder record is read around it. The form that copies
-nothing keeps the write state in one place and writes through it where it lies:
+`FrameCursor` (private to `tx_lease.rs`) is the one `TxBuf` of a lent slot; `TxLease` and
+`OpenSlot` hold it and lend it as `&mut dyn TxBuf<Error = CodecError>` (`TxLease::frame_mut`,
+and `OpenSlot::frame_mut`, unsafe). A cursor reached by `&mut FrameCursor` could be swapped
+between two leases by safe code, which would send one slot with another's lengths, so it is never
+lent as its own type. The join (`write_n_msg`) writes through `TxSink::new(open.frame_mut())`
+where the stage keeps the open slot; only a frame that does not take the message is picked up for
+`send_lent_batch`. `HeldSlot`, `TxLease::hold` and `TxLease::resume`, which no sender called,
+are gone.
 
-- `FrameCursor { base, total, headroom, len }` (in `tx_lease.rs`): the one `TxBuf` of a lent
-  slot, with `append`, `append_byte`, `reserve`, `reserve_rest`, `truncate`, `as_slice`
-  and `hold_to` as the lease's are now. `TxLease` is `{ driver, slot, frame: FrameCursor, sent }`
-  and `OpenSlot` `{ slot, frame: FrameCursor }`: `keep_open` and `pick_up` move the cursor
-  whole, and `OpenSlot::frame_mut` (unsafe, the safety `pick_up`'s: the record says the slot is
-  still lent) lends the cursor where the stage keeps it.
-- The join (`push_unicast`'s lent arm, line "if let Some(open) = batch.stage.lent.take()"): the
-  stage's `OpenSlot` stays in the stage; the reliability is read off `frame_mut().as_slice()`,
-  the message written through `TxSink::new(open.frame_mut())`, and a write that does not fit
-  truncated in place. Only a frame that does not join is taken out of the stage and picked up as
-  a lease for `send_lent_batch`, the cold arm.
-- One `TxBuf` table: `TxLease` no longer implements `TxBuf`; every place that unsizes a lease
-  into `EncodeBuf` writes through `lease.frame_mut()` instead, and the lease keeps `len`,
-  `as_slice`, `truncate`, `capacity` and `hold_to` as inherent methods forwarding to the
-  cursor, so the readers do not change. Were both to implement it, a lease's table (267 in the
-  case) and the cursor's would both be linked.
-
-The sites that change are those that write into a lease through `TxBuf`: in `wz-session-core`
-`session_actions.rs` (the join; `emit_on_link` reads the lease's bytes, sends it or gives it
-back, and writes nothing through `TxBuf`),
-`multicast_tx.rs` (`TxSink::new(&mut slot)`), and in the drivers and tests that name the lease
-(`wz-runtime-tokio` `stream_link.rs`, `quic_pipeline.rs` and three test files,
-`wz-session-lwip` `driver.rs`, `bundle_tests.rs`): the 115 lines of 5.3 hold the lease's name,
-and of them only the writes through `TxBuf` change. `wz-runtime-tokio` and `wz-session-lwip`
-are what the build loop is for: neither is in the case, and a call there that reads the lease as a
-`TxBuf` is found only by compiling them.
-
-Expected as 5.3 says, -150 to -250 on the transport row: `pick_up`'s 53 and the put-downs' 64
-and 70 at the join go, the open frame's state no longer copied, and the lease's `TxBuf` table
-becomes the cursor's (one table either way). Send Ir lower at each joined message (no 7-word
-build, no 5-word copy back); receive untouched. Tests: `tx_lease`'s tests over the cursor (a frame
-kept open and written again in place holds what was written, its budget, and gives the slot back
-once), the batching tests of `bundle_tests.rs` (`transport-batching` with `transport-tx-lend`),
-and the case's join counted by `BatchLendCounts`.
-
-### 5.5 B3b as built (not built or run by this lane)
-
-Two commits. "Drop the held slot no sender puts down": `HeldSlot`, `TxLease::hold` and
-`TxLease::resume` had no caller but `tx_lease`'s own tests, so the open slot is the one form a
-frame kept across calls takes. "Write a joined message where its frame lies": as 5.4 reads it,
-with one change of shape. `FrameCursor` is private to `tx_lease.rs`, and both holders lend it as
-`&mut dyn TxBuf<Error = CodecError>` (`TxLease::frame_mut`, and `OpenSlot::frame_mut`, unsafe);
-a cursor reached by `&mut FrameCursor` could be swapped between two leases by safe code, which
-would send one slot with another's lengths. The lease keeps `len`, `is_empty`, `as_slice`,
-`truncate`, `capacity` and `hold_to` as inherent forwards, and the open slot `len`, `is_empty`,
-`truncate` and `written` (unsafe), so the join reads the frame's reliability, its length and its
-roll-back with no call through the table. The join (`write_n_msg`) keeps the stage's open slot
-where it is and writes through `TxSink::new(open.frame_mut())`; only a frame that does not take
-the message is taken out of the stage and picked up for `send_lent_batch`. The `TxBuf` imports
-the lease's readers needed in `session_actions.rs` went; `wz-runtime-tokio`'s and
-`wz-session-lwip`'s tests write a lease through `frame_mut`.
-
-Tests: `tx_lease::tests::a_frame_written_where_it_is_kept_open_is_what_the_link_is_handed` (red
-if `OpenSlot::frame_mut` writes from the headroom or drops the hold, or a pick-up loses what was
-written in place), the other `tx_lease` tests over the cursor, and the joins of
-`bundle_tests::lent_window` (`tx-lend-only`, `transport-batching`, `codec-push`, `alloc`):
-`puts_of_one_reliability_share_a_frame_and_the_other_opens_its_own` and
-`a_put_the_open_frame_has_no_room_for_sends_it_once_and_opens_the_next`, whose second put is the
-message written in place and rolled back in place. Expected as 5.4 says; not measured.
-
-### 5.6 B4 read on the case, and B4a's premise corrected (not built)
+### 5.6 B4 read on the case, and B4a's premise corrected
 
 The case's explain report (`explain-pico-client-coop-nostd.json`, 2026-11-27, pin `6a881c21dad1`)
 gives each inlined byte to the source file, the owner, of the line it came from, and no finer: it
@@ -344,7 +222,7 @@ start refused on quota leaves both slots as they were.
 
 **B4b** stands as 5.3 states it, after the corrected B4a.
 
-### 5.7 B4a and B4b as built (not built or run by this lane)
+### 5.7 B4a and B4b as built
 
 **B4a**, "Answer a fragment's slot questions in one walk", as 5.6 corrects it. `census` walks the
 slots once and answers `SlotCensus { active, free, of_peer }`: the slot of the open chain on the
@@ -400,10 +278,9 @@ Each work step follows the owner's ruling of section 3 and the shape of the send
 (`tx-probe` and its siblings): the session core's feature, on by default, which the tokio engine's
 runtime keeps whatever is named; the pico ABI's capability of the same name (`deploy/wz-config.toml`,
 `upstream_off = ["zenoh-pico"]`), forwarded by `wz-capi-pico`, `wz-capi-core` and
-`wz-capi-coop`; off in the zenoh-pico preset and on in the release profiles (`host-peer`,
-`host-peer-ext`, `host-peer-raweth`). A step whose reading here did not match the code is
-changed or stopped, and the reason is written under it. Nothing below was built or measured by this
-lane.
+`wz-capi-coop`; off in the zenoh-pico preset and on in the profiles `host-peer`,
+`host-peer-ext` and `host-peer-raweth`. A step whose reading here did not match the code is
+changed or stopped, and the reason is written under it.
 
 ### 6.1 W1, the handshake's regions (`handshake-regions`)
 
@@ -435,11 +312,11 @@ run without the feature by two legs of `scripts/lib/nondefault-tests-gate.sh`.
 **Changed from the table.** The watch begins on the first event an engine notes of a session
 (`SessionLinkActions::note_declare_finals_in`), and only the tokio runtime notes them
 (`crates/wz-runtime-tokio/src/session_glue.rs` and `src/session/mod.rs`); the cooperative engine,
-and so every build of the case and of the release libraries over it, never does, so its progress
+and so every build of the case and of the C libraries over it, never does, so its progress
 stays at the "no engine notes" mark and the watch never runs there, whatever the policy and the
 limit say (`DECLARATION_SYNC_RX_NO_PROGRESS_MS` already reads "Only the tokio engine reads it").
 The row's bytes are code no driver of those builds can reach, which is B1's kind and not a
-behaviour a capability would switch: a capability turned on in a release profile would compile a
+behaviour a capability would switch: a capability turned on in a profile would compile a
 watch that still never runs. So it takes B1's shape: the session core's feature, a default, named
 by the tokio runtime alone.
 
@@ -503,7 +380,7 @@ step (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 
 The zenoh-pico preset selects no policy (its `config-policy` is off, the one door of the pico ABI
 that names `policy-selection`), so its domain is the default alone and the case links none of the
-replay; a release profile whose door selects policies (`host-peer-ext`, `config-policy`) keeps
+replay; a profile whose door selects policies (`host-peer-ext`, `config-policy`) keeps
 every value. A capability beside the allowance would be a second switch of the one value, so none
 is added. The row's estimate was read before this domain was: if the case's line reading still
 shows a body of the replay, the domain the case was built with is the thing to read, not a new
@@ -532,3 +409,149 @@ node (`dial_for` and `dial_expecting` of `dial.rs` and `slot_dial.rs`, the expec
 session core's, which the images that dial a directory name, and the cooperative engine taking
 the opening role from the session core directly. It reaches the MCU images and the lwIP host, so
 it is not built in this lane.
+
+## 7. Later steps on the case, and what is left
+
+The D9 ruling (`docs/size/steps/size-steps.md` 8, item 6) placed seven `wz-session-core`
+modules in the transport area as zenoh-pico places the same work (`link_life.rs`,
+`chain_staging.rs`, `session_init_params.rs`, `unicast_transport.rs`, `datagram_peer.rs`,
+`peer_init_caps.rs`, `session_timeouts.rs`), so the row went over its ratchet by attribution.
+The steps below were read off the case's own inline frames (the size ledger's
+`frames-pico-client-coop-nostd.json.gz`, `size_ledger_gate.frames_bytes`: each byte of a body
+given to the deepest frame that holds it), at `cd4e64b41a` (2026-11-28).
+
+### 7.1 The timers, the link life and the fragment stage (CT1 to CT4, built)
+
+- CT1: the earliest timer by two-word compares (`earlier(a, b)` of two `Option<u64>` instants:
+  the one present, or the least, never an absent one, which `Option`'s own order puts first) in
+  `next_due_ms` and `read_link_due`, where an array iterator and a `min` fold stood.
+- CT2 (B2): `lease_deadlines` and `keepalive_deadlines` one out-of-line body each, read by the
+  wait and by the check.
+- CT3: a link's times converted to microseconds once where the link is built (`TimesUs::of`),
+  the wake read once per input, the walk past an endpoint one body for the five arms that take it.
+- CT4: the fragment's staging one out-of-line body for both paths of the drive.
+
+### 7.2 B3c declined, B3d built
+
+**B3c** (the slot held for the batch) is declined: -100 to -170 B against a change of the driver
+seam (a send that hands the slot back) and of `TxLease::pick_up`'s SAFETY argument. A lent slot is
+the link's from `tx_slot_send` on and goes back to its pool once its bytes are written
+(`BoxedLinkDriver::tx_slot_send`, `link.rs`), which is why a frame asks for its slot again. The
+holder record (`LentRecord`) is how a leaving link finds the slots it lent
+(`move_lent_batches_off`), how a link's drop gives back a slot a session left held
+(`impl Drop for LinkTx`), and in every build the SAFETY argument of `TxLease::pick_up`; taking it
+out under one link moves an unsafe contract.
+
+**B3d** ("Admit a fragment chain on its first fragment's write") reads the chain's length off its
+first fragment's run, so the counting pass (`emit_fragments_encoded`, `try_encoded_len`,
+`CountTxBuf`) leaves the lend-only build. What its first reading left out, and the built form
+keeps:
+
+- the chain asks three things before its first byte leaves, in this order, between the first
+  fragment's write and its emit (`TxRoute::admit_chain`): the reassembly cap, the probe's lane
+  (`tx-probe`) and the first fragment's credit (`tx-fragment-credit`, which has no give-back), so
+  a message past the cap spends no credit;
+- every end before the first fragment leaves gives the frame's SN back once, so no refusal before
+  a byte leaves a gap in the reliable ring;
+- a write refused for another reason than room is the encoder's (`SendWireError::Codec`), not
+  want of a slot; the group's lent chain (`multicast_tx_emit_lent`) is measured the same way.
+
+### 7.3 S-SCE: the per-machine copies, a request to SCE
+
+On the frames, the bodies of SCE's Rust runtime (`vendor/sce/backends/rust/runtime/src`) are
+4,895 B, and 259 B more are inlined into wz bodies. Three machines are built:
+`SessionFsmUnicastPolicy`, `UnicastLinkPolicy` and `ReassemblySlotPolicy`.
+
+| per-machine body (`engine.rs`) | copies | bytes | beyond the first |
+|-------------------------------|-------:|------:|-----------------:|
+| `run_turn` | 3 | 156, 156, 156 | 312 |
+| `new_in_place` | 3 | 121, 121, 111 | 232 |
+| `process_event` | 2 | 164, 164 | 164 |
+| `initialize` | 3 | 66, 66, 66 | 132 |
+| `execute_transition_content` | 3 | 80, 44, 48 | 92 |
+| `queue` | 2 | 67, 70 | 67 |
+| `store` | 2 | 57, 57 | 57 |
+| `enter_state` | 2 | 136, 44 | 44 |
+| total | | | **1,100** |
+
+One body already, whatever the number of machines: `run` 664, `enter_states_from_rows` 544,
+`take_event` 467, `select_transition_from_rows` 447, `exit_active` 235, `exit_states_from_rows`
+191, the rest under 100 each.
+
+**The request.** The per-machine bodies differ in the policy's constants (the workspace's length,
+the tables' address, an event's id), not in their steps. SCE generates each as one body over the
+engine's core reached as the trait object `run_turn` already hands `Turn::run` (its ADR 0135),
+with the machine's constants as a `'static` description the generated code passes, and keeps per
+machine only what is typed by the machine: the conversion of its event and the binding of its
+payload. The families are those of the table; `new_in_place` writes constants but for the policy,
+so its per-machine part is the policy's write. It saves up to the 1,100 bytes of copies beyond the
+first, all in this area (-1,000 to -1,100 on the row), at a pin move. Receive Ir 0: the sample's
+path tells no machine an event, and a reassembly slot's turn is the fragment's cold path.
+
+This corrects section 3's S-SCE estimate, which counted all of the copies (about 1,900 B) and a
+share of the shared bodies. Below that are the shared bodies' forms, SCE's to read (`take_event`
+and `run` the largest). The compiled machines of `twin-budget.md` (B1) take this place.
+
+### 7.4 Candidates read but not built
+
+| candidate | where | bytes the frames show | why not yet |
+|-----------|-------|----------------------:|-------------|
+| one dial readied per input | `UnicastLink::input`: `dial_row` inlined six times (21 to 27 each) | about 150 | after CT3 lands: with `walk_on` out of line two of the copies leave, and the rest is a choice of the arms' shape that the frames of the new build should be read for first |
+| the two classes' limits in one pass | `record_established_at`: `settle_tx_limits` 425, of it `batch_mtu_for` 270, the loop over two reliability classes written out | 100 to 200 | establishment runs once; the loop's body is unswitched on the peer's caps (the comment at `batch_mtu_for`), so the cut needs a build to see |
+| the kernel's fields written in place | `init_core`: two 122-byte `ptr::write` and one of 30 | 100 to 150 | which fields they are needs the build with names; it is the sessions area's `write_fields!` |
+| a datagram peer's address compared as stored | `datagram_peer::admit`: the derived `SocketAddr` equality 98 | 50 to 80 | driver-adjacent; the stored form of the peer's address is the driver's |
+
+### 7.5 R-1: the write buffer split by owner
+
+`wz_session_core::tx_buf` is the write buffer's primitives (as zenoh-pico's `_z_wbuf_*` in
+`src/protocol/iobuf.c`, placed in language) and the message writer and count (as zenoh-pico's
+codec). The split is a module boundary, since the ledger places a line by its file's owner:
+`tx_buf` (language) keeps the buffers and the sink's byte writes, `tx_buf::encode` (codec) the
+message writer (`WireWrite`, `write_body`, `wire_body`) and the count, re-exported by `tx_buf`
+(`deploy/size_ledger.json`). The VLE writer's body stays the sink's one out-of-line body in
+`tx_buf`: made a forward to a body in `encode`, the forward would be inlined at every encoder's
+VLE write and its bytes placed in the forward's file, an inline family at every site
+(`deploy/inline_copies.json`). The VLE's encoding is already the codec's, in SCE's runtime
+(`codec::encode_vle` under `write_vle_inner`).
+
+### 7.6 The open's refusals (sessions area)
+
+S1 (`impl From<ArenaRefused> for OpenError`) makes every reserving step of the open answer the
+arena's refusal in the place the open returns, where a cold maker wrote a 104-byte `OpenError`
+into a slot of the open's frame and the `?` copied it. The main session then ruled that a refusal
+names its endpoint by its role and its row of the config (`EndpointAt`) and not by a copy of its
+text; the text is read where it is printed, from the config row it came from
+(`CoopConfig::endpoint_text`, `EndpointRefusal::reads_as`), and the C ABIs' result codes stay
+what they were (built as R1 to R3: `EndpointRefusal` is `Copy`, `WalkRefusal` is gone).
+
+Declined on their premises:
+
+- **`lend_session`'s writes (391).** 228 of them are the region's description written by
+  `place_seqs` (`bounded.rs`), unrolled by LLVM over the description's constant lines: per line a
+  `lea` and the sequence's base, then its length and room as one merged 64-bit store
+  (`movabs`, `mov`). A loop would carry the same facts as data (a `SeqPlace` a line) beside its
+  body; the length's zero is already merged into the room's store. The rest are the key arena's
+  handle (`join_keys`, 35, and `over`, 48) and the lodgings' heads (69), each written once. No
+  form takes them out at a smaller size; they go only with N6's offsets (open-next 3).
+- **`byte_cells_of` (284).** Its lend is out of line since open-next's N1 bytes (`5af56285f1`:
+  `TableLender::cell_spans` is `#[inline(never)]` and `Arena::cell_spans` is written into it);
+  what is left at each table of buffers is the call and `CellSpans::table`. The figure is of the
+  base before it.
+- **`live_on_link` (11 copies, 230).** Each copy is the hold's call (`hold_dial`), its `None`
+  test and its drop's call, 5 to 50 bytes, the least a hold that runs `f` in the operation's own
+  body can be; out of line, `f` would be called through a pointer, a stack contract rule in every
+  image and an indirect call on each operation. The other families of the two owners with more
+  than one copy are smaller still (`within` 88 bytes beyond the first copy, `let_go` 75,
+  `drop_pump` 65, `tables_mut` 53, `dispatch` 38), each on the read or the put path.
+- **`KeyFacts::of` (two copies, 341 and 268).** One is in `declare_subscriber_on_wire`, the
+  other in the receive's `event` (`hand_lent_push`, `pinned::new`, `from_origin`): out of
+  line, every Push would pay a call. Not taken.
+
+**What sets the size now.** On a 64-bit target an `EndpointRefusal` is about 40 bytes: `EndpointAt`
+16 (a row is a `usize`, the index type of `DialEndpoint` and the session's texts) and `Refusal`
+24, which `GroupLocatorError`'s `&'static str` keys (`BadValue`, `KeyNotCarried`) set. An
+`OpenError` is no smaller than its arena's refusal either (`ArenaRefused::Lend`'s `LendRefused`,
+about 24). Rows of `u16` would take 8 bytes off each refusal and cost a conversion at each site
+that names one; a key of `GroupLocatorError` held as a small enum would take `Refusal` to a few
+bytes. Neither is taken here: the first is a measure for the main session's next reading, the
+second is `wz-session-core`'s group grammar, outside this lane.
