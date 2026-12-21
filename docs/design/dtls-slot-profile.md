@@ -1,8 +1,10 @@
-# DTLS on the slot profile: one sealing phase and one port for both engines
+# DTLS on the slot profile
 
-Step 5c of `docs/design/dtls-one-engine.md` (section 8). That note made one DTLS socket for the
+Status: in progress, 2026-12-17.
+
+One sealing phase and one port for both engines. Step 5c of `docs/design/dtls-one-engine.md` (section 8). That note made one DTLS socket for the
 heap form of the host engine (`wz-runtime-coop` faces, `dtls_link`). This note puts the same link
-on the slot profile, the no-heap MCU image the release ships (`wz-session-mcu` over
+on the slot profile, the no-heap MCU image (`wz-session-mcu` over
 `wz-runtime-coop`'s `session-slot` form), with one body: one sealing phase and one port that both
 engines run. Only the memory each one lends differs. Two DTLS dial paths side by side would not be
 a finished replacement.
@@ -106,7 +108,7 @@ into its rows (`UdpPort::pump`), so the two engines read one `DtlsPort` through 
 
 ## 5. Bytes
 
-zenoh-pico has no DTLS. The four off images (nostd, pdef, api, ship) stay at 0 at every step.
+The four off images (nostd, pdef, api, ship) stay at 0 at every step.
 
 Targets for the slot image with DTLS on, counting wz's Rust side only (Mbed TLS's code and its
 arena are the library's, measured apart):
@@ -118,7 +120,7 @@ arena are the library's, measured apart):
 | heap engine after the deletions of section 2 | below its size at step 4 | not above step 4 |
 | heap engine's port (5c-5) | the lend (`DtlsPort::lend_recv`) | `PortMemory` + `DTLS_PAYLOAD_MAX` (987 bytes), once per port, in a build with `dtls` alone |
 
-zenoh-pico has no DTLS, so the receive buffer a sealed port adds has no pico body beside it. Its
+The receive buffer a sealed port adds has no pico body beside it either. Its
 nearest pico counterpart, written down beside it at the finished replacement, is the receive
 buffer pico allocates for each unicast transport, of the negotiated batch
 (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `_z_zbuf_make(zbuf_size)`, at most

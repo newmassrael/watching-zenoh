@@ -1,6 +1,9 @@
 # Footprint lanes measured on a probe of the facade
 
-Status: done, 2026-12-09. The four steps of section 6 are made; Layer F measures the probe.
+Status: reference, 2026-12-09.
+
+The four steps of section 6 are made; Layer F (`scripts/measure-codec-footprint.sh`) measures the
+probe, and its floors and witnesses are that script's.
 
 ## 1. What is asked
 
@@ -14,7 +17,7 @@ over as green. Every lane of the catalog is to produce a number, and a lane that
 
 ## 2. Why the demo is not the subject
 
-`wz-ap-demo` is an application: it uses the product's features (reconnect, liveliness, the
+`wz-ap-demo` is an application: it uses the facade's features (reconnect, liveliness, the
 observer's remote tables) because it demonstrates them, so it has no reason to compile under a
 profile that removes them, and a profile it does not compile under has no number. Gating the
 demo's code on its own features does not help: a footprint build passes `wz/<feature>` alone,
@@ -42,7 +45,7 @@ compiled where that feature is ON IN THE FACADE, read as the facade's build reso
 The calls are reached from `main` behind a condition the optimizer cannot read (the argument
 count), so they are linked and not run: the measurement is of what links, which is what the
 catalog claims a feature removes. The probe opens a client session over the profile's links,
-and under each consumer feature of `preset-ap-client` makes the one call that feature exposes
+and under each caller-facing feature of `preset-ap-client` makes the one call that feature exposes
 (declare a subscriber, a queryable, a token; put, delete, get; a liveliness get and subscriber;
 reconnect; a matching listener; active scouting). Plumbing features (links, batching, codecs)
 have no call of their own and are reached through the session.
@@ -83,5 +86,3 @@ have no call of their own and are reached through the session.
 
 - The facade's `links` key makes `wz` the one package of a graph with that name: two versions
   of `wz` in one graph would be refused. Nothing in the workspace links two.
-- The first probe run is a measurement a release build makes; it is run where builds run, and
-  its numbers come back for step 4.

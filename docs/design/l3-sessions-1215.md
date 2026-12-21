@@ -1,6 +1,8 @@
 # L3 sessions: one owner per session fact, mapped by body
 
-Lane `l3-sessions-1215`. Owner ruling of 2026-12-15: the session layer's structural replacement goes
+Status: in progress, 2026-12-18.
+
+Owner ruling of 2026-12-15: the session layer's structural replacement goes
 before every other lane, judged by "cost ignored, the longest-term correct, textbook final
 structure". The structure is not designed again here: it is `docs/c-abi-architecture.md` (P1 one
 fact one owner, P3 the session region and its slot maps, L3 one table set, L4 a thin facade),

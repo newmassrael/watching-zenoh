@@ -1,6 +1,8 @@
 # Where the lanes' merges with main meet, and the structure that keeps them apart
 
-Status: S1 and S2 built (2026-12-17); S3 folded, measured; S4 and S5 open.
+Status: in progress, 2026-12-17.
+
+S1 and S2 are built, S3 is folded after its measurement, and S4 and S5 are open.
 
 ## 1. The measure
 

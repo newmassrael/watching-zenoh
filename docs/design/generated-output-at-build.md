@@ -1,7 +1,8 @@
-# Generated output is made where it is used, not merged
+# Generated output made where it is used, not merged
 
-Status: design, 2026-12-17, owner decision of the same day given through the coordinator:
-generated output that every landing must merge again is the root cause of the landing queue's low
+Status: in progress, 2026-12-17.
+
+Owner decision of 2026-12-17, given through the coordinator: generated output that every landing must merge again is the root cause of the landing queue's low
 throughput, and no generated artifact is to be a merge surface. Section 6 is the order of the
 steps; each is one branch from origin/main, keeps the four size images unchanged (it is build
 plumbing: the bytes compiled are the same) and leaves its gates green. Section 7 holds the
@@ -73,8 +74,8 @@ A generated file is a function of its inputs, and the step that reads it makes i
   (no_std and MCU targets, the Windows DLL, the Zephyr Rust application) gains a requirement.
 - An oracle a test compares against: made by the test, from the other implementation, when it
   runs (the differential form). The test declares what it reads (`wz_codegen_build::data`).
-- A file a package ships (a C header, the config schema): made by the package step, which
-  already rewrites what it ships (`capi_headers.py`).
+- A file the package step stages (a C header, the config schema): made by that step, which
+  already rewrites what it stages (`capi_headers.py`).
 - A file a tool reads (a Kconfig tree, a defconfig): made by the tool in memory or in a scratch
   directory before it reads it.
 - Output whose generator is not part of a build (SCE's `sce-codegen`, an upstream measurement):
@@ -85,7 +86,7 @@ A digest of the inputs is committed only where a gate must name staleness withou
 SCE's source-hash header in `out/**` is the one such digest, and it is SCE's.
 
 Constraints kept by every step: the SCE ownership of `out/**` and of the headers SCE emits; what
-the release package ships (it is built by the package step, which makes what it ships); no_std and
+the package step stages (it makes what it stages); no_std and
 MCU builds (no interpreter, no network, no file outside the checkout); the hooks and gates of
 section 5.
 
@@ -100,7 +101,7 @@ for the reason given.
 | `crates/wz-capi-pico/src/{revision,capabilities}_generated.rs`, `crates/wz-capi-c/src/revision_generated.rs` | `abi_register.py` (`abi-file` at landing, `generate` in a verification tree); `docs/abi/<family>/register.toml` and `docs/abi/pending/*.toml` | the two ABI crates (`include!`), `wz-cdylib-build/src/pico.rs` (`PICO_REVISION_SOURCE`: a pinning repository's build reads the file by its path), `pico_windows_package.py`, `capi_abi_baseline_gate.py`, `pico-compare.sh` | builds read them; numbers are the landing's | (c) one generation with the headers below: `version_info.rs` holds `zext/revision.h` to the constants, so a build script that wrote the Rust alone would leave the header and the register, the files two lineages meet in, where they are. Landing-only writer, keep-main merge (step 3) |
 | `crates/wz-capi-core/include/zext/revision.h`, `crates/wz-capi-c/include/wz_capi_c_revision.h` | `abi_register.py`; the register | C programs compiled against `include/`, the package (`capi_headers.py stage`), the baselines | a C compile has no build script | (c) committed, landing-only writer; M2 closed by a keep-main merge in every clone (step 3) |
 | `docs/abi/<family>/register.toml`, baselines | `abi-file` at landing | `abi_register.py`, the baseline gate, manuals | it is the record, not a derivation | (c) as now |
-| `deploy/fixtures/manifests/synthetic/**`, `index.json` | `wz_package.py --write-fixtures`; the declaration, the entry | `wz_package.py --check-fixtures` (selftest), and the analyzer's tests, which read the corpus from the pinned wz tree (`tests/unit/lab/BUILD.bazel` of zenoh-analyzer, `ZA_WZ_MANIFEST_FIXTURES`) | the corpus is the contract two readers are held to; a surface shared with the analyzer | (c) committed; written by the landing's derive alone, a lane's commit that changes it refused, keep-main merge (step 3) |
+| `deploy/fixtures/manifests/synthetic/**`, `index.json` | `wz_package.py --write-fixtures`; the declaration, the entry | `wz_package.py --check-fixtures` (selftest), and a reader outside this repository that takes the corpus from a pinned wz tree | the corpus is the contract two readers are held to; a surface shared with that reader | (c) committed; written by the landing's derive alone, a lane's commit that changes it refused, keep-main merge (step 3) |
 | `crates/wz-session-core/src/{caps,caps_binding,limits,policy}_generated.rs`, `crates/wz-quic/src/limits_generated.rs`, `crates/wz-conformance-build/src/items_generated.rs`, `crates/wz-session-core/src/static_key_ids/*_generated.rs` | `wz_config.py --write`; the declaration (and `static_key_ids/fixture.json`) | the crates (`#[path]`, `include!`), `wz-capi-pico/src/version_info.rs` (`include_str!` of the items), `feature_gate_diagnostic.py`, `tools/wz-verify` gates `policy_read_gate`, `limit_read_gate`, `mutation_ratchet_gate`, `text.rs` | a cargo build cannot run the Python generator | (a) a build-dependency crate that reads the declaration and writes `OUT_DIR`, one output a step, each held byte for byte to the Python emit until that emitter is removed (step 5, after Q1) |
 | `deploy/Kconfig`, `deploy/Kconfig.{axes,capabilities,limits,policies}`, `configs/{zenoh,zenoh-c,zenoh-pico}_defconfig`, `deploy/wz-config.schema.json`, `deploy/zephyr-admin-node/{Kconfig.axes,Kconfig.policies,wz_axes.cmake}`, `scripts/lib/lane_forms_derived.toml` | `wz_config.py --write`; the declaration | kconfiglib in the scripts, the Zephyr build (`rsource`, `include`), workflows and lanes that name a defconfig, the package (schema), `zephyr_board_table_gate`, `verify_plan.py`, `run-ci.sh` | a Kconfig or CMake reader opens a file | (a) each reader makes it: the scripts in a scratch tree, the Zephyr CMake before `find_package(Zephyr)` into the build directory (`rsource "$(WZ_KCONFIG_GEN)/..."`), the package step the schema, a defconfig by `--emit` (step 6) |
 | `out/**` | `regen-codegen` (pinned `sce-codegen`, `codec-gen`); `sources/**`, the switchboards, `vendor/sce` | the crates (`include!`), Layer B2, `out_source_hash_gate.py` | SCE owns the files and their headers; a build of wz needs no SCE toolchain (libxml2) | (c) committed, landing-only writer; keep-main merge in every clone, derived before a merged tree is verified (step 3, Q3) |
@@ -165,8 +166,7 @@ the generator (in memory) instead of the tree; none of them changes what it judg
   Rust outputs into `OUT_DIR`; each output is held byte for byte to its Python emitter, which is
   then removed, so each output has one generator. No cargo build requires Python (the MCU and
   package builds). R2 (the build script runs `python3 wz_config.py --emit`) was declined.
-- Q2: a reader outside this repository takes the fixture corpus from the pinned tree (the
-  analyzer's tests, above). The corpus stays committed as a surface shared with it; the landing's
+- Q2: a reader outside this repository takes the fixture corpus from the pinned tree (section 4). The corpus stays committed as a surface shared with it; the landing's
   derive is its one writer, and a lane's commit that changes it is red (step 3).
 - Q3, approved: `scripts/verify-once.sh` derives a merged tree before its lanes (step 2), which is
   the right order (a merge of two branches' feature lists made a feature model neither had and left

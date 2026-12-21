@@ -1,7 +1,9 @@
-# MCU cells 2026-12-09: where arm W's heap, stack and instructions go, and the structure for each
+# Where arm W's heap, stack and instructions go on the MCU, and the structure for each
 
-Status: design, 2026-12-09, on main `a65c97f3d8` (worktree `mcumem-1209`). Nothing in sections 5 and
-6 is built or measured; every figure in sections 1 to 4 is a reading of the runs named with it. A
+Status: in progress, 2026-12-14.
+
+Read on main `a65c97f3d8`; every figure in sections 1 to 4 is a reading of the runs named with it,
+and of section 6 H4 is built. A
 step is landed only with its own run against the base of section 1, and is reverted when its
 figure does not go down. No ratchet or budget of `deploy/pico_perf_ceiling_mcu.json` is raised.
 
@@ -134,8 +136,8 @@ round trip) and still divides 64-bit numbers on the receive (`__udivmoddi4` and
 
 ### 5.1 The principle: every reserved byte derived from a bound something holds
 
-The ship form keeps no heap after the open (`docs/c-abi-architecture.md` P3, the owner's decision of
-2026-11-21, shipped 2026-12-01): what a node holds is reserved at its first object and its open, and
+The no-heap form keeps no heap after the open (`docs/c-abi-architecture.md` P3, the owner's decision
+of 2026-11-21): what a node holds is reserved at its first object and its open, and
 a take past it is a refusal returned at the call. zenoh-pico holds what it uses and asks the heap
 for each piece as it comes (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 `*dbuf = _z_wbuf_make(Z_FRAG_MAX_SIZE, false);`, `vendor/zenoh-pico/src/session/subscription.c` @

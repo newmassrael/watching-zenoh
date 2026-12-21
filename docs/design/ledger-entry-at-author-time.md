@@ -1,8 +1,11 @@
-# A ledger entry lands in its author's commit; the integrator only stamps its round
+# The ledger entry in its author's commit, its round stamped by the integrator
 
-Status: design, 2026-12-04, branch `ledger-author-1204`. No code yet. Depends on mnemosyne
-Round 1349 (content-id keys, `seq`, schema 50), on a mnemosyne verb that proves a store diff is
-a stamp (section 2), and on one bx change (`ledger-entry-at-author-time.bx-request.md`).
+Status: design, 2026-12-04.
+
+Where the round's gates run is `land-submit-side.md` section 2 (on the integrator), which supersedes
+the author-time gates of section 1; the stamp serves that flow equally. Depends on mnemosyne Round
+1349 (content-id keys, `seq`, schema 50), on a mnemosyne verb that proves a store diff is a stamp
+(section 2), and on one bx change (`ledger-entry-at-author-time.bx-request.md`).
 
 ## 1. What changes
 

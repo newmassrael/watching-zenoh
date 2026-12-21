@@ -1,6 +1,8 @@
-# F5: a get is one row of L3 with its legs, issued and ended through one door
+# A get as one row of the session tables
 
-Lane `sz-get`, step L3-5 of `docs/design/l3-sessions-1215.md` (fact F5). The coordinator handed
+Status: in progress, 2026-12-17.
+
+A get is one row of L3 with its legs, issued and ended through one door. Lane `sz-get`, step L3-5 of `docs/design/l3-sessions-1215.md` (fact F5). The coordinator handed
 the step over on 2026-12-15 with this target: the query family of the api case below zenoh-pico's
 query family. This note fixes the reading, the cause, the structure, and each step's acceptance
 before any of their code is written. A step is one replacement. It deletes a whole old path on
@@ -166,19 +168,13 @@ family would change the reading and not the image, and the whole image is read b
 | F5-2r | the issue's legs owed and taken back by the decision's one column write: `OwedLegs`'s `owe`, `take_links`, `take` and `answer` no longer four bodies beside `settle_leg`, and the request's own `DirectSink::request` folded into the one face write | what F5-2 added out of line on the api image (`owe` +188, `take_links` +188, `take` +121, `answer` +118, `DirectSink::request` +170, against `settle_leg` -183) | F5-2's net of about +610 | -400 to -550 | required: F5-2 grew where its estimate fell |
 | F5-1r | the end's step and its loop one body: the state a walk carries between its holds (`GetEndWalk`), the step's two answers (`GetEndStep`, `RetiredGet`) and `retire_gets_by`'s match of them folded, since one loop alone takes the step | what F5-1 left beside its new body (`get_end_step` +1,331 where `retire_gets_by` fell by 1,052 and the finds by 206) | F5-1's net of about +405, less what its ender read as data took back | -400 to -800 | required: F5-1 grew where its estimate fell |
 
-**The sum, read again on 2026-12-17.** F5-1, F5-2, F5-3 and F5-6a were measured together on
-`d64ab1b37d` against `01397011e9`: api flash -176 and pdef +144, RAM -200 on each, where their
-estimates asked -1,600 to -3,150. By body on api, F5-3 and F5-6a met their estimates (about -1,270
-of text); F5-1 (about +405, 88 of it the tables of its two pointed-to closures) and F5-2 (about
-+610) grew where their estimates fell. F5-1's pick and mark are read as data since, in the same
-bundle, which deletes those tables; F5-1r and F5-2r take back the rest and are required steps, not
-margin. The steps left, with the repays: F5-2t -800 to -1,300, F5-7 -1,500 to -3,000, F5-2r -400 to
--550, F5-6 -1,500 to -2,300, F5-8 -800 to -1,800, F5-1r -400 to -800, F5-2g -800 to -1,500, F5-4 and
-F5-5 -900 to -1,400: with the -176 read, -7,276 to -12,826 against the gap of 6,572. Without the two
-repays the low end, -6,476, misses the gap, so no step may be read as landed without them. After
-each step, the figures of the steps after it are fixed again on its tip. A step that lands under its
-range raises the next steps' targets by what it missed, so the family is held under 15,454 at every
-reading after F5-6, not only by the estimate.
+**The sum.** The steps left, with the repays: F5-2t -800 to -1,300, F5-7 -1,500 to -3,000, F5-2r
+-400 to -550, F5-6 -1,500 to -2,300, F5-8 -800 to -1,800, F5-1r -400 to -800, F5-2g -800 to -1,500,
+F5-4 and F5-5 -900 to -1,400: -7,100 to -12,650 against the gap of 6,572. F5-1r and F5-2r are
+required steps, not margin: without them the low end, -6,300, misses the gap, so no step may be read
+as landed without them. After each step, the figures of the steps after it are fixed again on its
+tip. A step that lands under its range raises the next steps' targets by what it missed, so the
+family is held under 15,454 at every reading after F5-6, not only by the estimate.
 
 **The verdict of the four, 2026-12-17.** `784bd28b9a` against `01397011e9`: flash nostd 0, pdef
 -408, api -696, ship -596; RAM nostd 0 and -200 on each of pdef, api and ship. By body on api (the
@@ -193,7 +189,7 @@ per-symbol difference of the two receipts; text -676, RAM -200):
 | **sum** | | **-676** |
 
 F5-3's look was inlined into `run_peer_queryable`, which F5-6a also changes, so the two are read as
-one. F5-1 now nets -50 where it was read at +405, and F5-2 is unchanged: F5-2r's -400 to -550 still
+one. F5-1 nets -50 and F5-2 +608: F5-2r's -400 to -550 still
 stands, and F5-1r is held to what is left of `get_end_step` and `next_to_end` beside the loop.
 
 **The residue walked by job (2026-12-16).** Walked again by job from section 1's reading, after
