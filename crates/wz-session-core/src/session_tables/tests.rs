@@ -1082,6 +1082,143 @@ fn a_hold_kept_across_a_growable_tables_writes_reads_where_its_row_lies() {
     a_hold_kept_across_the_tables_writes(&mut tables);
 }
 
+/// Put a later declaration in the slot the stale declaration `stale` held, and give back every
+/// other declaration the walk to it put: the table's free slots are walked until the slot comes up.
+fn the_slot_taken_again<P: Storage>(
+    tables: &mut SessionTables<Calls, P>,
+    stale: &KeyexprDeclared,
+) -> KeyexprDeclared {
+    for _ in 0..4096 {
+        let later = tables
+            .declare_keyexpr("demo/later")
+            .expect("room for a declaration");
+        if later.at == stale.at {
+            return later;
+        }
+        assert_eq!(tables.retract_keyexpr(later.handle), Some(later.id));
+    }
+    panic!("the stale declaration's slot is never taken again");
+}
+
+/// A hold whose declaration a retraction took whatever held it names none (`0`) once its slot
+/// holds a later declaration, never that declaration's id, and given back there goes to the
+/// session, which finds its row gone; a hold of the later declaration names its id until the
+/// session's close takes it whatever held it.
+///
+/// # Control
+///
+/// A `KeyHold::mapping_id` that reads the id at the row's address unchecked (`KeyexprFacts::id`)
+/// reds the read once the slot is taken again: it names the later declaration's id.
+fn a_stale_hold_names_none_once_its_slot_is_taken_again<P: Storage>(
+    tables: &mut SessionTables<Calls, P>,
+) {
+    let first = tables.declare_keyexpr("demo/stale").unwrap();
+    // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
+    // rows apart from themselves and stand to the end of the test.
+    let stale = unsafe { KeyHold::taken(first.handle, first.at) };
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { stale.mapping_id() },
+        first.id,
+        "CONTROL: held, its id"
+    );
+    assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+    assert!(tables.keyexprs().declared(first.handle).is_none());
+    // SAFETY: as above: the row's slot stands, whatever it holds.
+    assert_eq!(unsafe { stale.mapping_id() }, 0, "retracted, it names none");
+    let later = the_slot_taken_again(tables, &first);
+    assert_ne!(later.id, 0);
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { stale.mapping_id() },
+        0,
+        "the slot's later declaration is not the stale hold's"
+    );
+    // SAFETY: as `stale`'s.
+    let held = unsafe { KeyHold::taken(later.handle, later.at) };
+    // SAFETY: as above.
+    assert_eq!(
+        unsafe { held.mapping_id() },
+        later.id,
+        "the later one's own"
+    );
+    let session = GivenBack::default();
+    stale.release(&session);
+    assert_eq!(
+        session.0.load(core::sync::atomic::Ordering::Relaxed),
+        1,
+        "the stale hold takes nothing at the row and goes to the session"
+    );
+    assert_eq!(
+        tables
+            .keyexprs()
+            .declared(later.handle)
+            .map(|row| row.holds()),
+        Some(1),
+        "and the later declaration keeps its hold"
+    );
+    tables.close_keyexpr_counts();
+    // SAFETY: as above: the close leaves the rows where they lie.
+    assert_eq!(unsafe { held.mapping_id() }, 0, "the close took it");
+    held.release(&session);
+    assert_eq!(session.0.load(core::sync::atomic::Ordering::Relaxed), 2);
+}
+
+/// [`a_stale_hold_names_none_once_its_slot_is_taken_again`] on tables of the region policy.
+#[test]
+fn a_stale_hold_of_a_region_table_names_none_once_its_slot_is_taken_again() {
+    let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+    a_stale_hold_names_none_once_its_slot_is_taken_again(&mut tables);
+}
+
+/// [`a_stale_hold_names_none_once_its_slot_is_taken_again`] on tables of the growable policy.
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
+#[test]
+fn a_stale_hold_of_a_growable_table_names_none_once_its_slot_is_taken_again() {
+    let mut tables = SessionTables::<Calls, crate::bounded::Heap>::new();
+    a_stale_hold_names_none_once_its_slot_is_taken_again(&mut tables);
+}
+
+/// A stale hold read on one thread while another puts later declarations in its slot and retracts
+/// them, each round to the slot again: every read names none, with no lock of the session.
+///
+/// # Control
+///
+/// An id read at the row's address unchecked reds a read that lands while the slot holds a later
+/// declaration; an id written in place with no atomic store is a data race the interpreter reports.
+#[test]
+fn a_stale_hold_read_beside_its_slots_later_declarations_names_none() {
+    let (mut tables, _) = placed::<Calls>(&rows(), PLACED_KEY_BYTES);
+    let first = tables.declare_keyexpr("demo/stale").unwrap();
+    // SAFETY: the declaration's own hold, at the address of its row, in tables that keep their
+    // rows apart from themselves and stand past the scope that reads it.
+    let stale = unsafe { KeyHold::taken(first.handle, first.at) };
+    assert_eq!(tables.retract_keyexpr(first.handle), Some(first.id));
+    let rounds = if cfg!(miri) { 4 } else { 256 };
+    let done = core::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut reads = 0usize;
+            loop {
+                let last = done.load(core::sync::atomic::Ordering::Acquire);
+                // SAFETY: the tables stand past the scope, and the row's slot with them.
+                assert_eq!(unsafe { stale.mapping_id() }, 0, "a stale hold names none");
+                reads += 1;
+                if last {
+                    return reads;
+                }
+            }
+        });
+        for _ in 0..rounds {
+            let later = the_slot_taken_again(&mut tables, &first);
+            assert_eq!(tables.retract_keyexpr(later.handle), Some(later.id));
+        }
+        done.store(true, core::sync::atomic::Ordering::Release);
+        assert!(reader.join().expect("the reader ends") >= 1);
+    });
+    stale.release(&GivenBack::default());
+}
+
 /// A hold taken for a copied holder keeps the declaration until that holder lets go too; a handle
 /// that names no row takes none.
 #[test]

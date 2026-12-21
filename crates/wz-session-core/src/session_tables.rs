@@ -65,9 +65,9 @@ use core::fmt;
 #[cfg(all(feature = "alloc", not(target_has_atomic = "32")))]
 use crate::atomic_update::TryUpdate;
 #[cfg(target_has_atomic = "32")]
-use core::sync::atomic::AtomicU32;
+use core::sync::atomic::{AtomicU16, AtomicU32};
 #[cfg(not(target_has_atomic = "32"))]
-use portable_atomic::AtomicU32;
+use portable_atomic::{AtomicU16, AtomicU32};
 
 use crate::bounded::KeyPlans;
 use crate::bounded::{
@@ -1436,7 +1436,9 @@ pub struct KeyexprHead<Len = caps::KeyLen> {
     // fields of the head and not one field of its own: a struct of them is padded to its alignment,
     // which would push the length past the word it shares with them when no links are kept.
     count: KeyexprCount,
-    id: ExprId,
+    // An atomic word as the count is: a holder whose declaration went reads it with no lock while
+    // the table puts a later declaration's id there ([`KeyexprFacts::id_held_at`]).
+    id: AtomicU16,
     links: RowLinks,
     /// The length of the declared key, in bytes, in the integer of the table's policy
     /// ([`Storage::KeyLen`]).
@@ -1456,8 +1458,8 @@ pub struct KeyexprHead<Len = caps::KeyLen> {
 pub struct KeyexprFacts {
     /// The count of the declaration's holders, the one part a holder that is not the table touches.
     count: KeyexprCount,
-    /// The id the wire names the declaration by.
-    id: ExprId,
+    /// The id the wire names the declaration by, written only atomically.
+    id: AtomicU16,
     /// The links the declaration is told to (`link-sets`): every link for one declared on none.
     /// A declaration on a set is a declaration of its own, apart from one of the same key on
     /// another set or on none ([`SessionTables::declare_keyexpr_on`]).
@@ -1483,9 +1485,40 @@ impl KeyexprFacts {
         unsafe { &*core::ptr::addr_of!((*at.as_ptr()).count) }
     }
 
-    /// The id the wire names the declaration by.
+    /// The id the wire names the declaration by, while the row holds it: read through a hold that
+    /// may outlive its declaration, it may be a later declaration's, which
+    /// [`Self::id_held_at`] tells apart.
     pub fn id(&self) -> ExprId {
-        self.id
+        self.id.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The id of the declaration in `row`, read at `at` with no lock of the session: `None` once
+    /// the row holds no declaration at `row`'s generation (its last holder let go of it, or a
+    /// retraction or the session's close took it whatever held it), whatever was put in the slot
+    /// since. The count's word is read on both sides of the id: a later declaration's id is written
+    /// only after the word left `row`'s generation, so an id read between two reads that both find
+    /// a holder at that generation is the declaration's own.
+    ///
+    /// # Safety
+    /// As [`Self::count_at`].
+    pub unsafe fn id_held_at(
+        at: core::ptr::NonNull<KeyexprFacts>,
+        row: KeyexprHandle,
+    ) -> Option<ExprId> {
+        // SAFETY: the caller's; the count and the id are atomic words, written only atomically while
+        // their slot stands.
+        let (count, id) = unsafe { (Self::count_at(at), &*core::ptr::addr_of!((*at.as_ptr()).id)) };
+        // Acquire: the declaration's id is stored before its first hold is.
+        if !count.holds_row(row, core::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        let read = id.load(core::sync::atomic::Ordering::Relaxed);
+        // A later declaration's id is stored (Release) after the word left `row`'s generation: an
+        // id read of it orders that leaving before the second read of the word.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+        count
+            .holds_row(row, core::sync::atomic::Ordering::Relaxed)
+            .then_some(read)
     }
 
     /// The links the declaration was told to: every link for one declared on none.
@@ -1514,7 +1547,7 @@ impl<Len: crate::bounded::KeyLength> crate::slot_map::SlotHead for KeyexprHead<L
     fn fresh() -> Self {
         Self {
             count: KeyexprCount(AtomicU32::new(0)),
-            id: 0,
+            id: AtomicU16::new(0),
             links: RowLinks::ANY,
             key_len: Len::ZERO,
             table: 0,
@@ -1540,10 +1573,13 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
         table: usize,
     ) {
         let head = head.as_ptr();
-        // SAFETY: the caller's: the head of a slot that holds no row, whose parts but the count no
-        // one reads meanwhile; each is written where it lies, apart from the count's bytes.
+        // SAFETY: the caller's: the head of a slot that holds no row, whose parts but the count and
+        // the id no one reads meanwhile; each is written where it lies, apart from the count's bytes,
+        // and the id, which a holder of the slot's last declaration may read, only atomically.
+        // Release: after the count left that declaration's generation, which a holder that read this
+        // id reads its count again past (`KeyexprFacts::id_held_at`).
         unsafe {
-            core::ptr::addr_of_mut!((*head).id).write(id);
+            (*core::ptr::addr_of!((*head).id)).store(id, core::sync::atomic::Ordering::Release);
             core::ptr::addr_of_mut!((*head).links).write(links);
             core::ptr::addr_of_mut!((*head).key_len).write(key_len);
             core::ptr::addr_of_mut!((*head).table).write(table);
@@ -1552,7 +1588,7 @@ impl<Len: crate::bounded::KeyLength> KeyexprHead<Len> {
 
     /// The id the wire names the declaration by.
     pub fn id(&self) -> ExprId {
-        self.id
+        self.id.load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// Its holders now.
@@ -1643,6 +1679,13 @@ impl KeyexprCount {
     /// Its holders now.
     pub fn holds(&self) -> KeyexprHolds {
         Self::holds_of(self.0.load(core::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Whether the word, read with `order`, counts a holder of the declaration in `row`: one at
+    /// `row`'s generation at least.
+    fn holds_row(&self, row: KeyexprHandle, order: core::sync::atomic::Ordering) -> bool {
+        let now = self.0.load(order);
+        Self::generation_in(now) == Self::generation_of(row) && Self::holds_of(now) > 0
     }
 
     /// One more hold of the declaration in `row`, for a holder that already holds one, where it
@@ -1861,25 +1904,33 @@ impl KeyHold {
     }
 
     /// What the row keeps for its holders, its count first, reached with no lock of the session
-    /// ([`Self::taken`]); `None` for a hold that names none, which holds nothing.
+    /// ([`Self::taken`]) for as long as the hold is borrowed; `None` for a hold that names none,
+    /// which holds nothing. Its id is the declaration's only while the hold counts it, which
+    /// [`Self::mapping_id`] reads checked; a count read past the hold's own release is reached by
+    /// its address ([`KeyexprFacts::count_at`]).
     ///
     /// # Safety
     /// The session this hold was taken of stands (the caller holds it), so its tables, and the
     /// row this hold counts, are where they were.
-    pub unsafe fn head<'a>(&self) -> Option<&'a KeyexprFacts> {
+    pub unsafe fn head(&self) -> Option<&KeyexprFacts> {
         // SAFETY: the pointer is the one `taken` was given, to a row that stays where it is while
         // it stands, and it stands while this hold counts it in tables the caller keeps standing.
         self.at.map(|at| unsafe { at.as_ref() })
     }
 
-    /// The id of the declaration held, read where its row keeps it ([`KeyexprFacts`]): `0` for a
-    /// hold that names no row, which holds nothing.
+    /// The id of the declaration held, read where its row keeps it with no lock of the session
+    /// ([`KeyexprFacts::id_held_at`]): `0` for a hold that names no row, which holds nothing, and
+    /// for one whose declaration went whatever held it (retracted, or its session closed), whose
+    /// id names on the wire no declaration, or a later one that took its slot.
     ///
     /// # Safety
     /// As [`Self::head`]: the session this hold was taken of stands.
     pub unsafe fn mapping_id(&self) -> ExprId {
-        // SAFETY: the caller's.
-        unsafe { self.head() }.map_or(0, KeyexprFacts::id)
+        match (self.row, self.at) {
+            // SAFETY: the caller's: `at` is where `row` lies, in tables that stand.
+            (Some(row), Some(at)) => unsafe { KeyexprFacts::id_held_at(at, row) }.unwrap_or(0),
+            _ => 0,
+        }
     }
 
     /// The hold as an object of an ABI keeps it in words of its own: the row it was taken in and
@@ -5721,6 +5772,60 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The row of the declaration whose slot lies at `at`, reached with no lock of the session: its
     /// key and its head are written as it is put and never again while it stands, and a counted
     /// hold keeps it standing where it is.
+    ///
+    /// Tables that keep their rows in themselves ([`Keyexprs`]'
+    /// [`ROWS_STAY_APART`](crate::slot_map::SlotMap::ROWS_STAY_APART) false), where a borrow of the
+    /// tables to change reaches every row, are refused by the compiler where this is named:
+    ///
+    /// ```compile_fail,E0080
+    /// # use wz_session_core::session_tables::{Absent, RowCallbacks, SessionTables, Unpublished};
+    /// # enum NoCalls {}
+    /// # impl RowCallbacks for NoCalls {
+    /// #     type Subscriber = ();
+    /// #     type Queryable = ();
+    /// #     type LivelinessSubscriber = ();
+    /// #     type Matching = ();
+    /// #     type Reply = ();
+    /// #     type Latch = wz_session_core::row_callback::NoCalls;
+    /// #     type QueryablePresence = Absent;
+    /// #     type LivelinessPresence = Absent;
+    /// #     type FilterPresence = Absent;
+    /// #     type GetPresence = Absent;
+    /// #     type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    /// #     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
+    /// #     type Published<Row> = Unpublished;
+    /// # }
+    /// use wz_session_core::bounded::Static;
+    /// let at = core::ptr::NonNull::dangling();
+    /// // SAFETY: none is needed: the build is refused before anything runs.
+    /// let _ = unsafe { SessionTables::<NoCalls, Static>::row_held(at) };
+    /// ```
+    ///
+    /// where tables whose rows lie apart from them are not:
+    ///
+    /// ```no_run
+    /// # use wz_session_core::session_tables::{Absent, RowCallbacks, SessionTables, Unpublished};
+    /// # enum NoCalls {}
+    /// # impl RowCallbacks for NoCalls {
+    /// #     type Subscriber = ();
+    /// #     type Queryable = ();
+    /// #     type LivelinessSubscriber = ();
+    /// #     type Matching = ();
+    /// #     type Reply = ();
+    /// #     type Latch = wz_session_core::row_callback::NoCalls;
+    /// #     type QueryablePresence = Absent;
+    /// #     type LivelinessPresence = Absent;
+    /// #     type FilterPresence = Absent;
+    /// #     type GetPresence = Absent;
+    /// #     type Told<K> = wz_session_core::session_tables::told::Untold<K>;
+    /// #     type GetLegs = wz_session_core::get_legs::OwedLegs<0, 0>;
+    /// #     type Published<Row> = Unpublished;
+    /// # }
+    /// use wz_session_core::bounded::Region;
+    /// let at = core::ptr::NonNull::dangling();
+    /// // SAFETY: none is needed: the example is built and not run.
+    /// let _ = unsafe { SessionTables::<NoCalls, Region>::row_held(at) };
+    /// ```
     ///
     /// # Safety
     /// `at` is where a slot of tables of this policy `P` lies ([`KeyexprRow::held_at`]), and a
