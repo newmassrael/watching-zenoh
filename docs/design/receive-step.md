@@ -75,7 +75,9 @@ step of a session the application drives: the session's hold in `seat_wait` (`Se
 its `CoreGuard` drop), the writer's mark (`SendingOn::enter`), `hold_ports_while_handshaking`,
 `Timing::own_waits` with `LinkSupervisor::put_session_waits` and its edit of the ports, and
 `ports_to_ask`. No body is added. Kind: a defect fix, since the keeping the field promises is lost
-to one value of the bound.
+to one value of the bound. Made on branch `rs1-1221`; its test is
+`tests::listen::a_read_bounded_at_nothing_keeps_the_sessions_entries`, red before it at its CONTROL,
+a read that takes nothing.
 
 ### 3.2 RS-2: the session's due read three times a step
 
