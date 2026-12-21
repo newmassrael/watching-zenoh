@@ -1,13 +1,15 @@
-# Runtime crate — `sce_link_runtime_tokio`
+# The tokio link runtime crate (`sce_link_runtime_tokio`)
 
-**Status.** Pre-implementation prose, design-only during Phase A–C
-(MCU-first invariant, RFC §7). This document fixes the Rust trait
-surface that `sources/session/*.scxml` will compile-time bind via
-`<sce:link>` once Phase D.1 (AP linux baseline) opens. Authoring
-this trait surface *now* — Phase A–C — is justified by the OQ-W20
-design pressure: the trait must stay small enough that a future
-custom QNX-native runtime (`sce_link_runtime_qnx`, Phase D.2) can
-re-implement it without leaking epoll-shaped abstractions.
+Status: in progress, 2026-12-22.
+
+This note fixes the Rust link trait surface for `platform.os: linux` that `sources/session/*.scxml`
+binds through `<sce:link>`, kept small enough that a QNX-native runtime (`sce_link_runtime_qnx`)
+can implement it without epoll-shaped abstractions (OQ-W20). `crates/wz-runtime-tokio` implements
+the four methods of section 2.1 and a TCP and a UDP driver; the pool-slot borrow of section 2.3, the
+trust-class flavours of section 2.4 and the `io_uring` path of section 4 are not built (the crate's
+`Cargo.toml` header). The tokio engine's exit from the presets is `docs/design/tokio-engine-exit.md`.
+
+## 1. Scope, inputs and outputs
 
 **Scope.** The Rust runtime crate that hosts the `Link` trait
 implementation for `platform.os: linux`. Drives one of two reactor
@@ -61,9 +63,9 @@ on Phase A landing.
 
 ---
 
-## §2 Trait surface
+## 2. Trait surface
 
-### §2.1 The two-primitive Link contract
+### 2.1 The two-primitive Link contract
 
 `sce_link_runtime_tokio` exposes **one** trait per link kind. Codegen
 binds the SCXML `<sce:link>` declaration to a concrete
@@ -110,7 +112,7 @@ re-implementation maps `poll_event` onto `MsgReceivePulse` /
 `dispatch_block` and `send` onto `MsgSend` without changing the
 contract.
 
-### §2.2 `LinkEvent` enum
+### 2.2 `LinkEvent` enum
 
 The six inbound events from session-fsm §6 lift to enum variants
 1:1, plus one synthetic variant for the outbound `open()` resolution:
@@ -154,7 +156,7 @@ vocabulary; the link merely surfaces "framer rejected" so the
 session FSM can transition to `Closing(INVALID)` per session-fsm
 §2.4 close-paths table.
 
-### §2.3 Why `Rx` borrows from a pool slot
+### 2.3 Why `Rx` borrows from a pool slot
 
 Per RFC §5.E "Application-facing API contract", the AP build
 exposes inbound bytes as `Sample<'pool>` borrows. Three
@@ -174,7 +176,7 @@ consequences for this trait:
    one reason this kind is `(rust, *)` only — Cpp/Kotlin/Go/Python
    have no equivalent.
 
-### §2.4 Trust-class compile-time gating
+### 2.4 Trust-class compile-time gating
 
 The `untrusted` / `session_arming` / `established_session` trust
 classes (RFC §5.M, [session-fsm: Trust-class interaction](session-fsm.md#26-trust-class-interaction-cross-ref-to-5m)) propagate to compile-time
@@ -227,7 +229,7 @@ flavor independently of each other.
 
 ---
 
-## §3 deploy.yaml `links.<name>.driver` mapping
+## 3. deploy.yaml `links.<name>.driver` mapping
 
 Three driver values for the linux runtime:
 
@@ -262,7 +264,7 @@ version requirement.
 
 ---
 
-## §4 `io_uring` fixed-buffer opt-in (Phase D.1)
+## 4. `io_uring` fixed-buffer opt-in (Phase D.1)
 
 ARCHITECTURE §9.5 row 3 documents the `io_uring + fixed buffers`
 substrate as a Phase D.1 opt-in. The trait surface of §2 covers it
@@ -270,7 +272,7 @@ substrate as a Phase D.1 opt-in. The trait surface of §2 covers it
 lifecycle FSM transitions differ. This section documents the
 mechanical mapping.
 
-### §4.1 Pool slot lifecycle on `tokio_uring`
+### 4.1 Pool slot lifecycle on `tokio_uring`
 
 The same six-state pool lifecycle FSM (`free → cpu-mut →
 dma-armed-rx → dma-busy-rx → cpu-ref → free`, RFC §5.E) applies.
@@ -289,7 +291,7 @@ same state-machine code; each row's runtime crate provides the
 edge-action hooks. `pool/ownership-violation` and friends apply
 identically to all three rows.
 
-### §4.2 Registered buffer count check
+### 4.2 Registered buffer count check
 
 `io_uring` requires fixed buffers to be registered up front (per
 process). On the `tokio_uring` driver, codegen emits the
@@ -303,7 +305,7 @@ Diagnostic `link/io-uring-buffer-registration-overflow` (hard
 error). Phase A–C is unblocked on this — the diagnostic lands when
 Phase D.1 opens.
 
-### §4.3 Trait-surface invariance
+### 4.3 Trait-surface invariance
 
 Critically, neither §4.1 nor §4.2 changes the trait surface of §2.
 Authors of `sources/*.scxml` write code that compiles *unchanged*
@@ -313,12 +315,12 @@ swaps the substrate.
 
 ---
 
-## §5 Self-review against ARCHITECTURE §2.4 invariants
+## 5. Self-review against ARCHITECTURE §2.4 invariants
 
 | Invariant | Check |
 |---|---|
 | 1. Static-first, dynamic-opt-in | ✓ Trait is fixed at codegen; driver is fixed by deploy.yaml; pool slot count is static per RFC §5.E |
-| 2. Link drivers extensible (open set) | ✓ `LinkDriver` is a trait; new drivers (e.g. `tokio_uring` opt-in, future `tokio_quic` plugin) ship as additional impls. ARCHITECTURE §2.4 #2 directly satisfied |
+| 2. Link drivers extensible (open set) | ✓ `LinkDriver` is a trait; new drivers (e.g. `tokio_uring` opt-in, future `tokio_quic` plugin) are additional impls. ARCHITECTURE §2.4 #2 directly satisfied |
 | 3. Kinds are additive | ✓ This document does not introduce a new kind — it specifies the runtime crate that hosts the existing `link` kind (RFC §5.C) on `os: linux` |
 | 4. Generated code exports as library | ✓ `sce_link_runtime_tokio` is a library crate; `out/ap/*.rs` consumes it via `Cargo.toml` dependency |
 | 5. Platform gating only when necessary | ✓ Driver selection is `platform.os`-driven (RFC §5.J.3); SCXML body is OS-portable. The `tokio_uring` opt-in is the *only* MCU-class kind feature that requires a kernel-version gate, and that gate lives in the driver's runtime detection, not in codegen |
@@ -326,26 +328,7 @@ swaps the substrate.
 
 ---
 
-## §6 Next-step scaffolding
-
-This document unblocks (when Phase D.1 opens):
-
-1. `sce_link_runtime_tokio` crate skeleton authoring against the
-   §2 trait surface. Initial impls: `tokio_udp` + `tokio_tcp`.
-   The `tokio_uring` impl ships behind a Cargo feature flag.
-2. `out/ap/Cargo.toml` declares
-   `sce_link_runtime_tokio = { path = "...", default-features = ["tokio_udp", "tokio_tcp"] }`.
-3. SCE-side `(rust, linux, sce_link_runtime_tokio)` 3-tuple
-   activation in the codegen `Language::Rust` arm (per RFC §5.J.3).
-
-This document does NOT unblock anything during Phase A–C (MCU
-priority track). The trait surface specified here is design-only
-during MCU work; the OQ-W20 design pressure justifies authoring
-the contract early so MCU-side decisions don't accidentally box
-the AP runtime into an epoll-shaped corner.
-
-**Cross-references for sibling Phase D.1 work** (when that phase
-opens):
+## 6. Related notes
 
 - `docs/runtime-crate-lwip.md` — the `(c11, bare_metal,
   sce_link_runtime_lwip)` analog. Same 6-event contract, expressed
@@ -357,21 +340,3 @@ opens):
   the rest are thin wrappers over `core::sync::atomic` and
   `getrandom`.
 
----
-
-## §7 Change log
-
-- **2026-05-01 후속** — initial draft. KICKOFF #2 of this session
-  ("Runtime crate API stub design"). Companion docs:
-  `runtime-crate-lwip.md` (C11 sibling), `intrinsics-runtime-
-  symbols.md` (platform-intrinsics sibling). Trait surface fixed
-  to four methods (`open` / `send` / `close` / `poll_event`) per
-  OQ-W20 design pressure ("trait surface small enough that custom
-  QNX-native runtime can re-implement"). `LinkEvent` enum locked
-  to 6 variants matching `docs/session-fsm.md` §6 1:1. Trust-class
-  compile-time gating mapped onto trait surface presence/absence
-  (no runtime branches). io_uring opt-in shown to require zero
-  trait-surface change (only pool lifecycle FSM edge actions
-  differ — ARCHITECTURE §9.5 invariant maintained). Phase A–C
-  authoring of MCU-side SCXML is unaffected; document is design-
-  only during the priority track.

@@ -1,15 +1,17 @@
 # A multicast round trip that does not finish on Windows
 
+Status: in progress, 2026-12-14.
+
+This note gives the cause of the reading below, what was changed, every hypothesis that was read
+and why it was set aside, and how a Windows run confirms it (section 4, still to be run); the run,
+its plan and its figures are owned by `docs/pico-perf-matrix.md` section 6.
+
 The pico C ABI performance matrix on a Windows 11 x64 host (`scripts/host-bench/windows/perf_matrix.ps1`,
 `docs/pico-perf-matrix.md` section 6) lost every repetition of every multicast round-trip cell of
 arm W, batching off and on, 8, 64 and 1024 bytes, with `ping did not finish in 274 s`. Arm W's
 multicast throughput cells were measured on the same run, and arm P (zenoh-pico) completed its
 multicast round trips on the same host. The library measured was the Windows package of commit
 3ba877491a (the plan's `package.commit`), on the cooperative engine with `std`.
-
-This note gives the cause, what was changed, every hypothesis that was read and why it was set
-aside, and how a Windows run confirms it. Nothing here was built or run: it is a reading of the
-code, and section 4 says what a run has to show.
 
 ## 1. What the deadline says
 
@@ -60,8 +62,8 @@ consistent with the read task winning often enough to put the mean past 11 ms.
 
 ## 3. The fix
 
-The put: `feat(capi-coop): Write a group put on the thread that puts it` (3c80bbe54, in the
-integration this branch starts from, not in the measured package). `GroupFace::push` writes what the
+The put: `feat(capi-coop): Write a group put on the thread that puts it` (3c80bbe54, landed
+after the measured package). `GroupFace::push` writes what the
 push put on the stage, on the caller's thread, before the put returns, through the transport the group's
 task shares with its face (`GroupLink::write_staged`, `crates/wz-session-mcu/src/group_drive/stage.rs`),
 as zenoh-pico writes a multicast message on its caller's thread
@@ -91,7 +93,7 @@ The run, the plan and the host are those of `docs/pico-perf-matrix.md` section 6
    Expected: arm W's ping line with `p90_ns` in the millions (milliseconds, up to some 50 ms) and
    `p50_ns` there too when the read task wins the race most of the time, `lost` small, `aborted=0`;
    arm P's ping line, which completes, beside it.
-2. The fix: the package of a commit that holds 3c80bbe54 and this branch, its plan made by
+2. The fix: the package of a commit that holds both changes of section 3, its plan made by
    `perf_matrix.py windows-plan` in a checkout of that commit, and the same cell, then the full
    multicast row with the default `-Pings 20000`. Expected: arm W's `p50_ns` below a millisecond
    and every repetition finished.

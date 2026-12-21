@@ -1,17 +1,20 @@
 # The cost of one received sample on the cooperative engine
 
+Status: in progress, 2026-11-25.
+
 What the cooperative engine (`wz-capi-coop`, the pico C ABI over it, `rx-lent-only`,
 `tx-lend-only`, no `std`, `os-zephyr`) does for ONE Push sample, from the link's read to the
 program's callback, set against zenoh-pico's receive of the same sample. The trace is read from
 the source; every instruction figure below is an ESTIMATE for a Cortex-M3 at `-O` from the shape
-of the code, not a measurement. The measurement that started it is the deterministic QEMU
+of the code, not a measurement, and no figure was measured after the changes it prices: the QEMU
+count and the Windows probes are their test. The measurement that started it is the deterministic QEMU
 `mps2-an385` instruction count: instructions per received sample, zenoh-pico 8.6k (8 B payload) and
 12.8k (1024 B), wz 21k and 28.5k, so 2.2 to 2.4 times; per round trip 1.55 to 1.84 times.
 
 Line numbers are those of the branch the trace was read on (`rx-sample-cost`); the branch that
 fixed items 1, 3, 8 and 12 (`rx-cost-2`) moved them.
 
-## The two paths
+## 1. The two paths
 
 zenoh-pico reads the socket into its receive buffer, decodes the transport and network messages
 over it, resolves the key, finds the subscriptions under the session mutex and calls each
@@ -51,7 +54,7 @@ wz, on the cooperative engine:
 8. The callback is the ABI's (`make_subscriber_callback` in `crates/wz-capi-pico/src/pubsub.rs`):
    it builds the `z_loaned_sample_t` marshal and calls the program.
 
-## The costs, one by one
+## 2. The costs, one by one
 
 Assumptions for the estimates: a kernel mutex taken and given back through the C seam
 (`wz_os_mutex_lock` / `_unlock`, Zephyr's `k_mutex`) is about 150 instructions uncontended; a
@@ -63,11 +66,11 @@ subscriber.
 |---|---|---|---|---|---|---|
 | 1 | Lane lock before the datagram and before each further record (`LaneGate::shut`, `takes_input` / `takes_another`) | `crates/wz-capi-coop/src/lane.rs:1269`, `:1294`, `:1315`; `drive.rs:2244` | none: back pressure is the socket | 2 pairs, ~300 | the lane publishes its room in an atomic word the gate reads without the lock | FIXED (af33c7f04) |
 | 2 | Lane lock twice a record to mark it gated, read only by a debug assertion (`Gated`) | `engine.rs:1455`, `:1514`; `crates/wz-capi-coop/src/lane.rs:810` | none | 2 pairs, ~300 | debug-only instrumentation costs nothing in release | FIXED (371deeb46) |
-| 3 | Per-record fan of the event over every application plane, three to four face lookups (`split`), a subscriber reconcile and a reply burst begun and ended for a record that staged nothing | `engine.rs:1443`; `engine/registry.rs:371`, `:388`, `:433`, `:444`; `slot_observer.rs:738` | one switch on the message, `_z_trigger_push` | ~600 to 1500 (not traced into each plane) | route a lent Push straight to the subscriber plane; reconcile and drain once per datagram, or only when the dispatch staged something (a dirty bit) | PART (b7ec952dc): a lent Push goes to the subscriber plane alone, its reconcile, drains and owed Finals under one face lookup (four before); the drains still run after every record |
+| 3 | Per-record fan of the event over every application plane, three to four face lookups (`split`), a subscriber reconcile and a reply burst begun and ended for a record that staged nothing | `engine.rs:1443`; `engine/registry.rs:371`, `:388`, `:433`, `:444`; `slot_observer.rs:738` | one switch on the message, `_z_trigger_push` | ~600 to 1500 (not traced into each plane) | route a lent Push straight to the subscriber plane; reconcile and drain once per datagram, or only when the dispatch staged something (a dirty bit) | PART (b7ec952dc): a lent Push goes to the subscriber plane alone, its reconcile, drains and owed Finals under one face lookup (four before); a drain with nothing staged opens no burst (f2b0c6a25, section 6) |
 | 4 | Key resolution: an alias with a suffix is composed into a bounded buffer | `pubsub/in_place.rs:280` (`resolve_wireexpr_view`) | `_z_get_keyexpr_from_wireexpr`, aliasing when it can | ~100 to 200 | the same as pico's; see 6 for the id route | equal |
 | 5 | Matching: a depth pass over the key, then per subscription a shape pass over the pattern, one over the key, and a compare; a lent table has no match cache (`memo_slots` answers 0) | `pubsub.rs:2448`, `:2647` | `_z_keyexpr_intersects` per subscription, equal text first | ~550 per subscription, was | the pattern's `KeyFacts` read at registration, the key's once per delivery, equal text compared without a walk (the queryable plane already does this: `crates/wz-session-core/src/query.rs` @ `pattern_facts`) | FIXED (38f98c32d): ~160 per concrete subscription |
 | 6 | No route cache by declared expr id: every sample on a declared alias is matched by text | `pubsub.rs:939` | none by default (its RX cache is off) | after 5, the facts pass | keep the hit list on the peer's alias entry, keyed by the table epoch (zenoh's `Resource::matches`) | open, below pico already after 5 |
-| 7 | Lane write: `Record::of` (five parts, the source info cloned), the reservation, key and payload copied into the ring, the record slot written; the sample is sealed, then read back, its `Event` cloned, at `take_front` | `crates/wz-capi-coop/src/lane.rs:373`, `:520`, `:541`, `:886` | none: the callback runs on the decoded bytes | ~400 + one payload copy (8 B: ~50; 1024 B: ~1.2k) | lend the datagram to the lane instead of copying it: the link already keeps a datagram the session stopped in (`keep`), so the lane can hold offsets into it and give it back at `complete`; or run the callback inline when this thread is the one that would deliver it and no callback runs | open, the largest per-byte item left; see "What is next" |
+| 7 | Lane write: `Record::of` (five parts, the source info cloned), the reservation, key and payload copied into the ring, the record slot written; the sample is sealed, then read back, its `Event` cloned, at `take_front` | `crates/wz-capi-coop/src/lane.rs:373`, `:520`, `:541`, `:886` | none: the callback runs on the decoded bytes | ~400 + one payload copy (8 B: ~50; 1024 B: ~1.2k) | lend the datagram to the lane instead of copying it: the link already keeps a datagram the session stopped in (`keep`), so the lane can hold offsets into it and give it back at `complete`; or run the callback inline when this thread is the one that would deliver it and no callback runs | PART (58fc0293c, cec3473f5, e6a430162): a sample that lies in its datagram is handed where it lies, no copy; see sections 4, 6 and 8 |
 | 8 | Delivery bookkeeping: `Delivering` (a locked `Vec` of threads, 2 pairs), `take_front` (2 pairs, the last finding nothing), `Handed` → `complete` (1), the callback table lookup (1 pair, a linear find, an `Arc` clone and drop), `Running` (2 pairs with `local-subscriber`), the callback's own mutex (1), `matching` (1 a pass, 2 passes), `queries` (1 a pass, with `queryable`), the ended legs (2, with `query`) | `engine.rs:828`, `:900`, `:3240`, `:3254`, `:3268`, `:3274`, `:3286`, `:3288`, `:3347`, `:3362` | one session mutex pair | ~12 to 15 pairs, ~2k | take every ready head under one lock; an atomic owner word for `Delivering` and `Running`; skip the matching, query and ended-leg queues behind an atomic "something queued" word; the callback cached (done on the branch that caches it across steps) | FIXED (e57499f28): `Delivering` and `Running` on an atomic owner word, each head taken under the take that completes the one before, the matching, query and ended-leg queues and the lane behind words; callback lookup done elsewhere |
 | 9 | `read`: the session lock for the wait, for the step, for the tickers; the handed-leg queue; the readiness list's `Arc`s cloned and dropped | `engine.rs:5699`, `:3103`, `:3213`, `:3624` | the read task's one pass | 3 to 4 pairs, ~500 | one session take per read (done on the branch that reads the step clock once) | elsewhere |
 | 10 | `sample_shown`: one more boxed closure between the lane and the ABI callback when timestamps are hidden | `engine.rs:1484` | none | ~20 | fold the choice into the ABI callback at declaration | open |
@@ -75,20 +78,20 @@ subscriber.
 | 12 | The marshal's encoding: a sample that carries one has it boxed into an owned encoding, its schema copied | `crates/wz-capi-pico/src/pubsub.rs:312`; `crates/wz-capi-pico/src/encoding.rs:143` | the encoding is a value in the sample | ~300 for a sample with an encoding | build it on the program's first `z_sample_encoding` (a once-cell in the marshal) | FIXED otherwise (6c1711159): the encoding is held in the marshal and pointed at by its loaned view, no box; the boxed form was never freed |
 | 13 | The callback depth guard and the unwind catch around the program's call | `crates/wz-capi-pico/src/ffi.rs:224` | none | ~20 to 50 | none needed on a build that aborts on panic | open, small |
 
-## What the slopes say
+## 3. What the slopes say
 
 The payload-size slope is the cleanest signal: from 8 B to 1024 B pico adds 4.2k instructions
 (4.1 a byte) and wz adds 7.5k (7.4 a byte), so wz pays about 3.3 instructions a byte more. Both read
 the socket into a buffer and decode over it; wz then copied the payload twice more, into the lane
-(item 7) and into the marshal (item 11). Item 11 is gone on this branch; item 7 is the one copy
-left that pico does not make.
+(item 7) and into the marshal (item 11). Both copies are since gone for a sample that lies in its
+datagram (sections 4, 6 and 7).
 
 The fixed part is the rest of the gap, about 12k at 8 B. By the estimates above it is mostly locks
-(items 1, 2, 8, 9: about 20 lock pairs against pico's one or two, ~3k), the per-record registry
+(items 1, 2, 8, 9: about 20 lock pairs against zenoh-pico's one or two, ~3k), the per-record registry
 fan-out (item 3), the lane's bookkeeping (item 7), the marshal's allocations (item 11) and the
-matcher (item 5). None of these figures is measured; the QEMU count after the merge is the test.
+matcher (item 5).
 
-## What this branch changes
+## 4. What the first branch changed
 
 | Commit | Item | Removed per sample (estimate) | Test that counts it |
 |---|---|---|---|
@@ -109,7 +112,7 @@ The branch after it (`rx-cost-3`):
 | ffddef3d0 | 8 | the kept callbacks' lock (`resolved`, 1 pair a pass): a compare-exchange | `engine::try_cell_tests::a_held_cell_is_not_taken_again_until_it_is_let_go` |
 | 58fc0293c | 7 | the copy of the sample into the lane (~400 + one payload copy) and its hand-on, for a sample delivered in place | `tests::a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing` (8 of 8 lent, 0 written into the lane); `tests::lane::a_sample_whose_parts_lie_in_the_lent_datagram_is_handed_where_they_lie` |
 
-## Lock pairs of one received sample, counted from the source
+## 5. Lock pairs of one received sample, counted from the source
 
 One Push of one subscriber, read by one `zp_read`, in a build with `local-subscriber`, `query`,
 `queryable` and `liveliness`, release build (no `Gated`):
@@ -134,7 +137,7 @@ read made from inside a callback, a chain rejoined from fragments) is still writ
 once, and handed on with no lock. The key of a sample delivered in place is copied beside it
 when it lies outside the datagram (a key composed from an alias lies in a frame of the dispatch).
 
-The brief's target, one pair a sample, is not reached: the session's lock is taken three times a read
+The target, one pair a sample, is not reached: the session's lock is taken three times a read
 (item 9, the branch that reads the step clock once), and each subscriber's callback has a mutex of its
 own, kept so a delivery from the read task and one from the program's own read never overlap.
 
@@ -158,17 +161,11 @@ its receive buffer stays valid because the one reader that fills it is the threa
 callback. wz may be stepped from several threads, so a sample delivered where it lies holds the links
 back (no receive, no service) until its callbacks return.
 
-A second sample in the same read adds three: its offer, the take that completes the head before it,
-its callback. The brief's target, one pair a sample beside atomics, is not reached: the two lane
-takes remain as long as the sample is copied into the lane, which is item 7.
-
-
-
 Not repeated here, done on the branch that works the publish side and the read step: the plain
 put encoded in one pass, the step clock read once with the session taken twice, the callback cache
 across steps, and no spin for a droppable put.
 
-## Stream links and a whole batch a step (`rx-stream`)
+## 6. Stream links and a whole batch a step (`rx-stream`)
 
 Measured on a Windows x64 host over loopback, peer mode, the probe of each side pinned to four
 CPUs, the cooperative engine's pico library against zenoh-pico's: TCP throughput at 8 B with
@@ -229,8 +226,6 @@ Two things the hold of a lying batch costs, by design. A session with several fa
 face's batch a step: the hold is the lane's, so every link waits for the samples of one to be
 given back. A read made from inside a callback (a delivery runs) writes its samples into the lane
 whole and holds no link back, since the callback may be waiting for what the link brings next.
-None of the figures above is a measurement after the change; the Windows probes against the same
-pico library are the test.
 
 A profile of the subscriber under a saturating batched TCP publisher, taken after the first four
 commits (`SampleLane::offer_from` 9%, `memmove` 8%, the lane's hold and give-back and take 11%,
@@ -247,7 +242,7 @@ the lane's event slots: each sample lying in the batch takes one, so a read hand
 take the per-read and per-hold work that profile showed; a record for a whole batch's samples, one
 slot and one handle a batch, is the next step and the one that removes the record's moves.
 
-## One record of the lane a lent batch (`rx-batch`)
+## 7. One record of the lane a lent batch (`rx-batch`)
 
 The samples of a datagram, a stream's batch, whose parts lie in it are one record of the delivery
 lane (`crates/wz-capi-coop/src/lane.rs`, `BatchRecord`): one event slot, one handle through the
@@ -299,34 +294,17 @@ or the end of the face's lease may change while the batch waits for its delivery
 delivery runs without the session's lock, so it cannot read the table there; matching the key to
 the subscribers is done in the step for the same reason, under the session's lock, where the
 records before it in the datagram have been applied. A key that lies in the datagram (a literal
-key) is not copied at all. Not measured: the instruction counts and the Windows probe after the
-change are the test of the estimates above.
+key) is not copied at all.
 
-## What is next, in order of expected gain
+## 8. What is next, in order of expected gain
 
-0. Done on `rx-cost-3`: item 7 for a link that leaves its datagram in place (58fc0293c); on
-   `rx-stream` for a stream link too, and for every sample of a batch in one step. Open beside
-   it: a lwIP link (`ip_stack`) gives its slot back when the lend returns and so answers
+1. Item 7, what is left (it is done for a link that leaves its datagram in place, 58fc0293c, and
+   for a stream link and every sample of a batch, section 6): a lwIP link (`ip_stack`) gives its slot back when the lend returns and so answers
    `lends_until_next_receive` false; claiming the slot until the callback returns is the next step
    there. The transport counters (`transport-stats`) now count a lent record by its class
    (6cc5137dc) for the unicast receive; the multicast receive still decodes owned under them. A build
    with `rx-lent-control` and without `rx-control` lends an Oam as a record of an unknown id, which
    the counters file as undecoded where the owned walk files an Oam.
-1. Item 7, as it stood before this branch: deliver from the kept datagram instead of a copy in the lane. Not done on
-   `rx-cost-2`: the callback runs with no lock of the library held, and the step holds the
-   session for the whole walk of the datagram, so a sample delivered in place needs the walk to
-   stop after its record (the link already keeps the datagram it stopped in), the session let go,
-   the callback run over the datagram's bytes, and the walk resumed. The key of a sample named by
-   an alias is composed in a buffer of the subscriber plane's frame, which is gone by then, so the
-   lane would keep the composed key and offsets into the datagram; and the link must not give the
-   datagram back, which another thread's step would do, until the callback returns, which needs a
-   hold on the link's buffer that the lane takes and `complete` lets go. That is a change of the
-   pump (`wz-runtime-coop`) and of the walk (`wz-session-core` `drive`), with a lifetime that only
-   the hold enforces, and it removes the two lane pairs of each sample and the payload copy.
-2. Item 3, the rest: run the drains only when something was staged. The drains pick up what other
-   paths stage between records (the reconcile of a subscriber the program declared, a swept get's
-   prune), so skipping them on a Push needs the session core to say, without draining, whether
-   anything is staged.
-3. Item 9: one session take per read (done on the branch that reads the step clock once).
-4. Item 6: the hit list on the alias entry.
-5. Item 13: the depth guard and the unwind catch on a build that aborts on panic.
+2. Item 9: one session take per read; the read step still takes it twice a batch (section 6).
+3. Item 6: the hit list on the alias entry.
+4. Item 13: the depth guard and the unwind catch on a build that aborts on panic.

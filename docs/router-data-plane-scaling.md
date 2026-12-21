@@ -1,6 +1,6 @@
-# Router data plane: scaling design
+# The router data plane: how its cost scales
 
-Status: proposed. A design note, not a registered document (see CLAUDE.md, "SSOT contract").
+Status: in progress, 2026-12-04.
 
 This note says why the AP router's per-message cost grows with the number of connected subscribers,
 what the data plane has to guarantee instead, and the order in which to change it. Every number below
@@ -151,7 +151,8 @@ The data plane stays single-threaded per router process. The deployment shards i
 already assigns each group to a slot and each slot to an instance, and a router process per slot range
 serves that range's devices. This uses every core without changing any ordering guarantee, bounds the
 number of subscriptions per process, and is the same table the application needs for horizontal
-scaling. A multi-threaded data plane is not planned; section 7 says what would make it necessary.
+scaling. A multi-threaded data plane was not planned here; the router has since taken a task per face
+under `routing-face-drive` (`docs/router-task-per-face.md`), which also answers F4.
 
 ## 5. How each invariant is held
 
