@@ -849,69 +849,93 @@ pub(crate) unsafe fn socket_addr_at(
 /// ([`numeric_address`]), as the resolver would answer it, and the resolver is not asked.
 pub(crate) fn resolve(name: &NamedHost<'_>, found: &mut [SocketAddr]) -> usize {
     let text = crate::resolve::terminated(name);
-    // An address in the strict form is the one address the resolver would answer for it, read
-    // without the resolver, whose code and tables a numeric dial then never makes resident.
-    if let Some(at) = numeric_address(&text, name.port()) {
-        return match found.first_mut() {
-            Some(place) => {
-                *place = at;
-                1
-            }
-            None => 0,
-        };
-    }
-    // SAFETY: an all-zero `addrinfo` is a valid value of it: no flags, no family, null pointers.
-    let mut hints: libc::addrinfo = unsafe { core::mem::zeroed() };
-    hints.ai_family = libc::AF_UNSPEC;
-    hints.ai_socktype = libc::SOCK_STREAM;
+    // SAFETY: an all-zero `sockaddr_in6` and an all-zero `addrinfo` are valid values of them:
+    // no family, no flags, null pointers.
+    let (mut numeric, mut one): (libc::sockaddr_in6, libc::addrinfo) =
+        unsafe { (core::mem::zeroed(), core::mem::zeroed()) };
     let mut answers: *mut libc::addrinfo = core::ptr::null_mut();
-    // SAFETY: `text` ends in a 0 byte, `hints` is live for the call, and the call writes
-    // `answers`, which is freed below once read.
-    let failed = unsafe {
-        libc::getaddrinfo(
-            text.as_ptr().cast(),
-            core::ptr::null(),
-            &hints,
-            &mut answers,
-        )
-    } != 0;
-    if failed {
-        return 0;
+    // An address in the strict form is the one answer the resolver would make for it, read
+    // without the resolver, whose code and tables a numeric dial then never makes resident; it
+    // is a list of that one answer, read as the resolver's list is.
+    let list: *const libc::addrinfo = match numeric_address(&text, &mut numeric) {
+        Some(len) => {
+            one.ai_addr = core::ptr::addr_of_mut!(numeric).cast();
+            one.ai_addrlen = len;
+            &one
+        }
+        None => {
+            // SAFETY: as above, an all-zero `addrinfo` is a valid value of it.
+            let mut hints: libc::addrinfo = unsafe { core::mem::zeroed() };
+            hints.ai_family = libc::AF_UNSPEC;
+            hints.ai_socktype = libc::SOCK_STREAM;
+            // SAFETY: `text` ends in a 0 byte, `hints` is live for the call, and the call writes
+            // `answers`, which is freed below once read.
+            let failed = unsafe {
+                libc::getaddrinfo(
+                    text.as_ptr().cast(),
+                    core::ptr::null(),
+                    &hints,
+                    &mut answers,
+                )
+            } != 0;
+            if failed {
+                return 0;
+            }
+            answers
+        }
+    };
+    // SAFETY: the resolver's list, live until it is freed below, or the one answer over
+    // `numeric`, both live here.
+    let count = unsafe { read_answers(list, name.port(), found) };
+    if !answers.is_null() {
+        // SAFETY: `answers` is the list the call made, freed once, and nothing read of it is
+        // held.
+        unsafe { libc::freeaddrinfo(answers) };
     }
-    // SAFETY: the list the call made, live until it is freed below.
-    let count = unsafe { read_answers(answers, name.port(), found) };
-    // SAFETY: `answers` is the list the call made, freed once, and nothing read of it is held.
-    unsafe { libc::freeaddrinfo(answers) };
     count
 }
 
 /// The address the terminated host `text` writes in the strict form of the C library's address
-/// reader (`inet_pton`), at `port`: four decimal numbers of an IPv4 address, none written with
-/// a leading zero, or an IPv6 address without a scope. `getaddrinfo` answers such a text with that
-/// one address of the stream kind, as it reads it by the same reader; every other text, a name, a
-/// scope or a short or octal IPv4 form, is `None`, the resolver's to read by its own grammar.
-fn numeric_address(text: &[u8], port: u16) -> Option<SocketAddr> {
+/// reader (`inet_pton`), written into `at` in its family's form as the resolver writes an answer
+/// (an IPv4 address as a `sockaddr_in` at its front): its length. A text with a colon is read as
+/// an IPv6 address without a scope, any other as four decimal numbers of an IPv4 address, none
+/// written with a leading zero; `getaddrinfo` answers such a text with that one address of the
+/// stream kind, as it reads it by the same reader. Every other text, a name, a scope or a short or
+/// octal IPv4 form, is `None`, the resolver's to read by its own grammar. Kept out of line so the
+/// dial of each kind of link calls the one body.
+#[inline(never)]
+fn numeric_address(text: &[u8], at: &mut libc::sockaddr_in6) -> Option<libc::socklen_t> {
     // POSIX's strict reader of an address, which the `libc` crate does not declare.
     extern "C" {
         fn inet_pton(family: c_int, text: *const libc::c_char, address: *mut libc::c_void)
             -> c_int;
     }
-    let mut v4 = [0u8; 4];
-    // SAFETY: `text` ends in a 0 byte and `v4` holds the four bytes an IPv4 address is written in.
-    if unsafe { inet_pton(libc::AF_INET, text.as_ptr().cast(), v4.as_mut_ptr().cast()) } == 1 {
-        return Some(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(v4), port)));
+    let at: *mut libc::sockaddr_in6 = at;
+    let (family, address, len) = if text.contains(&b':') {
+        (
+            libc::AF_INET6,
+            // SAFETY: `at` is a live `sockaddr_in6`; only the place of its field is taken.
+            unsafe { core::ptr::addr_of_mut!((*at).sin6_addr) }.cast::<libc::c_void>(),
+            size_of::<libc::sockaddr_in6>(),
+        )
+    } else {
+        let sin = at.cast::<libc::sockaddr_in>();
+        (
+            libc::AF_INET,
+            // SAFETY: a `sockaddr_in` is shorter than a `sockaddr_in6` and as aligned, so it lies
+            // inside `at`; only the place of its field is taken.
+            unsafe { core::ptr::addr_of_mut!((*sin).sin_addr) }.cast::<libc::c_void>(),
+            size_of::<libc::sockaddr_in>(),
+        )
+    };
+    // SAFETY: `text` ends in a 0 byte and `address` holds the bytes an address of `family` is
+    // written in.
+    if unsafe { inet_pton(family, text.as_ptr().cast(), address) } != 1 {
+        return None;
     }
-    let mut v6 = [0u8; 16];
-    // SAFETY: as above, `v6` holding the sixteen bytes of an IPv6 address.
-    if unsafe { inet_pton(libc::AF_INET6, text.as_ptr().cast(), v6.as_mut_ptr().cast()) } == 1 {
-        return Some(SocketAddr::V6(SocketAddrV6::new(
-            Ipv6Addr::from(v6),
-            port,
-            0,
-            0,
-        )));
-    }
-    None
+    // SAFETY: every socket address begins with the header that names its family, inside `at`.
+    unsafe { (*at.cast::<libc::sockaddr>()).sa_family = family as libc::sa_family_t };
+    Some(len as libc::socklen_t)
 }
 
 /// The addresses of the resolver's answers from `first` on, each at `port`, written to the front
@@ -1658,7 +1682,13 @@ mod tests {
         let read = |text: &str| {
             let mut terminated = std::vec::Vec::from(text.as_bytes());
             terminated.push(0);
-            numeric_address(&terminated, 7447)
+            // SAFETY: an all-zero `sockaddr_in6` is a valid value of it.
+            let mut at: libc::sockaddr_in6 = unsafe { core::mem::zeroed() };
+            let len = numeric_address(&terminated, &mut at)?;
+            // SAFETY: `at` holds the address of `len` bytes the reader wrote, aligned for it.
+            let mut read = unsafe { socket_addr_at(core::ptr::addr_of!(at).cast(), len) }?;
+            read.set_port(7447);
+            Some(read)
         };
         assert_eq!(
             read("127.0.0.1"),
