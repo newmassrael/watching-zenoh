@@ -129,9 +129,10 @@ pub trait PlaceWire {
     }
 
     /// The `messages` of `reliable`'s channel on `priority`'s conduit that the place was handed
-    /// and that did not reach the wire: those of a batch it gave up, or the one a chain of
-    /// fragments carried once a fragment of it was lost. What its holder counts lost on the link
-    /// they were for; the default counts nothing.
+    /// and that did not reach the wire: those of a batch it gave up but the one whose push it
+    /// answered congested, which that push's sender counts, or the one a chain of fragments
+    /// carried once a fragment of it was lost. What its holder counts lost on the link they were
+    /// for; the default counts nothing.
     #[cfg(feature = "link-loss-count")]
     fn lost_messages(&self, messages: LostMessages, priority: Priority, reliable: bool) {
         let _ = (messages, priority, reliable);
@@ -198,7 +199,8 @@ pub trait PlaceWire {
 #[cfg(feature = "link-loss-count")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LostMessages {
-    /// Every network message a batch given up held, a message sent in fragments counted once. A
+    /// Every network message a batch given up held, a message sent in fragments counted once, but
+    /// the one whose push the place answered congested for that batch (`PlaceState::pushed`). A
     /// chain cut for want of room adds none: what was dropped for room is its sender's to count.
     pub all: u32,
     /// The data messages the place had taken into a frame: of a batch given up, each message that
@@ -753,6 +755,23 @@ impl BatchLoss {
             }
         }
         self.fragment = Some(more);
+    }
+
+    /// The batch, its frame holding `messages`, was given up for want of room, and the push that
+    /// wrote the message being written answers so (`PlaceState::pushed`): what its loss loses but
+    /// that message, which is its sender's to count as dropped, as one that found no room before
+    /// it was written is. A fragment's chain is that message whole.
+    #[cfg(wz_data_send)]
+    fn answered(&mut self, messages: u32) -> u32 {
+        if self.fragment.take().is_some() {
+            self.chain_lost = false;
+            return 0;
+        }
+        #[cfg(feature = "link-loss-detail")]
+        {
+            self.data = self.data.saturating_sub(self.writes);
+        }
+        messages.saturating_sub(1)
     }
 
     /// The batch left (`sent`) or was given up, its frame holding `messages`: how many messages
@@ -1455,7 +1474,7 @@ impl PlaceState {
             let _ = self.offer_held(io);
             return;
         }
-        self.send_batch(io, true);
+        let _ = self.send_batch(io, true, false);
     }
 
     /// [`SendPlace::offer_held`].
@@ -1550,13 +1569,17 @@ impl PlaceState {
 
     /// Send the batch (@ `static z_result_t _z_transport_tx_flush_buffer(`): a socket with no
     /// room keeps it where the place holds, and is otherwise waited on until it takes it, where
-    /// the sender may wait, or the session ends.
+    /// the sender may wait, or the session ends. Whether it was given up for want of room, which
+    /// the push that sent it answers (`Self::pushed`), as zenoh-pico's send answers the write its
+    /// socket refused (@ `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+    /// Where the batch holds the message of the push that sends it (`own`), that message is left
+    /// out of what its loss loses (`BatchLoss::answered`).
     // Out of line: a push, a chain and a flush each send the batch from places of their own, and
     // the hand-over inlined at each of them cost more than the call.
     #[inline(never)]
-    fn send_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool) {
+    fn send_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool, own: bool) -> bool {
         if self.len == 0 || self.held() {
-            return;
+            return false;
         }
         // One offer in the loop: a lender whose offer never finds the socket full (a link's) has
         // the offer inlined here, and the wait compiled out with it.
@@ -1569,14 +1592,22 @@ impl PlaceState {
             if self.keeps_refused {
                 self.held = true;
                 self.open = false;
-                return;
+                return false;
             }
             if !may_wait || io.ended() {
                 break offered;
             }
             let _ = io.wait_room(u64::MAX);
         };
+        let given_up = offered == PlaceOffer::Full;
+        #[cfg(all(feature = "link-loss-count", wz_data_send))]
+        if own && given_up {
+            self.messages = self.loss.answered(self.messages);
+        }
+        #[cfg(not(all(feature = "link-loss-count", wz_data_send)))]
+        let _ = own;
         self.settle(io, offered);
+        given_up
     }
 
     /// The batch of `lane`, whose frame holds `messages`, left (`sent`) or was given up: the
@@ -1637,10 +1668,11 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     ///
     /// Answers [`PushOutcome::Pushed`] once the message is written and its datagram sent, kept or
     /// left open in the window, [`PushOutcome::Lost`] where the link failed a datagram the push
-    /// handed it, [`PushOutcome::Congested`] where a kept
-    /// datagram still had no room within the message's wait, so nothing of it was written and no
-    /// number taken, and [`PushOutcome::Refused`] where its codec refused it, or it is past the
-    /// batch in a build that cuts no chain.
+    /// handed it, [`PushOutcome::Congested`] where a kept datagram still had no room within the
+    /// message's wait, so nothing of it was written and no number taken, or where the place gave
+    /// up the message's own datagram for want of room, its number spent, and
+    /// [`PushOutcome::Refused`] where its codec refused it, or it is past the batch in a build that
+    /// cuts no chain.
     ///
     /// # Errors
     ///
@@ -1765,20 +1797,21 @@ impl PlaceState {
     /// ring for the batches behind it (`BatchLend::offer_parked`), so the batches of a window
     /// leave together; a link with no room for it now leaves it to the send.
     #[cfg(any(wz_link_parks, test))]
-    fn park_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool) {
+    fn park_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool) -> bool {
         if self.len == 0 || self.held() {
-            return;
+            return false;
         }
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
-            return self.send_batch(io, may_wait);
+            return self.send_batch(io, may_wait, false);
         }
         let lane = self.lane();
         let offered = io.offer_parked_lent(self.len, lane.priority, lane.reliable);
         if offered == PlaceOffer::Full {
-            return self.send_batch(io, may_wait);
+            return self.send_batch(io, may_wait, false);
         }
         self.settle(io, offered);
+        false
     }
 
     /// The one body of the pushes: `message` written as `ride` says, within `deadline`, its
@@ -1841,13 +1874,13 @@ impl PlaceState {
         // batch the window filled may wait in its link's ring for the batches behind it.
         if self.len != 0 {
             #[cfg(any(wz_link_parks, test))]
-            if ride.in_window {
-                self.park_batch(io, may_wait);
+            let given_up = if ride.in_window {
+                self.park_batch(io, may_wait)
             } else {
-                self.send_batch(io, may_wait);
-            }
+                self.send_batch(io, may_wait, false)
+            };
             #[cfg(not(any(wz_link_parks, test)))]
-            self.send_batch(io, may_wait);
+            let given_up = self.send_batch(io, may_wait, false);
             // The message goes no further than the batch its link failed, whose loss is its answer:
             // written all the same, it would be answered as failed and reach the peer
             // (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -1860,7 +1893,9 @@ impl PlaceState {
                 }
                 return Ok(PushOutcome::Lost);
             }
-            if !self.room(io, &mut deadline) {
+            // Nor behind the batch its socket had no room for, given up: the message is not
+            // written, as zenoh-pico's is not behind the flush its socket refused.
+            if given_up || !self.room(io, &mut deadline) {
                 return Ok(PushOutcome::Congested);
             }
         }
@@ -1965,7 +2000,7 @@ impl PlaceState {
             WholeFrame::Handed { sent, len } => {
                 let _ = sns.mint(lane.priority, lane.reliable);
                 self.handed_whole(io, lane, sent, len);
-                Break(Ok(self.pushed(io)))
+                Break(Ok(self.pushed(io, false)))
             }
         }
     }
@@ -2119,8 +2154,8 @@ impl PlaceState {
             return Ok(PushOutcome::Congested);
         }
         let may_wait = deadline.ask().wait_us() > 0;
-        self.send_batch(io, may_wait);
-        if !self.room(io, &mut deadline) {
+        let given_up = self.send_batch(io, may_wait, false);
+        if given_up || !self.room(io, &mut deadline) {
             return Ok(PushOutcome::Congested);
         }
         let ask = if reserved {
@@ -2140,8 +2175,8 @@ impl PlaceState {
                 self.opened();
                 #[cfg(any(not(wz_ring_place), test))]
                 io.began();
-                self.send_batch(io, may_wait);
-                Ok(self.pushed(io))
+                let given_up = self.send_batch(io, may_wait, true);
+                Ok(self.pushed(io, given_up))
             }
             // A lean message is never cut: one past bytes that end before the batch does is the
             // lender's to answer, and one past the batch is refused.
@@ -2181,21 +2216,24 @@ impl PlaceState {
         in_window: bool,
         may_wait: bool,
     ) -> PushOutcome {
-        if express || !in_window || !io.keeps_open() {
-            self.send_batch(io, may_wait);
-        }
-        self.pushed(io)
+        let given_up =
+            (express || !in_window || !io.keeps_open()) && self.send_batch(io, may_wait, true);
+        self.pushed(io, given_up)
     }
 
     /// What the push that wrote its message and sent what was to leave answers: whether the link
     /// failed any of it, as zenoh-pico's send answers its link's write
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
-    /// A wire that tells no loss answers none, read off its type where the body is its own.
+    /// A wire that tells no loss answers none, read off its type where the body is its own. The
+    /// message's datagram the socket had no room for, which the place gave up (`given_up`), is
+    /// congested on any wire: what its link let go of for want of room is not answered sent.
     #[inline(always)]
-    fn pushed<I: PlaceIo + ?Sized>(&mut self, io: &I) -> PushOutcome {
+    fn pushed<I: PlaceIo + ?Sized>(&mut self, io: &I, given_up: bool) -> PushOutcome {
         if io.tells_loss() && self.take_lost() {
             PushOutcome::Lost
+        } else if given_up {
+            PushOutcome::Congested
         } else {
             PushOutcome::Pushed
         }
@@ -2490,11 +2528,25 @@ impl PlaceState {
             #[cfg(feature = "link-loss-count")]
             self.loss.fragment(span.first, span.more);
             let may_wait = deadline.ask().wait_us() > 0;
-            self.send_batch(io, may_wait);
-            // Nothing of a chain goes out behind a fragment of it its link lost: the receiver lets
-            // go of what it staged at the first number missing, and zenoh-pico's chain ends there
+            // Nothing of a chain goes out behind a fragment of it its link lost, or its socket had
+            // no room for and the place gave up: the receiver lets go of what it staged at the
+            // first number missing, and zenoh-pico's chain ends there
             // (`vendor/zenoh-pico/src/transport/common/tx.c` @
-            // `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+            // `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). One given up
+            // ends it as a chain cut for want of room does, its message its sender's drop, but
+            // with no stop: its number was taken, and the gap tells a member to let go. A chain
+            // none of which left is the caller's, as one that found no room for its first is.
+            if self.send_batch(io, may_wait, true) {
+                #[cfg(feature = "link-loss-detail")]
+                if !span.first && !probing {
+                    self.tell_cut(io, lane);
+                }
+                return Ok(if span.first || deadline.droppable() || probing {
+                    PushOutcome::Congested
+                } else {
+                    PushOutcome::ChainExpired
+                });
+            }
             if self.lost {
                 #[cfg(feature = "link-loss-count")]
                 if span.more {
@@ -2510,7 +2562,7 @@ impl PlaceState {
                 deadline.next_fragment();
             }
         }
-        Ok(self.pushed(io))
+        Ok(self.pushed(io, false))
     }
 
     /// The fragment `span` names of `message`, written into the empty batch on `lane`: the
@@ -2568,16 +2620,30 @@ impl PlaceState {
         lost: bool,
     ) {
         #[cfg(feature = "link-loss-detail")]
-        if lost && self.loss.data != 0 {
+        if lost {
+            self.tell_cut(io, lane);
+        }
+        #[cfg(feature = "tx-fragment-credit")]
+        self.owe_stop(io, sns, lane, sn);
+        let _ = (&self, io, sns, lane, sn, lost);
+    }
+
+    /// The chain being sent on `lane` was cut with some of it gone: its message, where it is data,
+    /// is data a frame had taken and the place lost, though its sender counts its drop.
+    #[cfg(all(
+        feature = "link-loss-detail",
+        feature = "transport-fragmentation",
+        any(feature = "transport-tx-lend", feature = "alloc"),
+        wz_data_send
+    ))]
+    fn tell_cut<I: PlaceIo + ?Sized>(&self, io: &I, lane: Lane) {
+        if self.loss.data != 0 {
             let cut = LostMessages {
                 all: 0,
                 framed_data: 1,
             };
             io.lost_messages(cut, lane.priority, lane.reliable);
         }
-        #[cfg(feature = "tx-fragment-credit")]
-        self.owe_stop(io, sns, lane, sn);
-        let _ = (&self, io, sns, lane, sn, lost);
     }
 
     /// The stop fragment at `sn` of a chain cut on `lane` (the `0x3 Drop` marker), which tells a
@@ -2649,7 +2715,7 @@ impl PlaceState {
                 self.open = false;
                 #[cfg(any(not(wz_ring_place), test))]
                 io.began();
-                self.send_batch(io, false);
+                let _ = self.send_batch(io, false, false);
                 true
             }
             Err(_) => {
@@ -3242,9 +3308,9 @@ mod tests {
     }
 
     /// Without the hold, a datagram the full socket refuses is waited on until it leaves, where
-    /// its message may wait; one whose message may not wait is given up, its number spent.
-    /// Turned red by a datagram kept without the hold, or one waited on by a message that may not
-    /// wait.
+    /// its message may wait; one whose message may not wait is given up, its number spent, and its
+    /// push answered congested. Turned red by a datagram kept without the hold, one waited on by a
+    /// message that may not wait, or one given up answered pushed.
     #[test]
     fn without_the_hold_a_full_socket_is_waited_on_or_given_up() {
         let socket = Socket::with_room(0);
@@ -3260,7 +3326,7 @@ mod tests {
 
         assert_eq!(
             push(&mut place, &socket, message(false, true), b"b"),
-            PushOutcome::Pushed
+            PushOutcome::Congested
         );
         assert_eq!(
             socket.waits.get(),
@@ -3385,8 +3451,8 @@ mod tests {
         let mut gives_up = place(64, false);
         assert_eq!(
             push(&mut gives_up, &full, message(false, true), b"a"),
-            PushOutcome::Pushed,
-            "CONTROL: given up for want of room"
+            PushOutcome::Congested,
+            "given up for want of room, which is no loss"
         );
         assert_eq!(full.given_up.get(), 1);
     }
@@ -3532,7 +3598,7 @@ mod tests {
                 &b as &dyn WireWrite,
                 &no_wait
             ),
-            Ok(PushOutcome::Pushed)
+            Ok(PushOutcome::Congested)
         );
         assert_eq!((socket.waits.get(), socket.given_up.get()), (0, 1));
         assert_eq!(
@@ -5481,7 +5547,7 @@ mod tests {
         let mut gives_up = SendPlace::new(Lender::new(true), limits(64), false);
         assert_eq!(
             push(&mut gives_up, &socket, message(false, true), b"c"),
-            PushOutcome::Pushed
+            PushOutcome::Congested
         );
         assert_eq!(socket.given_up.get(), 1);
         assert_eq!(
@@ -5493,6 +5559,40 @@ mod tests {
             (1, 1, false),
             "the datagram given up let the bytes go"
         );
+    }
+
+    /// A datagram the socket has no room for, on a place that keeps none, is given up where its
+    /// message may not wait for the socket (a droppable one, which waits nothing here), and the push
+    /// that handed it answers congested: what the link let go of is not answered sent, as
+    /// zenoh-pico's send answers the write its socket refused
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+    /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`). Turned red by a
+    /// given-up datagram answered pushed (`PlaceState::pushed`).
+    #[test]
+    fn a_datagram_given_up_for_room_answers_its_push_congested() {
+        let socket = Socket::with_room(1);
+        let mut place = SendPlace::new(OwnBatch::new(vec![0; 256]), limits(24), false);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"a"),
+            PushOutcome::Pushed,
+            "CONTROL: the socket had room"
+        );
+        assert_eq!(
+            push(&mut place, &socket, message(true, true), b"b"),
+            PushOutcome::Congested
+        );
+        assert_eq!(
+            socket.given_up.get(),
+            1,
+            "CONTROL: the socket refused it and it was given up"
+        );
+        socket.room.set(1);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"c"),
+            PushOutcome::Pushed,
+            "the next message leaves"
+        );
+        assert_eq!(socket.seen().len(), 2, "the first and the third left");
     }
 
     /// A new frame asks its link for room before it is numbered: a link with no room leaves the
@@ -6049,6 +6149,156 @@ mod tests {
             (socket.lost.get(), socket.framed_data_lost.get()),
             (1, 1),
             "a chain one of whose fragments was lost"
+        );
+    }
+
+    /// A batch given up for want of room loses every message its frame held but the one whose
+    /// push it answers congested, which is that push's sender's to count as dropped; one its link
+    /// failed loses that message too, its push answered lost. The CONTROL is the failed batch.
+    /// Turned red by a given-up batch whose answered message the place counts lost as well
+    /// (`BatchLoss::answered`), or one whose other messages it leaves out.
+    #[cfg(feature = "link-loss-count")]
+    #[test]
+    fn lost_messages_of_a_batch_given_up_for_room_leave_out_its_answered_one() {
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        let express = PlaceMessage {
+            express: true,
+            ..message(true, true)
+        };
+        for (fails, answer, lost) in [
+            (true, PushOutcome::Lost, 3),
+            (false, PushOutcome::Congested, 2),
+        ] {
+            let socket = Socket::with_room(8);
+            let mut window = place(64, false);
+            for bytes in [b"a", b"b"] {
+                assert_eq!(
+                    ride(&mut window, &socket, message(true, true), bytes, windowed),
+                    Ok(PushOutcome::Pushed)
+                );
+            }
+            if fails {
+                socket.fail.set(true);
+            } else {
+                socket.room.set(0);
+            }
+            assert_eq!(
+                ride(&mut window, &socket, express, b"c", windowed),
+                Ok(answer),
+                "the push that sent the batch (failed: {fails})"
+            );
+            assert_eq!(socket.given_up.get(), 1, "one datagram (failed: {fails})");
+            assert_eq!(socket.lost.get(), lost, "failed: {fails}");
+            #[cfg(feature = "link-loss-detail")]
+            assert_eq!(
+                socket.framed_data_lost.get(),
+                lost,
+                "each of them data (failed: {fails})"
+            );
+        }
+        let socket = Socket::with_room(0);
+        let mut place = place(64, false);
+        assert_eq!(
+            push(&mut place, &socket, message(true, true), b"a"),
+            PushOutcome::Congested
+        );
+        assert_eq!(
+            (socket.given_up.get(), socket.lost.get()),
+            (1, 0),
+            "a frame of its one message"
+        );
+    }
+
+    /// A chain whose fragment the socket has no room for, on a place that keeps none and with no
+    /// wait for it, ends there, nothing after that fragment offered, and its push answers as a
+    /// chain cut for want of room does: congested where nothing of it left, or where it is a
+    /// droppable message's or a probe's, and expired where a blocking message's chain left in
+    /// part. Its message is its sender's drop, which the place counts lost nowhere, and data a
+    /// frame took where some of it left and it is not a probe's. The CONTROL is the same chain on
+    /// a socket with room. Turned red by a chain written on behind its given-up fragment, one
+    /// answered pushed (`PlaceState::chain`), its message counted lost by the place
+    /// (`BatchLoss::answered`), or a wait for the socket where the message has none.
+    #[cfg(feature = "transport-fragmentation")]
+    #[test]
+    fn a_chain_given_up_for_room_ends_there_and_answers_as_cut() {
+        const LONG: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ";
+        let at_once = TxQueueConf {
+            wait_before_drop_us: 0,
+            max_wait_before_drop_fragments_us: 0,
+            wait_before_close_us: 0,
+            ..waits(0)
+        };
+        let send = |room: usize, message: PlaceMessage, deadline: PushDeadline| {
+            let socket = Socket::with_room(room);
+            // A wait would free room, so one made shows as a chain that left.
+            socket.frees.set(1);
+            let mut place = place(24, false);
+            let pushed = place.push_riding(
+                &socket,
+                message,
+                &body(LONG) as &dyn WireWrite,
+                ALONE,
+                deadline,
+            );
+            assert_eq!(socket.waits.get(), 0, "nothing waited for the socket");
+            #[cfg(feature = "link-loss-count")]
+            let lost = socket.lost.get();
+            #[cfg(not(feature = "link-loss-count"))]
+            let lost = 0;
+            #[cfg(feature = "link-loss-detail")]
+            let framed = socket.framed_data_lost.get();
+            #[cfg(not(feature = "link-loss-detail"))]
+            let framed = 0;
+            (
+                pushed,
+                socket.seen().len(),
+                socket.given_up.get(),
+                lost,
+                framed,
+            )
+        };
+        let droppable = || PushDeadline::new(true, &at_once);
+        let blocking = || PushDeadline::new(false, &at_once);
+        let (pushed, fragments, given_up, _, _) = send(16, message(true, true), droppable());
+        assert_eq!(
+            (pushed, given_up),
+            (Ok(PushOutcome::Pushed), 0),
+            "CONTROL: a socket with room"
+        );
+        assert!(fragments > 2, "a chain: {fragments}");
+        let part = u32::from(cfg!(feature = "link-loss-detail"));
+        assert_eq!(
+            send(0, message(true, true), droppable()),
+            (Ok(PushOutcome::Congested), 0, 1, 0, 0),
+            "a droppable chain given up at its first fragment"
+        );
+        assert_eq!(
+            send(0, message(true, false), blocking()),
+            (Ok(PushOutcome::Congested), 0, 1, 0, 0),
+            "a blocking chain given up at its first fragment"
+        );
+        assert_eq!(
+            send(1, message(true, true), droppable()),
+            (Ok(PushOutcome::Congested), 1, 1, 0, part),
+            "a droppable chain given up past its first fragment"
+        );
+        assert_eq!(
+            send(1, message(true, false), blocking()),
+            (Ok(PushOutcome::ChainExpired), 1, 1, 0, part),
+            "a blocking chain given up past its first fragment"
+        );
+        #[cfg(feature = "alloc")]
+        assert_eq!(
+            send(
+                1,
+                message(true, false),
+                PushDeadline::probe(false, &at_once)
+            ),
+            (Ok(PushOutcome::Congested), 1, 1, 0, 0),
+            "a probe's chain, its message its caller's"
         );
     }
 }
