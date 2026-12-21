@@ -18788,9 +18788,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(to.as_of());
         let made = pass(false, None, &mut no_room);
-        self.until_room(to.as_of(), wait, (made, no_room), &mut pass, |_| {
-            Err(FanoutError::NoRoom)
-        })
+        self.until_room(
+            to.as_of(),
+            wait,
+            (made, no_room),
+            room_wait::EachPass::new(&mut pass),
+            |_| Err(FanoutError::NoRoom),
+        )
     }
 
     /// The request `send` of a get written to each face of `to` once the take that decided it is
@@ -18919,7 +18923,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(to.as_of());
         pass(false, None, &mut no_room);
-        self.until_room(to.as_of(), &wait, ((), no_room), &mut pass, |()| ());
+        self.until_room(
+            to.as_of(),
+            &wait,
+            ((), no_room),
+            room_wait::EachPass::new(&mut pass),
+            |()| (),
+        );
     }
 
     /// The request `send` of a get, as the take's own pass sent it (`RequestNow`) in the one-lock
@@ -18941,7 +18951,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             to.as_of(),
             wait,
             ((), *to),
-            &mut |spent, again, no_room| {
+            room_wait::EachPass::new(&mut |spent, again, no_room| {
                 let fan = Fan {
                     how: if spent {
                         wz_session_core::face_send::FaceSend::Spent
@@ -18958,7 +18968,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wait: Some(wait),
                 };
                 self.request_pass(&leg, fan, again.map_or(to, Again::faces));
-            },
+            }),
             |()| (),
         );
     }

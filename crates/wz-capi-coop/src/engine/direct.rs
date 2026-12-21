@@ -15598,7 +15598,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
-        self.until_room(0, &SendWait::of(false), ((), no_room), &mut pass, |()| ());
+        self.until_room(
+            0,
+            &SendWait::of(false),
+            ((), no_room),
+            super::room_wait::EachPass::new(&mut pass),
+            |()| (),
+        );
     }
 
     /// One pass of `Self::write_plan`, `pass`: write the plan's legs until each is written or
@@ -16947,10 +16953,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(0, &wait, (made, no_room), &mut pass, |_| {
-            self.count_unsent_drop();
-            Err(FanoutError::NoRoom)
-        })
+        self.until_room(
+            0,
+            &wait,
+            (made, no_room),
+            super::room_wait::EachPass::new(&mut pass),
+            |_| {
+                self.count_unsent_drop();
+                Err(FanoutError::NoRoom)
+            },
+        )
     }
 
     /// `put` on the dial role's face, the one face of a session one thread runs, under a hold of

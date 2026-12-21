@@ -47,6 +47,16 @@ wz_session_core::thin_fn_mut! {
     struct LaterPass: FnMut(spent: bool, again: &Again, no_room: &mut DroppedOn);
 }
 
+// The pass a caller of `Session::until_room` hands it: one body for its passes after the first,
+// with no second copy behind a vtable's `call_once`.
+#[cfg(all(wz_send_waits, not(wz_one_link)))]
+wz_session_core::thin_fn_mut! {
+    /// A pass of a send that waits for its links' room ([`Session::until_room`]): whether the wait
+    /// is spent, the faces of the passes before it (`None` on the first), and the set it puts the
+    /// faces that had no room in; what it came to.
+    pub(super) struct EachPass<O>: FnMut(spent: bool, again: Option<&Again>, no_room: &mut DroppedOn) -> O;
+}
+
 /// What the links of a send that waits for room name to wait on, those that owe their stack
 /// bytes: the first of them where other threads send and a look is a tick, each of them where
 /// none does (`Session::look_for_room`).
@@ -523,16 +533,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `first` is the send's first pass, made by its caller with no wait (`again` `None`): what
     /// it came to and the faces it found no room on, which the passes here go on from. The caller
     /// makes it so a send its links took at once runs no pass behind a callback. `pass` is the
-    /// same pass, handed as `dyn` so the later passes are one body in the image. A caller whose
-    /// first pass is on the path of every put hands a closure that calls its pass instead, so the
-    /// first call inlines the pass rather than calling the body the `dyn` made of it.
+    /// same pass, handed thin so the later passes are one body in the image. A caller whose first
+    /// pass is on the path of every put hands a closure that calls its pass instead, so the first
+    /// call inlines the pass rather than calling the body the callback made of it.
     #[cfg(all(wz_send_waits, not(wz_one_link)))]
     pub(super) fn until_room<O>(
         &self,
         mark: u64,
         wait: &SendWait,
         first: (O, DroppedOn),
-        pass: &mut dyn FnMut(bool, Option<&Again>, &mut DroppedOn) -> O,
+        mut pass: EachPass<'_, O>,
         to_reader: impl FnOnce(O) -> O,
     ) -> O {
         let (mut out, no_room) = first;
@@ -546,7 +556,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait,
             no_room,
             LaterPass::new(&mut |spent, again, no_room| {
-                out = pass(spent, Some(again), no_room);
+                out = pass.call(spent, Some(again), no_room);
             }),
         );
         match ended {
@@ -746,7 +756,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             waited.as_of(),
             &SendWait::of(false),
             ((), no_room),
-            &mut pass,
+            EachPass::new(&mut pass),
             |out| out,
         );
     }
@@ -908,7 +918,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         pass(false, None, &mut no_room);
-        self.until_room(0, &wait, ((), no_room), &mut pass, |()| ());
+        self.until_room(0, &wait, ((), no_room), EachPass::new(&mut pass), |()| ());
         after.unwrap_or(0)
     }
 

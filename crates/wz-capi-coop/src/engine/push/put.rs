@@ -467,16 +467,16 @@ pub(in crate::engine) enum PutFacts<'p> {
     Options(&'p PublishOptions<'p>),
 }
 
-/// What every pass of a put's legs sent with nothing held reads (`Session::legs_unheld`), and
-/// what the last leg that failed came to.
+/// What every pass of a put's legs sent with nothing held reads (`Session::legs_unheld`), held by
+/// value: the first pass reads it where it was made, and only the passes after it hold it.
 #[cfg(wz_face_places)]
+#[derive(Clone, Copy)]
 struct UnheldLegs<'l, 'a> {
     leg: &'l LinkLeg<'a>,
     reached: &'l DroppedOn,
     wait: &'l SendWait,
     sender: u64,
     droppable: bool,
-    outcome: Result<usize, FanoutError>,
 }
 
 /// One put as each of the session's links is sent it ([`Session::send_on_links`]): the key as
@@ -3096,28 +3096,52 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reached: &DroppedOn,
         wait: &SendWait,
     ) -> Result<usize, FanoutError> {
-        let mut legs = UnheldLegs {
+        let legs = UnheldLegs {
             leg,
             reached,
             wait,
             sender: self.chain_sender(),
             droppable: wait.droppable(),
-            outcome: Ok(0),
         };
+        // Under `every-face` the first pass of a put that may be dropped judges every face
+        // before any is sent, the first by the try its own leg is sent under
+        // (`Self::held_past_first`), and sends to none where one drops it. Once none does,
+        // each further face's place is waited for, so no face drops it behind a sender that
+        // took a place since. Only a first pass judges so, and the passes after it never do.
+        #[cfg(wz_drops_whole)]
+        let whole = legs.droppable && self.drops_whole();
+        #[cfg(wz_drops_whole)]
+        if whole {
+            if let Some(told) = self.held_past_first(reached) {
+                return if told {
+                    Err(FanoutError::HeldConduit)
+                } else {
+                    Ok(0)
+                };
+            }
+            #[cfg(all(test, feature = "std"))]
+            self.judged_whole();
+        }
+        #[cfg(not(wz_drops_whole))]
+        let whole = false;
         // The first pass is the put's own call, its body inlined here: a put whose every face took
         // it, the most of them, waits for nothing and goes through no pass of the wait. The wait is
         // handed a closure of its own that calls the pass, so the pass is no body apart that the
         // first call would call too, on the path of every put.
         let mut no_room = DroppedOn::none(reached.as_of());
-        let first = self.unheld_pass(&mut legs, false, None, &mut no_room);
+        let first = self.unheld_pass(legs, Ok(0), false, None, whole, &mut no_room);
         if no_room.is_empty() {
             return first;
         }
+        let mut kept = first;
         self.until_room(
             reached.as_of(),
             wait,
             (first, no_room),
-            &mut |spent, again, no_room| self.unheld_pass(&mut legs, spent, again, no_room),
+            crate::engine::room_wait::EachPass::new(&mut |spent, again, no_room| {
+                kept = self.unheld_pass(legs, kept, spent, again, false, no_room);
+                kept
+            }),
             |_| {
                 self.count_unsent_drop();
                 Err(FanoutError::NoRoom)
@@ -3126,15 +3150,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// A pass of [`Self::legs_unheld`] over the faces `legs` reached, those of `again` after the
-    /// first, the faces with no room put in `no_room`: what the last leg that failed came to,
-    /// kept in `legs`, else `Ok(0)`.
+    /// first, the faces with no room put in `no_room`, a first pass judged `whole` where so: what
+    /// the last leg that failed came to, of this pass or of those before it (`outcome`), else
+    /// `Ok(0)`.
     #[cfg(wz_face_places)]
     #[inline(always)]
     fn unheld_pass(
         &self,
-        legs: &mut UnheldLegs<'_, '_>,
+        legs: UnheldLegs<'_, '_>,
+        outcome: Result<usize, FanoutError>,
         spent: bool,
         again: Option<&Again>,
+        whole: bool,
         no_room: &mut DroppedOn,
     ) -> Result<usize, FanoutError> {
         let (leg, wait, sender) = (legs.leg, legs.wait, legs.sender);
@@ -3175,27 +3202,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::on_face_legs`); a pass after it is of a put that waits, as a blocking
         // one's is, and takes the place as one does.
         let first_droppable = legs.droppable && again.is_none();
-        // Under `every-face` the first pass of a put that may be dropped judges every face
-        // before any is sent, the first by the try its own leg is sent under
-        // (`Self::held_past_first`), and sends to none where one drops it. Once none does,
-        // each further face's place is waited for, so no face drops it behind a sender that
-        // took a place since.
-        #[cfg(wz_drops_whole)]
-        let whole = first_droppable && self.drops_whole();
-        #[cfg(wz_drops_whole)]
-        if whole {
-            if let Some(told) = self.held_past_first(legs.reached) {
-                return if told {
-                    Err(FanoutError::HeldConduit)
-                } else {
-                    legs.outcome
-                };
-            }
-            #[cfg(all(test, feature = "std"))]
-            self.judged_whole();
-        }
-        #[cfg(not(wz_drops_whole))]
-        let whole = false;
         let pass = self.walk_lent_legs(
             first_droppable,
             whole,
@@ -3204,9 +3210,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             &mut on,
         );
         if pass.is_err() {
-            legs.outcome = pass;
+            pass
+        } else {
+            outcome
         }
-        legs.outcome
     }
 
     /// What a test set to run once every face was found to take a put and none was sent it yet
@@ -3521,7 +3528,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             reached.as_of(),
             wait,
             begun,
-            &mut |spent, again, no_room| {
+            crate::engine::room_wait::EachPass::new(&mut |spent, again, no_room| {
                 let pass = PromisedPass {
                     wait,
                     first: false,
@@ -3533,7 +3540,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     outcome = sent;
                 }
                 outcome
-            },
+            }),
             |out| out,
         )
     }
@@ -3633,10 +3640,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(reached.as_of());
         let made = pass(false, None, &mut no_room);
-        self.until_room(reached.as_of(), &wait, (made, no_room), &mut pass, |_| {
-            self.count_unsent_drop();
-            NodesPass::Ended(Err(FanoutError::NoRoom))
-        })
+        self.until_room(
+            reached.as_of(),
+            &wait,
+            (made, no_room),
+            crate::engine::room_wait::EachPass::new(&mut pass),
+            |_| {
+                self.count_unsent_drop();
+                NodesPass::Ended(Err(FanoutError::NoRoom))
+            },
+        )
     }
 
     /// Whether a droppable put addressed to a set of nodes is dropped on every face before any is
@@ -3924,7 +3937,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             0,
             wait,
             begun,
-            &mut |spent, again, no_room| {
+            crate::engine::room_wait::EachPass::new(&mut |spent, again, no_room| {
                 let Some(core) = self.live_to_send() else {
                     return outcome;
                 };
@@ -3952,7 +3965,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.send_handed(&mut core.0);
                 drop(publishing);
                 outcome
-            },
+            }),
             |out| out,
         )
     }
@@ -4082,10 +4095,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(0, &wait, (made, no_room), &mut pass, |_| {
-            self.count_unsent_drop();
-            NodesPass::Ended(Err(FanoutError::NoRoom))
-        })
+        self.until_room(
+            0,
+            &wait,
+            (made, no_room),
+            crate::engine::room_wait::EachPass::new(&mut pass),
+            |_| {
+                self.count_unsent_drop();
+                NodesPass::Ended(Err(FanoutError::NoRoom))
+            },
+        )
     }
 
     /// The faces' legs of a put that states the admission retry `retry` where every face is sent
@@ -4452,10 +4471,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut no_room = DroppedOn::none(0);
         let made = pass(false, None, &mut no_room);
-        self.until_room(0, wait, (made, no_room), &mut pass, |_| {
-            self.count_unsent_drop();
-            Err(FanoutError::NoRoom)
-        })
+        self.until_room(
+            0,
+            wait,
+            (made, no_room),
+            crate::engine::room_wait::EachPass::new(&mut pass),
+            |_| {
+                self.count_unsent_drop();
+                Err(FanoutError::NoRoom)
+            },
+        )
     }
 
     /// Send `put` under the hold `core` its caller took, where every send ends in its call: one
