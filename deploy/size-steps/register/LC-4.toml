@@ -5,7 +5,7 @@ status = "not-started"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "link-pick-1221"
-# Estimated: -100 to -150 Ir a put (note 7). Made in one step with ONE-put, whose deletes
+# Estimated: -120 to -160 Ir a put (note 7). Made in one step with ONE-put, whose deletes
 # go with these (note 9).
 # The bytes are a guess until the completion table of note 8.
 estimate = [0, 400]

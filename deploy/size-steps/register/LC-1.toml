@@ -5,7 +5,7 @@ status = "not-started"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "link-pick-1221"
-# Estimated: -60 to -100 Ir a message, every kind (note 7).
+# Estimated: -40 to -60 Ir a message, every kind (note 7).
 # The bytes are a guess until the completion table of note 8.
 estimate = [100, 500]
 deletes = ["the per-message reads of negotiated_tx_limits_for and max_reassembly_bytes", "FrameEmit's mtu, sn_mask and max_reassembly_bytes", "the calls of frame_by and on_ring in TxRoute::write", "conduit_priority"]
