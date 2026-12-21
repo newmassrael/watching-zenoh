@@ -1,7 +1,7 @@
 # rx-per-message: one received Push, from the socket to the callback, against zenoh-pico
 
 Kind: structural replacement `rx-per-message`, step 0 (this note; no code); its steps are RX-1 (step 1),
-RX-4 (step 2), RX-3, RX-5 and RX-6, RX-2 withdrawn (section 4.2). Lane: `decl` (worktree
+RX-4 (step 2), RX-5'a (step 3), RX-3, RX-5 and RX-6, RX-2 withdrawn (section 4.2). Lane: `decl` (worktree
 `decl-lost-w`). Register row: `deploy/size-steps/register/rx-per-message.toml`.
 
 The multi-threaded pico C library loses most of its CPU per message on the receive side. This note
@@ -202,6 +202,37 @@ folded into it. In the twin these bodies read a key's first Push on its link alo
 the step is for the forms without `push-runs`.
 
 Deletes: named on the measurement of such a form.
+
+### 4.5' RX-5': the hand-out of a repeat against zenoh-pico's `_z_trigger_push`
+
+zenoh-pico makes the sample once and calls each subscription's callback with its address
+(`vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`), with no mark
+of the calling thread; the match's count is raised and dropped around the calls. The twin's reading
+of what `DirectSink::walk_lent` spends on one repeat besides the callback itself, by size:
+
+| what | Ir per message | where |
+|---|---|---|
+| the C sample: the marshal (`SampleMarshal::viewing`, out of line), its cell (`write_cell`), the stretch's closure | about 85 | `marshal_samples`, pubsub.rs:1180; its closure 59 of its own |
+| the call begun and ended on the row, once a frame | about 60 | `begin_repeat` 53, `Counter::finish` (row_callback.rs:162) |
+| the sample written from the one kept | 40 | repeated_push.rs:134 |
+| the mark of the thread inside a callback, which nothing reads without `supervision` | 33 | `InCallback::run_thin`, ffi.rs |
+| the delivery's own mark (`Deliveries::hand`): the let-go a callback defers waits on it | about 20 | deliveries.rs:465, :855 |
+
+Steps, the deletable first:
+
+- RX-5'a: the thread is marked around a callback only where `supervision` is built, the mark's
+  one asker (a hook replaced from inside a callback is refused); `zext_interface_run_in_callback`
+  marks as the callbacks do. Deletes, in every build without `supervision`, the mark's two forms
+  (`thread_set_depth`, `one_thread_depth`), `run_thin` and its thin body (`CallbackBody`), and
+  per callback a read of the thread's word, a compare-and-swap and a store.
+- RX-5'b: the Push kept keeps what a plain Put says beside its key and payload (its reliability,
+  QoS and the build's flags of it), not a whole sample: the sample of a repeat is written once from
+  those, and each kept Push holds a sample's room less.
+- RX-5'c: the call on a row begun once for the repeats of a lend, not of a frame, read on the
+  measurement of RX-5'a and RX-5'b.
+
+The marshal and its cell stay (section 6); the delivery's mark stays, as the let-go a callback
+defers is run at its end.
 
 ### 4.6 RX-6: the pin walks the rows the plan names
 
