@@ -1,9 +1,6 @@
 # A dropped message is answered as dropped, not as sent
 
-Status: design, not implemented (2026-12-10). Follows the send-lock form's get fix on branch
-`nr-tests-1209b` (a get's request written after the take, waiting for room as a put does). Stage
-order decided with the coordinator: this comes after that fix, the compile fix of the send-lock
-form's tests and the attribution of the whole-node silence (section 5).
+Status: design, not implemented.
 
 ## 1. The defect
 

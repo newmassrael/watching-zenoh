@@ -1,8 +1,8 @@
 # E2: one read turn over due rows, measured
 
-Status: design, 2026-12-06. Owner of the steps: the E-lane (E1, E2, G1 of the API twin's size steps).
+Status: E2a and E2b built, E2c not taken, E2d stepped in `e2d-face-site-steps.md`.
 Read against the debug build of the API twin `pico-api-coop-nostd` (t1al-1205, `capability-cost`,
-with `.debug_line` and `.debug_info`), which carries the same bodies as the shipped twin at the
+with `.debug_line` and `.debug_info`), which carries the same bodies as the stripped twin at the
 same sizes (`session_turn` 7,989, `SessionState::look` 5,940 in both).
 
 ## 1. How the bytes were read
