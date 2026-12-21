@@ -312,6 +312,29 @@ mod tests {
         assert_eq!(Held::with(&value, |count| *count), 5);
     }
 
+    /// A thread may hold more locks than the check's bound: a read that leads a pass keeps the read
+    /// slot of each face it claims. A take under all of them passes, and every mark is let go of
+    /// with its hold. Turned red by a check that counts a bounded number of a thread's locks,
+    /// which fails the take past the bound (and again in the unwind, an abort).
+    #[test]
+    fn a_thread_holds_more_locks_than_its_list_keeps_near() {
+        let locks = [0_u8; 3 * super::MOST_HELD];
+        let value = Held::wrap(0);
+        {
+            let _marks: std::vec::Vec<RankHeld> = locks
+                .iter()
+                .map(|lock| RankHeld::tried(HoldRank::Session).naming(lock))
+                .collect();
+            Held::with(&value, |count| *count += 1);
+        }
+        assert_eq!(
+            super::HELD.with(|held| held.get().1),
+            0,
+            "every mark let go of"
+        );
+        assert_eq!(Held::with(&value, |count| *count), 1);
+    }
+
     /// The check across threads that take a value one after another, each joined before the next
     /// starts, on the model checker's threads.
     #[cfg(feature = "model")]
