@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The session's control plane as one body over values (`docs/design/control-plane-one-body.md`).
+//! The session's control plane as one body over values (`docs/design/control-plane-non-generic.md`).
 //!
 //! What the session decides to tell its peers is written here over no link stack, clock source or
 //! callback of an ABI: this crate is built against the session core alone, so it cannot name one,

@@ -1,10 +1,11 @@
-# The multicast round trip on Windows (lane mcast-win-1202)
+# The multicast round trip on Windows
 
-Status: reading and first step, 2026-12-02, on `012d86a82d` (origin/main, R1 to R6 of
-`multicast-rtt.md` in). Scope: the multicast `rtt` cells of the Windows x64 matrix the main session
-ran on the release DLL of `6c7c1fb1e1` (3 repetitions, perf.json of 2026-12-01 19:19), where arm W
-is behind zenoh-pico by about 2 us in a round trip of about 265 us. Nothing here was measured on
-Windows by this lane: the figures are the main session's run, the rest is read from the code.
+Status: reference, 2026-12-02.
+
+Read on `012d86a82d` (R1 to R6 of `multicast-rtt.md` in). Scope: the multicast `rtt` cells of the Windows x64 matrix the main session
+ran on the Windows DLL of `6c7c1fb1e1` (3 repetitions, perf.json of 2026-12-01 19:19), where arm W
+is behind zenoh-pico by about 2 us in a round trip of about 265 us. The figures are the main
+session's run; the rest is read from the code.
 
 ## 1. Readings
 
@@ -24,13 +25,13 @@ side's CPU is the same in both arms; the pong side's is 3 to 5 percent above, us
 system time (`cpu_sys_s_server` 3.1 against 3.1, `cpu_user_s_server` 2.8 against 2.7 at 8 B).
 
 **Arm W is not zenoh-pico's preset on this run.** The record says `wz_preset: null` and
-`wz_package.profile: host-peer-ext`: the package carries 59 features, among them `advanced`,
+`wz_package.profile: host-peer-ext`: the build carries 59 features, among them `advanced`,
 `connectivity`, `time-base`, `remote-declaration-watch`, `interest-future`, `e2e-receiver`,
 `e2e-sender`, `switch-doors`, `message-catalog` and `config-policy`, which zenoh-pico's default
 build has no counterpart of. The Linux matrix measures the preset (`docs/pico-perf-matrix.md`
-section 1), and `docs/pico-perf-matrix.md` section 6 names the package that is the preset on
-Windows: `pico_windows_package.py --build OUT --preset zenoh-pico`. A ratio of this run charges wz
-for code zenoh-pico leaves out, which is the same order as the gap.
+section 1), and `docs/pico-perf-matrix.md` section 6 names the build that is the preset on
+Windows: `pico_windows_package.py --build OUT --preset zenoh-pico`. The preset's own reading
+(`multicast-rtt-windows-2.md` section 1) loses by as much, so the feature set is not the gap.
 
 ## 2. What each arm does a datagram on Windows
 
@@ -76,7 +77,7 @@ slept to its bound with a datagram queued; set by a datagram that came before th
 ended, and reset only by a read of a socket that is associated (`SocketEvent::before_read`), it
 ended every wait at once. A session reaches that wait when the read stops waiting in the group's
 receive: a second link (a dial, a listener's connection), a port to ask, or a clock the program
-moves (`Core::wake_left_to_groups`). Before R1 no read of the shipped build waited in a group's
+moves (`Core::wake_left_to_groups`). Before R1 no read of the built library waited in a group's
 receive on Windows, as the wake was always beside the group's input, so R1 made it reachable.
 POSIX names a descriptor, which a blocking receive leaves as it is: nothing to put back there.
 
@@ -85,15 +86,12 @@ POSIX names a descriptor, which a blocking receive leaves as it is: nothing to p
 | step | change | expected effect | decided by |
 |---|---|---|---|
 | **W1** (made) | a read that waited in a group's receive owes the groups' inputs to the next wait over the session's links (`CoopEngine::groups_rest_owed`); the read that makes such a wait pays it first (`CoopEngine::rest_groups_on_their_input`): each group's half names its input again (`GroupReceive::rest_input_wait`, `MulticastSocket::rest_input_wait`), which on Winsock associates the event anew (`SocketEvent::select_again`), sets it at once where a datagram is queued and makes the socket non-blocking; the next receive that waits ends the association again | correctness: a group's datagram ends a wait over several links on Windows again. No change of a round trip, whose reads wait in the receive: the debt is paid only where the kind of wait changes, so a group-only session pays nothing | the tests below |
-| W2 | arm the receive timeout again no finer than the host's receive timeout can keep it: on Windows the timer resolution, read at the join (`NtQueryTimerResolution`'s current value, or `GetSystemTimeAdjustment`'s increment), instead of the 1 ms of `RECEIVE_TIMEOUT_SLACK_MS` | one `setsockopt` every timer tick of a read instead of every 2 ms: at 15.6 ms, about 7 times fewer; at 1 ms, none fewer | an ETW count of `setsockopt` a round trip on the pong side; made only if it is more than about one in ten round trips and the preset package still loses |
-| W3 | if the preset package still loses: the pong side's user time split by the per-message cost of each feature the package adds, read on Linux with `subprofile` and `opprofile` over a build of that feature list | names which feature's per-message work is the gap | the run of section 5 |
+| W2 | arm the receive timeout again no finer than the host's receive timeout can keep it: on Windows the timer resolution, read at the join (`NtQueryTimerResolution`'s current value, or `GetSystemTimeAdjustment`'s increment), instead of the 1 ms of `RECEIVE_TIMEOUT_SLACK_MS` | one `setsockopt` every timer tick of a read instead of every 2 ms: at 15.6 ms, about 7 times fewer; at 1 ms, none fewer | an ETW count of `setsockopt` a round trip on the pong side; made only if it is more than about one in ten round trips and the preset build still loses; read again in `multicast-rtt-windows-2.md` section 3 |
+| W3 | the pong side's user time split by the per-message cost of each feature the build adds | names which feature's per-message work is the gap | dropped: the preset build loses by as much (`multicast-rtt-windows-2.md` section 1) |
 
 ## 5. What the main session runs
 
-1. The Windows matrix on the preset package, which is what the Linux matrix and `reference.json`
-   compare: `pico_windows_package.py --build OUT --preset zenoh-pico`, then the same
-   `perf_matrix.ps1` run with `-Transports multicast -Workloads rtt`. A gap that goes there is the
-   feature set's, and section 1's cells are not the preset's.
+1. The Windows matrix on the preset build: run, `multicast-rtt-windows-2.md` section 1.
 2. The Windows tests of `wz-runtime-posix` with `host-multicast`, among them
    `windows::net::tests::a_socket_whose_receive_waited_is_named_to_its_wait_again` (W1, Windows
    only; this lane built it for `x86_64-pc-windows-msvc` and ran it nowhere).

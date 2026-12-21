@@ -461,7 +461,7 @@ fi
 # The job ceilings of deploy/size_ledger.json are a ratchet: each moves down to the readings the
 # postsubmit sheriff lands, and up only as a commit's trailer says (`Size-Move`, `Size-Profile`,
 # `Size-Rebase`; COMMIT_FORMAT.md 3a). Read on the range main moves by, from git at both ends,
-# with no build (`size_ledger_gate.py --ceilings`, docs/design/twin-reading-per-landing.md).
+# with no build (`size_ledger_gate.py --ceilings`, docs/design/api-twin-reading-per-landing.md).
 if [[ $pushes_main -eq 1 ]]; then
     if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
         echo "pre-push: [gate 0s] main has no tip on origin to judge the landing on;" >&2

@@ -1,11 +1,13 @@
-# SC: one scouting window
+# One scouting window
 
-Lane SC. The size ledger of `pico-api-coop-nostd` at main `7e1cd6bf3e` reads the `scouting` job at
-9,099 B against zenoh-pico's 3,197 B, and names no lane for it. This note reads zenoh-pico's scout
-line by line, reads the window wz runs today and where its bytes lie, fixes the structure that
-replaces it, the bytes each case is to reach and what is accepted, and lists the decisions the
-lane needs before code. Every byte figure is **[measured]** (the explain report of that build,
-function bytes by owner and by body) or **[estimate]**.
+Status: in progress, 2026-12-22.
+
+Lane SC. The size ledger of `pico-api-coop-nostd` at main `7e1cd6bf3e` read the `scouting` job at
+9,099 B against zenoh-pico's 3,197 B. This note reads zenoh-pico's scout line by line, reads the
+window wz ran before the lane and where its bytes lay, fixes the structure that replaced it, the
+bytes each case is to reach and what is accepted. Steps S1 to S5 (section 7) are built; the reading
+after them and step S6 are section 11. Every byte figure is **[measured]** (the explain report of
+that build, function bytes by owner and by body) or **[estimate]**.
 
 ## 1. zenoh-pico 1.10.2: what a scout is
 
@@ -273,14 +275,11 @@ one of: the typed shell outside the non-generic window.
 | an image of `scout-mcu` (one socket) | the `scouting` job | not read | smaller than today |
 | the tokio images | the scouting bodies | not read | not larger |
 
-The ledger's -5 to -6 KB for the job is not reached by structure. Against pico's 3,197 the job
-keeps what pico counts in other jobs (the Hello and Scout codec, 364 here and 735 there; the
-group's parse, 212 here and pico's endpoint parse under `text`), the claim on the static table
-(544, which pico, on the heap, has no need of), `z_hello_clone` into a pool slot (529 against
-pico's copy of 9 and its `_z_hello_copy`) and the config's number reader (225 against `strtol`).
+The ledger's -5 to -6 KB for the job is not reached by structure: the job keeps work zenoh-pico
+counts in other jobs and work zenoh-pico does not do, measured after S5 in sections 11.2 and 11.3.
 Section 6 names the one further saving that changes a behaviour.
 
-## 6. Decisions for GO
+## 6. Decisions
 
 - **D1. The window holds no record.** The record is handed to `datagram`, and the window commits
   the staged Hello when the action counted it. Alternative: the actions keep a pointer to the
@@ -350,19 +349,8 @@ Each commit is checked by the lane one crate at a time, with the feature sets it
 
 ## 9. Overlaps
 
-- **PO** (`po-d5-1202`): changes `lend_hello`'s copying branch (`HelloState::new` over
-  `try_box`) in `crates/wz-capi-pico/src/scout.rs`. S3 removes that branch from a coop build;
-  under `engine-tokio` it stays and takes PO's form. Whichever lands second takes the other's
-  commit by cherry-pick.
-- **U3** (closed link set) names `CoopRuntime<Clock, dyn BoxedLinkDriver>` as the window's
-  runtime parameter; this lane removes the parameter, and U3 has nothing left there.
-- **cap-frame-1202** reorders `HelloTable`'s fields; the table is rewritten here, so that hunk
-  is superseded.
-- **D8** (panic and heap): the window loses `build_with`'s panic and the scout its allocations in
-  a coop build.
-- **mem-provider-1203**: the arena stays a static claimed per window; a memory provider can lend
-  it later through the same `HelloTable` (§3.3), with no change to the window.
-- **U1, D1, D4, D7, D9**: no shared body.
+A memory provider can lend the arena later through the same `HelloTable` (section 3.3), with no
+change to the window: the arena stays a static claimed per window until then.
 
 ## 10. Not read
 

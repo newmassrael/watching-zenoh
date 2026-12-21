@@ -1,4 +1,6 @@
-# Connection events of the pico C ABI: a TLA+ model for SCE's formal judge
+# TLA+ model of the connection events
+
+Status: reference, 2026-12-22.
 
 A promise, a protocol that refines it, and their configurations, judged by
 `sce-codegen formal models` (SCE ADR 0146) at the SCE revision watching-zenoh pins.
@@ -8,19 +10,11 @@ connection listeners of the attach and the detach of its faces
 request R1 to R8 of `docs/c-abi-migration/conn-events-model.md` (sections 3 and 4) state it
 after comparing the model with the engine.
 
-Status, 2026-11-28: R1 to R8 are applied, and the dial role's reserve at the bound is a parameter
-of a run (`DialReserve`). The formal track ran every run of `models.json` by hand, outside the
-judge, with TLC and with Apalache 0.63.0 ("The run of R1 to R8" below): TLC's 26 runs answered as
-declared, and `IndInv` holds for base, step and implies at the sizes of `ConnEvents.cfg` and
-`ConnEvents_four_changes.cfg` and for the base at `ConnEvents_wider.cfg`, whose step and implies
-are in progress. The model before R1 to R8 (25c40fbc26) answered as its manifest declared, with
-TLC and with Apalache.
+This directory has its own manifest: the judge reads the modules beside the manifest it is given,
+and only those. What each run must answer, and the distinct states of a holding run, are
+`models.json`'s.
 
-The judge itself waits for the SCE pin that carries `sce-codegen formal` (`docs/formal/README.md`,
-section 4). This directory has its own manifest: the judge reads the modules beside the manifest
-it is given, and only those.
-
-## Files
+## 1. Files
 
 | File | What it is |
 |------|------------|
@@ -61,7 +55,7 @@ What each holding size covers:
   `InFlightBound` is at 4 changes (a pool of 1, 1 listener), and the one that breaks
   `SlotBound` at 4. The liveness and `Quiet` runs that take a part out use a pool of 1.
 
-## The parts, and what each one's absence breaks
+## 2. The parts, and what each one's absence breaks
 
 | Part | Mechanism | Without it (the run that shows it) | Promise | `IndInv` step |
 |------|-----------|------------------------------------|---------|-----------------|
@@ -79,12 +73,7 @@ What each holding size covers:
 | `WaitForCall` | an undeclare waits for a call of its listener on another thread | the undeclare returns while the call is under way, and the call hands the listener its change after: `NothingAfterGone` | broken | fails |
 | `RetireOwnCall` | an undeclare from the listener's own call retires the call and returns | it waits on itself and the hand-out it holds is never let go (D4): `Delivered` | kept | holds |
 
-Gone with R1 to R8: `ReplayInLock` (the off form of K3, out of scope with DEC2),
-`InsertInLock` (into `RegisterInOneSpan`), `SnapshotAtTake` (replaced by `SinceFilter`),
-`DrainBeforeLeave` (replaced by `LookAfterRelease`: the take in `Finish` is the code's
-inner loop and always happens) and `HoldUntilDelivered` (now `HoldUntilTaken`).
-
-## Assumptions about the engine, as conn-events-model.md section 2 read them
+## 3. Assumptions about the engine, as conn-events-model.md section 2 read them
 
 1. An engine step, a take, the end of a delivery, a registration's span and the read of
    one place of a history are each one atomic step. The code has five locks; the model
@@ -125,7 +114,11 @@ does not have, and it narrows what the pool may do while the dial role has no fa
 `ConnEvents.cfg`'s size it left the pool two changes, so a pool place was never used again), so
 every other run has it off.
 
-## Left open
+The dial role's return is not given a bound of its own beside `MaxChanges`: `made` would then
+grow past `MaxChanges`, longer than `Gen(MaxChanges)` lets `TypeOK` give it, so `IndInv` would
+not range over the states it reaches; the reserve keeps the return inside the one bound instead.
+
+## 4. Left open
 
 - A history callback is called with no lock held, so it may call into the session; the
   hand-out is paused while it runs, so a slow history callback delays every listener's
@@ -136,83 +129,7 @@ every other run has it off.
 - A close from inside a callback, and a close while a history is under way, are not
   modelled.
 
-## The run of R1 to R8
-
-By hand, outside the judge, on 2026-11-28, with `DialReserve` a parameter of a run.
-
-TLC, the 26 runs of `models.json`, each as declared. The four holding runs hold, their distinct
-states recorded in `models.json`:
-
-| Run | Distinct states | `DialReserve` | Also |
-|-----|-----------------|---------------|------|
-| `ConnEvents.cfg` | 3,337,596 | FALSE | |
-| `ConnEvents_four_changes.cfg` | 5,169,983 | FALSE | |
-| `ConnEvents_live.cfg` | 616,049 | TRUE | `Quiet` possible from every state (AG EF), the session may close |
-| `ConnEvents_live_open.cfg` | 613,115 | TRUE | `Quiet` possible from every state (AG EF), never closed |
-
-`DialReserve` is TRUE in `ConnEvents_live.cfg`, `ConnEvents_live_open.cfg` and
-`ConnEvents_dial_without_fairness.cfg`, the runs that check `DialReturns`, and FALSE in every
-other. With it off the pool may take every change of the bound, which is why the two holding
-safety runs count more states than before it was a parameter (2,031,468 and 2,931,643), and why
-the run without `HoldUntilTaken` that breaks `InFlightBound` needs four changes, not five.
-
-The twenty runs that take a part or a fairness out each break the property they declare. A run
-that checks one temporal property is reported by TLC as a temporal violation without its name;
-each such configuration names one property, given here.
-
-| Run | Without | Breaks |
-|-----|---------|--------|
-| `ConnEvents_without_two_slots.cfg` | `TwoSlots` | `InOrder` |
-| `ConnEvents_without_hold_until_taken.cfg` | `HoldUntilTaken` | `SlotBound` |
-| `ConnEvents_without_hold_until_taken_in_flight.cfg` | `HoldUntilTaken` | `InFlightBound` (4 changes) |
-| `ConnEvents_without_seq_order.cfg` | `SeqOrder` | `InOrder` |
-| `ConnEvents_without_seq_order_announced.cfg` | `SeqOrder` | `AnnouncedByNumber` |
-| `ConnEvents_without_one_deliverer.cfg` | `OneDeliverer` | `InOrder` |
-| `ConnEvents_without_look_after_release.cfg` | `LookAfterRelease` | `Delivered` (temporal) |
-| `ConnEvents_without_look_after_release_wake_up.cfg` | `LookAfterRelease` | `NoLostWakeUp` |
-| `ConnEvents_possible_without_look_after_release.cfg` | `LookAfterRelease` | `Quiet` not always possible (AG EF false) |
-| `ConnEvents_without_call_outside_lock.cfg` | `CallOutsideLock` | `Delivered` (temporal) |
-| `ConnEvents_without_pause_for_history.cfg` | `PauseForHistory` | `AtMostOnce` |
-| `ConnEvents_without_since_filter.cfg` | `SinceFilter` | `AtMostOnce` |
-| `ConnEvents_without_register_in_one_span.cfg` | `RegisterInOneSpan` | `InOrder` |
-| `ConnEvents_without_history_of_announced.cfg` | `HistoryOfAnnounced` | `AtMostOnce` |
-| `ConnEvents_without_history_of_announced_detach.cfg` | `HistoryOfAnnounced` | `InOrder` |
-| `ConnEvents_without_count_apart.cfg` | `CountApart` | `RefusedOnlyWhenHeld` |
-| `ConnEvents_without_wait_for_call.cfg` | `WaitForCall` | `NothingAfterGone` |
-| `ConnEvents_without_retire_own_call.cfg` | `RetireOwnCall` | `Delivered` (temporal) |
-| `ConnEvents_live_without_fairness.cfg` | the deliverers' fairness | `Delivered` (temporal) |
-| `ConnEvents_dial_without_fairness.cfg` | the deliverers' fairness (`DialOnlySpec`) | `DialReturns` (temporal) |
-
-The judge has no form for a state a size must reach, so the two witnesses are declared as runs
-that must fail, each on `ConnEvents.cfg`'s constants with nothing taken out; the state TLC finds
-is the witness:
-
-| Run | Breaks | The state reached |
-|-----|--------|-------------------|
-| `ConnEvents_reaches_pool_reuse.cfg` | `PoolReuseUnreached` | one pool place attached, detached and attached again |
-| `ConnEvents_reaches_mixed_refusal.cfg` | `MixedRefusalUnreached` | an arrival refused for a held place while the places held are a non-empty proper subset of `Pool`: one place held, the other with a face |
-
-Apalache, the inductive runs of `models.json`:
-
-| Configuration | base | step | implies |
-|---------------|------|------|---------|
-| `ConnEvents.cfg` | holds | holds | holds |
-| `ConnEvents_four_changes.cfg` | holds | holds | holds |
-| `ConnEvents_wider.cfg` | holds | in progress | in progress |
-| each of the eleven `ConnEvents_without_*.cfg` of `inductive` | holds | violated | not asked |
-
-`Fits` is read only by steps, so the step was run again after `DialReserve`: it holds at the base
-and the four-change sizes, and each of the eleven runs that take a part out breaks it again. The
-base reads `Init` and implies reads a state, neither `Fits`, so their earlier answers stand. The
-wider size's step and implies were still running when this was recorded; their answer comes in a
-commit of its own. Until it does, `IndInv` is proved for every length of execution at the first
-two sizes only.
-
-The dial role's return is not given a bound of its own beside `MaxChanges`: `made` would then
-grow past `MaxChanges`, longer than `Gen(MaxChanges)` lets `TypeOK` give it, so `IndInv` would
-not range over the states it reaches; the reserve keeps the return inside the one bound instead.
-
-## Proved for every length of execution (Apalache)
+## 5. Proved for every length of execution (Apalache)
 
 TLC explores every state up to its bounds. `IndInv` (in `ConnEvents.tla`) is an
 inductive invariant: every initial state satisfies it, and every step from a state that
@@ -304,7 +221,7 @@ depends on a size, so it is the invariant such a proof would start from.
 - `MaxChanges` bounds the changes. Apalache gives each sequence a capacity, so the
   history variables are bounded by it in every run.
 
-## Commands
+## 6. Commands
 
 At the pinned SCE revision, with `sce-codegen` built from it (`--features cli`):
 

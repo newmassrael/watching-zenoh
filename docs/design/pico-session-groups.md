@@ -1,12 +1,14 @@
-# One pico session in several multicast groups
+# One session of the pico C ABI in several multicast groups
 
-A pico C ABI session joins one multicast group today: the group its listen locator names, as
-zenoh-pico 1.10.2 holds one transport a session (`zn->_tp`). Both engines already hold several
+Status: reference, 2026-12-17.
+
+Without this extension a session of the pico C ABI joins one multicast group: the group its listen
+locator names, as zenoh-pico 1.10.2 holds one transport a session (`zn->_tp`). Both engines already hold several
 groups a session, each a face beside the unicast links (`crates/wz-capi-coop/src/engine/group.rs`
 module header; `CoopConfig::groups` in `crates/wz-capi-coop/src/engine.rs`; the group faces of
 `crates/wz-capi-core/src/faces/multicast.rs`). This note fixes how a pico program states several
 groups, how it names each link so that other doors can refer to it, the options a group takes, how
-the two engines map it, and the tests, before the code. An extension past the preset: a build of
+the two engines map it, and the tests (`crates/wz-capi-pico/src/session_groups.rs`). An extension past the preset: a build of
 the zenoh-pico preset carries none of it.
 
 ## 1. The shape
@@ -378,7 +380,7 @@ session another group's datagrams, the preset does not.
   control message is written once per OS (`crates/wz-dgram-dest`) and called by both engines'
   sockets; the rule it reads by (`Destinations`) only says keep or drop, and each link counts what
   it dropped beside its other counters.
-- **Cooperative engine** (`crates/wz-capi-coop`, the release DLL's): `CoopConfig::groups` holds the
+- **Cooperative engine** (`crates/wz-capi-coop`): `CoopConfig::groups` holds the
   rows; the arena is laid out for their count, as it is for one; `HostGroups::join` takes the row's
   loopback over the session's; over a program's transport each row is a `ZEXT_LINK_GROUP` link.
   The host's group receive (`HostGroupReceive`, `wz-runtime-posix`) reads each datagram's
@@ -400,7 +402,7 @@ with `Z_ERR_CONFIG_INVALID_VALUE`, as a member the build does not read is, and s
 ## 7. Tests
 
 Each for both engines unless stated, with the loopback on. Tests 1 to 3 and 8 run unchanged on a
-Windows host too (the release library's), so they assume nothing of Linux: the interface is named by
+Windows host too, so they assume nothing of Linux: the interface is named by
 address (`#iface=127.0.0.1`, or the value of `WZ_TEST_GROUP_IFACE` where a host's loopback carries no
 multicast), never by a Linux interface name; the groups are administratively scoped (`239.x`); each
 run takes its ports from the harness's free-port probe and gives each group its own; and nothing

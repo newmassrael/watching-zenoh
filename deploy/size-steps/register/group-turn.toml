@@ -10,7 +10,7 @@ after = ["GK5c"]
 estimate = [2300, 4619]
 # The image, over the verdicts of 0c143697d8, 729f2e63e2 and 9e87b15e86 (-1,616, -480, -64); the
 # bodies of the step lost 3,489, what the callers took up being the rest. The 1,130 left over the
-# aim is the first item of d4r-group-receive.md 8.
+# aim is the first item of group-receive-as-link-receive.md 8.
 measured = ["pico-api-coop-nostd=-2160"]
 # `GroupHand` is not among them: it is the hand of the wait in the group's receive, which stays.
 deletes = ["StepReader", "AwaitedGroup", "AwaitedReads", "AwaitedRun", "AwaitedWalk", "run_awaited", "read_awaited"]

@@ -1,12 +1,14 @@
 # The pinned host C compiler of the measurements
 
+Status: reference, 2026-12-18.
+
 The runs that build C, or link through `cc`, and read what they built against a reference, a
-receipt or a baseline build with one compiler on every machine: the release
+receipt or a baseline build with one compiler on every machine: the GCC release
 `scripts/toolchain/cc/pin.json` pins (GCC 13.3.0 with binutils 2.42, built from the GNU source
 releases with upstream's defaults by `scripts/toolchain/cc/install.sh`). bx builds it into its
 tool store and lays it at `~/.local/gcc/<version>` (bx.toml `[platform.linux.tools.cc]`).
 
-## Why
+## 1. Why
 
 A reading of these runs is a reading of the compiler as much as of the code. Before the pin each
 run used the machine's own `cc`: a distribution's release with its patches and its configured
@@ -14,7 +16,7 @@ defaults (default PIE, stack protector, fortified sources on Ubuntu), different 
 machine and told apart only by a version line in a record. Two readings of one tree on two machines
 could differ by the compiler alone.
 
-## How a run is given it
+## 2. How a run is given it
 
 `scripts/lib/pinned_cc.py` is the one place that chooses it. It reads the entry's place from the
 pin, checks that its `cc` says the pinned version, and gives the run the entry's `bin` first on
@@ -39,7 +41,7 @@ holds it:
 | the AP matrix | `scripts/host-bench/ap_matrix.py build` and `run` | `ap_matrix.py` |
 | the manifest of a machine's install (below) | `scripts/lib/cc_manifest.py --pinned`, `--digest --pinned` | `cc_manifest.py --pinned`, `cc_manifest.py --digest --pinned` |
 
-## The same bytes on every machine
+## 3. The same bytes on every machine
 
 A reading pairs with a reading of another machine only when the two compilers are the same bytes:
 the fingerprint of a size receipt holds the digests of the files the C driver links
@@ -88,7 +90,7 @@ To build the recipe itself on a machine instead of reading its tool store, `bx -
 the run's own and brings back `target/cc-repro/manifest` and its digest, for `--compare` against
 another machine's. It declares the memory it sizes its jobs to, so bx grants it that range.
 
-## What is read again
+## 4. What is read again
 
 A reading made with the pinned compiler is not comparable with one made before it, and is not
 compared with one:
@@ -105,7 +107,7 @@ compared with one:
   of that machine's `libgcc.a`, which no install since holds, so they pair with no receipt made
   after: the first verdict after the change builds both sides again.
 
-## Not yet under the pin
+## 5. Not yet under the pin
 
 The cost gate's lane and the size ledger's check and landing grade rows (`deploy/pico_host_ceiling.json`,
 `deploy/size_ledger.json`) that hosted jobs read too, and no hosted job holds the pinned compiler
@@ -114,4 +116,5 @@ the hosted job (or the build image, docs/build-image.md) holds the same entry.
 
 A size verdict builds its base and its head as products of the commit it runs from (bx.toml
 `[actions.size-*]`), so both are placed and built under that commit's declaration and pin, whatever
-the base's own declaration says. The release DLL is linked by its own toolchain and asks for none.
+the base's own declaration says. The Windows build of the pico C library is linked by its own
+toolchain and asks for none.

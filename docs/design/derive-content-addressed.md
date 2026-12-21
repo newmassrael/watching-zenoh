@@ -1,13 +1,15 @@
 # A derivation is keyed by what it reads, made once in the fleet, and fetches by the commit
 
-Status: design, 2026-12-10, branch `gitlinkfix-1210-derive`. Owner direction of 2026-12-10, given
+Status: design, 2026-12-10.
+
+Owner direction of 2026-12-10, given
 through the coordinator: the lasting structure, not the cheapest repair. The first step (one
 fetch per gitlink commit, no blob fetched alone) landed before this design as its own fix; the
 rest is the stages of section 6, each with its failing test first.
 
 ## 1. What went wrong
 
-A repository that pins wz asks `dll_lanes.py --pick` which candidate commit to move to. Each
+`dll_lanes.py --pick` answers which candidate commit a pin of wz moves to. Each
 asked commit is derived (`dll_lanes.derive_at`): the commit's tree is unpacked whole from git
 (`dll_lanes.unpack`), the running reader is written over its `scripts/lib` (`overlay`), and each
 submodule's package graph is placed below it (`gitlinks.place`). On 2026-12-10 one such call ran

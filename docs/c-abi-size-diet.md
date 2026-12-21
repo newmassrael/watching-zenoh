@@ -1,4 +1,6 @@
-# The pico C ABI library without `std`: where the code-size waste is
+# Code-size waste of the zenoh-pico C ABI library without `std`
+
+Status: in progress, 2026-12-13.
 
 The goal is owner decision D9: the C library's text no larger than zenoh-pico's (1.0x), and in
 the end without `std` and without a heap. This note lists what the no_std form
@@ -12,9 +14,9 @@ Every figure is labelled. One figure is the main session's own measurement: `pic
 two artifacts already built: the std form of the integration base (`release`,
 `engine-coop,link-udp`, Berkeley text 1,037,983) and a no_std form built on 2026-11-22 from
 a tree 177 commits behind that base (Berkeley text 565,157, 1.40x pico's 403,086). The no_std
-reading is older than the code, so its per-symbol figures are a guide, not a measurement of this
-branch. **Estimates** come from reading the code. Nothing here was built from this branch; the
-commands in section 4 turn the estimates into measurements.
+reading is older than the code, so its per-symbol figures are a guide. **Estimates** come from
+reading the code; the commands in section 4 turn them into measurements. The size gate's ceiling
+(`deploy/pico_host_ceiling.json`) owns the current figures.
 
 ## 1. Where the bytes are (read)
 
@@ -134,12 +136,11 @@ host, are linked as before. The two forms of the Linux library:
 | compatible | the same build without that file | any the library's other symbol versions allow | any |
 
 The size cases `pico-client-coop` and `pico-client-coop-nostd` name the file
-(`Case.cargo_configs` in `scripts/lib/capability_cost_gate.py`). No Linux release package of
-the pico library exists to carry the choice: `release.yml` attaches the Windows packages only
-(`pico_windows_package.py`, PE, where the choice does not arise), and the Linux entry of the
-target-build contract (`wz_package.py`, platform `linux-x86_64-glibc`) builds with plain
-`--release`, the compatible form. A Linux package that ships the packed form names it as such
-beside the compatible one (`capi_library_build.py --release-form --without capi-packed-relocs`
+(`Case.cargo_configs` in `scripts/lib/capability_cost_gate.py`). No Linux package script of
+the pico library makes the choice: the Windows library (`pico_windows_package.py`) is PE, where
+the choice does not arise, and the Linux entry of the target-build contract (`wz_package.py`,
+platform `linux-x86_64-glibc`) builds with plain `--release`, the compatible form. A Linux
+library built in the packed form names it as such beside the compatible one (`capi_library_build.py --release-form --without capi-packed-relocs`
 builds the compatible one, and `--form-of LIBRARY` prints the floor of the library it reads), and
 its manifest's glibc floor reads 2.36 for it: `elf_facts.glibc_floor`
 counts `GLIBC_ABI_DT_RELR` as glibc 2.36 (`fix(scripts): Read a DT_RELR version need as glibc
@@ -424,7 +425,7 @@ wildcard of its default script largest alignment first. Rust gives every item a 
 multiple of its alignment, so in that order an input section is padded only where its own size
 asks it, and the size of an output section no longer follows the order of its inputs. The size
 gate links every library and every zenoh-pico reference with it (`GATE_RUSTFLAGS`,
-`reference_build`); a release names the file (`capi_library_build.RELEASE_FORM`); and
+`reference_build`); `capi_library_build.RELEASE_FORM` names the file; and
 `link_findings` refuses a library linked by GNU ld without it and one given it that another
 linker wrote: mold ignores the option, lld applies it under a linker script alone, and the
 library holds no mark of it (`UNMARKED_FORM`). The MCU images Layer Q reads are linked by
@@ -453,7 +454,7 @@ the same `.rodata` and `.bss`; thumbv6m text 17,952 to 17,920, `.rodata` 1,576 t
 mold ignores it and no case here is linked by mold. The order of the functions the run-text list
 places is its own: each line names a function's own section, which no sort moves.
 
-## 3. Features the shipped profile enables that the ABI does not reach
+## 3. Features the library profile enables that the ABI does not reach
 
 Resolved with `cargo tree -e features` for `os-posix,link-udp`: `wz-session-core` got
 `declare-queryable` (T12, now with `query` or `queryable` only), `declare-interest` and `session-matching` (read by the publisher's
@@ -604,7 +605,7 @@ presets of wz, so the doors stay available, as two capabilities in `deploy/wz-co
 
 Both are on in a build that names nothing (the crate's `default`, and the Kconfig default), off in
 `configs/zenoh-pico_defconfig` (`upstream_off = ["zenoh-pico"]`), and on in
-`configs/profiles/host-peer-ext.conf`, the package that ships a build statement. The export pins
+`configs/profiles/host-peer-ext.conf`, the profile that carries a build statement. The export pins
 of the two cooperative cases move to 441 (`pico-client-coop`) and 442 (`pico-client-coop-nostd`):
 their feature lists name neither capability, as the preset does.
 `crates/wz-conformance-build/statement_vectors.json` is generated from the declaration with sha256
@@ -847,7 +848,7 @@ whatever the handler does with it, so `Formatter::pad_integral` (1,280), `str::c
 on the stable toolchain they leave only with `panic_immediate_abort` (the nightly way of T7).
 What wz's own code adds per panic site is a location (T5), not the formatter.
 
-Read again against the twin of 2026-12-02 (`nm` of the shipped `pico-api-coop-nostd`), this
+Read again against the twin of 2026-12-02 (`nm` of the built `pico-api-coop-nostd`), this
 correction does not hold under fat LTO: with a handler that reads nothing of its `PanicInfo`,
 `core::fmt::write`, `Formatter::pad_integral` and `<char as Debug>::fmt` are absent and
 `panic_bounds_check` and `slice_error_fail` are 9-byte calls of the handler, since the stores of

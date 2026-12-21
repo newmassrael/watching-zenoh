@@ -1,9 +1,10 @@
 # A peer node on the region-hat forwarder
 
-Status: design note. It states what is measured, what is decided and what is
-still open; it is not a specification and the atomic store does not parse it.
-It is the plan behind step (b) of open-debt item 751, the one the rounds that
-built the router subregion (R3219, R3220) left unstarted.
+Status: in progress, 2026-11-26.
+
+The plan behind step (b) of open-debt item 751: what is measured, what is
+decided, what each landed step did and what is still open. The routing code
+named here owns the behaviour.
 
 ## 1. The question
 
@@ -555,7 +556,7 @@ row of every leg, the tiers included, except the node itself:
 The `linkview` plane compares the DOT and the route successors together
 (`route_successors_hex`), and the `graph` plane the node and edge counts
 (`edge_count`). Declared absent: `interested_queryables` (a test witness the
-shipped node never calls), `with_trees_delay` (the region-hat forwarder takes its
+node as built never calls), `with_trees_delay` (the region-hat forwarder takes its
 clock whole), `ingest_inbound_linkstate` and `propagate` (it ingests through
 `forward` and floods through its hats), `tree_children_of` and `recomputes` (each
 moves with the unit test that reads it at step 7). `with_drop_future_timestamp`
@@ -824,9 +825,6 @@ honoured, and the census pins move in the same commit.
   `a_region_with_no_complete_queryable_is_asked_whole_beside_another_regions_pick` holds
   the per-region fallback. Read the first hosted run for the router query legs.
 
-- The size of step 1's list is unknown until it is made, and the number of
-  rounds after it follows from it. The router's own program ran from round 2865
-  to round 2898 and its follow-ups ran past round 3220.
 - Hosted verdicts for the peer E2E files that need a foreign binary are not
   available locally; steps 3 to 5 depend on reading them.
 - Peer-mode partitions are witnessed against a stock zenohd only after step 7.

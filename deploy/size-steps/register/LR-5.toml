@@ -1,5 +1,5 @@
 title = "the due jobs taken, the wait's dues read and a link's buffers claimed at one place each"
-design = "docs/design/d6-one-lock.md"
+design = "docs/design/one-lock.md"
 section = "14.4"
 status = "folded"
 into = ["LR-1"]

@@ -3305,7 +3305,7 @@ DEFAULT_PLATFORM = "linux"
 #: repetitions of a round trip's p99 between about 60 us and 150 to 180 us and let a run of three
 #: repetitions set ceilings of 1.5 to 3.0 that no library caused, where the readings of a quiet host share
 #: at most WINDOWS_FOREIGN_LIMIT: 94 of 96 cells of two quiet runs shared 0.17% or less, the other two
-#: 0.48 and 0.55% (docs/c-abi-migration/win-p99.md section 2).
+#: 0.48 and 0.55% (docs/c-abi-migration/windows-round-trip-tail.md section 2).
 WINDOWS_FOREIGN_LIMIT = 0.002
 FOREIGN_LIMITS = {"linux": FOREIGN_LIMIT, "windows-x64": WINDOWS_FOREIGN_LIMIT, "windows-x86": WINDOWS_FOREIGN_LIMIT}
 TABLE_SCHEMA = "wz-pico-perf-ceiling/2"

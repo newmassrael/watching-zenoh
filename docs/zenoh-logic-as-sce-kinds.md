@@ -1,4 +1,6 @@
-# Can wz's hand-written protocol logic be written as SCE kinds?
+# wz's hand-written protocol logic as SCE kinds
+
+Status: in progress, 2026-12-11.
 
 The question: wz wants one SCE source set to generate Rust, C11 and C++, with only
 a thin platform seam left hand-written. Before any logic moves, the order is (1)
@@ -496,7 +498,7 @@ Recorded here, not changed: this document changes no code.
   Nothing in `out/` is generated from them and no Rust calls them. Wildcard
   matching is hand-written twice: `wz-session-core` `keyexpr_match.rs` and the
   dynamic programs of `wz-zenoh-keyexpr` (S2 row 1, S6 row 1).
-- **W2.** `docs/query-answer-path.md:73` names the KeyFacts scan as an SCE
+- **W2.** `docs/query-answer-path.md:76` names the KeyFacts scan as an SCE
   algorithm, `sources/algorithms/key_facts.scxml`. No such file has existed in
   this repository's history; the scan is hand-written (S2 row 2).
 - **W3.** `wz-zenoh-codec` (9,176 lines) is a hand copy of upstream
@@ -801,28 +803,12 @@ lands and the pin moves to it.
 
 ## 9. How much reaches C11 today
 
-Measured on the tree of 2026-11-20 (`main` `d8e96f368`). The SCE sources under
-`sources/` number 123:
+On the tree of 2026-11-20 the C11 of the codecs and algorithms was emitted and judged only on whether the
+emit succeeded; nothing was compiled, linked or run. Layer Bc (section 9.1) now compiles and weighs it. The
+zenoh-pico preset's C ABI (`wz-capi-pico` on `wz-capi-coop`) is Rust compiled to a library, and none of its
+protocol behaviour runs through a C11 emission.
 
-| Sources | Count | Emitted as C11 by a wz lane |
-|---|---|---|
-| Codecs (`sources/codecs/`) | 65 | Emitted; Layer B checks the emit exits 0 and writes a file |
-| Algorithms (`sources/algorithms/`) | 32 | Emitted, as the codecs |
-| Statecharts (`sources/session/` 7, `reassembly_slot`) | 8 | No |
-| Buffer pools (`sources/network/*_pool_*`) | 13 | No |
-| Links (`sources/links/`) | 2 | No; the Rust form is not generated either (W5) |
-| Event schemas (`hello_received_schema`, `fragment_chunk_schema`) | 2 | No |
-| Feature manifest (`sources/features/`) | 1 | No |
-
-The emitted C11 is not compiled, linked or run by any lane:
-`scripts/verify-codegen.sh` emits it, and its Layer 1 judges that the emit
-succeeded. `out/` holds Rust only (117 files). The zenoh-pico preset's C ABI
-(`wz-capi-pico` on `wz-capi-coop`) is Rust compiled to a library, and none of
-its protocol behaviour runs through a C11 emission. The freestanding gate of
-section 5, step 3, is what turns the second column into a claim about a C
-build.
-
-### What Layer Bc judges (2026-11-27)
+### 9.1 What Layer Bc judges (2026-11-27)
 
 `scripts/c11-lane.sh` (Layer Bc) generates every document under `sources/` as one
 C11 set under `deploy/codec_node.yaml`, at the SCE pin `2d736122d0`, compiles

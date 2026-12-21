@@ -1,5 +1,5 @@
 title = "a get's groups asked in the hold that counts their members, on one member table"
-design = "docs/design/f5-get-one-row.md"
+design = "docs/design/get-as-one-session-row.md"
 section = "4"
 status = "not-started"
 families = ["query"]

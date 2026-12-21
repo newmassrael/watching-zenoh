@@ -1,7 +1,10 @@
-# The hosted verdict of main: what holds it, and the changes
+# The hosted verdict of main
 
-Status: design, 2026-12-08, on `origin/main` `d345eaa3e5`, branch `ciflow-1208`. Every figure
-below was read with the Actions API between 07:38Z and 07:52Z that day; nothing here was built.
+Status: in progress, 2026-12-14.
+
+What holds the hosted verdict of `main` and the changes to it; the workflows and
+`scripts/lib/lane_verdicts.py`, `night_dispatch.py` and `hosted_ranges.py` own the behaviour.
+The figures of section 1 were read with the Actions API on 2026-12-08, 07:38Z to 07:52Z.
 
 ## 1. Measured
 
@@ -33,10 +36,10 @@ below was read with the Actions API between 07:38Z and 07:52Z that day; nothing 
   and the script raised there, so no later run was looked at.
 - **The landing judge compiled nothing.** bea2eb31a3 gave the closure `QueryableSink::shared` takes
   a third argument, the queryable's id. wz-capi-pico's admin space (feature `admin-space`, on in
-  both release profiles, `host-peer-ext-admin` and `host-peer-ext-admin-st`) kept the
+  both full-capability profiles, `host-peer-ext-admin` and `host-peer-ext-admin-st`) kept the
   two-argument closure. The author checked the crates it touched; the queue's judge (the pre-push
-  hook) runs publication, pin and SSOT gates and no compiler; Layer C1pw, which compiles the release
-  profiles' library, runs once a night. `main` held a compile error of the shipped library until
+  hook) runs publication, pin and SSOT gates and no compiler; Layer C1pw, which compiles those
+  profiles' library, runs once a night. `main` held a compile error of that library until
   84c336916d, landed in dda08e6d88.
 
 ## 2. The changes
@@ -67,12 +70,12 @@ by `workflow_run` `requested` of CI, Nightly and Platform on `main`: a stall hol
 while a later run of it waits, and a later run being requested is that moment, an event GitHub does
 not drop the way it drops a schedule. The schedule stays as the net.
 
-### 2.3 The shipped library compiles before it lands, as a presubmit lane
+### 2.3 The full-capability library compiles before it lands, as a presubmit lane
 
-Lane C1pw (`pico_windows_package.py --type-check-release`: each release profile's library, its
+Lane C1pw (`pico_windows_package.py --type-check-release`: each full-capability profile's library, its
 debug and its release build, `cargo check` for x64 and x86 Windows) is the one check that compiles the
-release profiles, and it is postsubmit, nightly, because it was never measured
-(`scripts/lib/lanes.toml`). A landing that breaks only the release profile therefore reaches
+full-capability profiles, and it is postsubmit, nightly, because it was never measured
+(`scripts/lib/lanes.toml`). A landing that breaks only a full-capability profile therefore reaches
 `main` (bea2eb31a3, paid by 84c336916d). The check belongs in the presubmit tier
 (`docs/design/two-tier-verification.md`, section 4), which runs a lane on a branch before it
 lands, only when the branch moves the lane's digest, and keeps the pass as a receipt. It does not
@@ -207,10 +210,10 @@ by are data, `scripts/lib/nights.json`, read by the dispatcher and by the trigge
 inputs named, its `run-name` names the night, and no schedule starts it beside the dispatcher.
 
 
-### 2.5 A release candidate is judged on its commit, with no ref
+### 2.5 A candidate commit is judged on its commit, with no ref
 
-A release is decided on one commit of the core, which a package repository pins; it carries no
-branch or tag of its own here. Every hosted run a release owes (the push run's jobs of `ci.yml`,
+A candidate is one commit of the core, which another repository may pin; it carries no
+branch or tag of its own here. Every hosted run a candidate owes (the push run's jobs of `ci.yml`,
 each night of `scripts/lib/nights.json`, so `ci.yml`'s night, `nightly.yml` and `platform.yml`
 over both hosts) has to run on that commit, and its verdict has to be read back by the commit.
 
@@ -313,7 +316,7 @@ structure, cost not a reason to defer):
    with the debt that owns its fix as its own repay item and an expiry. A unit the list holds at a
    run's head is left out of that run's red units and printed with its entry, and no culprit is
    searched for it.
-6. **A release candidate is judged by the whole postsubmit set on its fixed commit, ahead of the
+6. **A candidate commit is judged by the whole postsubmit set on its fixed commit, ahead of the
    nights.** Its runs are asked of the dispatcher (`night_dispatch.py --sha <c> --apply`), not
    dispatched at once: an ask is a run of `night-dispatch.yml` named `Ask <runs> @ <sha>`, the
    whole record of it. The dispatcher serves asked runs one at a time with the nights and before
@@ -337,7 +340,7 @@ structure, cost not a reason to defer):
 **Cost.** The push costs what one run in flight costs, whatever the landing rate: about 10 to 20
 runs a day at six jobs of 4 to 16 minutes, under 2,000 runner-minutes; a replaced run costs nothing.
 A culprit search costs one push-jobs run per bisection step, log2 of the candidates the digest left;
-a release candidate its five runs; both are queued, not added to the push's six. Cost is not a
+a candidate commit its five runs; both are queued, not added to the push's six. Cost is not a
 reason to defer any of these.
 
 **Order.** 1 to 5 and 6 in code now: `hosted_ranges.py`, the ask queue of `night_dispatch.py`.
@@ -592,7 +595,7 @@ is the plan (its outputs) or an artifact a job reads:
 | ci.yml | zephyr-admin | interop | the zenohd oracle artifact (Layer Qza) | `!cancelled()` | the same, by the guard |
 | nightly.yml | nondefault-census-join | nondefault | every census shard's units | `always()` | the same, and the guard |
 | nightly.yml | reduced-docs-settle | reduced-docs | every shard's findings | `always()` | the same, and the guard |
-| platform.yml | pico-upstream-windows | package-windows | the release package | `!cancelled()` | the same, by the guard |
+| platform.yml | pico-upstream-windows | package-windows | the package | `!cancelled()` | the same, by the guard |
 | platform.yml | pico-upstream-windows-single-thread | package-windows-single-thread | the single-threaded package | implicit `success()`: skipped | runs, and its download names the missing package |
 
 None is an order alone, so none is cut: a consumer runs after its producer's red, its download
@@ -676,7 +679,7 @@ of the account that ran one; nothing was built):
   01:00Z and 14:00Z the 15,600 runner-minutes of that window went 11,699 (75 %) to the account's
   other repository and 2,452 (16 %) to this one. From 09:45Z every 15-minute sample read 19 or 20
   jobs in flight.
-- Jobs are served in the order they became ready. On 2026-12-08 at 13:23Z the release candidate
+- Jobs are served in the order they became ready. On 2026-12-08 at 13:23Z the candidate commit
   e940ec1b2 was dispatched as its runs (2.5), and they became ready together: the night of `ci.yml`
   (43 jobs), `nightly.yml` (52), the night of `platform.yml` (22) and the push jobs of `ci.yml` (35),
   all at that commit. The push run of 81ae3bbcd
@@ -735,7 +738,7 @@ a pool that scales out to a maximum concurrency set on it, in a runner group who
 access is chosen ("Larger runners"; "Controlling access to larger runners").
 
 - *A higher standard limit alone* (Pro's 40) is still one pool served in order of readiness. The
-  other repository's demand reached the whole of 20 by itself, and one release candidate of this
+  other repository's demand reached the whole of 20 by itself, and one candidate commit of this
   tree put 150 jobs ahead of a push run at once. Doubling the pool halves a wait that has no bound, so it
   does not meet the criterion.
 - *Larger runners in runner groups* do. This tree's push tier and its culprit searches run only in
@@ -772,7 +775,7 @@ idle, which the dispatcher sees at the end of each CI run and every hour.
 nights from running: on 2026-12-07 247 landings and push runs of 40 to 170 minutes left the group
 idle for none of the working day. A night is due `PERIOD_H` (24 h) after the last, so with the bound
 the nights are at most 36 h apart, the same order as the one-a-day schedule they replaced, and an
-asked run (a release candidate, a culprit search's step) waits behind push runs at most half a day.
+asked run (a candidate commit, a culprit search's step) waits behind push runs at most half a day.
 A change run waits as long at most from the oldest landing not judged yet, not from the newest, whose
 wait each landing started again: on a day of landings it then never ran (read in the dispatcher's
 rule on 2026-12-14, not in a run's log).
@@ -786,7 +789,7 @@ fleet it judges, and without putting the fleet's machines within reach of a fork
 - this tree in an organization on Team or Enterprise;
 - a group for the push tier and culprit searches, with a maximum concurrency of at least six, that
   only this repository can use;
-- a group for the nights, release candidates and Platform runs;
+- a group for the nights, candidate commits and Platform runs;
 - the other repository on a group or on the standard pool of its own;
 - `pull_request` on the standard runners;
 - each push job's `runs-on` naming its group.

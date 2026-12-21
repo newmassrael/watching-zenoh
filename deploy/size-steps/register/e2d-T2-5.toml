@@ -1,5 +1,5 @@
 title = "a face's send place keeps no change where none is asked inside a hold of it"
-design = "docs/design/e2d-face-site-steps.md"
+design = "docs/design/face-site-out-of-session-record.md"
 section = "3"
 families = ["peers", "publish-tx"]
 cases = ["*"]

@@ -1,12 +1,14 @@
-# The instructions of one declaration, get and open against zenoh-pico (lane opcost-1209)
+# The instructions of one declaration, get and open against zenoh-pico
 
-Status: design, 2026-12-09, on `origin/main` `a65c97f3d8`. Section 1 is read from one run of
-`scripts/pico-compare.sh opprofile` made by the main session on that tree (run
+Status: in progress, 2026-12-11.
+
+Section 1 is read from one run of
+`scripts/pico-compare.sh opprofile` made by the main session on `a65c97f3d8` (run
 `host-20261209T140137-2745300`: tcp, 8 B, arm W the pico ABI as the size gate's
-`pico-client-coop-nostd` ships it, arm P zenoh-pico of the pinned submodule, both peers). Each figure
+`pico-client-coop-nostd` builds it, arm P zenoh-pico of the pinned submodule, both peers). Each figure
 is the instructions (callgrind `Ir`) of the run of the larger count less the run of the smaller, over
 the difference of the counts, so what the two runs share (the open, the lease, the loop) cancels.
-Nothing in this note was measured by this lane; each step says the run that decides it.
+Each step says the run that decides it.
 
 ## 1. The reading
 
@@ -35,7 +37,7 @@ A walk writes a word at every place of the write filters' table, a row's word wh
 verdicts (`FilterVerdicts`) and again for the plain ways (`FilterWays`). The table has a place for
 each publisher, querier and matching listener the build bounds (`FILTER_ROWS`, 100 + 16 + 16 = 132 at
 the defaults, `deploy/Kconfig.limits`), so a walk is 264 stores whatever stands: the disassembly of the
-shipped library's `publish_verdicts` ends its loop at a compare with `0x210`, 132 words of four bytes.
+built library's `publish_verdicts` ends its loop at a compare with `0x210`, 132 words of four bytes.
 The bench holds one publisher at most; a walk costs the bound and not the rows.
 
 zenoh-pico keeps each filter's state in the filter (`vendor/zenoh-pico/src/net/filtering.c` @
@@ -271,7 +273,7 @@ are is known when the crate is compiled: the walk composes, at every call, bytes
    struct grows only at its end, so a program's struct ends where a field of this build's does and the
    image cut there lays no field in part.
 3. **The size is stated beside the change**: the images replace the preset lists (twelve bytes a
-   field) and the writer's walk; the shipped library's text and rodata before and after are in the
+   field) and the writer's walk; the built library's text and rodata before and after are in the
    commit.
 
 Measured with `get` on the host, against the tip before it.
@@ -415,7 +417,7 @@ What the record was not to take either, and why:
 ### 12.4 Steps and what each is measured by
 
 Each a commit, measured with `put`, `get` and `declare-qbl` on the host against the tip before it,
-and the shipped library's text; one that does not lower the instructions is reverted.
+and the built library's text; one that does not lower the instructions is reverted.
 
 1. The send record settled at establishment carries the negotiated modes, read in the gate's load
    (measured: no change, reverted).
@@ -626,7 +628,7 @@ reduce. The expected figures are of the readings above, not measurements.
 Both are held back, not dropped: each saves instructions by a body of its own beside the general one,
 and the bytes it adds meet the size ratchets, which are not raised.
 
-- **Step 8.** The shipped library's `dispatch_network_message_in` is 1,174 bytes, 311 instructions,
+- **Step 8.** The built library's `dispatch_network_message_in` is 1,174 bytes, 311 instructions,
   of which a frame runs about 150 (its own 177 to 189 an operation): the statistics, the barrier and
   the deferral are not compiled in that form, and what is left is the gate, the limits, the lock and
   the arguments laid out for `TxRoute::write`. The four bodies are apart on purpose: one copy of the
