@@ -1259,8 +1259,8 @@ def cmd_resident_text(result: pathlib.Path, library: pathlib.Path, arm: str) -> 
     stale = sorted(role for role, held in outside.items() if held)
     if stale:
         print(f"perf-matrix: resident-text STALE, {len(stale)} role(s) held code of {library.name} outside its "
-              f"laid-out run ({'; '.join(stale)}): a function the list does not place ran, so the list is made "
-              "again (scripts/pico-compare.sh run-text)", flush=True)
+              f"laid-out run ({'; '.join(stale)}): a function the list does not place ran, so the plan is made "
+              "again by a trace of the build (`scripts/pico-compare.sh perf`, perf_matrix.py lay-out)", flush=True)
         return 1
     print(f"perf-matrix: resident-text every role held the code of {library.name} inside the windows of its "
           f"laid-out run ({span[1]} byte(s) of {RUN_TEXT_SECTION})", flush=True)
