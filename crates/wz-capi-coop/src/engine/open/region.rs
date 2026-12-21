@@ -180,7 +180,7 @@ pub(in crate::engine) fn lend_session<
     let arena = SessionArena::over(tail);
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
-    let laid = unsafe { arena.laid() };
+    let laid = unsafe { arena.laid(plan.head_bytes()) };
     // The links' one wake, in the place the plan laid out for it, lent before the session's waits
     // are taken: the waits, the session's wake made of them and every waiter on the links park on
     // it, and the image holds it. A plan laid out for links that make no wake lays no place, and

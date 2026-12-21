@@ -25,7 +25,8 @@ fn assert_no_cell(tables: RuntimeTables) {
         plan.holding_runtime(bytes).expect("the span fits");
         let arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has it");
         // SAFETY: the arena was reserved by `plan`, whose one span is made of it once.
-        let at = unsafe { arena.laid() }.span(wz_session_core::bounded::At::START, bytes);
+        let at = unsafe { arena.laid(plan.head_bytes()) }
+            .span(wz_session_core::bounded::At::START, bytes);
         // SAFETY: the plan laid the span out for this runtime alone.
         let place = unsafe { arena.runtime_place(at, bytes) };
         // SAFETY: the span is the one the plan laid out of the runtime's bytes, at an arena's

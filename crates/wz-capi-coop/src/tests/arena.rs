@@ -770,7 +770,7 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     let session =
         SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
     // SAFETY: the arena was reserved by `listening`, whose tables are made of it once.
-    let laid = unsafe { session.laid() };
+    let laid = unsafe { session.laid(listening.head_bytes()) };
     let ports = listening.transport().ports_from(&laid);
     let table = ports.expect("a table for the ports").slots();
     assert_eq!(
@@ -803,7 +803,7 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     let session =
         SessionArena::reserve(&dialling, &AllocatorMemory).expect("the host has the memory");
     // SAFETY: the arena was reserved by `dialling`, whose tables are made of it once.
-    let laid = unsafe { session.laid() };
+    let laid = unsafe { session.laid(dialling.head_bytes()) };
     let ports = dialling.transport().ports_from(&laid);
     assert!(
         ports.is_none(),
@@ -1142,7 +1142,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     assert!(laid_rings.is_none_or(|(_, bytes)| bytes == ring));
     let session = SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
     // SAFETY: the arena was reserved by `plan`, whose tables are made of it once.
-    let laid = unsafe { session.laid() };
+    let laid = unsafe { session.laid(plan.head_bytes()) };
     let groups = plan.transport().groups_from(&laid);
     let (read, sent) = groups.expect("the tables of the groups");
     assert_eq!((read.capacity(), read.size()), (asked, bytes));
@@ -1158,7 +1158,7 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     );
     let session = SessionArena::reserve(&none, &AllocatorMemory).expect("the host has the memory");
     // SAFETY: the arena was reserved by `none`, whose tables are made of it once.
-    let laid = unsafe { session.laid() };
+    let laid = unsafe { session.laid(none.head_bytes()) };
     let groups = none.transport().groups_from(&laid);
     assert!(groups.is_none(), "and lends none");
 }
@@ -2538,7 +2538,7 @@ fn the_links_rows_are_lent_first_and_the_reservation_is_still_the_plan() {
     // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
     let tables = plan
         .transport()
-        .links_from(&unsafe { session.laid() })
+        .links_from(&unsafe { session.laid(plan.head_bytes()) })
         .tables;
     let claimed: Vec<_> = (0..held)
         .map(|_| tables.claim().expect("a link's buffers"))
@@ -2593,13 +2593,15 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
         );
         assert_eq!(
             cells.map(|cells| rows.rx_at.past(cells)),
-            Some(rows.tx_at),
-            "the transmit rings lie past the receive cells, a batch of {batch}"
+            Some(rows.tx_at.cells),
+            "the transmit rings lie past the receive cells in the body, a batch of {batch}"
         );
         let session =
             SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
         // SAFETY: the arena was reserved by `plan`, whose links' tables are made of it once.
-        let _tables = plan.transport().links_from(&unsafe { session.laid() });
+        let _tables = plan
+            .transport()
+            .links_from(&unsafe { session.laid(plan.head_bytes()) });
     }
 }
 
@@ -4029,8 +4031,10 @@ fn the_tables_the_engines_types_size_lie_first_where_its_constants_say() {
             .collect();
         assert_eq!(laid[0], (ArenaPart::LinkRooms, At::START));
         assert_eq!(laid[1], (ArenaPart::RuntimeState, SimEngine::RUNTIME_AT));
-        // This ABI keeps no place, so the rows its places would lie before start where they would.
-        assert_eq!(laid[2].1, SimEngine::ABI_PLACES_AT);
+        // This ABI keeps no place, so the rows its places' records would lie before start where
+        // they would, and its places would be the body's first.
+        assert_eq!(laid[2].1, SimEngine::ABI_PLACES_AT.record);
+        assert_eq!(SimEngine::ABI_PLACES_AT.cells, At::BODY);
     }
 }
 

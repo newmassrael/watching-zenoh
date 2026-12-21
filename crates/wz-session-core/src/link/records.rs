@@ -27,7 +27,7 @@ use alloc::vec::Vec;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use super::SESSION_TX_SLOTS;
 use super::{TxLent, TxSlot, TxSlotGrant};
-use crate::bounded::{At, Laid};
+use crate::bounded::{At, CellsAt, Laid};
 use crate::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use crate::qos::Priority;
 use crate::tx_ring::{Clear, Reservation, RingBroken, Through, TxRing};
@@ -1062,9 +1062,9 @@ pub struct LinkRows {
     /// Where the plan laid the receive pool out.
     pub rx_at: At,
     /// Where it laid the rings out.
-    pub tx_at: At,
+    pub tx_at: CellsAt,
     /// Where it laid the cells out, read only where it holds them.
-    pub cells_at: At,
+    pub cells_at: CellsAt,
 }
 
 impl LinkRows {
@@ -1576,9 +1576,12 @@ mod tests {
     #[test]
     fn a_sessions_rows_make_its_links_their_records_where_laid() {
         let rx = Arena::counted_cells_bytes(16, 1).expect("a test's pool fits");
-        let rx_at = At::START;
-        let tx_at = rx_at.past(rx);
-        let cells_at = tx_at.past_cells(16, 2);
+        let rx_at = At::BODY;
+        let tx_at = CellsAt {
+            record: At::START,
+            cells: rx_at.past(rx),
+        };
+        let cells_at = tx_at.past(16, 2);
         let rows = LinkRows {
             links: 2,
             rx_buffers: 1,
@@ -1591,10 +1594,10 @@ mod tests {
             tx_at,
             cells_at,
         };
-        let bytes = cells_at.past_cells(32, 3).offset();
-        let arena = zeroed_arena_of(bytes);
-        // SAFETY: the offsets lay the three tables apart, inside the arena's bytes.
-        let laid = unsafe { Laid::over(&arena) };
+        let end = cells_at.past(32, 3);
+        let arena = zeroed_arena_of(end.record.offset() + end.cells.offset());
+        // SAFETY: the offsets lay the three tables apart, inside the arena's two sections.
+        let laid = unsafe { Laid::over(&arena, end.record.offset()) };
         let records: LinkRecords = rows.laid(&laid);
         assert_eq!((records.tables.links(), records.tables.rx_len()), (2, 16));
         assert_eq!(records.tables.rx().capacity(), 1);
@@ -1603,9 +1606,9 @@ mod tests {
         let (_rx, tx) = records.tables.claim().expect("a link's buffers");
         assert_eq!((tx.slots(), tx.slot_len()), (2, 8));
 
-        let arena = zeroed_arena_of(cells_at.offset());
-        // SAFETY: the offsets lay the two tables apart, inside the arena's bytes.
-        let laid = unsafe { Laid::over(&arena) };
+        let arena = zeroed_arena_of(cells_at.record.offset() + cells_at.cells.offset());
+        // SAFETY: the offsets lay the two tables apart, inside the arena's two sections.
+        let laid = unsafe { Laid::over(&arena, cells_at.record.offset()) };
         let none = LinkRows {
             cell_bytes: 0,
             ..rows
@@ -1622,7 +1625,10 @@ mod tests {
     #[test]
     fn a_ring_the_rows_lend_holds_the_batches_they_count() {
         let rx = Arena::counted_cells_bytes(16, 1).expect("a test's pool fits");
-        let tx_at = At::START.past(rx);
+        let tx_at = CellsAt {
+            record: At::START,
+            cells: At::BODY.past(rx),
+        };
         let rows = LinkRows {
             links: 1,
             rx_buffers: 1,
@@ -1631,13 +1637,14 @@ mod tests {
             ring_len: 48,
             cells: 0,
             cell_bytes: 0,
-            rx_at: At::START,
+            rx_at: At::BODY,
             tx_at,
-            cells_at: At::START,
+            cells_at: CellsAt::START,
         };
-        let arena = zeroed_arena_of(tx_at.past_cells(48, 1).offset());
-        // SAFETY: the offsets lay the two tables apart, inside the arena's bytes.
-        let laid = unsafe { Laid::over(&arena) };
+        let end = tx_at.past(48, 1);
+        let arena = zeroed_arena_of(end.record.offset() + end.cells.offset());
+        // SAFETY: the offsets lay the two tables apart, inside the arena's two sections.
+        let laid = unsafe { Laid::over(&arena, end.record.offset()) };
         let records: LinkRecords = rows.laid(&laid);
         let (_rx, region) = records.tables.claim().expect("a link's buffers");
         assert_eq!((region.slots(), region.slot_len()), (3, 16));

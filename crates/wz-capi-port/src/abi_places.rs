@@ -8,7 +8,7 @@
 //! the session's lock; it reads nothing in it.
 
 use core::alloc::Layout;
-use wz_session_core::bounded::{At, Laid};
+use wz_session_core::bounded::{CellsAt, Laid};
 use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
@@ -90,14 +90,20 @@ impl PlaceRow {
 
     /// The row's table, made in `laid` at `*at`, where the session's plan laid it out:
     /// [`Self::count`] cells of [`Self::bytes`], each flagged as `F` flags it, and the table of none
-    /// for a row of no place, which takes no byte of the arena. `*at` is stepped past it, to the
-    /// next row's table, as the plan lays the rows out one after another. Out of line: an ABI's
-    /// rows are made by one body each, not a body unrolled for every row.
+    /// for a row of no place, which takes no byte of the arena. `*at` is stepped past it, its
+    /// record's span and its cells', to the next row's table, as the plan lays the rows out one
+    /// after another. Out of line: an ABI's rows are made by one body each, not a body unrolled
+    /// for every row.
     #[inline(never)]
-    pub fn lend<F: CellFlag>(&self, laid: &Laid, at: &mut At, rows: &KindRows) -> LentByteCells<F> {
+    pub fn lend<F: CellFlag>(
+        &self,
+        laid: &Laid,
+        at: &mut CellsAt,
+        rows: &KindRows,
+    ) -> LentByteCells<F> {
         let (bytes, count) = (self.bytes(rows), self.count(rows));
         let table = laid.byte_cells_of::<F>(*at, bytes, count);
-        *at = at.past_cells(bytes, count);
+        *at = at.past(bytes, count);
         table
     }
 }
@@ -167,7 +173,7 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// The tables made in the session's region `laid` from `at`, where its plan laid them out:
     /// each row's in the order of [`Self::ROWS`], once, as [`PlaceRow::lend`] makes it, counted by
     /// the session's `rows`.
-    fn laid(laid: &Laid, at: At, rows: &KindRows) -> Self;
+    fn laid(laid: &Laid, at: CellsAt, rows: &KindRows) -> Self;
 
     /// The same tables where the session's tables take their memory on use: counted by the
     /// session's `rows`, nothing taken until a place is.
@@ -218,7 +224,7 @@ impl Orphan {
 impl AbiPlaces for () {
     const ROWS: &'static [PlaceRow] = &[];
 
-    fn laid(_laid: &Laid, _at: At, _rows: &KindRows) -> Self {}
+    fn laid(_laid: &Laid, _at: CellsAt, _rows: &KindRows) -> Self {}
 
     fn counted(_rows: &KindRows) -> Self {}
 }
@@ -342,20 +348,24 @@ mod tests {
         let session = PlaceRow::session(Layout::new::<[u64; 3]>());
         let none = PlaceRow::row_of(EntityKind::Querier, Layout::new::<[u64; 2]>());
         let publishers = PlaceRow::row_of(EntityKind::Publisher, Layout::new::<[u64; 2]>());
-        let end = At::START.past_cells(24, 1).past_cells(16, 2);
-        assert!(end.offset() <= 512, "CONTROL: the tables fit the memory");
+        let end = CellsAt::START.past(24, 1).past(16, 2);
+        let head = end.record.offset();
+        assert!(
+            head + end.cells.offset() <= 512,
+            "CONTROL: the tables fit the memory"
+        );
         // SAFETY: the memory is aligned as an arena's spans start, 512 zero bytes long, used by
         // nothing else, and outlives the arena and its tables, dropped at the end of the test.
         let arena = unsafe { Arena::over_zeroed(NonNull::from(&mut memory).cast::<u8>(), 512) };
-        // SAFETY: the cursor lays the three tables apart, inside the arena's bytes.
-        let laid = unsafe { Laid::over(&arena) };
-        let mut at = At::START;
+        // SAFETY: the cursor lays the three tables apart, inside the arena's two sections.
+        let laid = unsafe { Laid::over(&arena, head) };
+        let mut at = CellsAt::START;
         let first: LentByteCells = session.lend(&laid, &mut at, &rows);
-        assert_eq!(at, At::START.past_cells(24, 1));
+        assert_eq!(at, CellsAt::START.past(24, 1));
         let empty: LentByteCells = none.lend(&laid, &mut at, &rows);
         assert_eq!(
             at,
-            At::START.past_cells(24, 1),
+            CellsAt::START.past(24, 1),
             "a row of no place takes no span"
         );
         let second: LentByteCells = publishers.lend(&laid, &mut at, &rows);

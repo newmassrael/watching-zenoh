@@ -202,10 +202,7 @@ mod placed {
                     each(*row);
                 }
             }
-            for row in self.rows.iter().take(self.laid) {
-                if let Some(record) = row.record() {
-                    each(laid_row(&record));
-                }
+            for row in self.rows.in_place(self.laid) {
                 each(laid_row(&row));
             }
         }

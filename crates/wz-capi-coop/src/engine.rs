@@ -10933,10 +10933,12 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
     plan.lay_port_rows(holds.port_rows);
-    #[cfg(wz_face_spans)]
-    plan.lay_face_rows(holds.face_row);
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_links_wake(holds.links_wake);
+    // The faces' rows are the head's last: the open writes the first face's row, which then lies
+    // where the body starts, beside the head's other written rows.
+    #[cfg(wz_face_spans)]
+    plan.lay_face_rows(holds.face_row);
     // The program's queues are the last row: a memory that gives each link its own queues takes
     // the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -14429,10 +14431,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) const RUNTIME_AT: wz_session_core::bounded::At =
         wz_session_core::bounded::At::START.past(link_rooms_bytes::<L>());
 
-    /// Where every plan of this engine lays the ABI's places out: past the runtime's span.
+    /// Where every plan of this engine lays the ABI's places out: their records past the
+    /// runtime's span, their places first in the body, which no row before them reaches.
     #[cfg(not(wz_on_use))]
-    pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::At =
-        Self::RUNTIME_AT.past(Self::RUNTIME_BYTES);
+    pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::CellsAt =
+        wz_session_core::bounded::CellsAt {
+            record: Self::RUNTIME_AT.past(Self::RUNTIME_BYTES),
+            cells: wz_session_core::bounded::At::BODY,
+        };
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the

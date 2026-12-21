@@ -4769,19 +4769,30 @@ impl<'a> TableLender<'a> {
     }
 }
 
-/// Where a table lies in an [`Arena`] its plan laid out: the table's offset from the arena's first
-/// byte, which the plan gave it as it added the table's span to the bytes it reserves, so every
-/// table's offset and the arena's bytes are one sum made once. On [`ARENA_ALIGN`] and within 32
-/// bits, as [`Self::laid`] holds it; what lies there is read by a [`Laid`] arena.
+/// The bit of an [`At`] that names the body: an offset is on [`ARENA_ALIGN`], so its low bits are
+/// free.
+const IN_BODY: u32 = 1;
+
+/// Where a table lies in an [`Arena`] its plan laid out: in which of the arena's two sections, and
+/// its offset from that section's first byte, which the plan gave it as it added the table's span
+/// to the bytes the section takes, so every table's offset and the arena's bytes are sums made
+/// once. The head is the arena's first bytes and holds what an open writes: each table's record,
+/// the small rows and the rows made as the session opens. The body follows it and holds what the
+/// open leaves zero, a table's cells among them, so the pages an open writes are the head's few
+/// and not one in each table's span. On [`ARENA_ALIGN`] and within 32 bits, as [`Self::laid`]
+/// holds it; what lies there is read by a [`Laid`] arena.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct At(u32);
 
 impl At {
-    /// The arena's first byte.
+    /// The arena's first byte, the head's.
     pub const START: Self = Self(0);
 
-    /// The table a plan lays out `offset` bytes into its arena: `None` off [`ARENA_ALIGN`] or
-    /// past 32 bits, which the plan refuses as an arena it cannot lay out.
+    /// The body's first byte.
+    pub const BODY: Self = Self(IN_BODY);
+
+    /// The table a plan lays out `offset` bytes into the arena's head: `None` off
+    /// [`ARENA_ALIGN`] or past 32 bits, which the plan refuses as an arena it cannot lay out.
     pub const fn laid(offset: usize) -> Option<Self> {
         if !offset.is_multiple_of(ARENA_ALIGN) || offset > u32::MAX as usize {
             return None;
@@ -4789,22 +4800,33 @@ impl At {
         Some(Self(offset as u32))
     }
 
-    /// The offset from the arena's first byte.
-    pub const fn offset(self) -> usize {
-        self.0 as usize
+    /// The same offset into the arena's body.
+    pub const fn in_body(self) -> Self {
+        Self(self.0 | IN_BODY)
     }
 
-    /// The table after a span of `bytes` from here, as [`Arena::span`] rounds it: the next table
-    /// of a row the plan laid out as several tables one after another. Saturating, past what a
-    /// plan lays out, which refused an arena past 32 bits.
+    /// Whether the table lies in the arena's body.
+    pub const fn is_body(self) -> bool {
+        self.0 & IN_BODY != 0
+    }
+
+    /// The offset from the first byte of the table's section.
+    pub const fn offset(self) -> usize {
+        (self.0 & !IN_BODY) as usize
+    }
+
+    /// The table after a span of `bytes` from here, in the same section, as [`Arena::span`]
+    /// rounds it: the next table of a row the plan laid out as several tables one after another.
+    /// Saturating, past what a plan lays out, which refused an arena past 32 bits.
     pub const fn past(self, bytes: usize) -> Self {
         let span = bytes.saturating_add(ARENA_ROUND_UP) & !ARENA_ROUND_UP;
-        let next = (self.0 as usize).saturating_add(span);
-        if next > u32::MAX as usize {
-            Self(!(ARENA_ROUND_UP as u32))
+        let next = self.offset().saturating_add(span);
+        let offset = if next > u32::MAX as usize {
+            !(ARENA_ROUND_UP as u32)
         } else {
-            Self(next as u32)
-        }
+            next as u32
+        };
+        Self(offset | (self.0 & IN_BODY))
     }
 
     /// The table after `rows` rows of `stride` bytes from here, as [`Arena::stride_bytes`]
@@ -4812,15 +4834,44 @@ impl At {
     pub const fn past_rows(self, rows: usize, stride: usize) -> Self {
         self.past(rows.saturating_mul(stride))
     }
+}
 
-    /// The table after a table of `count` cells of `size` bytes from here, its record's span and
-    /// its cells', as a plan lays out such a table (two spans, each rounded); none for no cell.
-    pub const fn past_cells(self, size: usize, count: usize) -> Self {
+/// Where a table of cells lies in an [`Arena`] its plan laid out: its record and its cells' links
+/// in the head, which the open writes, and its cells in the body, which it does not
+/// ([`LentByteCells::head_bytes`] and `size * count` bytes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellsAt {
+    /// Where its record and its links lie.
+    pub record: At,
+    /// Where its cells lie.
+    pub cells: At,
+}
+
+impl Default for CellsAt {
+    fn default() -> Self {
+        Self::START
+    }
+}
+
+impl CellsAt {
+    /// The first table of an arena: its record at the head's first byte, its cells at the
+    /// body's.
+    pub const START: Self = Self {
+        record: At::START,
+        cells: At::BODY,
+    };
+
+    /// The table after a table of `count` cells of `size` bytes from here, as a plan lays out a
+    /// row of several such tables one after another: past its record's span in the head and its
+    /// cells' in the body; none for no cell.
+    pub const fn past(self, size: usize, count: usize) -> Self {
         if count == 0 {
             return self;
         }
-        self.past(LentByteCells::head_bytes(count))
-            .past(size.saturating_mul(count))
+        Self {
+            record: self.record.past(LentByteCells::head_bytes(count)),
+            cells: self.cells.past(size.saturating_mul(count)),
+        }
     }
 }
 
@@ -4836,23 +4887,35 @@ impl At {
 #[derive(Clone, Copy, Debug)]
 pub struct Laid {
     base: NonNull<u8>,
-    /// The arena's bytes, which a build with debug assertions holds each table to.
+    /// The body's first byte, past the head's bytes.
+    body: NonNull<u8>,
+    /// The head's bytes and the arena's, which a build with debug assertions holds each table to.
+    #[cfg(debug_assertions)]
+    head: usize,
     #[cfg(debug_assertions)]
     bytes: usize,
 }
 
 impl Laid {
-    /// The tables of `arena`, laid out by its plan.
+    /// The tables of `arena`, laid out by its plan, whose head takes the arena's first `head`
+    /// bytes and whose body the rest.
     ///
     /// # Safety
     /// Every [`At`] this is handed, with the rows the table there is made of, was laid out by the
-    /// plan `arena` was reserved by, which laid each table's span inside the arena's bytes and
-    /// apart from every other table's; nothing is lent of `arena` but through this, and each table
-    /// is made once. Every byte of `arena` is zero ([`Arena::over_zeroed`]).
-    pub const unsafe fn over(arena: &Arena) -> Self {
+    /// plan `arena` was reserved by, which laid each table's span inside its section's bytes and
+    /// apart from every other table's; `head` is at most the arena's bytes; nothing is lent of
+    /// `arena` but through this, and each table is made once. Every byte of `arena` is zero
+    /// ([`Arena::over_zeroed`]).
+    pub const unsafe fn over(arena: &Arena, head: usize) -> Self {
         debug_assert!(arena.zeroed, "a laid arena's memory is zero");
+        debug_assert!(head <= arena.bytes, "a head inside the arena");
         Self {
             base: arena.base,
+            // SAFETY: the caller's: the head is inside the arena, so its end is a byte of it or
+            // one past its last.
+            body: unsafe { arena.base.add(head) },
+            #[cfg(debug_assertions)]
+            head,
             #[cfg(debug_assertions)]
             bytes: arena.bytes,
         }
@@ -4861,16 +4924,24 @@ impl Laid {
     /// The first byte of the table at `at`, `bytes` long.
     fn at(&self, at: At, bytes: usize) -> NonNull<u8> {
         #[cfg(debug_assertions)]
-        assert!(
-            at.offset()
-                .checked_add(bytes)
-                .is_some_and(|end| end <= self.bytes),
-            "a table its plan laid out past the arena"
-        );
+        {
+            let room = if at.is_body() {
+                self.bytes - self.head
+            } else {
+                self.head
+            };
+            assert!(
+                at.offset()
+                    .checked_add(bytes)
+                    .is_some_and(|end| end <= room),
+                "a table its plan laid out past the arena"
+            );
+        }
         let _ = bytes;
-        // SAFETY: the plan laid the table inside the arena (`Self::over`), so its offset is a byte
-        // of it or one past its end.
-        unsafe { NonNull::new_unchecked(self.base.as_ptr().add(at.offset())) }
+        let first = if at.is_body() { self.body } else { self.base };
+        // SAFETY: the plan laid the table inside its section of the arena (`Self::over`), so its
+        // offset is a byte of it or one past its end.
+        unsafe { NonNull::new_unchecked(first.as_ptr().add(at.offset())) }
     }
 
     /// The rows of a table of `rows` rows of `T` at `at`, with no table made over them yet; the
@@ -4897,11 +4968,11 @@ impl Laid {
         self.unmade(at, rows).table()
     }
 
-    /// A table of `count` buffers of `size` bytes at `at`, its record laid and its cells zero
-    /// (`Arena::byte_cells_bytes`), with the hold of the form `F`; the table of none for no cell.
+    /// A table of `count` buffers of `size` bytes at `at`, its record laid and its cells zero,
+    /// with the hold of the form `F`; the table of none for no cell.
     pub fn byte_cells_of<F: CellFlag>(
         &self,
-        at: At,
+        at: CellsAt,
         size: usize,
         count: usize,
     ) -> LentByteCells<F> {
@@ -4911,14 +4982,14 @@ impl Laid {
     }
 
     /// [`Self::byte_cells_of`] with the hold of one thread.
-    pub fn byte_cells(&self, at: At, size: usize, count: usize) -> LentByteCells {
+    pub fn byte_cells(&self, at: CellsAt, size: usize, count: usize) -> LentByteCells {
         self.byte_cells_of(at, size, count)
     }
 
-    /// The record of a table of `count` cells of `size` bytes at `at`, its shape written over the
-    /// arena's zeros; the record of no cell for none. Untyped, so every form of hold lays its
-    /// tables by one body.
-    fn cells_record(&self, at: At, size: usize, count: usize) -> NonNull<u8> {
+    /// The record of a table of `count` cells of `size` bytes at `at`, its shape and its cells'
+    /// place written over the arena's zeros in the head, its cells untouched in the body; the
+    /// record of no cell for none. Untyped, so every form of hold lays its tables by one body.
+    fn cells_record(&self, at: CellsAt, size: usize, count: usize) -> NonNull<u8> {
         if count == 0 {
             return byte_cells::no_cells();
         }
@@ -4926,12 +4997,14 @@ impl Laid {
             Arena::byte_cells_bytes(size, count).is_some(),
             "a plan laid out a table of cells no record holds"
         );
-        let place = self.at(at, LentByteCells::RECORD_BYTES);
-        // SAFETY: the plan laid the span out for this table alone, aligned to `ARENA_ALIGN`, of a
-        // record, `count` links and `count` cells of `size` bytes, a shape a record holds
-        // (`ArenaPlan`'s tables of cells), and the arena's memory is zero (`Self::over`).
-        unsafe { byte_cells::write_shape(place, size as u32, count as u32) };
-        place
+        let record = self.at(at.record, LentByteCells::head_bytes(count));
+        let cells = self.at(at.cells, size.saturating_mul(count));
+        // SAFETY: the plan laid the record's and the links' span out in the head and the cells'
+        // in the body for this table alone, each aligned to `ARENA_ALIGN`, of a shape a record
+        // holds (`ArenaPlan`'s tables of cells), the body past the head within the arena's 32
+        // bits; the arena's memory is zero (`Self::over`).
+        unsafe { byte_cells::write_shape(record, cells, size as u32, count as u32) };
+        record
     }
 
     /// A counted table of `count` buffers of `size` bytes at `at`, each behind the head that
@@ -5882,43 +5955,60 @@ mod tests {
         assert!(split.zeroed, "a split of zeroed memory lies over zero");
     }
 
-    /// A laid arena makes each table at the offset its plan gave it, as a plan lays a row of
-    /// several tables one after another (`At::past_rows`, `At::past_cells`, `At::past`): a table of
-    /// rows, a table of buffers made of its shape over the arena's zeros, every cell free and zero,
-    /// a counted table every cell of which is free, and a span; made in another order than laid,
-    /// each lies where its offset names. Turned red by a table made anywhere but its offset, or a
-    /// table of buffers whose shape is not written.
+    /// A laid arena makes each table at the offset its plan gave it in its section, as a plan
+    /// lays a row of several tables one after another (`At::past_rows`, `CellsAt::past`,
+    /// `At::past`): a table of rows and a span in the head, a table of buffers its record in the
+    /// head and its cells in the body, made of its shape over the arena's zeros, every cell free
+    /// and zero, and a counted table in the body every cell of which is free; made in another
+    /// order than laid, each lies where its offset names, and the table of buffers writes the
+    /// head alone. Turned red by a table made anywhere but its offset, a body not past the head,
+    /// a table of buffers whose shape is not written, or one that writes its cells.
     #[test]
     fn a_laid_arena_makes_each_table_at_the_offset_its_plan_gave_it() {
         let rows = Arena::stride_bytes(3, 4).expect("within the address space");
-        let cells = Arena::byte_cells_bytes(8, 2).expect("within the address space");
         let counted = Arena::counted_cells_bytes(8, 2).expect("within the address space");
         let table_at = At::START;
-        let cells_at = table_at.past_rows(3, 4);
-        let counted_at = cells_at.past_cells(8, 2);
-        let span_at = counted_at.past(counted);
-        let bytes = span_at.offset() + ARENA_ALIGN;
-        let arena = zeroed_arena_of(bytes);
+        let cells_at = CellsAt {
+            record: table_at.past_rows(3, 4),
+            cells: At::BODY,
+        };
+        let past_cells = cells_at.past(8, 2);
+        let span_at = past_cells.record;
+        let counted_at = past_cells.cells;
+        let head = span_at.offset() + ARENA_ALIGN;
+        let body = counted_at.past(counted).offset();
+        let arena = zeroed_arena_of(head + body);
         let base = arena.base.as_ptr() as usize;
-        // SAFETY: the offsets above lay each table apart from the others inside the arena's bytes.
-        let laid = unsafe { Laid::over(&arena) };
+        // SAFETY: the offsets above lay each table apart from the others inside its section.
+        let laid = unsafe { Laid::over(&arena, head) };
         let span = laid.span(span_at, 1);
         let pool: CountedByteCells = laid.counted_cells_of(counted_at, 8, 2);
         let buffers = laid.byte_cells(cells_at, 8, 2);
         let table: BoundedVec<u32, 4, Lent> = laid.table(table_at, 3);
-        assert_eq!(cells_at.offset(), rows);
+        assert_eq!(cells_at.record.offset(), rows);
+        assert_eq!(
+            Some(span_at.offset()),
+            Arena::span(LentByteCells::head_bytes(2)).map(|record| rows + record),
+            "the record's span, rounded, in the head"
+        );
         assert_eq!(
             Some(counted_at.offset()),
-            Arena::span(LentByteCells::head_bytes(2))
-                .zip(Arena::span(16))
-                .map(|(head, cells)| rows + head + cells),
-            "the record's span and the cells' span, each rounded"
-        );
-        assert!(
-            cells <= counted_at.offset() - cells_at.offset(),
-            "the table's one span fits the two a plan lays out"
+            Arena::span(16),
+            "the cells' span, rounded, in the body"
         );
         assert_eq!(table.free_slots(), 3);
+        // SAFETY: the arena's bytes, read before any cell is claimed.
+        let lying = unsafe { core::slice::from_raw_parts(arena.base.as_ptr(), head + body) };
+        assert!(
+            lying[head..].iter().all(|&byte| byte == 0),
+            "the body is not written as its tables are made"
+        );
+        assert!(
+            lying[rows..rows + LentByteCells::RECORD_BYTES]
+                .iter()
+                .any(|&byte| byte != 0),
+            "CONTROL: the record's shape is written in the head"
+        );
         assert_eq!((buffers.size(), buffers.capacity()), (8, 2));
         let claims: std::vec::Vec<_> = core::iter::from_fn(|| buffers.claim()).collect();
         assert_eq!(
@@ -5929,9 +6019,13 @@ mod tests {
         assert!(claims
             .iter()
             .all(|cell| cell.as_slice().iter().all(|&b| b == 0)));
-        assert!(claims
-            .iter()
-            .all(|cell| (cell.as_slice().as_ptr() as usize) < base + counted_at.offset()));
+        assert!(
+            claims.iter().all(|cell| {
+                let at = cell.as_slice().as_ptr() as usize;
+                at >= base + head && at < base + head + counted_at.offset()
+            }),
+            "the cells in the body, ahead of the counted table"
+        );
         let shares: std::vec::Vec<_> = core::iter::from_fn(|| pool.claim()).collect();
         assert_eq!(
             shares.len(),
@@ -5939,7 +6033,6 @@ mod tests {
             "every counted cell is free, and none past the count"
         );
         assert_eq!(span.as_ptr() as usize, base + span_at.offset());
-        assert_eq!(span_at.offset(), counted_at.offset() + counted);
         assert_eq!(arena.high_water(), 0, "a laid arena moves no cursor");
     }
 
@@ -5956,16 +6049,30 @@ mod tests {
         assert_eq!(At::START.past(1).offset(), ARENA_ALIGN);
         assert_eq!(At::START.past(0).offset(), 0);
         assert_eq!(At::START.past_rows(3, 4).offset(), ARENA_ALIGN);
-        assert_eq!(At::START.past_cells(64, 0), At::START, "no cell, no span");
         assert_eq!(
-            Some(At::START.past_cells(64, 2).offset()),
-            Arena::span(LentByteCells::head_bytes(2))
-                .zip(Arena::span(128))
-                .map(|(head, cells)| head + cells)
+            CellsAt::START.past(64, 0),
+            CellsAt::START,
+            "no cell, no span"
         );
+        let next = CellsAt::START.past(64, 2);
+        assert_eq!(
+            (Some(next.record.offset()), next.cells.offset()),
+            (Arena::span(LentByteCells::head_bytes(2)), 128),
+            "the record's span in the head, the cells' in the body"
+        );
+        assert!(
+            !next.record.is_body() && next.cells.is_body(),
+            "a step keeps its section"
+        );
+        assert_eq!(At::START.in_body(), At::BODY);
+        assert_eq!(At::BODY.offset(), 0, "the body's first byte");
+        assert_ne!(At::START, At::BODY, "two sections");
         let end = At::START.past(usize::MAX);
         assert_eq!(end.offset() % ARENA_ALIGN, 0);
         assert_eq!(end.past(ARENA_ALIGN), end, "saturates, never wraps");
+        let end = At::BODY.past(usize::MAX);
+        assert!(end.is_body(), "a body's step saturates in the body");
+        assert_eq!(end.past(ARENA_ALIGN), end);
     }
 
     /// A build with debug assertions holds each table a laid arena makes inside the arena: one its
@@ -5976,7 +6083,7 @@ mod tests {
     fn a_table_laid_past_the_arena_stops_a_build_with_debug_assertions() {
         let arena = zeroed_arena_of(2 * ARENA_ALIGN);
         // SAFETY: the CONTROL's table lies inside the arena; the second is the one refused.
-        let laid = unsafe { Laid::over(&arena) };
+        let laid = unsafe { Laid::over(&arena, 2 * ARENA_ALIGN) };
         let _fits: BoundedVec<u8, 32, Lent> = laid.table(At::START, 2 * ARENA_ALIGN);
         let _past: BoundedVec<u8, 32, Lent> =
             laid.table(At::START.past(ARENA_ALIGN), 2 * ARENA_ALIGN);
