@@ -12800,6 +12800,67 @@ mod group_tx_tests {
         assert_eq!(group.next_sn(Priority::DEFAULT, true), 8);
     }
 
+    /// The frame a batch window held, given up at the flush for want of room, is each of its
+    /// messages dropped once: their senders were answered as they wrote, so the place charges
+    /// them, and the socket's refusal of the frame is not charged beside them. Turned red by the
+    /// frame charged as one drop or as none, or by its messages not counted lost on the link.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_window_frame_given_up_for_room_at_its_flush_drops_each_message_once() {
+        let (group, socket) = group();
+        group.batch_start();
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        socket.full.store(true, Ordering::SeqCst);
+        group.batch_flush();
+        assert!(socket.sent().is_empty(), "CONTROL: the socket took nothing");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            group.stats().report().tx.n_dropped,
+            2,
+            "each message of the frame, once"
+        );
+        #[cfg(feature = "link-loss-count")]
+        {
+            let route = group.route();
+            assert_eq!(route.own.lost_frames(), 1);
+            assert_eq!(route.own.messages_lost_this_life(), 2);
+        }
+    }
+
+    /// A message that does not fit the frame a window holds sends that frame first. Given up there
+    /// for want of room, the frame's one message is dropped once, charged by the place, and the
+    /// message behind it, never written, is answered congested, its sender's to count. Turned red
+    /// by the frame sent ahead charged as nothing, or by the message behind it charged as well.
+    #[cfg(feature = "transport-batching")]
+    #[test]
+    fn a_frame_sent_ahead_and_given_up_for_room_drops_its_message_once() {
+        // Past what the open frame has left of its budget, within a frame of its own.
+        const LONG: [u8; 1_021] = [0x5a; 1_021];
+        let long = |out: &mut crate::tx_buf::Layout<'_>| {
+            out.bytes(&LONG);
+            Ok::<(), CodecError>(())
+        };
+        let (group, socket) = group();
+        group.batch_start();
+        assert!(matches!(group.send(PUT, &body), Ok(PushOutcome::Pushed)));
+        socket.full.store(true, Ordering::SeqCst);
+        let put = Outbound {
+            size: LONG.len(),
+            ..PUT
+        };
+        assert!(matches!(group.send(put, &long), Ok(PushOutcome::Congested)));
+        assert!(socket.sent().is_empty(), "CONTROL: the socket took nothing");
+        #[cfg(feature = "transport-stats")]
+        assert_eq!(
+            group.stats().report().tx.n_dropped,
+            1,
+            "the message of the frame sent ahead, once"
+        );
+        #[cfg(feature = "link-loss-count")]
+        assert_eq!(group.route().own.messages_lost_this_life(), 1);
+    }
+
     /// A JOIN reads each channel past the frames handed over, and the link is told that what it
     /// holds leaves before the JOIN. Turned red by an `advertise` that reads the last number minted,
     /// reads another channel's, or asks the link for no fence.
@@ -13553,10 +13614,11 @@ mod room_ask {
     /// waiting or sent at once, whatever the expiry policy, on a session whose sends end in their
     /// call: the place gives the frame up as one its link had no room for, which a group drops and
     /// never closes for, and the message is its sender's to count, once, not one the link lost.
-    /// CONTROL: the frame was handed over, and the next message leaves on the number after it.
-    /// Turned red by a group's message answered pushed, by a close ordered for it, by the message
-    /// counted lost on the link as well, by its frame counted dropped beside the message, or by a
-    /// group's send asked as a unicast one where sends end in their call.
+    /// Its room is asked with a wait, as every send of such a session asks it. CONTROL: the frame
+    /// was handed over, and the next message leaves on the number after it. Turned red by a
+    /// group's message answered pushed, by a close ordered for it, by the message counted lost on
+    /// the link as well, by its frame counted dropped beside the message, by a group's send counted
+    /// as a unicast one, or by one sent at once that asks with no wait.
     #[cfg(feature = "session-multicast")]
     #[test]
     fn a_groups_message_its_link_let_go_for_room_is_congested_and_closes_nothing() {
@@ -13591,6 +13653,15 @@ mod room_ask {
                     "keeps: {keeps}, at once: {at_once}"
                 );
                 assert_eq!(link.let_go.load(Ordering::SeqCst), 1, "CONTROL");
+                // Asked as every send of the session asks, with a wait, sent at once or not, as
+                // zenoh-pico's group send waits in its socket's write
+                // (`vendor/zenoh-pico/src/link/link.c` @
+                // `size_t wb = link->_write_f(link, bs.start, n, socket);`).
+                let asked = link.asked();
+                assert!(
+                    !asked.is_empty() && asked.iter().all(|wait| *wait > 0),
+                    "asked with a wait (keeps: {keeps}, at once: {at_once}): {asked:?}"
+                );
                 assert!(
                     !actions.congestion_close_ordered(),
                     "no close (keeps: {keeps}, at once: {at_once})"
