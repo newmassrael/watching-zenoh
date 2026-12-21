@@ -221,11 +221,13 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
 
         let (_, listened) = unsafe { report(listener) };
         let reassembly = row(&listened, "reassembly buffers");
-        // The listener dials nothing: its links are its faces, and the one table they claim of
-        // is the session's, which holds every face's pair.
+        // The listener dials nothing: its links are its faces and the links in their handshake,
+        // and the one table they claim of is the session's, which holds every link's pair.
         let faces = wz_capi_coop::arena::admitted_faces(&limits).expect("the build's faces");
+        let handshakes =
+            wz_capi_coop::arena::admitted_handshakes(&limits).expect("the build's handshakes");
         let shared = wz_capi_coop::arena::link_buffers(
-            faces,
+            faces + handshakes,
             u16::try_from(batch).expect("a batch is a u16"),
             true,
             &limits,
@@ -234,7 +236,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         .chains;
         assert!(
             chains * faces <= shared,
-            "one table, {shared} chains, a pair for each of the {faces} faces"
+            "one table, {shared} chains, a pair for each of the {faces} faces and more"
         );
         assert_eq!(
             (reassembly.door.bounded, reassembly.door.count),
