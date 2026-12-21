@@ -1936,6 +1936,16 @@ impl LinkPriorityRange {
 #[cfg(feature = "transport-multilink")]
 pub struct PubkeyBound(());
 
+/// What a link's lease and keep-alives are read from (`SessionLinkActions::lease_terms`).
+#[derive(Clone, Copy)]
+struct LeaseTerms {
+    /// The lease the link announces in its Open and adopts at most, in milliseconds: the session's,
+    /// or the one the statement of the node it answers states (`link-settings`).
+    own_ms: u64,
+    /// The keep-alives that divide it.
+    keep_alive: crate::session_init_params::KeepAliveConf,
+}
+
 /// A stamp word that holds no stamp. No count of milliseconds on a monotonic clock reaches it; a
 /// stamp written as that count is kept one below it ([`stamp_word`]).
 const NO_STAMP: u64 = u64::MAX;
@@ -5740,7 +5750,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // under the chain's: the two scopes stay disjoint.
                 // Read before the cookie's hold: the lease is read under the same lock.
                 #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-                let lease_ms = self.own_lease_ms();
+                let lease_ms = self.lease_terms().own_ms;
                 let len = over_slice(room, |out| {
                     if echo_inbound_cookie {
                         self.fact_inbound_cookie(|cookie| {
@@ -6934,7 +6944,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         params.initial_sn = crate::sn::to_wire(initial_sn);
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
         {
-            params.lease_ms = self.own_lease_ms();
+            params.lease_ms = self.lease_terms().own_ms;
         }
         Some(params)
     }
@@ -10766,7 +10776,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "link-times")]
     pub fn stated_send_wait_us(&self) -> Option<u64> {
         #[cfg(feature = "session-unicast-accept")]
-        let lease_ms = self.own_lease_ms();
+        let lease_ms = self.lease_terms().own_ms;
         self.with_facts(|facts| {
             #[cfg(feature = "session-unicast-accept")]
             if let Some(wait_us) = facts
@@ -11537,11 +11547,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             deadline
         };
-        // A message that may not be dropped holds the link's KeepAlive behind its wait.
+        // A message that may not be dropped holds the link's KeepAlive behind its wait: its lease is
+        // read where it has a wait to make, so a probe reads none.
         let deadline = if droppable {
             deadline
         } else {
-            deadline.within_us(self.lease_left_us())
+            deadline.within(|| self.lease_left_us())
         };
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
         let (of_group, deadline) = match stage {
@@ -13150,7 +13161,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // A message that may not be dropped is a reliable one.
         let reliability = crate::reliability::Reliability::from_reliable_bool(true);
         let mut deadline =
-            PushDeadline::new(false, &self.params.tx_queue).within_us(self.lease_left_us());
+            PushDeadline::new(false, &self.params.tx_queue).within(|| self.lease_left_us());
         self.route()
             .room_within(reliability, priority, false, &mut deadline)
             != crate::link::LinkRoom::Congested
@@ -16487,6 +16498,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`crate::drive::keepalive_wake_deadline`]) read, as every task of zenoh-pico's transport
     /// reads its one `_common._lease`.
     pub fn adopted_lease_ms(&self) -> u64 {
+        self.adopted_lease_of(|| self.lease_terms().own_ms)
+    }
+
+    /// [`Self::adopted_lease_ms`] of a link whose own lease is `own_ms`, read only where the
+    /// session's `link-lease` asks it.
+    fn adopted_lease_of(&self, own_ms: impl FnOnce() -> u64) -> u64 {
         let advertised = crate::runtime_cell::WordCell::load(
             &self.peer_open_lease_ms,
             core::sync::atomic::Ordering::Acquire,
@@ -16494,18 +16511,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match self.params.policy.link_lease() {
             crate::policy::LinkLease::Peers if advertised != NO_STAMP => advertised,
             // The word of a peer that advertised none is above every lease, so it leaves the own one.
-            _ => advertised.min(self.own_lease_ms()),
+            _ => advertised.min(own_ms()),
         }
     }
 
-    /// The lease this link announces in its Open and adopts at most: the session's, or the one
-    /// the statement of the node it answers states (`link-settings`).
-    fn own_lease_ms(&self) -> u64 {
+    /// What the link's lease and keep-alives are read from: its own lease and the keep-alives in
+    /// it, the session's, or, where the statement of the node it answers states them
+    /// (`link-settings`), that node's, read in one hold of the facts, so a reader of several of
+    /// them takes the facts once.
+    #[inline]
+    fn lease_terms(&self) -> LeaseTerms {
+        // The keep-alives and the lease of the node this link answers, where its statement states
+        // them, divide as the session's do.
         #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-        if let Some(lease) = self.with_facts(|f| f.handshake.answered_node.as_ref()?.lease_ms()) {
-            return lease;
+        if let Some(node) = self.with_facts(|f| f.handshake.answered_node) {
+            return LeaseTerms {
+                own_ms: node.lease(self.params.lease_ms),
+                keep_alive: crate::session_init_params::KeepAliveConf {
+                    per_lease: node
+                        .keep_alive()
+                        .unwrap_or(self.params.keep_alive.per_lease),
+                    ..self.params.keep_alive
+                },
+            };
         }
-        self.params.lease_ms
+        LeaseTerms {
+            own_ms: self.params.lease_ms,
+            keep_alive: self.params.keep_alive,
+        }
     }
 
     /// The keepalive interval in milliseconds: the session's
@@ -16515,38 +16548,31 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wake (`drive::keepalive_wake_deadline`, a build with
     /// `transport-keepalive`) and every pacer read.
     pub fn keepalive_interval_ms(&self) -> u64 {
-        // The keep-alives and the lease of the node this link answers, where its statement states
-        // them, divide as the session's do.
-        #[cfg(all(feature = "link-settings", feature = "session-unicast-accept"))]
-        if let Some(node) = self.with_facts(|f| f.handshake.answered_node) {
-            let keep_alive = crate::session_init_params::KeepAliveConf {
-                per_lease: node
-                    .keep_alive()
-                    .unwrap_or(self.params.keep_alive.per_lease),
-                ..self.params.keep_alive
-            };
-            return keep_alive.interval_ms(node.lease(self.params.lease_ms), self.paced_lease_ms());
-        }
-        self.params
+        let terms = self.lease_terms();
+        terms
             .keep_alive
-            .interval_ms(self.params.lease_ms, self.paced_lease_ms())
+            .interval_ms(terms.own_ms, self.paced_lease_of(terms.own_ms))
     }
 
-    /// The lease a keepalive paced by the adopted lease divides: the smaller of the link's own and
-    /// the one it holds its peer for ([`Self::adopted_lease_ms`]). The peer lets this end go after
-    /// one of the two leases advertised, the one this end sent under `link-lease` = `peers` and
-    /// possibly its own under `dialler-adopts`, so a pace by the smaller keeps the link under
-    /// either, where the lease held under `peers` may be the longer.
-    fn paced_lease_ms(&self) -> u64 {
-        self.adopted_lease_ms().min(self.own_lease_ms())
+    /// The lease a keepalive paced by the adopted lease divides, for a link whose own lease is
+    /// `own_ms`: the smaller of the link's own and the one it holds its peer for
+    /// ([`Self::adopted_lease_ms`]). The peer lets this end go after one of the two leases
+    /// advertised, the one this end sent under `link-lease` = `peers` and possibly its own under
+    /// `dialler-adopts`, so a pace by the smaller keeps the link under either, where the lease
+    /// held under `peers` may be the longer.
+    fn paced_lease_of(&self, own_ms: u64) -> u64 {
+        self.adopted_lease_of(|| own_ms).min(own_ms)
     }
 
     /// What the lease the peer may hold this link for, the smaller of its own and the one it holds
-    /// its peer for ([`Self::paced_lease_ms`]), leaves past two of its keep-alive intervals
+    /// its peer for ([`Self::paced_lease_of`]), leaves past two of its keep-alive intervals
     /// ([`Self::keepalive_interval_ms`]): the longest a message that may not be dropped keeps the
-    /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]).
+    /// link's KeepAlive behind its wait ([`crate::lease::lease_left_us`]). Read on every such
+    /// send, from one reading of the terms.
     pub fn lease_left_us(&self) -> u64 {
-        crate::lease::lease_left_us(self.paced_lease_ms(), self.keepalive_interval_ms())
+        let terms = self.lease_terms();
+        let paced = self.paced_lease_of(terms.own_ms);
+        crate::lease::lease_left_us(paced, terms.keep_alive.interval_ms(terms.own_ms, paced))
     }
 
     /// Reconstruct the full literal keyexpr that the peer reads from the wire's

@@ -8174,7 +8174,7 @@ mod facts_lock {
     /// KeepAlive is due, and a message that may not be dropped then keeps that KeepAlive behind
     /// its whole wait for room (`wait_before_close`): the two together stay inside the lease the
     /// peer may hold a dialled link for, the smaller of its own and the one the peer's OpenAck
-    /// advertised (`SessionLinkActions::paced_lease_ms`), at the session's default times and
+    /// advertised (`SessionLinkActions::paced_lease_of`), at the session's default times and
     /// where the peer's is the shorter, under either `link-lease` rule. CONTROL: the session's wait
     /// is longer than what each lease leaves past two intervals. Turned red by a wait bounded by
     /// the session's parameters alone, or by a lease as a whole.
@@ -8214,7 +8214,7 @@ mod facts_lock {
     /// for its own shorter lease still hears it in time where it holds that peer for a longer one.
     /// The CONTROL is the lease the link holds its peer for under `peers`: the longer one.
     /// Turned red by a keepalive that divides the lease held for the peer
-    /// (`SessionLinkActions::paced_lease_ms` reading `adopted_lease_ms` alone).
+    /// (`SessionLinkActions::paced_lease_of` reading `adopted_lease_ms` alone).
     #[cfg(feature = "codec-open-body")]
     #[test]
     fn a_dialled_links_keepalive_paces_by_the_smaller_lease_under_either_rule() {

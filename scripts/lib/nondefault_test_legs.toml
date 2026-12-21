@@ -4444,6 +4444,17 @@
 "wz-capi-pico:--test=open_scouts_for_a_locator:71be70df os-host" = ""
 "wz-capi-pico:--test=open_scouts_for_a_locator:71be70df scout-mcu" = ""
 
+# The holds of the host's locks one put costs its sender, in the form whose links are opened
+# with statements of their own and their times (`link-times`, with `link-settings`), as the
+# release profiles are: the lease a waiting send reads is the statement's there.
+"wz-capi-pico:--test=put_lock_holds:ef38ec2c" = "wz-capi-pico|hook|--test=put_lock_holds|"
+"wz-capi-pico:--test=put_lock_holds:ef38ec2c app-transport" = ""
+"wz-capi-pico:--test=put_lock_holds:ef38ec2c config-drive" = ""
+"wz-capi-pico:--test=put_lock_holds:ef38ec2c link-times" = ""
+"wz-capi-pico:--test=put_lock_holds:ef38ec2c object-pool" = ""
+"wz-capi-pico:--test=put_lock_holds:ef38ec2c session-step" = ""
+"wz-capi-pico:--test=put_lock_holds:ef38ec2c time-base" = ""
+
 # Open-debt item 911 -- `z_open` with a `reth/` listen endpoint opens pico's raweth
 # transport, or fails as its raw socket does where `CAP_NET_RAW` is absent. The target is
 # compiled only with `raweth-transport` on Linux, which no other leg turns on.
