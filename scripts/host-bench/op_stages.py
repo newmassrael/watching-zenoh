@@ -803,7 +803,8 @@ def cmd_selftest() -> int:
 
         # The peer of a get: the queryable's window of each run, one part, over the queries it answered
         # inside it (in_window=, 100 past the smaller run), by the rules of get-peer alone.
-        peer_rules = parse_rules("get-peer\t*\tdecode\tz_get\nget-peer\t*\tsend\tsend_*\n"
+        shared = "*\t*\t@caller\tmemcpy\n*\t*\t@caller\tmalloc\n*\t*\t@caller\t_int_malloc\n"
+        peer_rules = parse_rules(shared + "get-peer\t*\tdecode\tz_get\nget-peer\t*\tsend\tsend_*\n"
                                  "get-peer\t*\tprobe\tmain\nget\t*\tentry\tstray_function\n", "peer")
         for arm in ("P", "W"):
             (run / f"get-{arm}-200.peer.callgrind.1").write_text(callgrind_text(10, 100, 50, 30, 20, 40, 60, 5))
@@ -816,7 +817,7 @@ def cmd_selftest() -> int:
         expect("peer: the op's own rules do not name the peer's functions", stages.get(UNCLASSIFIED), 1.0)
         expect("peer: the stages add up to the line", sum(stages.values()), line)
         (run / "peer.tsv").write_text(
-            "get-peer\t*\tdecode\tz_get\nget-peer\t*\tsend\tsend_*\nget-peer\t*\tprobe\tmain\n")
+            shared + "get-peer\t*\tdecode\tz_get\nget-peer\t*\tsend\tsend_*\nget-peer\t*\tprobe\tmain\n")
         pargs = argparse.Namespace(**{**vars(args), "thread": "", "role": "peer", "rules": str(run / "peer.tsv"),
                                       "tsv": str(run / "peer-stages.tsv"), "unclassified_at_most": 0.5})
         expect("peer: read exits 0", cmd_read(pargs), 0)
