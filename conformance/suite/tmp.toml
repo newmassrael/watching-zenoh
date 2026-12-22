@@ -60,7 +60,7 @@ stream_length_prefix = "u32-be"
 text = 255
 keyexpr = 1024
 bytes = 4096
-message = 13724
+message = 13731
 
 [[message]]
 name = "hello"

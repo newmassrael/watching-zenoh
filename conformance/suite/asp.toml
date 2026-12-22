@@ -247,7 +247,7 @@ kind = "indication"
 summary = "A subscriber received a sample."
 parameters = [
     { name = "subscriber", type = "handle" },
-    { name = "kind", type = "enum", values = ["put", "delete"] },
+    { name = "sample-kind", type = "enum", values = ["put", "delete"] },
     { name = "keyexpr", type = "keyexpr" },
     { name = "payload", type = "bytes" },
     { name = "encoding", type = "text", optional = true },

@@ -14,10 +14,10 @@
        sce:kind="event-schema"
        name="tmp_ind_sample"
        sce:event-name="tmp.ind_sample">
-  <sce:import kind="enum" src="tmp_ind_sample_kind.scxml" as="TmpIndSampleKind"/>
+  <sce:import kind="enum" src="tmp_ind_sample_sample_kind.scxml" as="TmpIndSampleSampleKind"/>
   <datamodel>
     <data id="subscriber" sce:type="uint64" sce:direction="in"/>
-    <data id="kind" sce:type="enum:TmpIndSampleKind" sce:direction="in"/>
+    <data id="sample_kind" sce:type="enum:TmpIndSampleSampleKind" sce:direction="in"/>
     <data id="keyexpr" sce:type="string[1024]" sce:direction="in"/>
     <data id="payload" sce:type="bytes[4096]" sce:direction="in"/>
     <data id="encoding" sce:type="optional&lt;string[255]&gt;" sce:direction="in"/>
