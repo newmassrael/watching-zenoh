@@ -3,10 +3,12 @@ design = "docs/size/steps/handshake-chain-in-place.md"
 section = "4"
 status = "branch"
 branch = "nh-ext-1222"
-change = "I2f749bdbc51922f29b2a490c72f6806ce1dc1c99"
+change = "I4c197bdcb4b7ffaa4abfd830d270a4e9550fae33"
 families = ["heap"]
 cases = ["*"]
 owner = "red-b9a0-1219"
-# 0 B in the four images, which carry none of the seven extensions' features (section 5).
+# Complete at A5 (the change above). The four images: 0 B each, read from cargo tree: none of
+# them turns on a feature of the seven extensions in wz-session-core (section 5); the landing's
+# verdict gives the measured figure.
 estimate = [-600, 200]
 deletes = ["ExtChainRead::held", "ExtChainRead::Held", "ReadChain::held", "HeldChain::held", "drive::owned_chain", "AuthDispatch::demux Vec<ExtEntryOwned>", "ext_chain::decode_ext_chain", "AuthSubExt::from_body"]

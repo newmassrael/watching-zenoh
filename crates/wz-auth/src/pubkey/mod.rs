@@ -388,11 +388,11 @@ impl AuthMethod for PubKeyMethod {
         Ok(Some(AuthSubExt::Zbuf(encode_init_syn(&self.public_key))))
     }
 
-    fn open_recv_init_ack(&mut self, sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn open_recv_init_ack(&mut self, sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         let Some(AuthSubExt::Zbuf(body)) = sub else {
             return Err(AuthError::Rejected("pubkey: missing InitAck"));
         };
-        let (resp_pubkey, challenge_ct) = decode_init_ack(&body)?;
+        let (resp_pubkey, challenge_ct) = decode_init_ack(body)?;
         // Gate the RESPONDER's key BEFORE spending a decryption on its challenge —
         // zenoh checks the lookup at pubkey.rs:414-418, above the `decrypt_blinded`
         // at `:419-427`. The order is observable: an unauthorized key whose
@@ -420,7 +420,7 @@ impl AuthMethod for PubKeyMethod {
         Ok(Some(AuthSubExt::Zbuf(encode_open_syn(&reenc))))
     }
 
-    fn open_recv_open_ack(&mut self, sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn open_recv_open_ack(&mut self, sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         // zenoh's pubkey initiator REQUIRES the responder's OpenAck Unit
         // confirmation (pubkey.rs:471 bails on its absence) — it is the
         // initiator's assurance that the responder ran pubkey to completion. A
@@ -433,7 +433,7 @@ impl AuthMethod for PubKeyMethod {
     }
 
     // ── Accept (responder) side ──────────────────────────────────────────
-    fn accept_recv_init_syn(&mut self, sub: Option<AuthSubExt>) -> Result<(), AuthError> {
+    fn accept_recv_init_syn(&mut self, sub: Option<AuthSubExt<&[u8]>>) -> Result<(), AuthError> {
         // A pubkey RESPONDER REQUIRES the initiator to present its public key on
         // InitSyn (zenoh pubkey.rs:558 bails "Missing PubKey extension"). The
         // accept_* stages run ONLY on the accept side, so a method reaching here
@@ -442,7 +442,7 @@ impl AuthMethod for PubKeyMethod {
         let Some(AuthSubExt::Zbuf(body)) = sub else {
             return Err(AuthError::Rejected("pubkey: missing InitSyn offer"));
         };
-        let mut cursor = SceCursor::new(&body);
+        let mut cursor = SceCursor::new(body);
         let peer = read_pubkey(&mut cursor)?;
         if !self.admits_initiator(&peer) {
             return Err(AuthError::Rejected("pubkey: unauthorized public key"));
@@ -471,7 +471,7 @@ impl AuthMethod for PubKeyMethod {
 
     fn accept_recv_open_syn(
         &mut self,
-        sub: Option<AuthSubExt>,
+        sub: Option<AuthSubExt<&[u8]>>,
     ) -> Result<Option<AuthIdentity>, AuthError> {
         // R2779 — what this stage checks against is the challenge the cookie
         // brought back, and its ABSENCE refuses. The test used to be "no
@@ -484,7 +484,7 @@ impl AuthMethod for PubKeyMethod {
         let Some(AuthSubExt::Zbuf(body)) = sub else {
             return Err(AuthError::Rejected("pubkey: missing OpenSyn"));
         };
-        let reenc = decode_single_zbuf(&body)?;
+        let reenc = decode_single_zbuf(body)?;
         // Decrypt the re-encrypted challenge with OUR private key; it must equal
         // the challenge we issued (zenoh-exact `u64.to_le_bytes()` compare).
         let recovered = decrypt_blinded(&self.private_key, &reenc)?;
@@ -847,7 +847,7 @@ mod tests {
         let stranger = RsaPublicKey::from(&keypair());
         let body = encode_init_ack(&stranger, b"not a valid RSA ciphertext");
         assert_eq!(
-            initiator.open_recv_init_ack(Some(AuthSubExt::Zbuf(body))),
+            initiator.open_recv_init_ack(Some(AuthSubExt::Zbuf(body.as_slice()))),
             Err(AuthError::Rejected("pubkey: unauthorized responder key")),
             "the lookup must be consulted BEFORE the challenge decryption"
         );
@@ -865,13 +865,15 @@ mod tests {
         let mut responder = PubKeyMethod::responder(resp_priv, Some(vec![init_pub.clone()]));
         responder.set_challenge_nonce(0xAAAA);
         responder
-            .accept_recv_init_syn(Some(AuthSubExt::Zbuf(encode_init_syn(&init_pub))))
+            .accept_recv_init_syn(Some(AuthSubExt::Zbuf(
+                encode_init_syn(&init_pub).as_slice(),
+            )))
             .unwrap();
         let _challenge = responder.accept_init_ack().unwrap();
         let wrong = encrypt(&resp_pub, &0xBBBB_u64.to_le_bytes()).unwrap();
-        let forged = Some(AuthSubExt::Zbuf(encode_open_syn(&wrong)));
+        let forged = encode_open_syn(&wrong);
         assert_eq!(
-            responder.accept_recv_open_syn(forged),
+            responder.accept_recv_open_syn(Some(AuthSubExt::Zbuf(forged.as_slice()))),
             Err(AuthError::Rejected("pubkey: invalid nonce"))
         );
     }

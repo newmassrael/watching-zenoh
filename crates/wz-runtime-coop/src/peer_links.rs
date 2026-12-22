@@ -138,13 +138,13 @@ mod tests {
             let mut accept = taker.dispatch(SessionRole::Acceptor);
             accept.set_drawn_challenge(Some(0x0102_0304_0506_0708));
             let init_syn = open.open_init_syn()?;
-            accept.accept_recv_init_syn(init_syn)?;
+            accept.accept_recv_init_syn(init_syn.as_ref())?;
             let init_ack = accept.accept_init_ack()?;
-            open.open_recv_init_ack(init_ack)?;
+            open.open_recv_init_ack(init_ack.as_ref())?;
             let open_syn = open.open_open_syn()?;
-            accept.accept_recv_open_syn(open_syn)?;
+            accept.accept_recv_open_syn(open_syn.as_ref())?;
             let open_ack = accept.accept_open_ack()?;
-            open.open_recv_open_ack(open_ack)?;
+            open.open_recv_open_ack(open_ack.as_ref())?;
             Ok((open.captured_peer_pubkey(), accept.captured_peer_pubkey()))
         }
 

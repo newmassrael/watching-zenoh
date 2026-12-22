@@ -253,12 +253,12 @@ mod tests {
             ),
             other => panic!("InitSyn 0x4 body must be a ZBuf, got {other:?}"),
         }
-        accept.accept_recv_init_syn(Some(init_syn)).unwrap();
+        accept.accept_recv_init_syn(Some(&init_syn)).unwrap();
 
         // InitAck (responder -> initiator): 0x4 ZBuf { my_pubkey, challenge_ct }.
         let init_ack = accept.accept_init_ack().unwrap().expect("InitAck 0x4 ext");
         assert_eq!(init_ack.header, 0x44, "InitAck: EXT_ENC_ZBUF | 0x04");
-        open.open_recv_init_ack(Some(init_ack)).unwrap();
+        open.open_recv_init_ack(Some(&init_ack)).unwrap();
 
         // OpenSyn (initiator -> responder): 0x4 ZBuf { challenge_reenc }.
         let open_syn = open.open_open_syn().unwrap().expect("OpenSyn 0x4 ext");
@@ -266,7 +266,7 @@ mod tests {
         // (a)/(b): the responder decrypts the re-encrypted challenge and checks it
         // equals the nonce it issued — succeeds ONLY if both captures were correct.
         accept
-            .accept_recv_open_syn(Some(open_syn))
+            .accept_recv_open_syn(Some(&open_syn))
             .expect("responder verifies the challenge round-trip");
 
         // OpenAck (responder -> initiator): 0x4 Unit (bare confirmation).
@@ -280,7 +280,7 @@ mod tests {
             "OpenAck 0x4 body is a Unit"
         );
         // (a): the initiator requires the OpenAck Unit confirmation to complete.
-        open.open_recv_open_ack(Some(open_ack))
+        open.open_recv_open_ack(Some(&open_ack))
             .expect("initiator accepts the OpenAck confirmation");
     }
 
@@ -302,13 +302,13 @@ mod tests {
         accept.set_challenge_nonce(0xDEAD_BEEF_0000_0001);
 
         let init_syn = open.open_init_syn().unwrap();
-        accept.accept_recv_init_syn(init_syn).unwrap();
+        accept.accept_recv_init_syn(init_syn.as_ref()).unwrap();
         let init_ack = accept.accept_init_ack().unwrap();
-        open.open_recv_init_ack(init_ack).unwrap();
+        open.open_recv_init_ack(init_ack.as_ref()).unwrap();
         let open_syn = open.open_open_syn().unwrap();
-        accept.accept_recv_open_syn(open_syn).unwrap();
+        accept.accept_recv_open_syn(open_syn.as_ref()).unwrap();
         let open_ack = accept.accept_open_ack().unwrap();
-        open.open_recv_open_ack(open_ack).unwrap();
+        open.open_recv_open_ack(open_ack.as_ref()).unwrap();
     }
 
     /// R311y205 (slice-1 MF-A) — a wz ACCEPTOR with a multilink dispatch

@@ -4664,7 +4664,7 @@ mod control_read_tests {
         #[cfg(feature = "session-extauth")]
         struct Expecting {
             id: u8,
-            expected: Option<crate::auth_dispatch::AuthSubExt>,
+            expected: Option<crate::auth_dispatch::AuthSubExt<&'static [u8]>>,
         }
         #[cfg(feature = "session-extauth")]
         impl crate::auth_dispatch::AuthMethod for Expecting {
@@ -4673,7 +4673,7 @@ mod control_read_tests {
             }
             fn accept_recv_init_syn(
                 &mut self,
-                sub: Option<crate::auth_dispatch::AuthSubExt>,
+                sub: Option<crate::auth_dispatch::AuthSubExt<&[u8]>>,
             ) -> Result<(), crate::auth_dispatch::AuthError> {
                 if sub == self.expected {
                     Ok(())
@@ -4687,7 +4687,7 @@ mod control_read_tests {
         #[cfg(feature = "session-extauth")]
         fn expecting(
             id: u8,
-            expected: Option<crate::auth_dispatch::AuthSubExt>,
+            expected: Option<crate::auth_dispatch::AuthSubExt<&'static [u8]>>,
         ) -> alloc::boxed::Box<dyn crate::auth_dispatch::AuthMethod> {
             alloc::boxed::Box::new(Expecting { id, expected })
         }
@@ -4737,7 +4737,8 @@ mod control_read_tests {
                 use crate::extmultilink::{
                     decode_multilink_ext, MultiLinkDispatch, MULTILINK_EXT_EID,
                 };
-                let body = Some(AuthSubExt::Zbuf(vec![0xAB, 0xCD]));
+                let bytes: &'static [u8] = &[0xAB, 0xCD];
+                let body = Some(AuthSubExt::Zbuf(bytes));
                 assert_eq!(
                     decode_multilink_ext(chain.entries(), MULTILINK_EXT_EID),
                     body
