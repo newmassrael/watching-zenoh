@@ -1292,6 +1292,120 @@ fn a_lifted_filters_bare_puts_are_prepared_with_no_subscriber_declared() {
     });
 }
 
+/// A bare put taken with no link up, where the session's `send-without-link` policy accepts it,
+/// keeps its plan for the faces it reached, none, where every face has a send place of its own,
+/// so the put after it is written from that plan to no link, as the take wrote it; under the
+/// session's one send lock a put that reached no face keeps none (`Session::put_on_faces`). Where
+/// the policy refuses it, the put is refused before any plan (`Answer::Unlinked`). A link that
+/// comes up moves what the plan stands on, so the put after it takes the session and reaches the
+/// new router. Turned red by a plan kept with no link that outlives a link coming up, by one kept
+/// for a refused put, or by one that stops keeping where no link is up.
+#[cfg(wz_prepared_puts)]
+#[test]
+fn a_plan_kept_with_no_link_up_is_stale_once_a_link_comes_up() {
+    use wz_session_core::policy::SendWithoutLink;
+    for (without_link, answered, kept_with_none) in [
+        (
+            SendWithoutLink::Refuse,
+            FilteredPut::Sent(Err(wz_capi_port::FanoutError::LinkLost)),
+            false,
+        ),
+        (
+            SendWithoutLink::Accept,
+            FilteredPut::Sent(Ok(0)),
+            cfg!(wz_face_places),
+        ),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config().with(|config| CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(50),
+                open_timeout_ms: 300,
+                ..config
+            });
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_send_without_link(without_link)
+                .expect("the test build's domain holds every value");
+            let engine = sim
+                .open_ip_keyed(
+                    super::sim::SESSION_HOST,
+                    config,
+                    policy,
+                    crate::OpenKeyIds::none(),
+                )
+                .expect("the session opens");
+            let hold = engine
+                .acquire_keyexpr("demo/x")
+                .expect("a session with ids left declares");
+            let wire = WireKey::aliased_whole(crate::tests::held_mapping(&hold)).at_row(hold.row());
+            let filter = filter_named(&*engine, "demo/x", &wire);
+            let params = PublishOptions::put()
+                .plain_put_params()
+                .expect("a plain put");
+            engine.keep_write_filter_plain(
+                filter,
+                Some((
+                    wz_session_core::publish_options::QosLevels::of_plain(&params),
+                    wire.declared(),
+                )),
+            );
+            assert!(engine.lift_write_filter(filter));
+            sim.reads_until(&engine, "the router to see the Interest", || {
+                router.seen(|s| s.interests) > 0
+            });
+            router.send(Command::Close);
+            drop(router);
+            sim.reads_until(&engine, "the link to be lost", || {
+                engine.peer_identities().is_empty()
+            });
+
+            let (taken, ready) = (takes(&engine), prepared(&engine));
+            for _ in 0..2 {
+                assert_eq!(
+                    engine.publish_filtered(filter, b"v", super::bare()),
+                    answered,
+                    "{without_link:?}: answered as its policy says"
+                );
+            }
+            assert_eq!(
+                prepared(&engine) - ready,
+                usize::from(kept_with_none),
+                "{without_link:?}: the second put is written from a plan kept with no link"
+            );
+            assert_eq!(
+                takes(&engine) - taken,
+                2 - usize::from(kept_with_none),
+                "{without_link:?}: CONTROL: the first put takes the session"
+            );
+
+            let router = sim.stand_in(CatchAll::None);
+            sim.steps_with_time(&engine, 10, "the session to ask again", || {
+                router.seen(|s| s.interests) >= 1
+            });
+            let (taken, ready) = (takes(&engine), prepared(&engine));
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+            assert_eq!(
+                prepared(&engine),
+                ready,
+                "{without_link:?}: a link that came up stales the plan"
+            );
+            assert_eq!(
+                takes(&engine) - taken,
+                1,
+                "{without_link:?}: and the put takes the session"
+            );
+            sim.steps_with_time(&engine, 10, "the new router to receive the put", || {
+                router.seen(|s| s.pushes) == 1
+            });
+        });
+    }
+}
+
 /// How many puts read their write filter's word for their way (`Session::way_of`).
 #[cfg(wz_prepared_puts)]
 fn ways(engine: &IpEngine) -> usize {
