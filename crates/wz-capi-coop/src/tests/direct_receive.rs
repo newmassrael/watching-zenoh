@@ -1775,16 +1775,15 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     });
 }
 
-/// A unit of the link that called nothing of the program is read on from (the peer's declarations,
-/// its keep-alives), so the next one its link holds whole comes in the same take, and one that
-/// handed something out is not: a sample, or the token a liveliness subscriber is told of. The
-/// CONTROL is that every declaration was read. Turned red by a sink that never reads on
-/// (`DirectSink::runs_on`), one that reads on from a unit it called the program for, its next
-/// handed at a clock read before the call, or a receive that does not ask its link to
-/// (`LinkSession::take_input`).
+/// Every unit of the link is read on from, so the next one its link holds whole comes in the same
+/// take: one that called nothing of the program (the peer's declarations, its keep-alives) and one
+/// that handed something out (a sample, or the token a liveliness subscriber is told of) alike, with
+/// no clock read between. The CONTROL is that every declaration was read. Turned red by a sink that
+/// does not read on from a unit it called the program for (`DirectSink::reads_on`), or a receive
+/// that does not ask its link to (`LinkSession::take_input`).
 #[test]
 #[cfg(feature = "push")]
-fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
+fn every_unit_is_read_on_from_whatever_it_called() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -1854,9 +1853,9 @@ fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
         sim.rest(&engine);
         let loud = read();
         assert_eq!(
-            (loud.0 - quiet.0) - (loud.1 - quiet.1),
-            told,
-            "a unit that called the program was read on from"
+            loud.1 - quiet.1,
+            loud.0 - quiet.0,
+            "each unit that called the program was read on from"
         );
     });
 }

@@ -816,9 +816,6 @@ struct DirectSink<
     run: super::push::repeats::PushRun<'a, L, C, Abi>,
     #[cfg(wz_push_runs)]
     kept_left: usize,
-    /// Whether the unit being handed called the program, or staged a fragment, whose next may wait
-    /// for a chain buffer: the take it came in then ends with it (`EventSink::runs_on`).
-    loud: bool,
     /// The step's reading of the clock, in microseconds, made before its input was read: what the gets past their deadline are ended at before a reply or a
     /// Final is admitted (`Self::end_due_gets`). Zero, at which none is due, in a sink that is
     /// handed neither.
@@ -881,7 +878,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             run: super::push::repeats::PushRun::none(engine),
             #[cfg(wz_push_runs)]
             kept_left: super::push::repeats::KEPT_A_FRAME,
-            loud: false,
             #[cfg(feature = "query")]
             read_us,
             #[cfg(feature = "threads")]
@@ -943,7 +939,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             run: super::push::repeats::PushRun::none(engine),
             #[cfg(wz_push_runs)]
             kept_left: 0,
-            loud: false,
             #[cfg(feature = "query")]
             read_us,
             #[cfg(feature = "threads")]
@@ -1189,34 +1184,34 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// record is handed (`Self::record`) and as the take ends (`EventSink::takes_units`), so it is
     /// never held while the link is read. Asked after each Declare whether a thread waits for it,
     /// which is then let in there: how long a send waits is no matter of how many units the link
-    /// holds. Whether the Declare ended a get, which is handed out here.
+    /// holds. A get the Declare ended is handed out here.
     #[cfg(feature = "threads")]
     #[inline(always)]
-    fn end_declare(&mut self, mut held: LiveCore<'a, L, C, Abi>) -> bool {
+    fn end_declare(&mut self, mut held: LiveCore<'a, L, C, Abi>) {
         #[cfg(all(test, feature = "std", feature = "push"))]
         if self.in_take {
             self.engine.takes.declare_ends();
         }
         if !self.in_take || held.is_awaited() {
             self.tells_run(false);
-            return self.engine.end_held(held);
+            self.engine.end_held(held);
+            return;
         }
         let ended = self.engine.ended_gets(&mut held.0);
         if ended.is_none() {
             self.held = Some(held.into_guard());
-            return false;
+            return;
         }
         self.tells_run(false);
         drop(held);
         self.engine.end_gets(ended);
-        true
     }
 
     /// See the build with threads: one without has no lock to keep.
     #[cfg(not(feature = "threads"))]
     #[inline(always)]
-    fn end_declare(&mut self, held: LiveCore<'a, L, C, Abi>) -> bool {
-        self.engine.end_held(held)
+    fn end_declare(&mut self, held: LiveCore<'a, L, C, Abi>) {
+        self.engine.end_held(held);
     }
 
     /// Take the session's lock again where the step let go of it since: by the out-of-line take
@@ -1443,7 +1438,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         if passed_over(&event) {
             return;
         }
-        self.loud = true;
         // An event of the link may change what its Pushes are read by.
         #[cfg(wz_pushes_apart)]
         self.records.apart.forget();
@@ -1490,8 +1484,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Hand `record`, a record of a frame lent where it lies, by its kind `kind`
-    /// ([`Self::on_record`]), and call after it what its dispatch left the program owed
-    /// ([`AfterRecord`]).
+    /// ([`Self::on_record`]), and tell the declaration watches after it what its dispatch held for
+    /// them.
     #[inline(always)]
     fn hand_record(&mut self, kind: RecordKind, record: InPlaceRecord<'_, '_>) {
         // Only the link's own records write its peer's naming, and a Push writes none of it.
@@ -1521,7 +1515,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         };
         #[cfg(test)]
         let before = holds();
-        let owed = self.on_record(kind, &record);
+        let watched = self.on_record(kind, &record);
         #[cfg(test)]
         {
             let took = holds().wrapping_sub(before);
@@ -1529,9 +1523,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             takes.record_hands[kind as usize].fetch_add(1, Ordering::Relaxed);
             takes.record_holds[kind as usize].fetch_max(took, Ordering::Relaxed);
         }
-        self.loud |= owed.called;
-        if owed.watches && self.engine.owes_decl_watches() {
-            self.loud = true;
+        if watched && self.engine.owes_decl_watches() {
             // The program is told with the session free.
             #[cfg(feature = "threads")]
             self.let_go();
@@ -1609,11 +1601,12 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The one dispatch of a record, as zenoh-pico's switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): one match, the session
     /// taken once for the record, each arm the one plane that reads the kind, which lets the
-    /// session go before it calls what the record reached. What the record left the session owing
-    /// the program, which the caller hands out with the session free ([`AfterRecord`]).
+    /// session go before it calls what the record reached. Whether the record was dispatched to the
+    /// planes the declaration watches hear, which may have held events for them: the caller tells
+    /// them with the session free (`Session::tell_decl_watches`).
     // Inlined in each kind's hand, where the matches on `kind` leave its arm alone.
     #[inline(always)]
-    fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
+    fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> bool {
         // The end of the peer's initial declarations, and each declaration before it, is noted on
         // its link's session before the Declare is dispatched: the gate of the link's next frame
         // and the `lose-link` time read it. A build that reads neither notes nothing.
@@ -1630,7 +1623,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // A mesh's topology is the routing host's, which reads it beside the session; a build
             // that gossips reads it under the session's lock below.
             #[cfg(not(feature = "gossip"))]
-            RecordKind::Oam => return AfterRecord::NOTHING,
+            RecordKind::Oam => return false,
             // A group's member is answered from the session's tables whatever the face answers.
             #[cfg(feature = "group")]
             RecordKind::Interest if self.group.is_some() => return self.answer_member(record),
@@ -1641,7 +1634,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Interest if !self.engine.answers_link_interests() => {
                 #[cfg(feature = "keeps-client-interests")]
                 self.keep_client_interest(record);
-                return AfterRecord::NOTHING;
+                return false;
             }
             // A link's Interest is answered under the face's send place, which is taken before the
             // session's lock.
@@ -1655,14 +1648,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // the subscribers' (`Self::publish_request`) and the session is taken for them.
             #[cfg(all(not(feature = "queryable"), feature = "push"))]
             RecordKind::Request if !record.carries_publication() => {
-                return AfterRecord::NOTHING;
+                return false;
             }
             #[cfg(not(any(feature = "queryable", feature = "push")))]
-            RecordKind::Request => return AfterRecord::NOTHING,
+            RecordKind::Request => return false,
             // A build that asks no get keeps no row a reply or its Final reaches, so nothing of the
             // session reads either and the session is not taken.
             #[cfg(not(feature = "query"))]
-            RecordKind::Response | RecordKind::ResponseFinal => return AfterRecord::NOTHING,
+            RecordKind::Response | RecordKind::ResponseFinal => return false,
             #[cfg(all(test, feature = "std", feature = "queryable"))]
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
@@ -1679,19 +1672,19 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 #[cfg(wz_push_runs)]
                 repeats,
             ) {
-                return AfterRecord::NOTHING;
+                return false;
             }
         }
         // A closed session hands the record nothing. Only the arms that write through the hold take
         // it mutably, and a build may leave out all of them.
         let Some(held) = self.take_session() else {
-            return AfterRecord::NOTHING;
+            return false;
         };
         match kind {
             // Handed to its subscribers one row at a time (`push::receive`); a build without the
             // Push hands a peer's to no one.
             #[cfg(not(feature = "push"))]
-            RecordKind::Push => AfterRecord::NOTHING,
+            RecordKind::Push => false,
             #[cfg(feature = "push")]
             RecordKind::Push => {
                 #[cfg(test)]
@@ -1717,7 +1710,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     #[cfg(wz_push_runs)]
                     repeats,
                 );
-                AfterRecord::NOTHING
+                false
             }
             #[cfg(feature = "queryable")]
             RecordKind::Request => {
@@ -1733,7 +1726,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     Err(held) => held,
                     Ok(()) => match self.take_session() {
                         Some(held) => held,
-                        None => return AfterRecord::NOTHING,
+                        None => return false,
                     },
                 };
                 #[cfg(wz_owes_answers)]
@@ -1777,7 +1770,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     #[cfg(not(test))]
                     let _ = refused;
                 }
-                AfterRecord::NOTHING
+                false
             }
             // Read by the pending gets alone. A get past its deadline ends before either is
             // admitted (`Self::end_due_gets`). A Response's get so ended is handed out
@@ -1817,25 +1810,29 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     );
                     self.engine.end_held(held);
                 }
-                AfterRecord::NOTHING
+                false
             }
             #[cfg(feature = "liveliness")]
             RecordKind::Declare => match record.lent_declare() {
-                Some(declare) => AfterRecord::watched(self.declare(held, declare)),
-                None => AfterRecord::NOTHING,
+                Some(declare) => {
+                    self.declare(held, declare);
+                    true
+                }
+                None => false,
             },
             // The Declare's own entry: the peer's aliases and the declaration planes, and what
             // they staged sent after it.
             #[cfg(not(feature = "liveliness"))]
             RecordKind::Declare => {
                 let Some(declare) = record.lent_declare() else {
-                    return AfterRecord::NOTHING;
+                    return false;
                 };
                 let mut held = held;
                 self.begin_declare();
                 self.engine
                     .dispatch_declare(&mut held, &self.records, declare);
-                AfterRecord::watched(self.end_declare(held))
+                self.end_declare(held);
+                true
             }
             // The Interest's own arm: answered from the session's tables as it is read.
             #[cfg(all(feature = "interest-answer", not(all(wz_plans, wz_face_places))))]
@@ -1845,21 +1842,21 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 *self.records.owed_answer =
                     self.engine
                         .step_link_answer(&mut held, &self.records, Some(record), owed);
-                AfterRecord::NOTHING
+                false
             }
             // Returned before the session was taken.
             #[cfg(any(not(feature = "interest-answer"), all(wz_plans, wz_face_places)))]
-            RecordKind::Interest => AfterRecord::NOTHING,
+            RecordKind::Interest => false,
             // Returned before the session was taken.
             #[cfg(not(feature = "gossip"))]
-            RecordKind::Oam => AfterRecord::NOTHING,
+            RecordKind::Oam => false,
             // A topology list a peer's gossip sends, handed to the session's gossip; what it
             // answers is carried out by the session's own turn.
             #[cfg(feature = "gossip")]
             RecordKind::Oam => {
                 let mut held = held;
                 held.0.engine.hear_gossip(self.records.face.id(), record);
-                AfterRecord::NOTHING
+                false
             }
             // A publication's Request in a build that answers no query: its body is handed to the
             // subscribers, and its request id is left unanswered, as no plane of this build writes
@@ -1868,10 +1865,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Request => {
                 #[cfg(feature = "push")]
                 drop(self.publish_request(held, record));
-                AfterRecord::NOTHING
+                false
             }
             #[cfg(not(feature = "query"))]
-            RecordKind::Response | RecordKind::ResponseFinal => AfterRecord::NOTHING,
+            RecordKind::Response | RecordKind::ResponseFinal => false,
         }
     }
 
@@ -1904,17 +1901,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// Interest that asks no CURRENT half lets go of the one of its member's id. A closed session
     /// answers nothing.
     #[cfg(feature = "group")]
-    fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
+    fn answer_member(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
         let Some(group) = &self.group else {
-            return AfterRecord::NOTHING;
+            return false;
         };
         if !group.notes.answers_interests() {
-            return AfterRecord::NOTHING;
+            return false;
         }
         #[cfg(feature = "threads")]
         self.let_go();
         let Some(group) = &self.group else {
-            return AfterRecord::NOTHING;
+            return false;
         };
         let notes = &group.notes;
         let face = self.records.face;
@@ -1941,7 +1938,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     }
                 }),
             );
-            return AfterRecord::NOTHING;
+            return false;
         }
         notes.hold_row(
             key,
@@ -1962,7 +1959,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
             }),
         );
-        AfterRecord::NOTHING
+        false
     }
 
     /// A linked peer's Interest, answered under the face's send place and then the session's
@@ -1973,11 +1970,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// lost or sent twice.
     #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
     #[inline(never)]
-    fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
+    fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
         #[cfg(feature = "threads")]
         self.let_go();
         self.answer_under_place(Some(record));
-        AfterRecord::NOTHING
+        false
     }
 
     /// Write what a peer's Interests are answered with under the holds every send on the face
@@ -2118,7 +2115,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(all(feature = "threads", feature = "push"))]
         if kind == RecordKind::Push {
             if let Some(held) = self.held.take() {
-                self.loud = true;
                 self.hand_push_held(held, record);
                 return true;
             }
@@ -2229,13 +2225,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// answering a pending liveliness get is then handed to that get as a reply is (`replies`);
     /// any other token is handed to each liveliness subscriber it reaches once the lock is let go
     /// of (`tokens`). A DeclFinal lends none, and the get it ended is handed out as the lock is
-    /// let go of (`Session::end_held`). Whether any of it called the program, or may have.
+    /// let go of (`Session::end_held`).
     #[cfg(feature = "liveliness")]
-    fn declare(
-        &mut self,
-        mut held: LiveCore<'a, L, C, Abi>,
-        declare: LentDeclare<'_, '_, '_>,
-    ) -> bool {
+    fn declare(&mut self, mut held: LiveCore<'a, L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
         use super::registry::TokenLent;
         let face = self.records.face;
         let mut token = super::registry::TokenRoom::default();
@@ -2251,7 +2243,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             TokenLent::Token(interest_id) => {
                 let key = wz_session_core::wireexpr_resolve::KeyexprOut::as_str(&token.key);
                 self.engine.hand_token(held, face, interest_id, key);
-                true
             }
             TokenLent::News => {
                 drop(held);
@@ -2260,37 +2251,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     super::registry::face_leg(face.at()),
                     false,
                 );
-                true
             }
             TokenLent::Nothing => self.end_declare(held),
-        }
-    }
-}
-
-/// What a record's dispatch left the session owing the program, called by the read once the
-/// session is let go of and apart from the record's own hold (`DirectSink::hand_record`).
-#[derive(Clone, Copy)]
-struct AfterRecord {
-    /// The record was dispatched to the planes the declaration watches hear, which may have held
-    /// events for them (`Session::tell_decl_watches`).
-    watches: bool,
-    /// The record's dispatch may have called the program.
-    called: bool,
-}
-
-impl AfterRecord {
-    /// A record that left nothing owed, whose dispatch may have called the program.
-    const NOTHING: Self = Self {
-        watches: false,
-        called: true,
-    };
-
-    /// A record dispatched to the planes the declaration watches hear, which called the program or
-    /// not as `called` says.
-    const fn watched(called: bool) -> Self {
-        Self {
-            watches: true,
-            called,
         }
     }
 }
@@ -2506,9 +2468,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // No plane reads a fragment, and the chain it completes is handed out as records. Handed to
     // the face's tables, it would count as a write of them and owe the session's bookkeeping at
     // the face's next look, for every fragment of a stream of long messages.
-    fn fragment(&mut self, _fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {
-        self.loud = true;
-    }
+    fn fragment(&mut self, _fragment: wz_session_core::driver_loop::InPlaceFragment<'_>) {}
 
     /// A closed session takes no record past the one whose callback closed it. A link that owes
     /// answers it had no room for is read on, its Requests kept (`Self::keep_request`), until they
@@ -2594,12 +2554,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         !self.engine.closed.load(Ordering::Acquire)
-    }
-
-    /// The declarations of a peer that declares many, its keep-alives and what else calls nothing
-    /// of the program are read a run of units to a take.
-    fn runs_on(&mut self) -> bool {
-        !core::mem::take(&mut self.loud) && self.reads_on()
     }
 
     // The wait reaches the group's receive half alone, which no face shares: the session's lock
@@ -2689,7 +2643,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if read != 0 {
             *self.records.after_pushes = true;
         }
-        self.loud |= read != 0;
         read
     }
 

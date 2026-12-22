@@ -5010,9 +5010,9 @@ impl<
 
     /// Hand the session one unit of input through `turn`, when the link has one: the datagram the
     /// link lends, read where the link holds it and its records dispatched one at a time, each
-    /// outcome reported as it happens. An established session's sink that runs on
-    /// ([`EventSink::runs_on`]) is handed the next unit the link holds as well, in the same lend.
-    /// Whether a unit was handed.
+    /// outcome reported as it happens. An established session's sink that reads on
+    /// ([`EventSink::reads_on`]) is handed the next whole unit the link holds as well, in the same
+    /// lend, at the walk's one reading of the clock. Whether a unit was handed.
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
@@ -5051,7 +5051,7 @@ impl<
                 link.keep();
                 return;
             }
-            if runs && on_event.runs_on() {
+            if runs && on_event.reads_on() {
                 link.read_on();
             }
         }));

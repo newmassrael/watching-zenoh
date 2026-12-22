@@ -18489,26 +18489,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand out the gets `held` ended, the first taken out of the table under it, as zenoh-pico
     /// counts a Final and takes its query out in one hold (`vendor/zenoh-pico/src/session/query.c` @
-    /// `bool do_finalize = (pen_qry->_remaining_finals == 0);`), or let go of it where it ended none:
-    /// whether there was any.
+    /// `bool do_finalize = (pen_qry->_remaining_finals == 0);`), or let go of it where it ended none.
     // Out of line: a hold that ends with nothing else to do after it is let go of by this one body.
     #[cfg(feature = "query")]
     #[inline(never)]
-    fn end_held<'a>(&'a self, mut held: LiveCore<'a, L, C, Abi>) -> bool {
+    fn end_held<'a>(&'a self, mut held: LiveCore<'a, L, C, Abi>) {
         let Some(ended) = self.ended_gets(&mut held.0) else {
             drop(held);
-            return false;
+            return;
         };
         self.hand_ended_gets(ended, Some(held.into_guard()));
-        true
     }
 
     /// See the build with gets: one without lets go of the hold alone.
     #[cfg(not(feature = "query"))]
     #[inline(always)]
-    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) -> bool {
+    fn end_held(&self, held: LiveCore<'_, L, C, Abi>) {
         drop(held);
-        false
     }
 
     /// See the build with gets: one without hands none out.

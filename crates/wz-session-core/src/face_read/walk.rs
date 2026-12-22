@@ -72,7 +72,7 @@ pub trait FaceRx {
     }
 
     /// What the link holds walked at `now_ms`: a unit, and on a unit at a time for as long as the
-    /// next lies whole in it and `sink` runs on to it ([`EventSink::runs_on`]), nothing read of
+    /// next lies whole in it and `sink` reads on to it ([`EventSink::reads_on`]), nothing read of
     /// the link's stack for those that follow. Whether one was taken.
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
@@ -340,10 +340,6 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
 
     fn reads_on(&self) -> bool {
         self.0.reads_on()
-    }
-
-    fn runs_on(&mut self) -> bool {
-        self.0.runs_on()
     }
 
     fn takes_units(&mut self, begun: bool) {
@@ -645,11 +641,6 @@ mod tests {
 
         fn reads_on(&self) -> bool {
             !self.closed
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -1383,11 +1374,6 @@ mod tests {
             *self.0 += 1;
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -1489,10 +1475,6 @@ mod tests {
                 false
             }
 
-            fn runs_on(&mut self) -> bool {
-                self.host.runs_on()
-            }
-
             fn takes_units(&mut self, begun: bool) {
                 self.host.takes_units(begun);
             }
@@ -1552,11 +1534,6 @@ mod tests {
                 waits
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -1572,36 +1549,26 @@ mod tests {
         assert_eq!(stepped, 1, "the step that waits is run once");
     }
 
-    /// A take of whole units through a wrapping read runs on and begins and ends as the hand the
-    /// read passes on says, so a run of a peer's units is one take whether a router reads the face.
-    /// Turned red by an `Around` that does not pass `runs_on` or `takes_units` on.
+    /// A take of whole units through a wrapping read begins and ends as the hand the read passes
+    /// on says, so a run of a peer's units is one take whether a router reads the face. Turned red
+    /// by an `Around` that does not pass `takes_units` on.
     #[test]
     fn a_walk_through_another_hand_takes_units_as_that_hand_says() {
         struct Runs {
-            runs: bool,
             takes: [Option<bool>; 2],
         }
 
         impl EventSink for Runs {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {}
 
-            fn runs_on(&mut self) -> bool {
-                core::mem::replace(&mut self.runs, false)
-            }
-
             fn takes_units(&mut self, begun: bool) {
                 self.takes[usize::from(!begun)] = Some(begun);
             }
         }
 
-        let mut runs = Runs {
-            runs: true,
-            takes: [None; 2],
-        };
+        let mut runs = Runs { takes: [None; 2] };
         let mut around = Around(&mut runs);
         around.takes_units(true);
-        assert!(around.runs_on(), "the hand runs on");
-        assert!(!around.runs_on(), "the hand runs on no further");
         around.takes_units(false);
         assert_eq!(runs.takes, [Some(true), Some(false)]);
     }
@@ -1712,11 +1679,6 @@ mod tests {
             } else {
                 crate::driver_loop::Admission::Deliver
             }
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}

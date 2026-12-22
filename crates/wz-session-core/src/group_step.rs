@@ -1701,11 +1701,6 @@ mod tests {
             self.takes()
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -1887,11 +1882,6 @@ mod tests {
 
         fn owes_turn(&mut self, now_us: u64) -> bool {
             now_us >= self.owed_at
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}
@@ -2352,11 +2342,6 @@ mod tests {
                 has > 0
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -2433,11 +2418,6 @@ mod tests {
         impl EventSink for Heard<'_> {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {
                 self.0.borrow_mut().push("record");
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

@@ -1568,10 +1568,6 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.end_records()
     }
 
-    fn runs_on(&mut self) -> bool {
-        self.sink.runs_on()
-    }
-
     fn takes_units(&mut self, begun: bool) {
         self.sink.takes_units(begun);
     }
@@ -6722,11 +6718,6 @@ mod tests {
                 if let Some(chain) = self.open.take() {
                     self.payloads.push(chain);
                 }
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
