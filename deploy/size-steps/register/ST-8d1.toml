@@ -1,0 +1,21 @@
+title = "a link's statement read off the words of its own keys alone"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-8d1"
+change = "Iea5a7f2a58d1eeae445c64bbeb4fb33443baf9b6"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# s1's peak at ST-8b4 (6,824) is the engine's turn opening a link: row_turn 992 > look 480 >
+# begin_handshake 784 > place_link_session 3,792 > with_endpoint_config 608 > read_link_config_in
+# 160 > walk_pairs 8. with_endpoint_config held the place of a reading of every key of the build
+# (LinkConfigRead, 496 of its 608) to read the 8 keys of a link's statement; it now keeps those
+# 8 words alone (PickedWords, 136) and calls the walk itself. About -500 on that branch, to about
+# 6,330, under the assemble branch's 6,504: s1 then 6,504 (-320).
+estimate = [-500, -320]
+deletes = [
+    "with_endpoint_config's place of a reading of every key (LinkConfigRead) and its call of read_link_config_in",
+]
+adds = ["PickedWords", "read_link_words", "LinkKeys::count", "WordsAt"]
+after = ["ST-8b4"]
