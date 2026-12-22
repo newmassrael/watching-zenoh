@@ -608,7 +608,7 @@ The 11,984 B of blocks are written only as keys are made, and they stand between
 |--------|--------------------|--------------:|
 | now (compiler's order) | key state, key blocks, registry and places, engine, rows | 0, 2, 3, 4 |
 | `repr(C)` alone, keys last | registry and places, key state, key blocks, engine, rows | 0, 3, 4 |
-| the step: blocks lent past the rows | registry, places and key state, engine, rows, ..., key blocks | 0, 1 |
+| the step: key state in the region, blocks the arena's last row | registry, places and key state, engine, rows, ..., key blocks | 0, 1 |
 
 A stated field order alone leaves the blocks between the state and the rows the open writes, so it
 takes one page, not two. The step takes the blocks out of the state: the state keeps the key
@@ -627,12 +627,17 @@ here, and the cell compared is its written pages. The step lays wz's keys as zen
 from the fields the open writes, their pages written as keys are made.
 
 **What "lent from the image" is.** The key blocks become the last row of the arena's plan, after
-every row the open writes, and the open lends them to the session's key space with the body the
-arena already has for it, `Arena::lend_keys` (`crates/wz-session-core/src/bounded.rs` @
-`pub fn lend_keys`): the span's state first, then its blocks, the `KeySpace` the tables make
-their keys with. The arena is the tail of the image, so the span is bytes of the one block the open
-took. The row is sized by the config's `KEY_ARENA_BYTES` (`SessionLimits::key_arena_bytes`), where
-the inline field is the build's bound whatever the config states.
+every row the open writes; the key space's state stays in the state region, where the open writes
+it. The space is one handle over the two: its state already names its blocks by a pointer
+(`KeyStore::blocks`, `crates/wz-session-core/src/key_arena.rs`), so the one body that lays a
+space, `KeySpace::over`, takes the state's place and the blocks' place apart, as `Tlsf::new` took
+its control and its area apart in `AO-pools`; `Arena::lend_keys`
+(`crates/wz-session-core/src/bounded.rs` @ `pub fn lend_keys`) hands it the two halves of one
+span, the region hands it its field and the blocks' row. The arena is the tail of the image, so the
+blocks are bytes of the one block the open took. The row is sized by the config's
+`KEY_ARENA_BYTES` (`SessionLimits::key_arena_bytes`), where the inline field is the build's bound
+whatever the config states. A span with the state at its front, laid at the back, would write one
+page more at the open, its state's.
 
 **The ruling of 2026-12-19** (one engine; every byte reserved at the open, sized by counts; on a
 host one grant of the system at the open, on an MCU a static region): the image is that grant or
@@ -641,8 +646,9 @@ a block of the lent span through the key space's own lists, as it does in the in
 and no call reaches an allocator. The step moves where the blocks lie in the one block, not when or
 from where they are taken, so it holds to the ruling as the field does.
 
-**What it deletes:** the `keys` field of `StateRegion` and its opening in `StateRegion::place`
-(`KeyArena::space_at` over the field); the key row as a constant of the block's build rows
+**What it deletes:** the `keys` field of `StateRegion` (state and blocks inline) and its opening in
+`StateRegion::place` (`KeyArena::space_at` over the field), and `KeySpace::over`'s blocks read as
+the bytes after its state; the key row as a constant of the block's build rows
 (`held_memory.rs` @ `build_rows`), which becomes a row of the arena's plan. `KeyArena` itself
 stays while the slot profile's observer and the tests that lay one hold it, and goes with the slot
 profile (the ruling's stage 4). Bytes: the same key bytes, moved; no row more, so RAM does not grow.
