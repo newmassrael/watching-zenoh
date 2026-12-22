@@ -9272,6 +9272,44 @@
       "carry_forward_bullets": [
         "The Miri units row-holds and row-holds-fixed were judged on the branch before the merge; the lane's own run judges them on the landed tree."
       ]
+    },
+    "Round 6788": {
+      "decision_summary": "C4-2 step c: a Linux release lays its first link out by the plan of its own build (package-plan), and the committed run-text list is left to the Windows release alone; the Linux readers of that list are gone.",
+      "changes_bullets": [
+        "scripts/lib/capi_library_build.py, wz_package.py: own_plan passes package-plan --first-link --include --out --store; the PICO_CMP_RUN_TEXT_STORE variable is gone.",
+        "scripts/lib/run_text.py: check takes the list it judges; the default and its self-test are gone.",
+        "scripts/lib/pico_windows_package.py: holds the list's path and its shape check.",
+        "scripts/lib/lanes.toml: four declarations of the list are gone; crates/.cargo/capi-run-text.toml deleted."
+      ],
+      "verification_bullets": [
+        "Self-tests of capi_library_build, run_text, capability_cost_gate, wz_package, pico_windows_package; lanes_gate, size_register_gate, runci_plan --check; size-verdict nostd/pdef/api/ship all 0 with RAM 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Windows keeps the committed list until C4-5. The C1 rss item stays open."
+      ]
+    },
+    "Round 6789": {
+      "decision_summary": "Inventory reasons name a build by what it is: 46 reasons no longer call a library or package the release one, and a debt's priority label says PRIORITY or DEFERRED with its date and owner, the same wording the docs took in item 3339.",
+      "changes_bullets": [
+        "set-inventory-status on 46 entries, status unchanged, reason only: RELEASE-BLOCKING became PRIORITY, DEFERRED PAST THE RELEASE and after the first release became DEFERRED with the date kept.",
+        "release DLL, release library and release pico library became all-doors; release-shaped became package-shaped; release profiles became host profiles; the release preset became the default preset.",
+        "Code identifiers, paths, case names and inventory ids stay as they were (RELEASE_DOORS, ship_remap, pico-release-windows-x86, debt-release-behaviour-switches-to-policies)."
+      ],
+      "verification_bullets": [
+        "Each of the 46 reasons read back with query --inventory and compared with the intended text: all equal.",
+        "validate-workspace rc 0, T1 orphan total 14 (new +0), T3 warn 4, T4 info 31, entries 6778, sections 266: unchanged.",
+        "reason_citation, reason_review_pin and wz-verify store_reason_citation_gate rc 0, root-less budgets unchanged; debt_plane_census rc 3, the normal claimed state."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-27-api-compat"
+      ],
+      "carry_forward_bullets": [
+        "Frozen changelog entries keep their release wording; deploy/*.json about strings and scripts/lib/pico_windows_package.py are outside the docs scope."
+      ]
     }
   },
   "inventory_entries": {
