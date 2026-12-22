@@ -1124,7 +1124,8 @@ fn a_plain_put_on_a_group_session_is_one_write() {
 /// is never sent as kept. Turned red by a kept put sent under a take
 /// (`Session::put_prepared_group`), by one kept past a hold that moved its way
 /// (`HeldPuts::forget_all`), by one never kept (`Session::put_on_faces`), or by one asked for
-/// after its filter's word is read where each face's place is apart (`Session::put_prepared`).
+/// after its filter's word is read, under the send lock as where each face's place is apart
+/// (`Session::publish_kept`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
 #[test]
 fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
@@ -1191,11 +1192,10 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         "the first bare put takes the session and keeps its put"
     );
     assert_eq!(prepared() - ready, 3, "each put after it is sent as kept");
-    let first = cfg!(wz_face_places);
     assert_eq!(
         ways() - read,
-        if first { 1 } else { 4 },
-        "a kept put is asked for before its filter's word where no send lock is taken for it"
+        1,
+        "a kept put is asked for before its filter's word"
     );
     assert_eq!(
         frames(),
