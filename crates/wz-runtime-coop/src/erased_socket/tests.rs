@@ -604,8 +604,9 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
     fn crosses<T: Send + Sync>() {}
     crosses::<ErasedSocket<Place, AtomicBool>>();
 
+    type Crossing = OneOf<Place, OneStream<Shared>>;
     let writes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let held = ErasedSocket::<Place, AtomicBool>::stream(Shared(writes.clone()));
+    let held = ErasedSocket::<Crossing, AtomicBool>::stream(Shared(writes.clone()));
     let moved = std::boxed::Box::new(held);
     assert_eq!(moved.write(b"abc"), Ok(3));
     assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), 1);

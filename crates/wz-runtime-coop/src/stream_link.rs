@@ -5193,6 +5193,7 @@ mod tests {
     extern crate std;
 
     use super::*;
+    use crate::erased_socket::{OneOf, OneStream};
     use std::collections::VecDeque;
     use std::vec::Vec;
     use wz_session_core::link::LinkEndpoints;
@@ -5324,19 +5325,25 @@ mod tests {
         assert_eq!(endpoint_buffers(""), Ok(StreamBuffers::NONE));
     }
 
-    /// The place of the tests' links: each stream they hold one in, as a composer states it.
-    #[cfg(feature = "posted-reads")]
-    type Tested = crate::erased_socket::OneOf<
-        crate::erased_socket::OneStream<Pipe>,
-        crate::erased_socket::OneStream<Posting>,
+    /// The pipes the tests hold, each kind its own type: those that wait for room and those that
+    /// try their writes, each resetting its peer on a close or not.
+    type Pipes = OneOf<
+        OneOf<OneStream<Pipe>, OneStream<Pipe<true>>>,
+        OneOf<OneStream<Pipe<true, false>>, OneStream<Pipe<false, false>>>,
     >;
-    /// See the form with posted reads, which has a posting stream beside the pipe: here the pipes
-    /// that wait for room and that try their writes, two types, matched by their ranks.
-    #[cfg(not(feature = "posted-reads"))]
-    type Tested = crate::erased_socket::OneOf<
-        crate::erased_socket::OneStream<Pipe>,
-        crate::erased_socket::OneStream<Pipe<true>>,
-    >;
+    /// The place of the tests' links: each stream they hold one in, as a composer states it, the
+    /// pipes and, where the build posts its reads or its writes, the stream that posts them.
+    #[cfg(all(feature = "posted-reads", feature = "posted-writes"))]
+    type Tested = OneOf<Pipes, OneOf<OneStream<Posting>, OneStream<Sending>>>;
+    /// See the form that posts both.
+    #[cfg(all(feature = "posted-reads", not(feature = "posted-writes")))]
+    type Tested = OneOf<Pipes, OneStream<Posting>>;
+    /// See the form that posts both.
+    #[cfg(all(not(feature = "posted-reads"), feature = "posted-writes"))]
+    type Tested = OneOf<Pipes, OneStream<Sending>>;
+    /// See the form that posts both.
+    #[cfg(not(any(feature = "posted-reads", feature = "posted-writes")))]
+    type Tested = Pipes;
 
     /// The link the tests make, over the streams of [`Tested`].
     type StreamFlow = super::StreamFlow<Tested>;
@@ -5742,6 +5749,8 @@ mod tests {
     fn a_link_its_owner_waits_for_has_no_wait_of_its_own() {
         /// The test's pipe, as a stream that names its wait for its link's owner.
         struct Named(Pipe);
+        /// The link over it: the test's own stream, held in a place that names it beside the pipes.
+        type StreamFlow = super::StreamFlow<OneOf<Tested, OneStream<Named>>>;
 
         impl StreamSocket for Named {
             type Error = Broken;
@@ -5825,6 +5834,8 @@ mod tests {
         /// The test's pipe, on a stack that names `lo` the NIC of 10.0.0.2 and no NIC of any
         /// other address, counting what it was asked. Boxed, so it fits the place of the pipe.
         struct OnNic(std::boxed::Box<(Pipe, Cell<u32>)>);
+        /// The link over it: the test's own stream, held in a place that names it beside the pipes.
+        type StreamFlow = super::StreamFlow<OneOf<Tested, OneStream<OnNic>>>;
 
         impl StreamSocket for OnNic {
             type Error = Broken;
@@ -6021,6 +6032,8 @@ mod tests {
         /// The test's pipe, whose peer presented a certificate naming `.1`, counting what it was
         /// asked. Boxed, so it fits the place of the pipe.
         struct Certified(std::boxed::Box<(Pipe, Option<&'static str>, Cell<u32>)>);
+        /// The link over it: the test's own stream, held in a place that names it beside the pipes.
+        type StreamFlow = super::StreamFlow<OneOf<Tested, OneStream<Certified>>>;
 
         impl StreamSocket for Certified {
             type Error = Broken;
@@ -6099,6 +6112,8 @@ mod tests {
     fn a_link_holds_what_its_stream_holds_unread_whoever_waits_for_it() {
         /// The test's pipe, naming its wait and holding unread what its state says.
         struct Sealed(Pipe);
+        /// The link over it: the test's own stream, held in a place that names it beside the pipes.
+        type StreamFlow = super::StreamFlow<OneOf<Tested, OneStream<Sealed>>>;
 
         impl StreamSocket for Sealed {
             type Error = Broken;
@@ -6165,6 +6180,8 @@ mod tests {
     fn a_stream_that_names_its_input_names_its_room_by_the_same_handle() {
         /// The test's pipe, naming its input's handle and nothing more.
         struct Named(Pipe);
+        /// The link over it: the test's own stream, held in a place that names it beside the pipes.
+        type StreamFlow = super::StreamFlow<OneOf<Tested, OneStream<Named>>>;
 
         impl StreamSocket for Named {
             type Error = Broken;
@@ -10467,8 +10484,11 @@ mod tests {
         // links read their stream as the type at the rank each was held with.
         type Heap = LinkBody<
             crate::erased_socket::OneOf<
-                crate::erased_socket::OneStream<Pipe<false>>,
-                crate::erased_socket::OneStream<Pipe<true>>,
+                crate::erased_socket::OneOf<
+                    crate::erased_socket::OneStream<Pipe<false>>,
+                    crate::erased_socket::OneStream<Pipe<true>>,
+                >,
+                crate::erased_socket::OneStream<Pipe<true, false>>,
             >,
         >;
 

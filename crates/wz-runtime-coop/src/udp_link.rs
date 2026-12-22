@@ -5717,6 +5717,10 @@ mod tests {
         /// any other address, keeping the address it was asked of. Boxed, so it fits the place of
         /// the test's sockets.
         struct OnNic(Box<(Loop, Cell<Option<IpAddr>>)>);
+        /// The link over it: the test's own socket, held in a place that names it.
+        type DatagramLink = crate::stream_link::StreamFlow<
+            crate::erased_socket::OneOf<Tested, crate::erased_socket::OneDatagram<OnNic>>,
+        >;
 
         impl DatagramSocket for OnNic {
             type Error = Refused;
@@ -5840,6 +5844,10 @@ mod tests {
     fn a_link_its_owner_waits_for_has_no_wait_of_its_own() {
         /// The test's queues, as a socket that names its wait for its link's owner.
         struct Named(Loop);
+        /// The link over it: the test's own socket, held in a place that names it.
+        type DatagramLink = crate::stream_link::StreamFlow<
+            crate::erased_socket::OneOf<Tested, crate::erased_socket::OneDatagram<Named>>,
+        >;
 
         impl DatagramSocket for Named {
             type Error = Refused;
