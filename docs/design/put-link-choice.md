@@ -463,9 +463,10 @@ caller of the take and of the pass.
 | body | goes into | step |
 |---|---|---|
 | `WriteFilter::publish_stated` | its life check into the plan's standing (below), its bare-or-options choice into the body's plan read | 6e-3 |
-| `Session::publish_filtered` (the `SessionApi` door's frame) | the door calls the body | 6e-2 |
+| `write_family`'s readings of NULL options (`SendParts::of`, `sent_attachment`, `levels`, the source's links and retry admitted) | read once, as the plan's standing: a door whose options are NULL and whose publisher's plan stands reads the plan and none of them; the readings stay in the one body for a put with options. This is LC-6f, absorbed here: a body made for each answer of the options (`write_family_of::<O>`) was a second body of 1,568 B for 22 Ir | 6e-3 |
+| `Session::publish_filtered` (the `SessionApi` door's frame) | inlined: the door names the put and calls the body | 6e-2 |
 | `Session::put_on_links` | is the body: its plan read first, its take only where no plan stands | 6e-2 |
-| `Session::legs_unheld` | the body's call of the pass and its cold wait | 6e-2 |
+| `Session::legs_unheld` | the body's call of the pass and its cold wait, once the body is its only caller | 6e-4 |
 | `Session::put_on_faces` as a sender (its legs) | the take returns the plan; the body sends it | 6e-4 |
 
 **What a standing plan answers for**, so the put that reads one asks none of it: the session's
@@ -479,16 +480,17 @@ that a put that read no plan after the move is sent nowhere and answered as the 
 
 | point | today | 6e makes it | test |
 |---|---|---|---|
-| close begins (`closing`) | the door reads `life_refusal` once; plans go at the let-go of the close's hold | the close's first act, with `closing` set, forgets every plan under the puts' lock | a put whose plan read follows the close's start is sent to no link and answered closed; one whose read precedes it is the close's to finish, as a put taken before a close is today |
+| close begins (`closing`) | the door reads `life_refusal` once; plans go at the let-go of the close's hold | a plan is read only while neither `closing` nor `closed` is set, both read under the puts' lock by the put (6e-1): the read judges, so the close needs no lock to begin | a put whose plan read follows the close's start is sent to no link and answered closed; one whose read precedes it is the close's to finish, as a put taken before a close is today |
 | a session ended with its links (`end_with_links`) | as close | as close | as close |
 | start of a prepared session | no plan can stand before the first take, and the door refuses a put before start | unchanged: a plan is kept only by a take of a started session | a put before start keeps no plan and is answered not started |
 | publisher undeclared, or its settings change its word | its row's way and the declared epoch move; plans go at the let-go | unchanged, and the plan keeps the word it was made under: a word that differs at the read is no plan | a put after a settings change that says more is sent with its record, not from the plan |
 | a face's link up, lost or replaced | the links' generation moves; plans go at the let-go; each face's leg reads `up_when_read` | unchanged | a put whose plan named a face whose link was replaced since is not sent on the new link by the old plan (the face is read when held) |
 | the router speaks for the session, a group joined or left | `speaks` and the groups' asking are verdict inputs | unchanged; the plan states it was made with neither | a put after a group join is not sent from a plan made before it |
 
-**Steps.** 6e-1: the close forgets every plan as it begins, and the six tests above, with the
-door's life check still in place (no answer changes; the tests pin the order). 6e-2: the body:
-`put_on_links` reads the plan first and is called by the door, `Session::publish_filtered` and
-`legs_unheld` deleted. 6e-3: the door's life check and the word's check are the plan's standing
-on the kept path, `publish_stated` deleted. 6e-4: the take hands its plan to the body instead of
-sending its own legs. Each step is measured (Ir a put, both sizes, and the four images).
+**Steps.** 6e-1: a kept plan is read only while the session's close has not begun, and the
+tests above, with the door's life check still in place (no answer changes; the tests pin the
+order). 6e-2: `Session::publish_filtered` inlined, the door's put named in its caller's frame.
+6e-3: the door's life check, the word's check and its readings of NULL options are the plan's
+standing on the kept path, `publish_stated` deleted. 6e-4: the take hands its plan to the body
+instead of sending its own legs, and `legs_unheld` is the body's. Each step is measured (Ir a
+put, both sizes, and the four images).

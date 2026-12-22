@@ -22,6 +22,12 @@ owner = "link-pick-1221"
 #   1,847.9/1,871.3 -> 1,782.8/1,806.4 (8 B/64 B, -65, -3.5%, d9), the walk 490 -> 425, the door
 #   308 unchanged; .text +944 (MT twin, 15 B an Ir). Taken as a step of LC.
 #   Left to delete at the finish: walk_lent_legs's dyn walk (promise_faces, send_under_promises).
+# 6f (4dd50421cc0, on lc6f2-1222): write_family_of::<NoOptions>/<StatedOptions>. Ir a put
+#   1,782.8 -> 1,760.9 (-22, the door 308 -> 286, d9); .text +1,744 (a second body of 1,568 B
+#   beside 2,141 B, 79 B an Ir): not landed. Absorbed into 6e-3, which reads NULL options with the
+#   door's other open judgements as the plan's standing; af16858fea7 before it, not landed either.
+# 6e-1 (9b1ebed15a2): a kept plan is read only while the session's close has not begun.
+# 6e-2 (36fe10e16ad): Session::publish_filtered is inlined into its caller. Ir, size pending.
 estimate = [680, 1227]
 deletes = ["Session::kept_head_on and its closure's SendTo::send_to", "SessionLinkActions::kept_head", "put_on_faces as a frame of its own", "SendParts::stated_levels and SendParts::release as bodies of their own"]
 after = ["LC-4"]
