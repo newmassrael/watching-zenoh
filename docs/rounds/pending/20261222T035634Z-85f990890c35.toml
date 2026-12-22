@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The perf matrix reads, from the profile's own config.h declaration, whether arm X has a UDP unicast listener; where it has none (a pico-equal profile: pico 1.10.2 cannot listen on UDP unicast), arm X's udp cells are not applicable in the trace and the run alike instead of lost.
+'''
+changes = '''
+- scripts/host-bench/perf_matrix.py: external_record reads ZEXT_FEATURE_UDP_LISTEN as udp_listener (true/false/null); not_applicable takes it and sets (X, udp) aside with its reason when false; cmd_run passes it.
+- selftest: not_applicable's three cases and binary_name; external_record's reading of 0, 1 and an absent macro.
+'''
+verification = '''
+- perf_matrix.py --selftest: 328/328 arms pass.
+- Static gates 14 (python_floor_lint included) and wz-verify 4 rc 0.
+- The Windows runner has no package arm X path; nothing to change there.
+'''
+carry = '''
+- The host-peer-admin smaps measurement is rerun on this core once landed.
+'''
