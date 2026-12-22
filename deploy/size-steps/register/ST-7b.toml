@@ -8,11 +8,23 @@ families = ["open-close", "links"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "stack-paths-1221"
 # Step 2 of 4 of ST-7, after the first part of ST-7c: s1 6,900 B estimated, from 7,880 less the
-# judging chain of 1,728 B on top of assemble_at. Refusals answered in their old order.
+# judging chain of 1,728 B on top of assemble_at and GroupRows::over's group plans by value.
+# The first form (b77318ccfe9) measured s1 9,508 B: refusal bodies by value grew place_session
+# by 848 B and assemble_at by 816 B. The judgement now keeps a few bytes and is measured again.
 estimate = [-64, 64]
 deletes = [
     "the reading of every text in the lend's admission under assemble_at",
     "OpenEndpoints::admit's judging closure (admit_text)",
+    "read_joins, whose group plans were moved by value through GroupRows::over",
 ]
-adds = ["OpenInput.judged", "OpenEndpoints::judge", "JudgedTexts", "text_refusal"]
+adds = [
+    "OpenInput.judged",
+    "OpenEndpoints::judge",
+    "JudgedTexts",
+    "FirstRefused",
+    "TextRefusal",
+    "past_the_rows",
+    "text_refusal",
+    "JoinsToRead",
+]
 after = ["ST-7c"]
