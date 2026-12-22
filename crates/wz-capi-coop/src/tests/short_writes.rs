@@ -711,7 +711,7 @@ fn a_windows_batch_the_stream_takes_in_part_is_finished_before_the_next_batch() 
 /// the puts before it, and the window stays open for the puts after it: the peer hears the three
 /// before any flush, and the one after them only once the window stops. CONTROL: the two puts
 /// before the express one were held. Turned red by a build of one conduit whose place keeps an
-/// express message for a drain its sender does not make (`TxRoute::write`,
+/// express message for a drain its sender does not make (`TxRoute::push`,
 /// `SessionLinkActions::flush_express`).
 #[test]
 fn an_express_put_takes_its_windows_frame_with_it() {
