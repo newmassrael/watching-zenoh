@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Red repaid: a test build of wz-capi-coop with link-dtls alone refused hold_walk_with as unused. Its one caller, tests::quiet_read, moved to the simulated world under listen, query, queryable and push (eca7d4eb5cf), and the function kept its older conditions; it now takes its caller's.
+'''
+changes = '''
+crates/wz-capi-coop/src/engine.rs: hold_walk_with is built under its caller's conditions (listen, query, queryable, push beside std, threads, udp-listen, not wz_owners).
+'''
+verification = '''
+clippy wz-capi-coop --features link-dtls --all-targets -D warnings: red on main 6bbdaf8370e, green on the fix; clippy --all-features --all-targets green; forms 1 of 1. Test code only: no image changes.
+'''
+carry = '''
+None.
+'''
