@@ -1937,7 +1937,7 @@ pub struct RequestRead<'f> {
     /// The record as the codec's view: its key, its body and its chains as the bytes they occupy.
     pub(crate) view: wz_codecs::request::RequestView<'f>,
     /// The bytes the record occupies where its frame lies, as its reader read them: what a reader
-    /// that dispatches the Request later keeps (`lend_kept_request`).
+    /// that dispatches the Request later keeps (`crate::driver_loop::LentWalk::kept`).
     pub(crate) wire: &'f [u8],
 }
 
@@ -2386,6 +2386,16 @@ impl<'f, E: EachRecord<'f>> EachRecord<'f> for Counting<'_, E> {
     #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     const READS_REQUESTS: bool = E::READS_REQUESTS;
 
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast"
+    ))]
+    fn kept_key(&self) -> Option<&'f str> {
+        self.each.kept_key()
+    }
+
     // Inlined into the read of each kind, as the consumer it wraps is (`pull::hand_over`).
     #[inline(always)]
     fn take_record(
@@ -2479,6 +2489,16 @@ struct Admitting<'c, 'i, E> {
 impl<'f, E: EachRecord<'f>> EachRecord<'f> for Admitting<'_, '_, E> {
     #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     const READS_REQUESTS: bool = E::READS_REQUESTS;
+
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast"
+    ))]
+    fn kept_key(&self) -> Option<&'f str> {
+        self.each.kept_key()
+    }
 
     // Inlined into the read of each kind, as the consumer it wraps is (`pull::hand_over`).
     #[inline(always)]
@@ -2602,8 +2622,8 @@ pub(crate) trait EachRecord<'f> {
 
     /// The key a Request handed is named by in place of the one it was sent with: a Request its
     /// reader kept to dispatch later, its key resolved as it was first read
-    /// ([`lend_kept_request`]). `None`, each record named as it was sent, unless the consumer
-    /// says otherwise.
+    /// (`crate::driver_loop::LentWalk::kept`). `None`, each record named as it was sent, unless
+    /// the consumer says otherwise.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",
@@ -2859,83 +2879,6 @@ fn read_request<'f>(
     let read = record.len().saturating_sub(cursor.remaining());
     request.wire = record.get(..read).unwrap_or_default();
     Ok(())
-}
-
-/// Lend `lend` the Request whose bytes are `wire`, as the walk of its frame lent it
-/// ([`crate::driver_loop::InPlaceRecord::request_wire`] gave the bytes), its key named by the
-/// literal `key`, on the `reliable` channel at `priority`: a Request its reader kept to dispatch
-/// later, read again where its bytes are kept now by the one read of a Request
-/// (`pull::lend_request`). The key was resolved as the Request was first read, so no declaration
-/// its peer made or let go of since names it another way; its chains were judged then too, by its
-/// session's rules, and are read here by the rules every session's hold
-/// ([`ChainRules::PICO`](crate::ext_admit::ChainRules::PICO)), which refuse nothing that one
-/// admitted. `None` for bytes that read as no Request and for a key past the protocol's bound.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-request",
-    feature = "rx-request",
-    feature = "session-unicast"
-))]
-pub fn lend_kept_request<'f, R>(
-    wire: &'f [u8],
-    key: &'f str,
-    reliable: bool,
-    priority: crate::qos::Priority,
-    lend: impl FnOnce(&crate::driver_loop::InPlaceRecord<'_, 'f>) -> R,
-) -> Option<R> {
-    let mut kept = KeptRequest {
-        key,
-        reliable,
-        priority,
-        lend: Some(lend),
-        lent: None,
-    };
-    pull::lend_request(crate::ext_admit::ChainRules::PICO, wire, &mut kept).ok()?;
-    kept.lent
-}
-
-/// The consumer of a kept Request's read ([`lend_kept_request`]): the Request named by `key`, lent
-/// to `lend` as a record of a frame on the `reliable` channel at `priority`, and what `lend`
-/// answered.
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-request",
-    feature = "rx-request",
-    feature = "session-unicast"
-))]
-struct KeptRequest<'f, L, R> {
-    key: &'f str,
-    reliable: bool,
-    priority: crate::qos::Priority,
-    lend: Option<L>,
-    lent: Option<R>,
-}
-
-#[cfg(all(
-    feature = "codec-frame",
-    feature = "codec-request",
-    feature = "rx-request",
-    feature = "session-unicast"
-))]
-impl<'f, L, R> EachRecord<'f> for KeptRequest<'f, L, R>
-where
-    L: FnOnce(&crate::driver_loop::InPlaceRecord<'_, 'f>) -> R,
-{
-    fn take_record(
-        &mut self,
-        one: WalkedRecord<'_, 'f>,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
-        if let (WalkedRecord::Lent(view), Some(lend)) = (one, self.lend.take()) {
-            let record =
-                crate::driver_loop::InPlaceRecord::of_frame(view, self.reliable, 0, self.priority);
-            self.lent = Some(lend(&record));
-        }
-        Ok(())
-    }
-
-    fn kept_key(&self) -> Option<&'f str> {
-        Some(self.key)
-    }
 }
 
 #[cfg(all(

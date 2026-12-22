@@ -1370,8 +1370,8 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
     }
 
     /// The bytes the Request occupies where its frame lies, as its reader read them: what a reader
-    /// that dispatches it later keeps, to lend it again
-    /// (`crate::network_message::lend_kept_request`). `None` when the record is of another kind.
+    /// that dispatches it later keeps, to lend it again (`LentWalk::kept`). `None` when the
+    /// record is of another kind.
     #[cfg(feature = "codec-request")]
     pub fn request_wire(&self) -> Option<&'f [u8]> {
         self.request_read().map(|request| request.wire)
@@ -2019,6 +2019,16 @@ pub(crate) struct RecordPlace<'c, 'f> {
     ))]
     pub(crate) aliases:
         Option<&'c core::cell::RefCell<hashbrown::HashMap<u64, alloc::string::String>>>,
+    /// The key a Request its reader kept is named by in place of the one it was sent with,
+    /// resolved as it was first read ([`LentWalk::kept`]); `None` for a record named as sent.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    ))]
+    pub(crate) kept: Option<&'f str>,
     // The lifetimes of the columns and the frame, held where the build borrows none of them.
     pub(crate) _lent: core::marker::PhantomData<(&'c mut (), &'f ())>,
 }
@@ -2056,6 +2066,14 @@ impl RecordPlace<'_, '_> {
                 feature = "storage-profile"
             ))]
             aliases: None,
+            #[cfg(all(
+                feature = "codec-frame",
+                feature = "codec-request",
+                feature = "rx-request",
+                feature = "session-unicast",
+                feature = "storage-profile"
+            ))]
+            kept: None,
             _lent: core::marker::PhantomData,
         }
     }
@@ -2479,6 +2497,17 @@ impl<'f, F: EventSink + ?Sized, K: Knows<F>> crate::network_message::EachRecord<
     #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     const READS_REQUESTS: bool = false;
 
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    ))]
+    fn kept_key(&self) -> Option<&'f str> {
+        self.place.kept
+    }
+
     #[inline(always)]
     fn take_record(
         &mut self,
@@ -2812,6 +2841,8 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
     let reaches = reaches || walk.place.aliases.is_some();
     let apart = walk.apart && walk.lends && on_event.hands_requests_apart();
     let (mut at, mut dispatched) = (0usize, false);
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
     // The walk reads no Request: it stops before each, unread. One handed apart is left for the
     // walk's caller; any other is lent here by the sink's one lend of a Request, and the walk goes
     // on after it.
@@ -2829,12 +2860,18 @@ fn walk_lent_into<F: EventSink + ?Sized, K: Knows<F>>(
             before_request: false,
             _knows: core::marker::PhantomData,
         };
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let counted: &mut dyn FnMut(&crate::network_message::RecordClass<'_>) =
+            match walk.counted.as_deref_mut() {
+                Some(counted) => counted,
+                None => &mut uncounted,
+            };
         let walked = crate::network_message::walk_each_record(
             walk.rules,
             walk.payload.get(at..).unwrap_or_default(),
             &mut records,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            &mut *walk.counted,
+            counted,
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             walk.admit
                 .as_mut()
@@ -3008,6 +3045,8 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     walk: LentWalk<'_>,
     on_event: &mut F,
 ) -> Result<usize, crate::parse_error::InboundParseError> {
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     let admit = walk.admit.filter(|admit| !admit.keeps_all());
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3033,12 +3072,17 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
         before_request: false,
         _knows: core::marker::PhantomData,
     };
+    #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+    let counted: &mut dyn FnMut(&crate::network_message::RecordClass<'_>) = match walk.counted {
+        Some(counted) => counted,
+        None => &mut uncounted,
+    };
     crate::network_message::lend_one_request(
         walk.rules,
         walk.payload,
         &mut records,
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-        walk.counted,
+        counted,
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         admit,
     )
@@ -3125,8 +3169,10 @@ pub struct LentWalk<'a> {
     pub(crate) lends: bool,
     #[cfg(feature = "alloc")]
     pub(crate) has_ext: bool,
+    /// What counts each record lent (`transport-stats`); none for a kept Request, counted when it
+    /// was first read ([`Self::kept`]).
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-    pub(crate) counted: &'a mut dyn FnMut(&crate::network_message::RecordClass<'_>),
+    pub(crate) counted: Option<&'a mut dyn FnMut(&crate::network_message::RecordClass<'_>)>,
     /// The session's namespace, asked of each record before it is lent (`routing-namespace`):
     /// none for a walk of a session with no namespace, which keeps every record.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3176,7 +3222,46 @@ impl<'a> LentWalk<'a> {
             #[cfg(feature = "alloc")]
             has_ext: false,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            counted,
+            counted: Some(counted),
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+            admit: None,
+        }
+    }
+
+    /// The walk of a Request its reader kept to dispatch later, whose bytes are `wire` as the walk
+    /// of its frame lent them ([`InPlaceRecord::request_wire`]), named by the literal `key`, on
+    /// the `reliable` channel at `priority`: what a store lends a kept Request by, through a
+    /// sink's lend of a Request ([`EventSink::lend_request`]). The key was resolved as the Request
+    /// was first read, so no declaration its peer made or let go of since names it another way;
+    /// its chains were judged then too, by its session's rules, and are read here by the rules
+    /// every session's hold ([`ChainRules::PICO`](crate::ext_admit::ChainRules::PICO)), which
+    /// refuse nothing that one admitted. Counted by no one: it was counted when first read.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "codec-request",
+        feature = "rx-request",
+        feature = "session-unicast",
+        feature = "storage-profile"
+    ))]
+    pub fn kept(
+        wire: &'a [u8],
+        key: &'a str,
+        reliable: bool,
+        priority: crate::qos::Priority,
+    ) -> Self {
+        let mut place = RecordPlace::of_frame(reliable, 0, priority);
+        place.kept = Some(key);
+        Self {
+            rules: crate::ext_admit::ChainRules::PICO,
+            payload: wire,
+            place,
+            may_stop: false,
+            apart: false,
+            lends: true,
+            #[cfg(feature = "alloc")]
+            has_ext: false,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            counted: None,
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             admit: None,
         }
@@ -3258,7 +3343,11 @@ impl<'a> LentWalk<'a> {
             #[cfg(feature = "alloc")]
             has_ext: self.has_ext,
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
-            counted: &mut *self.counted,
+            counted: self.counted.as_mut().map(
+                |counted| -> &mut dyn FnMut(&crate::network_message::RecordClass<'_>) {
+                    &mut **counted
+                },
+            ),
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
             admit: self
                 .admit
@@ -4759,5 +4848,80 @@ mod rejoined_frame_tests {
         );
         assert!(failed.is_none(), "the message walks");
         assert_eq!((sink.0, sink.1), (true, 2), "held again after both records");
+    }
+}
+
+/// A Request a store kept, lent again by the one lend of a Request.
+#[cfg(all(
+    test,
+    feature = "alloc",
+    feature = "codec-frame",
+    feature = "codec-request",
+    feature = "rx-request",
+    feature = "session-unicast",
+    feature = "storage-profile",
+    feature = "codec-push"
+))]
+mod kept_request_tests {
+    use super::{EventSink, IterationEvent, LentWalk, RecordKind};
+    use crate::judged::{JudgedFacts, JudgedKey};
+    use crate::qos::Priority;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    /// One record a host is handed: its kind, its literal key, its reliability, SN and band.
+    type Handed = (RecordKind, Option<String>, bool, u64, Priority);
+
+    /// What a host is handed of `wire` lent as a Request kept under `key`, and how many bytes the
+    /// lend read.
+    fn lent(wire: &[u8], key: &str) -> (Vec<Handed>, Option<usize>) {
+        let mut handed = Vec::new();
+        let mut host = |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::InPlace(record) = event {
+                let key = match JudgedFacts::of_record(&record).key() {
+                    Some(JudgedKey::Wire { id: 0, suffix, .. }) => suffix.map(String::from),
+                    _ => None,
+                };
+                handed.push((
+                    record.kind(),
+                    key,
+                    record.reliable(),
+                    record.sn(),
+                    record.priority(),
+                ));
+            }
+        };
+        let read = host
+            .lend_request(LentWalk::kept(wire, key, false, Priority::DataHigh))
+            .ok();
+        (handed, read)
+    }
+
+    /// A query its reader kept is lent again from its bytes, once, under the key it was resolved
+    /// to and not the one it was sent with, on its channel at its band with SN 0, the lend reading
+    /// all of it; bytes of a put are lent to no one. Turned red by a kept walk that names the
+    /// record by the key it was sent with (`LentRecords::kept_key` answering `None`), and by one
+    /// that hands a record of another kind.
+    #[test]
+    fn a_kept_request_is_lent_again_under_the_key_it_was_resolved_to() {
+        let query = crate::request_build::laid_out::literal(5, "demo/sent");
+        let resolved = (
+            RecordKind::Request,
+            Some(String::from("demo/resolved")),
+            false,
+            0,
+            Priority::DataHigh,
+        );
+        assert_eq!(
+            lent(&query, "demo/resolved"),
+            (alloc::vec![resolved], Some(query.len()))
+        );
+        let put = crate::push_build::build_push_literal("demo/sent", b"v")
+            .expect("a literal put")
+            .try_as_borrowed()
+            .expect("a view")
+            .encode_to_vec();
+        let (handed, _) = lent(&put, "demo/resolved");
+        assert!(handed.is_empty(), "a put is no Request: {handed:?}");
     }
 }

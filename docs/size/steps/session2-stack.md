@@ -295,7 +295,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 | S2Q-0 | withdrawn: the walk's place is read in every build of the engine (section 3.1) | | |
 | S2Q-1 | a link's Request handed apart: the walk of a link's `Frame` stops before each Request and returns; the walk of the datagram lends it by `lend_left_request` in the link's lend and goes on | the Request's hand under the walk of a link's `Frame` (`walk_lent` and the run of Pushes' hand under the callback); `hand_kept` and `lend_kept_request`'s view inlined in `row_turn`; `keep_request`'s key room in `lend_view`'s frame | query 11,800 to 9,800 **M**; s2 to 10,312 |
 | S2Q-1b | a rejoined message's Request lent apart from its walk (`walk_lending_requests`), and the store's kept Requests read by the lend's one read (`pull::lend_request`), the kept key written into the lent view (`LentView::name`, asked by `EachRecord::kept_key`) | the hand of a rejoined Request under the walk of its message; `lend_kept_request`'s own read of a Request (`read_request_view` inlined in `hand_kept_of`) and its rewrite of the key, `lend_kept_request` left the store's entry to the lend | images down |
-| S2Q-1c | every Request lent by the sink's one lend (`EventSink::lend_request`): the walk of a sink stops before each, unread, and lends it in its place, or leaves it to its caller where the sink hands Requests apart; a group's walk of a datagram its transport keeps lends its member's apart (`KeptUnits`, `lend_member_request`) | the walk's Request arm in every build (`EachRecord::READS_REQUESTS`); the hand of a group member's Request under the walk of its frame | images down |
+| S2Q-1c | every Request lent by the sink's one lend (`EventSink::lend_request`): the walk of a sink stops before each, unread, and lends it in its place, or leaves it to its caller where the sink hands Requests apart; a group's walk of a datagram its transport keeps lends its member's apart (`KeptUnits`, `lend_member_request`); the store lends its kept Requests by the same lend (`LentWalk::kept`, `KeptHand`) | the walk's Request arm in every build (`EachRecord::READS_REQUESTS`); the hand of a group member's Request under the walk of its frame; `lend_kept_request` and `KeptRequest` | images down |
 | S2Q-2 | ST-8g: the pin's room a chunk, the walk fenced at its first pin; the key read where the lent record holds it | `PinnedRoom`'s bound by the kinds of rows (its `most` block); the key's room in `DirectSink::request` | -936 |
 | S2Q-3 | ST-8h: each kind's call by its own body; the queryable's record lent | the kinds' arms inlined in `call_pinned`; `run_peer_queryable`'s copy of the record with its link's peer | -600 |
 | S2Q-4 | the look holds its loop: each effect of the engine's I/O a body of its own (section 4.1) | the effects of `DirectIo` inlined in `SessionState::look`'s carry | recovery and open about -2,300 |
@@ -316,7 +316,8 @@ leaves as it is made, as zenoh-pico's does. The send's layers are LC-7's; S2 wri
 
 - the hand of a Request under the walk of a link's `Frame`, with `walk_lent`'s frame under the
   callback (S2Q-1); under a rejoined chain, with `lend_kept_request`'s reader of a kept Request (S2Q-1b); under a group's walk, and with it the walk's
-  Request arm in every build (S2Q-1c);
+  Request arm in every build, and `lend_kept_request` with its consumer `KeptRequest`, the store's
+  Requests lent by the sink's one lend of a Request (`LentWalk::kept`) (S2Q-1c);
 - `hand_kept` inlined in `Session::walk` with `lend_kept_request`'s view in `row_turn`'s frame (S2Q-1);
 - `keep_request`'s key room (`KeyexprBuf`) in `lend_view`'s frame (S2Q-1);
 - `PinnedRoom`'s bound read off the kinds of rows, and the key's `KeyexprBuf` room in
@@ -362,6 +363,10 @@ green.
   host leaves stops before it with nothing handed, and the next walk lends it and reads on; the
   CONTROL, a host that hands no Request apart, is handed the query within the walk, the records
   ended once. The group's query tests and the link's of `wz-capi-coop` run unchanged.
+- S2Q-1c, `wz-session-core`, `a_kept_request_is_lent_again_under_the_key_it_was_resolved_to`: a
+  kept query is lent once from its bytes under the key it was resolved to, on its channel at its
+  band, the lend reading all of it; the bytes of a put are lent to no one. The kept Requests'
+  tests of `wz-capi-coop` run unchanged.
 - S2Q-2 and S2Q-3: `stack-paths.md` sections 4.1 and 4.2.
 - S2Q-4: what a look carries does not change; the life's tests (`link_life.rs`, `state_look_tests`)
   and the engine's open, redial and loss tests run unchanged.

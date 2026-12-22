@@ -1105,17 +1105,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 return;
             };
-            let _ = wz_session_core::network_message::lend_kept_request(
+            let walk = wz_session_core::driver_loop::LentWalk::kept(
                 lent.wire,
                 lent.key,
                 lent.reliable,
                 lent.priority,
-                |record| {
-                    if let Some(held) = engine.live() {
-                        self.request(held, record);
-                    }
-                },
             );
+            let _ = KeptHand(self).lend_request(walk);
             drop(lent);
             if let Some(to) = self.records.refused.take() {
                 self.keep_refused(to);
@@ -2301,6 +2297,39 @@ impl AfterRecord {
 /// How many kinds of record there are (`RecordKind`): what the tests count the hands of each by.
 #[cfg(test)]
 pub(super) const RECORD_KINDS: usize = 7;
+
+/// The hand a Request the reader kept is lent to (`DirectSink::hand_kept`), by the one lend of a
+/// Request: handed to the session's queryables as its read would have handed it, and to nothing
+/// else of a record's arm, which its first read did (`DirectSink::record`).
+#[cfg(wz_owes_answers)]
+struct KeptHand<
+    's,
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(&'s mut DirectSink<'a, L, C, Abi>);
+
+#[cfg(wz_owes_answers)]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> EventSink
+    for KeptHand<'_, '_, L, C, Abi>
+{
+    // A kept Request is the one record lent to this hand; no event is.
+    fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+    // Its publication, its key's note and its keeping were done as it was first read.
+    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        if let Some(held) = self.0.engine.live() {
+            self.0.request(held, &record);
+        }
+    }
+
+    fn runs_on(&mut self) -> bool {
+        false
+    }
+
+    fn takes_units(&mut self, _begun: bool) {}
+}
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> EventSink
     for DirectSink<'_, L, C, Abi>

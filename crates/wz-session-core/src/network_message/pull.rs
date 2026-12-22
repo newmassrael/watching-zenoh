@@ -72,7 +72,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
     feature = "codec-request",
     feature = "rx-request",
     any(
-        feature = "session-unicast",
+        all(feature = "session-unicast", feature = "storage-profile"),
         all(
             feature = "session-multicast",
             feature = "codec-join",
@@ -330,8 +330,8 @@ trait LentView<'f>: Sized {
 
     /// Name the record by `key`, a key expression written out whole, in place of the key it was
     /// sent with: a Request kept to dispatch later, whose key was resolved as it was first read
-    /// (`super::lend_kept_request`). Whether `key` is one a record can be named by; a kind that
-    /// names no key keeps none.
+    /// (`crate::driver_loop::LentWalk::kept`). Whether `key` is one a record can be named by; a
+    /// kind that names no key keeps none.
     #[cfg(all(
         feature = "codec-frame",
         feature = "codec-request",

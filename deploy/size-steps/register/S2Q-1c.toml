@@ -11,12 +11,15 @@ owner = "s2stack-1222"
 # it stops before each, unread, and the Request is lent by the sink's one lend
 # (EventSink::lend_request), by the walk where the sink hands none apart and by its caller where
 # it does: a link's Frame (S2Q-1), a rejoined message (S2Q-1b) and now a group member's Frame read
-# from a datagram its transport keeps (KeptUnits, lend_member_request). To be read in the scene
-# and by symbol at this step's tip, with S2Q-1 and S2Q-1b, against S2Q-1's +1,456 B of .text.
+# from a datagram its transport keeps (KeptUnits, lend_member_request). The store's kept Requests
+# are lent by the same lend (LentWalk::kept, coop KeptHand), which deletes lend_kept_request and
+# its consumer KeptRequest. To be read in the scene and by symbol at this step's tip, with S2Q-1
+# and S2Q-1b, against S2Q-1's +1,456 B of .text.
 estimate = [-1000, 0]
 deletes = [
     "the walk's Request arm, lend_next reading a Request for a sink's walk, in every build",
     "the hand of a group member's Request under the walk of its frame",
+    "lend_kept_request and its consumer KeptRequest",
 ]
 adds = [
     "EventSink::lend_request",
@@ -24,5 +27,7 @@ adds = [
     "KeptUnits",
     "lend_member_request",
     "MemberLend",
+    "LentWalk::kept and RecordPlace::kept",
+    "KeptHand (wz-capi-coop)",
 ]
 after = ["S2Q-1b"]
