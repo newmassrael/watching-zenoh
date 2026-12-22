@@ -2654,16 +2654,50 @@ fn a_session_built_without_the_push_refuses_each_publish_by_name() {
 /// A test's bare write, of an entity declared with a put's default options.
 #[cfg(feature = "push")]
 fn bare() -> wz_capi_port::FilteredWrite<'static> {
+    wz_capi_port::FilteredWrite::Bare(bare_facts())
+}
+
+/// The facts of an entity declared with a put's default options.
+#[cfg(feature = "push")]
+fn bare_facts() -> &'static wz_session_core::session_tables::FilterFacts {
     let params = PublishOptions::put()
         .plain_put_params()
         .expect("a put with no options of its own is plain");
-    wz_capi_port::FilteredWrite::Bare(facts_of(
-        wz_session_core::publish_options::QosLevels::of_plain(&params),
+    facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+        &params,
     ))
 }
 
+/// A test's put of the entity write filter `filter` is for, made as a publisher's door makes one:
+/// a bare one is sent from the filter's plan where one stands (`SessionApi::publish_kept`), and
+/// every other, and a bare one no plan stands for, through `SessionApi::publish_filtered`.
+#[cfg(feature = "push")]
+trait DoorPut: SessionApi {
+    fn put_as_door(
+        &self,
+        filter: wz_capi_port::FilterId,
+        payload: &[u8],
+        write: wz_capi_port::FilteredWrite<'_>,
+    ) -> FilteredPut {
+        if let wz_capi_port::FilteredWrite::Bare(facts) = write {
+            if let Some(sent) = self.publish_kept(filter, payload, facts) {
+                return FilteredPut::Sent(sent);
+            }
+        }
+        self.publish_filtered(filter, payload, write)
+    }
+
+    /// [`Self::put_as_door`] of a bare put of an entity declared with a put's default options.
+    fn put_bare(&self, filter: wz_capi_port::FilterId, payload: &[u8]) -> FilteredPut {
+        self.put_as_door(filter, payload, bare())
+    }
+}
+
+#[cfg(feature = "push")]
+impl<T: SessionApi + ?Sized> DoorPut for T {}
+
 /// A put of the entity write filter `filter` is for, made as its door makes one that brings nothing
-/// of its own: the plain way its row keeps, and with `opts`, the options it was declared with,
+/// of its own: from its plan where one stands, else the plain way its row keeps, and with `opts`, the options it was declared with,
 /// where the session answers that it is not plain. What it came to, and whether it was sent with
 /// them.
 #[cfg(feature = "push")]
@@ -2677,7 +2711,10 @@ pub(crate) fn put_by_door(
     let facts = facts_of(wz_session_core::publish_options::QosLevels::of_options(
         opts,
     ));
-    match session.publish_filtered(filter, payload, FilteredWrite::Bare(facts)) {
+    if let Some(sent) = session.publish_kept(filter, payload, facts) {
+        return (FilteredPut::Sent(sent), false);
+    }
+    match session.put_as_door(filter, payload, FilteredWrite::Bare(facts)) {
         FilteredPut::NotPlain => (
             session.publish_filtered(filter, payload, FilteredWrite::Options(opts)),
             true,
@@ -4805,7 +4842,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         "no subscriber yet: the put is held back"
     );
     assert_eq!(
-        engine.publish_filtered(filter, b"v", bare()),
+        engine.put_bare(filter, b"v"),
         FilteredPut::Suppressed,
         "a bare put is held back the same"
     );
@@ -4830,7 +4867,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         router.seen(|s| s.pushes) == 1
     });
     assert_eq!(
-        engine.publish_filtered(filter, b"v", bare()),
+        engine.put_bare(filter, b"v"),
         FilteredPut::NotPlain,
         "a row that keeps no plain way"
     );
@@ -4853,7 +4890,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
         )),
     );
     assert!(matches!(
-        engine.publish_filtered(filter, b"v", bare()),
+        engine.put_bare(filter, b"v"),
         FilteredPut::Sent(Ok(_))
     ));
     until(&engine, "the router to receive the plain put", || {

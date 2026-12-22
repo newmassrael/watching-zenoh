@@ -47,18 +47,12 @@ pub(crate) use handle_word::adopt_in;
 pub(crate) use handle_word::{behind, bytes_arg, free_held, locked, utf8_arg};
 // The doors' lock: the host's (`wz-host-sync`, the leaf both libraries that compile the doors
 // link), with `std` or without, which takes no memory when it is first taken on any host. The
-// handle words of the transfer endpoint take it in `handle_word`, and its binding here.
+// transfer endpoint, whose body both C ABIs compile, takes it from `wz-host-sync` itself.
 #[cfg(any(
     feature = "e2e-sender",
     feature = "e2e-receiver",
     feature = "instance-key",
-    feature = "message-payload",
-    all(
-        feature = "transfer-endpoint",
-        feature = "publication-options",
-        feature = "link-peer",
-        feature = "connectivity"
-    )
+    feature = "message-payload"
 ))]
 pub(crate) use wz_host_sync::Mutex;
 

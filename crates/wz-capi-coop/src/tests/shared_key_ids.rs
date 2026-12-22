@@ -31,6 +31,8 @@ use wz_session_core::WhatAmI;
 use super::get::remote_get;
 use super::listen::host;
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+#[cfg(feature = "push")]
+use super::DoorPut;
 use super::{client_config, config_zid, shared_dictionary_policy, CatchAll, Command, ROUTER_ZID};
 use crate::EngineHold;
 use crate::{CoopConfig, KeyWireFormRefused, OpenError, OpenKeyIds};
@@ -1297,10 +1299,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             );
             for _ in 0..4 {
                 assert!(
-                    matches!(
-                        listener.publish_filtered(filter, b"v", super::bare()),
-                        FilteredPut::Sent(Ok(_))
-                    ),
+                    matches!(listener.put_bare(filter, b"v"), FilteredPut::Sent(Ok(_))),
                     "the bare put goes plain"
                 );
             }

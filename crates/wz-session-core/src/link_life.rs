@@ -46,9 +46,10 @@
 //! such link for each face it holds, and carries out its effects with the face's I/O through the
 //! one look of its session's state ([`SessionState::look`], [`FaceIo`]).
 //!
-//! A face taken beside the dial role's ([`LinkRole::Taken`]) is dialled once at most and goes
-//! with its link: where the dial role's face would dial on, back off, stand by or end the
-//! session, a taken face's link is closed and the owner takes the face out ([`Effects::removes`]).
+//! A face taken beside the dial role's ([`LinkRole::Taken`]), and one attached to an endpoint
+//! named apart from the session's ([`LinkRole::Attached`]), is dialled once at most and goes with
+//! its link: where the dial role's face would dial on, back off, stand by or end the session, its
+//! link is closed and the owner takes the face out ([`Effects::removes`]).
 //! A face added beside it to one of the session's own endpoints ([`LinkRole::Added`]) goes so
 //! too, once its open's retry is over.
 //!
@@ -61,6 +62,7 @@
 //! [`Effects`]: crate::link_life::Effects
 //! [`Effects::removes`]: crate::link_life::Effects::removes
 //! [`LinkRole::Taken`]: crate::link_life::LinkRole::Taken
+//! [`LinkRole::Attached`]: crate::link_life::LinkRole::Attached
 //! [`LinkRole::Added`]: crate::link_life::LinkRole::Added
 //! [`LinkTimes::open_retry`]: crate::link_life::LinkTimes::open_retry
 //! [`RetryPace`]: crate::link_life::RetryPace
@@ -655,8 +657,11 @@ impl RetryPace {
 pub enum LinkRole {
     /// The dial role's face.
     Dial,
-    /// A face taken beside the dial role's: a link accepted on a port, or an endpoint attached.
+    /// A face taken beside the dial role's: a link accepted on a port.
     Taken,
+    /// A face beside the dial role's that dials an endpoint named apart from the session's own
+    /// (an endpoint attached, a node its gossip names), once.
+    Attached,
     /// A face the session dials beside the dial role's to its own endpoint in `row`, dialled
     /// again while its open's retry lasts ([`LinkTimes::open_retry`]).
     Added {
@@ -675,7 +680,7 @@ impl LinkRole {
     fn first_row(self) -> usize {
         match self {
             Self::Added { row } => usize::from(row),
-            Self::Dial | Self::Taken => 0,
+            Self::Dial | Self::Taken | Self::Attached => 0,
         }
     }
 }
@@ -1466,11 +1471,18 @@ impl UnicastLink {
         self.data.row
     }
 
-    /// Whether the link runs a handshake for a face beside the dial role's: what a census of the
-    /// session's faces counts ([`LifeCensus`]), as the session takes no more links past as many
-    /// handshakes of them as it admits.
+    /// Whether the link runs the handshake of a link taken off a port: what a census of the
+    /// session's faces counts ([`LifeCensus`]), as the session takes no more links off its ports
+    /// past as many handshakes of them as it admits. A handshake the session dialled holds no
+    /// port, as zenoh-pico's accept task stops only for the link it took
+    /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
+    /// `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`) while its open dials its
+    /// peers on the open's own thread (`vendor/zenoh-pico/src/transport/manager.c` @
+    /// `ret = _z_unicast_open_peer(&tp_param, zt->_transport._unicast._common._link, session_id, _Z_PEER_OP_OPEN,`):
+    /// two nodes that dial each other at once would otherwise each hold the other's InitSyn
+    /// unread until the dial's deadline.
     fn counts_as_handshake(&self) -> bool {
-        self.data.role != LinkRole::Dial
+        self.data.role == LinkRole::Taken
             && matches!(
                 self.engine.get_current_state(),
                 UnicastLinkState::Handshaking
@@ -1509,13 +1521,14 @@ impl UnicastLink {
 
     /// Whether the link is owed the input that opens it: idle, and the link of a face added to one
     /// of the session's endpoints ([`LinkRole::Added`]), or the dial role's while the session's
-    /// open runs (`opens`). A taken face's is taken, never opened so.
+    /// open runs (`opens`). A taken face's is taken, and an attached face's opened by its dial,
+    /// neither so.
     pub fn owes_open(&self, opens: bool) -> bool {
         matches!(self.engine.get_current_state(), UnicastLinkState::Idle)
             && match self.data.role {
                 LinkRole::Added { .. } => true,
                 LinkRole::Dial => opens,
-                LinkRole::Taken => false,
+                LinkRole::Taken | LinkRole::Attached => false,
             }
     }
 
@@ -1789,7 +1802,7 @@ impl UnicastLink {
     #[inline(never)]
     fn walk(&mut self, row: usize, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
         let role = self.data.role;
-        if role == LinkRole::Taken {
+        if matches!(role, LinkRole::Taken | LinkRole::Attached) {
             return from.gone;
         }
         // Only the walk on past the endpoint dialled is held, not a walk sent past the last.
@@ -1868,7 +1881,7 @@ impl UnicastLink {
     fn walk_end(&self) -> usize {
         match self.data.role {
             LinkRole::Added { row } => usize::from(row).saturating_add(1).min(self.data.endpoints),
-            LinkRole::Dial | LinkRole::Taken => self.data.endpoints,
+            LinkRole::Dial | LinkRole::Taken | LinkRole::Attached => self.data.endpoints,
         }
     }
 
@@ -2014,8 +2027,8 @@ impl UnicastLink {
     }
 }
 
-/// How many lives of a session's faces beside the dial role's run a handshake: what the session
-/// takes no more links past (its `accept_pending`). Kept by the one move of a face's life
+/// How many lives of a session's faces taken off its ports run a handshake: what the session
+/// takes no more links off them past (its `accept_pending`). Kept by the one move of a face's life
 /// ([`FaceLife::input`]), so a read of it walks no face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LifeCensus {
@@ -5392,6 +5405,7 @@ mod tests {
             (LinkRole::Added { row: 1 }, true, true),
             (LinkRole::Dial, true, false),
             (LinkRole::Taken, false, false),
+            (LinkRole::Attached, false, false),
         ] {
             let mut slot = MaybeUninit::uninit();
             let link = UnicastLink::init_in(&mut slot, TIMES, role, 2);
@@ -5529,13 +5543,13 @@ mod tests {
         assert_eq!(link.phase(), LinkPhase::Closed);
     }
 
-    /// The census counts a face's life from the input that begins its handshake to the one that
-    /// ends it, and never the dial role's: a taken link's handshake until the link is up, an added
-    /// face's dialled one until it is closed. CONTROL: the dial role's life does run a handshake.
-    /// Turned red by a move the census misses (`FaceLife::input`), or by the dial role's
-    /// handshake counted (`UnicastLink::counts_as_handshake`).
+    /// The census counts the life of a link taken off a port from the input that begins its
+    /// handshake to the one that ends it, and no handshake the session dialled: not the dial
+    /// role's, an added face's or an attached one's, which hold no port. CONTROL: each dialled life
+    /// does run a handshake. Turned red by a move the census misses (`FaceLife::input`), or by a
+    /// dialled handshake counted (`UnicastLink::counts_as_handshake`).
     #[test]
-    fn a_census_counts_each_handshake_beside_the_dial_roles_while_it_runs() {
+    fn a_census_counts_each_handshake_of_a_link_taken_off_a_port_while_it_runs() {
         let mut census = LifeCensus::NONE;
         let face = |role| FaceLife(UnicastLink::new(TIMES, role, 1));
         let handshaking = |life: &FaceLife| matches!(life.phase(), LinkPhase::Handshaking { .. });
@@ -5572,19 +5586,28 @@ mod tests {
         );
 
         let mut added = face(LinkRole::Added { row: 0 });
+        let mut attached = face(LinkRole::Attached);
         for input in dialled {
             let _ = added.input(input, 0, &mut census);
+            let _ = attached.input(input, 0, &mut census);
         }
         assert!(
-            handshaking(&added),
-            "CONTROL: an added face runs its handshake"
+            handshaking(&added) && handshaking(&attached),
+            "CONTROL: an added and an attached face run their handshakes"
         );
         assert_eq!(
             census.handshakes(),
-            2,
-            "an added face's handshake is counted"
+            1,
+            "neither dialled handshake is counted"
         );
 
+        let mut second = face(LinkRole::Taken);
+        let _ = second.input(LinkInput::Taken, 0, &mut census);
+        assert_eq!(
+            census.handshakes(),
+            2,
+            "a second taken link's handshake is counted"
+        );
         let _ = taken.input(LinkInput::Established, 0, &mut census);
         assert!(!handshaking(&taken), "CONTROL: the taken link is up");
         assert_eq!(
@@ -5592,15 +5615,22 @@ mod tests {
             1,
             "a handshake that ended up is not counted"
         );
-        let _ = added.input(LinkInput::Close, 0, &mut census);
+        let _ = second.input(LinkInput::Close, 0, &mut census);
         assert!(
-            !handshaking(&added),
-            "CONTROL: the added face's link is closed"
+            !handshaking(&second),
+            "CONTROL: the second taken link is closed"
         );
         assert_eq!(
             census.handshakes(),
             0,
             "a handshake its link's close ended is not counted"
+        );
+        let _ = added.input(LinkInput::Close, 0, &mut census);
+        let _ = attached.input(LinkInput::Close, 0, &mut census);
+        assert_eq!(
+            census.handshakes(),
+            0,
+            "a dialled handshake's close moves nothing it never counted"
         );
     }
 

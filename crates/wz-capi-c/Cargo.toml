@@ -715,7 +715,16 @@ segment-sender = ["dep:wz-app-frame"]
 # allocation per sample or message. The pico ABI's `zext_transfer_endpoint_*` under this ABI's
 # names, one body of the two. OFF by default: zenoh-c has no such doors; a participant that moves
 # such messages turns it on. The endpoint is `wz-app-frame`'s, over the session core's machines.
-transfer-endpoint = ["dep:wz-app-frame", "wz-app-frame/transfer-endpoint"]
+# An endpoint bound to a session (`wz_capi_c_transfer_endpoint_bind`) hears each sample from the
+# node at the far end of its link and puts a sample to one node: the engine names the link's peer
+# of each sample (`link-peer`) and carries a publish to one node (`publish-target`).
+transfer-endpoint = [
+    "dep:wz-app-frame",
+    "wz-app-frame/transfer-endpoint",
+    "wz-capi-coop?/link-peer",
+    "wz-capi-coop?/publish-target",
+    "wz-session-core/link-peer",
+]
 # `wz_capi_c_declare_subscriber_offloaded` and `wz_capi_c_subscriber_offload_stats`
 # (`src/offload.rs`): a subscriber whose callback runs on a thread of its own behind a bounded
 # delivery lane that every face feeds, the session core's copied lane. OFF by

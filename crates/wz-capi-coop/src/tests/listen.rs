@@ -39,6 +39,19 @@ use wz_session_core::WhatAmI;
 use super::get::remote_get;
 use super::get::{ask, Leg};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
+#[cfg(all(
+    feature = "push",
+    any(
+        all(feature = "std", wz_send_lock),
+        all(
+            debug_assertions,
+            not(feature = "host-sys"),
+            wz_face_places,
+            feature = "shared-key-ids"
+        )
+    )
+))]
+use super::DoorPut;
 use super::{client_config, config_zid};
 use crate::CoopConfig;
 use crate::EngineHold;
@@ -1797,7 +1810,11 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// listener is read on the test's thread. Each client's puts are checked handed once, in order.
 fn reads_of_three_faces(seed: u64, pool: usize) -> Vec<Vec<u8>> {
     const CLIENTS: u8 = 3;
-    const PAYLOAD: usize = 96;
+    // The client and the put's place in its order, and nothing more: each put is a batch small
+    // enough that a receive buffer read to its end holds more of them than one run of a face's
+    // walk takes (`RUN_UNITS` of `wz_session_core::face_read::walk`), so a run ends at its bound
+    // with the rest of its buffer held, and the face keeps that buffer into the next read.
+    const PAYLOAD: usize = 2;
     let sim = Sim::new(seed);
     let (listener, endpoint) = world_reader(&sim, |config| {
         config.max_faces = usize::from(CLIENTS);
@@ -1870,14 +1887,17 @@ fn passed_over(reads: &[Vec<u8>], at: u8) -> Vec<usize> {
 /// A listener's read steps each face whose link holds input in its turn, whatever the others hold:
 /// with a receive buffer for each face, every read steps every face that holds input, once, so no
 /// client's puts wait on another client's; with a pool of buffers fewer than the faces, a face that
-/// finds the pool empty in one read is stepped in the next, since a face that holds a buffer reads
-/// no further than the end of the batch it holds part of and gives the buffer back once the batch
-/// is handed (`StreamFlow::room_end`). What each link holds is known here, so the turns are judged
-/// in reads, not in time. The CONTROL is each face stepped in more than one read, each backlog
-/// more than a step takes, and, where the links share the pool, a face passed over for want of a
-/// buffer. Turned red by a read that steps one face twice or passes over a face that holds input
-/// (`Session::turn_rows`), or a pooled buffer read past the end of its batch, which its face
-/// would hold across reads while another face waits. Run under each seed of `SEEDS`.
+/// finds the pool empty in one read is stepped in the next. A face's run ends at its bound
+/// (`FaceRx::takes_on`) with the rest of its buffer held, which the face keeps into the next read;
+/// that read's run hands the rest, reads no further than the end of the batch it holds part of
+/// (`StreamFlow::room_end`) and gives the buffer back. What each link holds is known here, so the
+/// turns are judged in reads, not in time. The CONTROL is each face stepped in more than one read,
+/// each backlog more than a run takes, and, where the links share the pool, a face passed over for
+/// want of a buffer, which only a buffer kept past a run's bound brings: the puts are small, so a
+/// buffer holds more of them than a run takes. Turned red by a read that steps one face twice or
+/// passes over a face that holds input (`Session::turn_rows`), or by a run with no bound, which
+/// spends its buffer and gives it back, so no face waits for the pool. Run under each seed of
+/// `SEEDS`.
 #[test]
 fn a_listeners_read_steps_each_face_that_holds_input_in_its_turn() {
     each_seed(|seed| {
@@ -3363,7 +3383,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
         let ready = prepared();
         for _ in 0..3 {
             assert_eq!(
-                listener.publish_filtered(filter, b"v", bare),
+                listener.put_as_door(filter, b"v", bare),
                 FilteredPut::Sent(Ok(0))
             );
         }
@@ -3396,7 +3416,7 @@ fn a_prepared_put_behind_a_wait_on_every_face_is_dropped_and_told() {
             let answer = Arc::clone(&answer);
             let publisher = EngineHold::clone(listener.holder());
             sim.beside_withheld_room(move || {
-                let dropped = publisher.publish_filtered(filter, b"v", bare);
+                let dropped = publisher.put_as_door(filter, b"v", bare);
                 *answer.lock().unwrap() = Some(dropped);
                 for peer in waited {
                     room_again(peer);
@@ -3511,7 +3531,7 @@ fn prepared_lane_of(seed: u64, faces: u8) {
     let ready = read(&takes.prepared);
     for _ in 0..3 {
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
     }
@@ -3531,7 +3551,7 @@ fn prepared_lane_of(seed: u64, faces: u8) {
         read(&takes.planned),
     );
     assert_eq!(
-        listener.publish_filtered(filter, b"v", bare),
+        listener.put_as_door(filter, b"v", bare),
         FilteredPut::Sent(Ok(0))
     );
     assert_eq!(
@@ -3752,7 +3772,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
 
         let asked = listener.plan_links();
         let held = listener
-            .holding_the_send_place_of(1, || listener.publish_filtered(filter, b"v", bare))
+            .holding_the_send_place_of(1, || listener.put_as_door(filter, b"v", bare))
             .expect("a client's face holds its link at the first place past the dial role's");
         assert_eq!(
             held,
@@ -3771,7 +3791,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
 
         let (asked, before) = (listener.plan_links(), plans());
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
         assert_eq!(
@@ -3781,7 +3801,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
         );
         assert!(planned(), "the plan is kept once every face was asked");
         assert_eq!(
-            listener.publish_filtered(filter, b"v", bare),
+            listener.put_as_door(filter, b"v", bare),
             FilteredPut::Sent(Ok(0))
         );
         assert_eq!(
