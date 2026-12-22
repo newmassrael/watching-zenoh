@@ -998,6 +998,54 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
     });
 }
 
+/// A session under a namespace writes no Put from a head it judged once, as the link rewrites the
+/// key of every message the session originates: no take keeps its publisher's bare puts, so each
+/// takes the session, none is sent as prepared, and every one reaches the router. Turned red by a
+/// head kept where the link rewrites its keys (`SessionLinkActions::kept_head`), or by a plan
+/// kept with no head (`Session::keep_plan`).
+#[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
+#[test]
+fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config().with(|config| {
+            CoopConfig {
+                namespace: Some(
+                    wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr::new("myns")
+                        .expect("a namespace"),
+                ),
+                ..config
+            }
+        }));
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let (_hold, filter) = way_with(&*engine, "demo/x", params, |filter| {
+            sim.reads_until(&engine, "the router to see the Interest", || {
+                router.seen(|s| s.interests) > 0
+            });
+            router.send(Command::DeclareSubscriber(1, "myns/demo/**"));
+            sim.reads_until(&engine, "the filter to open", || {
+                !engine.write_filter_active(filter)
+            });
+        });
+
+        let (taken, ready) = (takes(&engine), prepared(&engine));
+        for _ in 0..3 {
+            assert_eq!(
+                engine.publish_filtered(filter, b"v", super::bare()),
+                FilteredPut::Sent(Ok(0))
+            );
+        }
+        assert_eq!(takes(&engine) - taken, 3, "each put takes the session");
+        assert_eq!(prepared(&engine), ready, "and none is sent as prepared");
+        sim.reads_until(&engine, "the router to receive the puts", || {
+            router.seen(|s| s.pushes) == 3
+        });
+    });
+}
+
 /// Every write of a table a prepared put reads makes the put kept before it stale: the hold that
 /// wrote forgets it as it lets go, and the next bare put is not sent as prepared but takes the
 /// session. One row a kind of write, each made through the engine as a program makes it. Turned

@@ -9327,6 +9327,205 @@
       "carry_forward_bullets": [
         "RL-8 next: the .data.rel.ro table of the Linux .so in the owner's order."
       ]
+    },
+    "Round 6791": {
+      "decision_summary": "Red repaid: a test build of wz-capi-coop with link-dtls alone refused hold_walk_with as unused. Its one caller, tests::quiet_read, moved to the simulated world under listen, query, queryable and push (eca7d4eb5cf), and the function kept its older conditions; it now takes its caller's.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine.rs: hold_walk_with is built under its caller's conditions (listen, query, queryable, push beside std, threads, udp-listen, not wz_owners)."
+      ],
+      "verification_bullets": [
+        "clippy wz-capi-coop --features link-dtls --all-targets -D warnings: red on main 6bbdaf8370e, green on the fix; clippy --all-features --all-targets green; forms 1 of 1. Test code only: no image changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 6792": {
+      "decision_summary": "NH-ext-chain, complete: a handshake's extension chain is read where it lies. The extension readers (auth, multilink and the rest) take the chain's entries as borrowed bytes; the owned copies they were handed are deleted.",
+      "changes_bullets": [
+        "crates/wz-session-core: ExtChainRead and ReadChain hand entries where they lie; the auth and multilink entries are walked in place; an auth method takes its bytes where they lie (A5).",
+        "Deleted: ExtChainRead::held, ReadChain::held, HeldChain::held, drive::owned_chain, AuthDispatch::demux's Vec<ExtEntryOwned>, ext_chain::decode_ext_chain, AuthSubExt::from_body.",
+        "docs/size/steps/handshake-chain-in-place.md filed as a register document; register row NH-ext-chain completed."
+      ],
+      "verification_bullets": [
+        "wz-session-core --all-features --lib 6070 passed; wz-auth --all-features 32 passed; wz-capi-coop --all-features --lib no new failure against the known list; forms; size-verdict nostd/pdef/api/ship; size_register --unfiled 0; merge gate 0m."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AO step A2 starts on this landing."
+      ]
+    },
+    "Round 6793": {
+      "decision_summary": "Red repaid: wz-session-core built with session-unicast and no session-multicast failed group_tx_tests::a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number. Since f4c407c9dcf a route to a group is zero bytes without session-multicast and gives up no room, by design (its own test asserts it), so the test's expectation holds only where groups are sent; it now runs there.",
+      "changes_bullets": [
+        "crates/wz-session-core: the congestion test of a group's send is built under session-multicast, the condition every product user of GroupTx turns on."
+      ],
+      "verification_bullets": [
+        "wz-session-core --features alloc,codec-push,session-unicast,session-multicast group_tx_tests: 14 passed; clippy of that form and of alloc,codec-push,session-unicast: 0; forms 2 of 2. Test code only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GroupTx still compiles in builds that send no group: binding it to session-multicast is a separate item."
+      ]
+    },
+    "Round 6794": {
+      "decision_summary": "The quic locator test of a link of datagrams expects a stated band to be read where the build reads a link's QoS metadata (session-extqos) and refused where it does not, so wz-runtime-coop's tests pass under all features again; the reader is unchanged.",
+      "changes_bullets": [
+        "wz-runtime-coop locator_text tests: quic-datagram/..?prio=1 is Ok(datagrams) with session-extqos and Unsupported without it; a key no link honours (#root_ca_certificate) is still refused."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-runtime-coop --all-features --lib locator_text::tests::a_quic_text: 4 passed.",
+        "bx cargo test -p wz-runtime-coop --features quic-datagram,endpoint-metadata --lib locator_text::tests::a_quic_text: 3 passed.",
+        "On origin/main before the change the all-features run failed this test (Ok(Quic datagrams) against the expected Unsupported)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6795": {
+      "decision_summary": "The conformance suite's test-management protocol (TMP v2) is held as records keyed by name and its SCE codec documents are generated from them; a union's tag key is kept out of its cases' records so the pinned codegen accepts every document; periodic-put states its payload bytes and its one confirm; and the router-role protocol fact is held by the mode code's current line, so the suite's fact test is green on main again.",
+      "changes_bullets": [
+        "conformance: the protocol's records keyed by name; a generator writes the SCE codec documents (55) under conformance/suite/tmp, with a guard against a union tag key that collides with a case record's field (sample-kind).",
+        "conformance/suite/tmp.toml: periodic-put puts payload-size bytes, put i carrying i as u64 big-endian in its first 8 bytes and zeros after; count 0, size below 8 or above limits.bytes is invalid-argument and nothing is sent; one confirm after the last put, or the failing put's result with its number.",
+        "conformance/suite/tmp.toml: result 10 malformed (a frame that is not one message changes no state; answered at its number when the number reads, else the TMP connection is closed); upper message observations-lost (kind 8, at-ns, count) for observations the bounded callback queue could not hold.",
+        "deploy/wz-config.toml: the router-role fact quotes Z_ERR_CONFIG_INVALID_MODE as code(ResultKind::ModeInvalid)."
+      ],
+      "verification_bullets": [
+        "Pinned sce-codegen (vendor/sce) check -l rust: 56/56 documents accepted at 877c673c733.",
+        "bx cargo test -p wz-conformance-suite --lib: 66 passed (before the periodic-put text); tmp_codec structure:: names:: 20 passed after it (it includes the generated-equals-committed test).",
+        "size-verdict nostd pdef api ship against the merge base: every image +0, RAM +0.",
+        "Static gates (lanes, size register, run-ci plan, merge gate 0m): rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The TMP v2 codec documents are checked by the pinned codegen; the generated Rust of the units lands with the upper tester lane."
+      ]
+    },
+    "Round 6796": {
+      "decision_summary": "The open path's stack (s1 8,968 B against the reference's 6,624 B) is answered by a structural replacement, ST-7, instead of further diets: a design note reads zenoh-pico's open chain with its frame bytes, names the wz bodies the replacement deletes, and orders four steps with their proof tables; ST-4c and ST-4d are folded into it.",
+      "changes_bullets": [
+        "docs/size/steps/open-stages.md: pico's open chains (executor init 4,456, link and handshake 2,680), wz's chain, targets per form, the bodies deleted, steps ST-7a..ST-7d with proof tables.",
+        "deploy/size-steps/register/ST-7.toml: the replacement's row (not-started).",
+        "deploy/size-steps/register: ST-4c and ST-4d marked folded into ST-7.",
+        "deploy/size_register.toml: the note registered as a document."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check: rc 0.",
+        "Static gates (15 python gates, facade_forward, prose_feature, deterministic_test_layer, fact_owner --check): rc 0; fact_owner --entities rc 1 is the workspace baseline and names none of this change.",
+        "No code changes; images unchanged."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ST-7a..ST-7d land as their steps are ready; each step's measured s1 goes into ST-7.toml."
+      ]
+    },
+    "Round 6797": {
+      "decision_summary": "LC-4 (structural replacement LC, put link choice): a kept put's riding facts and head are read as the take kept them. Every send that waits for room makes its first pass itself, and a kept put is sent by its kept leg, with no rebuild of the prepared body.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/engine/push/put.rs and the send path: SendPass and until_room's first-pass arm deleted; a kept head is sent through put_by's tail; LinkLeg's LegAfterTake deleted.",
+        "Register row LC-4 records the measure: nostd +272, pdef +1568, api +1440, ship +1820, RAM 0, owed back before the replacement completes."
+      ],
+      "verification_bullets": [
+        "wz-capi-coop --all-features --lib 2257 passed, no new failure against the known list; wz-session-core 6071 passed; forms 30 of 30; size-verdict as above; size_register --unfiled 0; merge gate 0m. Ir a put, 8 B: 2,136.7 -> 1,857.7."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "LC owes the image growth back in its later steps; the send_as merge (3fc2d9fd008, cfd6c70eb97) is not taken."
+      ]
+    },
+    "Round 6798": {
+      "decision_summary": "The link-sets test of a set publisher reads its key's declared id from the session's key declarations, since a row on a set lends its key as text alone (id 0) by design, so wz-capi-coop's tests under all features no longer fail on it.",
+      "changes_bullets": [
+        "wz-capi-coop tests::link_sets: declared_id finds a key's declaration id in engine.keyexpr_declarations(); the set's loan is asserted to carry id 0 (text only); the control asserts the key outside a set has a nonzero id."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-capi-coop --features link-sets --lib a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone: ran=1 pass.",
+        "clippy -p wz-capi-coop --features link-sets --all-targets -D warnings: rc 0; wz-verify gates --check rc 0.",
+        "Attribution: red since 3900f163005 (Declare every entity by the engine's one door), which read the row's key loan; that loan is text-only on a set since 5431ab61800."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "tests::atomic_tx::an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face is under diagnosis (introduced by 0ddad2e0b68)."
+      ]
+    },
+    "Round 6799": {
+      "decision_summary": "RX step 1 of the receive path's structural replacement: a pass keeps reading the units a link already holds while its sink reads on, instead of going back to the wait after each unit, and the sink's reads_on also asks whether the link's read stopped for room, so a stream session stops taking requests where it must wait for room.",
+      "changes_bullets": [
+        "wz-capi-coop run_rx: units a link holds are read in one pass while hand.reads_on() holds.",
+        "wz-capi-coop DirectSink::reads_on: asks stops_for_room as well as owes_unkept (wz_owes_answers builds).",
+        "wz-session-core face_read walk: the pass's unit loop.",
+        "docs/size/steps/rx-path.md, deploy/size-steps/register/RX.toml and its pending record: step 1's measured deltas."
+      ],
+      "verification_bullets": [
+        "size-verdict against the merge base: nostd +0, pdef -16, api -16, ship -48, RAM +0.",
+        "bx cargo test -p wz-capi-coop --all-features --lib: no failure outside the known list; tests::queryable::two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_room failed before the reads_on fix and passes after it.",
+        "bx cargo test -p wz-session-core --all-features --lib: 6078 passed.",
+        "Windows read tests (step 1 tip): 113 passed. Twin measure (step 1): user Ir per message 8 B 150.2 to 147.3, 64 B 223.4 to 205.1; poll and recv counts unchanged.",
+        "forms: up to the rank the judge asks, compiled."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RX step 2 (a stream's \"more\" kept after a full read) and step 3 (the seat's wait on the kernel set) are on their own branches."
+      ]
+    },
+    "Round 6800": {
+      "decision_summary": "The atomic-tx test tells a full ring by the time a blocking fill put waited, since a listener's put goes to every face and is answered as sent once any face's link took it (as zenoh-pico answers a put written to any peer), so wz-capi-coop's tests under all features no longer fail on it.",
+      "changes_bullets": [
+        "wz-capi-coop tests::atomic_tx: the fill put's wait on the sim clock (at least WAIT_US) marks the ring full; the control asserts that put answers Some(Ok(0)); the all-or-none assertions are unchanged."
+      ],
+      "verification_bullets": [
+        "bx cargo test -p wz-capi-coop an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face: --no-default-features --features std,push,listen,atomic-tx ran=1 pass; --all-features ran=1 pass.",
+        "clippy in the std,push,listen,atomic-tx form: rc 0; wz-verify gates --check rc 0.",
+        "Attribution: the control assumed a fill put reaches only the full face; the answer rule is 4908637be8d (Answer a put as sent once any face's link took it)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6801": {
+      "decision_summary": "RL steps of the relocation-free replacement: dynamic tables RL-8 names are read without pointers, and the config document's members are placed by offset in one table built at compile time, so no member record or string slice is relocated; a note names every table RL has left, by trait, with the form that replaces it.",
+      "changes_bullets": [
+        "wz-capi-pico and the session core: RL-8 steps 1 and 2 (tables read without relocated pointers).",
+        "wz-capi-pico config document: the member tables become one static TABLE of members (u8 start, u8 count) and one text of names (u16 start, u8 length), placed by a const fn; the walk reads only TABLE.",
+        "tests: the placed table is compared member by member with the source tables.",
+        "docs/size/steps/reloc-free.md 5.2: the remaining tables by trait, their forms (type parameter, enum, thin closure) and the order of steps; register rows RL-4 and RL-8 with measured deltas."
+      ],
+      "verification_bullets": [
+        "size-verdict against the merge base: nostd +0, pdef -386, api -354, ship -476, RAM +0.",
+        "Package .so twin (measured): .data.rel.ro -2,336, .text -1,088, .rodata +384, R_X86_64_RELATIVE 746 to 673.",
+        "bx cargo test -p wz-capi-coop --all-features --lib: no failure outside the known list.",
+        "config_members and config_policy tests in the lane's forms: 61 and 9 passed; clippy -D warnings rc 0 in those forms.",
+        "forms up to the judge's rank compiled."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The remaining tables (5.2) go step by step: RL-3, RL-8 type parameters, RL-8 enums, RL-9 rest, RL-4 strings and profiles, RL-5, waker and log, RL-7."
+      ]
     }
   },
   "inventory_entries": {

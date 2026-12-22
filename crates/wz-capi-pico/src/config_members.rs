@@ -58,7 +58,8 @@ const LISTEN_EXIT_ON_FAILURE_KEY: u8 = 0x5A;
 /// The members of zenoh's mode-dependent form, in the order a resolved row keeps them.
 const MODES: [&str; 3] = ["router", "peer", "client"];
 
-/// One name of an object the reader walks, and what it does with the member's value.
+/// One name of an object the reader walks, and what it does with the member's value, as the
+/// table is written: read while the build is compiled, which places it as [`TABLE`].
 #[derive(Clone, Copy)]
 struct Member {
     name: &'static str,
@@ -296,6 +297,303 @@ const fn keys_below(members: &[Member]) -> usize {
         Node::Unset(_) | Node::Over | Node::Rows(_) | Node::RowsObject(_) => 0,
     };
     here.saturating_add(keys_below(rest))
+}
+
+/// A name of [`TABLE`]: where its bytes start in the table's text, and how many.
+#[derive(Clone, Copy)]
+struct Name {
+    at: u16,
+    len: u8,
+}
+
+/// The members of one object of [`TABLE`]: the place of the first, and how many.
+#[derive(Clone, Copy)]
+struct Members {
+    at: u8,
+    len: u8,
+}
+
+/// What the reader does with a member's value, as its [`Node`] says, an object's members and the
+/// one text of an unset member named by their places in [`TABLE`].
+#[derive(Clone, Copy)]
+enum Read {
+    Object(Members),
+    Key { key: u8, form: Form, per_mode: bool },
+    Unset(Option<Name>),
+    Over,
+    Rows(RowsForm),
+    RowsObject(Members),
+}
+
+/// A member of [`TABLE`].
+#[derive(Clone, Copy)]
+struct Placed {
+    name: Name,
+    read: Read,
+}
+
+/// A member of a table not yet placed.
+const UNPLACED: Placed = Placed {
+    name: Name { at: 0, len: 0 },
+    read: Read::Over,
+};
+
+/// The members the reader walks, [`TOP`] and the objects below it, placed with no pointer in
+/// them: every object's members in one array, each object's together, and every name in one
+/// text. A table of pointers is written by the loader wherever the library is placed, at each
+/// load; this one is read where it lies (`docs/size/steps/reloc-free.md` 3.4.1).
+struct Table<const M: usize, const T: usize> {
+    members: [Placed; M],
+    text: [u8; T],
+}
+
+impl<const M: usize, const T: usize> Table<M, T> {
+    /// A table with nothing placed.
+    const EMPTY: Self = Self {
+        members: [UNPLACED; M],
+        text: [0; T],
+    };
+
+    /// `top` and the objects below it placed, the first of `top` first, and the bytes of the text
+    /// the names took; `None` where the table has room for fewer members, or less text.
+    const fn of(top: &[Member]) -> Option<(Self, usize)> {
+        let placing = Placing {
+            table: Self::EMPTY,
+            members: 0,
+            text: 0,
+        };
+        match placing.object(top) {
+            Some((placed, _)) if placed.members == M => Some((placed.table, placed.text)),
+            _ => None,
+        }
+    }
+
+    /// The members of an object.
+    fn members(&self, of: Members) -> &[Placed] {
+        let at = usize::from(of.at);
+        self.members
+            .get(at..at.saturating_add(usize::from(of.len)))
+            .unwrap_or(&[])
+    }
+
+    /// A name's bytes.
+    fn name(&self, name: Name) -> &[u8] {
+        let at = usize::from(name.at);
+        self.text
+            .get(at..at.saturating_add(usize::from(name.len)))
+            .unwrap_or(&[])
+    }
+}
+
+/// A table being placed: the members and the bytes of its text taken so far.
+struct Placing<const M: usize, const T: usize> {
+    table: Table<M, T>,
+    members: usize,
+    text: usize,
+}
+
+impl<const M: usize, const T: usize> Placing<M, T> {
+    /// `members` placed together after those placed before, then each object below them.
+    const fn object(mut self, members: &[Member]) -> Option<(Self, Members)> {
+        let at = self.members;
+        let Some(end) = at.checked_add(members.len()) else {
+            return None;
+        };
+        if end > M || end > u8::MAX as usize {
+            return None;
+        }
+        self.members = end;
+        let mut place = at;
+        let mut rest = members;
+        while let Some((member, after)) = rest.split_first() {
+            let Some((placing, name)) = self.name(member.name) else {
+                return None;
+            };
+            let Some((placing, read)) = placing.read(member.node) else {
+                return None;
+            };
+            self = placing;
+            let Some((_, from)) = self.table.members.split_at_mut_checked(place) else {
+                return None;
+            };
+            let Some((slot, _)) = from.split_first_mut() else {
+                return None;
+            };
+            *slot = Placed { name, read };
+            place = end.saturating_sub(after.len());
+            rest = after;
+        }
+        Some((
+            self,
+            Members {
+                at: at as u8,
+                len: members.len() as u8,
+            },
+        ))
+    }
+
+    /// What `node` reads, its objects and its text placed.
+    const fn read(self, node: Node) -> Option<(Self, Read)> {
+        match node {
+            Node::Object(members) => match self.object(members) {
+                Some((placing, members)) => Some((placing, Read::Object(members))),
+                None => None,
+            },
+            Node::RowsObject(members) => match self.object(members) {
+                Some((placing, members)) => Some((placing, Read::RowsObject(members))),
+                None => None,
+            },
+            Node::Unset(Some(text)) => match self.name(text) {
+                Some((placing, text)) => Some((placing, Read::Unset(Some(text)))),
+                None => None,
+            },
+            Node::Unset(None) => Some((self, Read::Unset(None))),
+            Node::Over => Some((self, Read::Over)),
+            Node::Key {
+                key,
+                form,
+                per_mode,
+            } => Some((
+                self,
+                Read::Key {
+                    key,
+                    form,
+                    per_mode,
+                },
+            )),
+            Node::Rows(form) => Some((self, Read::Rows(form))),
+        }
+    }
+
+    /// `name` in the text: where the text holds it already, whole or as part of another name,
+    /// there, else written after the text written so far.
+    const fn name(mut self, name: &str) -> Option<(Self, Name)> {
+        let bytes = name.as_bytes();
+        if bytes.len() > u8::MAX as usize {
+            return None;
+        }
+        let Some((written, _)) = self.table.text.split_at_checked(self.text) else {
+            return None;
+        };
+        let at = match found(written, bytes) {
+            Some(at) => at,
+            None => {
+                let at = self.text;
+                let Some((_, room)) = self.table.text.split_at_mut_checked(at) else {
+                    return None;
+                };
+                let Some((room, _)) = room.split_at_mut_checked(bytes.len()) else {
+                    return None;
+                };
+                room.copy_from_slice(bytes);
+                self.text = at.saturating_add(bytes.len());
+                at
+            }
+        };
+        if at > u16::MAX as usize {
+            return None;
+        }
+        Some((
+            self,
+            Name {
+                at: at as u16,
+                len: bytes.len() as u8,
+            },
+        ))
+    }
+}
+
+/// Where `text` holds `bytes` first, if it does.
+const fn found(text: &[u8], bytes: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    let mut rest = text;
+    loop {
+        if starts(rest, bytes) {
+            return Some(at);
+        }
+        let Some((_, after)) = rest.split_first() else {
+            return None;
+        };
+        rest = after;
+        at = text.len().saturating_sub(rest.len());
+    }
+}
+
+/// Whether `text` starts with `bytes`.
+const fn starts(text: &[u8], bytes: &[u8]) -> bool {
+    let mut text = text;
+    let mut bytes = bytes;
+    while let Some((byte, after)) = bytes.split_first() {
+        let Some((first, rest)) = text.split_first() else {
+            return false;
+        };
+        if *first != *byte {
+            return false;
+        }
+        text = rest;
+        bytes = after;
+    }
+    true
+}
+
+/// The members [`TOP`] and the objects below it hold.
+const MEMBERS: usize = members_below(TOP);
+
+/// The bytes of every name below [`TOP`], each counted where it is written: the most the table's
+/// text takes.
+const TEXT_MOST: usize = text_below(TOP);
+
+/// The bytes of the table's text, a name written once wherever it is named.
+const TEXT: usize = match Table::<MEMBERS, TEXT_MOST>::of(TOP) {
+    Some((_, text)) => text,
+    None => 0,
+};
+
+/// The table placed, or `None` where it has no room for them, which no build passes.
+const PLACED: Option<(Table<MEMBERS, TEXT>, usize)> = Table::of(TOP);
+
+const _: () = assert!(
+    PLACED.is_some(),
+    "the table of members has room for each of them and their names"
+);
+
+/// The table the reader walks.
+static TABLE: Table<MEMBERS, TEXT> = match PLACED {
+    Some((table, _)) => table,
+    None => Table::EMPTY,
+};
+
+/// The members of the document's object, placed first.
+const TOP_MEMBERS: Members = Members {
+    at: 0,
+    len: TOP.len() as u8,
+};
+
+/// The members below `members`, theirs among them.
+const fn members_below(members: &[Member]) -> usize {
+    let Some((first, rest)) = members.split_first() else {
+        return 0;
+    };
+    let below = match first.node {
+        Node::Object(inner) | Node::RowsObject(inner) => members_below(inner),
+        Node::Key { .. } | Node::Unset(_) | Node::Over | Node::Rows(_) => 0,
+    };
+    below.saturating_add(1).saturating_add(members_below(rest))
+}
+
+/// The bytes of the names below `members`, and of the texts their unset members take.
+const fn text_below(members: &[Member]) -> usize {
+    let Some((first, rest)) = members.split_first() else {
+        return 0;
+    };
+    let below = match first.node {
+        Node::Object(inner) | Node::RowsObject(inner) => text_below(inner),
+        Node::Unset(Some(text)) => text.len(),
+        Node::Key { .. } | Node::Unset(None) | Node::Over | Node::Rows(_) => 0,
+    };
+    below
+        .saturating_add(first.name.len())
+        .saturating_add(text_below(rest))
 }
 
 /// A value read for a key, kept as the document's text so nothing is copied before it is written.
@@ -606,15 +904,14 @@ impl core::fmt::Write for KnownText {
 
 /// The member of `members` named `name` and its place, or `Refused` for a name the table does
 /// not hold there; the name is decoded once and matched against each.
-fn find(
-    members: &'static [Member],
-    name: Json5Str<'_>,
-) -> Result<(usize, &'static Member), Refused> {
+fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Placed), Refused> {
     let name = KnownText::of(&name).ok_or(Refused)?;
-    members
+    TABLE
+        .members(members)
         .iter()
         .enumerate()
-        .find(|(_, member)| name.is(member.name))
+        .find(|(_, member)| name.as_bytes() == TABLE.name(member.name))
+        .map(|(at, member)| (at, *member))
         .ok_or(Refused)
 }
 
@@ -627,10 +924,10 @@ struct Walk<'w, 't, R: ?Sized> {
 
 impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
     /// The value of a member that `node` reads, next in `lex` and nesting at most `depth` deep.
-    fn read_node(&mut self, node: Node, lex: &mut Lexer<'t>, depth: usize) -> Result<(), Refused> {
+    fn read_node(&mut self, node: Read, lex: &mut Lexer<'t>, depth: usize) -> Result<(), Refused> {
         match node {
-            Node::Over => Ok(lex.skip_value(depth)?),
-            Node::Unset(states_nothing) => {
+            Read::Over => Ok(lex.skip_value(depth)?),
+            Read::Unset(states_nothing) => {
                 if at_keyword(lex) {
                     return match lex.keyword()? {
                         Json5Keyword::Null => Ok(()),
@@ -638,16 +935,22 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                     };
                 }
                 match states_nothing {
-                    Some(text) if lex.at_string() && lex.string()?.eq_str(text) => Ok(()),
+                    Some(text)
+                        if lex.at_string()
+                            && KnownText::of(&lex.string()?)
+                                .is_some_and(|known| known.as_bytes() == TABLE.name(text)) =>
+                    {
+                        Ok(())
+                    }
                     _ => Err(Refused),
                 }
             }
-            Node::Object(members) => {
+            Read::Object(members) => {
                 let inner = depth.checked_sub(1).ok_or(Refused)?;
                 open_object(lex)?;
                 self.read_members(members, lex, inner)
             }
-            Node::RowsObject(members) => {
+            Read::RowsObject(members) => {
                 if lex.peek() != Some(b'{') {
                     let unset = !lex.at_string()
                         && !lex.at_number()
@@ -658,7 +961,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 open_object(lex)?;
                 self.read_members(members, lex, depth.saturating_sub(1))
             }
-            Node::Key {
+            Read::Key {
                 key,
                 form,
                 per_mode,
@@ -666,7 +969,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 let keys = self.keys.as_deref_mut().ok_or(Refused)?;
                 keys.read_key(key, form, per_mode, lex, depth)
             }
-            Node::Rows(form) => self.rows.read_rows(form, lex),
+            Read::Rows(form) => self.rows.read_rows(form, lex),
         }
     }
 
@@ -674,7 +977,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
     /// its `}`: each value nesting at most `depth` deep.
     fn read_members(
         &mut self,
-        members: &'static [Member],
+        members: Members,
         lex: &mut Lexer<'t>,
         depth: usize,
     ) -> Result<(), Refused> {
@@ -683,10 +986,10 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
             let (at, member) = find(members, name)?;
             // `null` for `zext` states nothing and is not counted, as the zenoh-c ABI's reader
             // of the same document keeps the last value of a member stated twice.
-            if !matches!(member.node, Node::RowsObject(_)) || lex.peek() == Some(b'{') {
+            if !matches!(member.read, Read::RowsObject(_)) || lex.peek() == Some(b'{') {
                 mark(&mut seen, at)?;
             }
-            self.read_node(member.node, lex, depth)?;
+            self.read_node(member.read, lex, depth)?;
             after_member(lex)?;
         }
         Ok(())
@@ -707,16 +1010,16 @@ pub(crate) fn read_document<'t, R: ReadsRows<'t> + ?Sized>(
     open_object(lex)?;
     let mut walk = Walk { keys, rows };
     if walk.keys.is_some() {
-        walk.read_members(TOP, lex, MEMBER_DEPTH)?;
+        walk.read_members(TOP_MEMBERS, lex, MEMBER_DEPTH)?;
     } else {
         let mut seen = 0u64;
         while let Some(name) = next_member(lex)? {
-            match find(TOP, name) {
-                Ok((at, member)) if matches!(member.node, Node::RowsObject(_)) => {
+            match find(TOP_MEMBERS, name) {
+                Ok((at, member)) if matches!(member.read, Read::RowsObject(_)) => {
                     if lex.peek() == Some(b'{') {
                         mark(&mut seen, at)?;
                     }
-                    walk.read_node(member.node, lex, MEMBER_DEPTH)?;
+                    walk.read_node(member.read, lex, MEMBER_DEPTH)?;
                 }
                 _ => lex.skip_value(MEMBER_DEPTH)?,
             }
@@ -906,6 +1209,52 @@ mod tests {
             }
         }
         assert_eq!(keys.len(), KEYS);
+    }
+
+    /// The table the walk reads holds each object's members as the source writes them, in the same
+    /// order: each name, and what is done with its value. Turned red by a member placed at
+    /// another's place, an object's members named by the wrong place, or a name by the wrong bytes.
+    #[test]
+    fn the_placed_table_reads_as_the_source() {
+        fn same(path: &str, source: &[Member], placed: Members) {
+            let members = TABLE.members(placed);
+            assert_eq!(members.len(), source.len(), "{path}");
+            for (member, placed) in source.iter().zip(members) {
+                let path = alloc::format!("{path}/{}", member.name);
+                assert_eq!(TABLE.name(placed.name), member.name.as_bytes(), "{path}");
+                match (member.node, placed.read) {
+                    (Node::Object(inner), Read::Object(at))
+                    | (Node::RowsObject(inner), Read::RowsObject(at)) => same(&path, inner, at),
+                    (
+                        Node::Key {
+                            key,
+                            form,
+                            per_mode,
+                        },
+                        Read::Key {
+                            key: placed_key,
+                            form: placed_form,
+                            per_mode: placed_per_mode,
+                        },
+                    ) => assert!(
+                        key == placed_key && form == placed_form && per_mode == placed_per_mode,
+                        "{path}"
+                    ),
+                    (Node::Unset(Some(text)), Read::Unset(Some(name))) => {
+                        assert_eq!(TABLE.name(name), text.as_bytes(), "{path}");
+                    }
+                    (Node::Rows(form), Read::Rows(placed_form)) => {
+                        assert_eq!(form, placed_form, "{path}");
+                    }
+                    (Node::Unset(None), Read::Unset(None)) | (Node::Over, Read::Over) => {}
+                    _ => panic!("{path} is read otherwise than the source says"),
+                }
+            }
+        }
+        same("", TOP, TOP_MEMBERS);
+        assert_eq!(MEMBERS, TABLE.members.len());
+        // `listen`, `transport` and `enabled`, among others, are named more than once.
+        const { assert!(TEXT < TEXT_MOST) };
     }
 
     /// The keys the table writes are pico's own numbers, and none is the limits key, whose value a

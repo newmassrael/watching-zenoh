@@ -267,23 +267,28 @@ fn an_all_or_none_put_to_a_face_whose_link_is_full_reaches_no_face() {
             .dialled_from(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 4)), at)
             .expect("the second client dialled the listener");
         sim.withhold_room(full);
-        // Blocking puts only the second client subscribed to, each one frame, until one finds its
-        // link's ring with no room and waits its bound out: the ring is full then.
-        let filled = (0..FILLS).any(|n| {
-            listener
-                .publish_on_wire_all(
-                    &format!("lab/fill/{n}"),
-                    &WireKey::literal(),
-                    b"fill",
-                    &PublishOptions::put()
-                        .with_locality(Locality::Remote)
-                        .with_congestion_control(CongestionControl::Block),
-                )
-                .is_err()
+        // Blocking puts, each one frame, until one finds the full link's ring with no room and
+        // waits its bound out: the ring is full then. The listener sends each to both faces, and
+        // the first face's link takes it, so that put is answered as sent (`SendWait::answer`)
+        // and only the time it waited tells the ring was full.
+        let clock = sim.clock();
+        let filled = (0..FILLS).find_map(|n| {
+            let began_us = clock.now_us();
+            let sent = listener.publish_on_wire_all(
+                &format!("lab/fill/{n}"),
+                &WireKey::literal(),
+                b"fill",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Block),
+            );
+            (clock.now_us() - began_us >= WAIT_US).then_some(sent)
         });
-        assert!(
+        assert_eq!(
             filled,
-            "CONTROL: a put found the full link's ring without room"
+            Some(Ok(0)),
+            "CONTROL: a put waited its bound for the full link's ring, answered as sent where the \
+             other face's link took it"
         );
         let answer = put_all_or_none(
             &listener,
