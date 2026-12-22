@@ -14,6 +14,8 @@ owner = "link-pick-1221"
 # Ir a put (note 12.1): target <= 1,323 at 8 B and <= 1,477 at 64 B, from 1,997 and 2,018.
 # Steps b to f fold the put's layers into one body; each step's measured Ir a put is written here.
 # 6a: Ir pending (d9).
+# 6c (cc57307179f): the first pass of a put's legs walks its faces inline. Ir pending (d9).
+#   Left to delete at the finish: walk_lent_legs's dyn walk (legs_after_first, promise passes).
 estimate = [680, 1227]
 deletes = ["Session::kept_head_on and its closure's SendTo::send_to", "SessionLinkActions::kept_head", "put_on_faces as a frame of its own", "SendParts::stated_levels and SendParts::release as bodies of their own"]
 after = ["LC-4"]

@@ -384,15 +384,22 @@ door to the place's write: the filter's word, the session's take, the one face t
 under the conduit's lock. Every layer above is either that body or a cold path beside it (a put
 with options, more faces than one, a face with no room, a link that rewrites its keys).
 
+The measured put is a kept plan's: `put_on_links` reads the plan (`put_prepared`) and sends its
+legs (`legs_unheld`); `put_on_faces` runs only on a take, so folding it moves no Ir of this put.
+The door and the walk are 423 and 536 at the core measured above; at lc5c (51292015f98) they are
+308 and 408, and the change between the two is d9's to bisect. Each step is judged against its own
+base's measure. No line of either is large (8 to 24 Ir): the cost is the frames (about 15 Ir a
+function, some 105 over the seven), compares and branches, and spills.
+
 | step | deletes | Ir a put (8 B), estimated | measured |
 |---|---|---:|---:|
 | LC-6a | `kept_head_on`, its closure, `SessionLinkActions::kept_head` | 0 (once a way) | pending |
-| LC-6b | `put_on_faces` as a body of its own (its frame where it is out of line, the `PutOn` and `reached` passed across) | -5 to -20 | |
-| LC-6c | `walk_lent_legs`, `legs_unheld`'s two closures: the one face of a plan is sent its leg in the take's body | -150 to -250 | |
-| LC-6d | `dispatch_network_message_in` and `put_by` on a kept put's path: the kept head and the payload go to the conduit's take with no `OutboundMessage` made | -150 to -250 | |
+| LC-6c | on a put's first pass: `legs_unheld` as a body apart, its `on` closure called through `dyn LentLeg`, the call of `walk_lent_legs` (the walk inlined, `legs_after_first` cold for the passes that wait). Left to delete at the finished replacement: `walk_lent_legs`'s `dyn` walk, still taken by `legs_after_first` and by the promise passes (`promise_faces`, `send_under_promises`), and `legs_after_first` itself once a wait's pass is the first pass's body again | -100 to -200 | |
+| LC-6f | the door's side calls made one judgement: `::of` 36, `take_moved_bytes` 30, `targets_admitted` 17, `retain_live` 14, the two drops 19 (116 at bd94d430850), and `publish_stated`, `publish_filtered` on a bare put: the door reads its publisher's way and calls the one body | -150 to -250 | |
+| LC-6d | `dispatch_network_message_in` and `put_by` on a kept put's path: the kept head and the payload go to the conduit's take with no `OutboundMessage` made; `SiteSend`'s drop (70) and `leg_place_of` (32) on the walk's face | -150 to -250 | |
 | LC-6e | `CoopRuntime::write` as a layer: the place's append in the take's body | -40 to -80 | |
-| LC-6f | `publish_stated`, `publish_filtered` on a bare put: the door reads its publisher's way and calls the one body | -100 to -180 | |
+| LC-6b | `put_on_faces` as a body of its own (the take's path; no Ir of a kept put) | 0 | |
 
-Together -445 to -780 against -674 (8 B) and -541 (64 B): the low end does not reach the
+Together -440 to -780 against -674 (8 B) and -541 (64 B): the low end does not reach the
 reference, so each step is measured (Ir a put, both sizes, and the four images) before the next
 is cut, and the estimate of the steps after it is restated from what it measured.
