@@ -351,12 +351,6 @@ std::thread_local! {
     static MARKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-#[cfg(feature = "supervision")]
-wz_session_core::thin_fn_mut! {
-    /// One of the program's callbacks as [`InCallback::run`] hands it to the mark of the thread.
-    struct CallbackBody: FnMut();
-}
-
 /// The program's callbacks, run with the calling thread marked as inside one for as long as each
 /// runs where a question that names no session asks it of the thread: the supervision hook's
 /// replacement from inside a hook, the one asker, so a build without the supervisor marks none. A
@@ -373,7 +367,7 @@ impl InCallback {
     #[inline(always)]
     pub(crate) fn run(mut call: impl FnMut()) {
         #[cfg(feature = "supervision")]
-        Self::run_thin(CallbackBody::new(&mut call));
+        Self::run_thin(wz_session_core::thin_call::Step::new(&mut call));
         #[cfg(not(feature = "supervision"))]
         {
             #[cfg(test)]
@@ -385,7 +379,7 @@ impl InCallback {
     // Out of line: every site that calls the program would otherwise hold its own copy of the mark.
     #[cfg(feature = "supervision")]
     #[inline(never)]
-    fn run_thin(call: CallbackBody<'_>) {
+    fn run_thin(call: wz_session_core::thin_call::Step<'_>) {
         #[cfg(test)]
         MARKS.with(|marks| marks.set(marks.get().wrapping_add(1)));
         callback_depth::within(call);
@@ -464,7 +458,7 @@ mod thread_set_depth {
 
     static IN_CALLBACK: ThreadSet = ThreadSet::new();
 
-    pub(super) fn within(mut call: super::CallbackBody<'_>) {
+    pub(super) fn within(mut call: wz_session_core::thin_call::Step<'_>) {
         IN_CALLBACK.within(|| call.call());
     }
 
@@ -483,7 +477,7 @@ mod one_thread_depth {
 
     static DEPTH: AtomicUsize = AtomicUsize::new(0);
 
-    pub(super) fn within(mut call: super::CallbackBody<'_>) {
+    pub(super) fn within(mut call: wz_session_core::thin_call::Step<'_>) {
         DEPTH.store(
             DEPTH.load(Ordering::Relaxed).saturating_add(1),
             Ordering::Relaxed,

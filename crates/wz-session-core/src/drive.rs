@@ -2084,9 +2084,13 @@ fn control_unit<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSi
             && read_for.actions.is_established()
             && failing_event(&read_for.actions.params, true, event) != event
         {
-            crate::driver_loop::EventSink::sends(&mut sink, true, &mut || {
-                read_for.actions.answer_peer_close();
-            });
+            crate::driver_loop::EventSink::sends(
+                &mut sink,
+                true,
+                crate::thin_call::Step::new(&mut || {
+                    read_for.actions.answer_peer_close();
+                }),
+            );
         }
         step_session(engine, event, &mut sink);
     }
@@ -3627,11 +3631,14 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     #[cfg(feature = "link-wire-reports")]
     if due(deadlines.companion) {
         // Tried, as the link's own is: a companion's that found the link held is due still.
-        sink.sends(false, &mut || {
-            emitted |= actions
-                .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
-                .is_ok();
-        });
+        sink.sends(
+            false,
+            crate::thin_call::Step::new(&mut || {
+                emitted |= actions
+                    .send_keep_alive_apart(crate::reliability::Reliability::BestEffort)
+                    .is_ok();
+            }),
+        );
     }
     if emitted {
         K::Emitted
@@ -3723,18 +3730,21 @@ pub fn step_session<R: SessionRuntime, T: TimeSource>(
     event: crate::session_fsm_unicast::SessionFsmUnicastEvent,
     sink: &mut dyn crate::driver_loop::EventSink,
 ) {
-    sink.sends(true, &mut || {
-        if let Some((cause, peer_close)) = end_cause_of(event) {
-            engine.policy().actions().note_end(cause, peer_close);
-        }
-        let before = engine.get_current_state();
-        engine.process_event(event);
-        let actions = engine.policy().actions();
-        if engine.get_current_state() != before {
-            actions.rearm_due();
-        }
-        actions.carry_link_intents();
-    });
+    sink.sends(
+        true,
+        crate::thin_call::Step::new(&mut || {
+            if let Some((cause, peer_close)) = end_cause_of(event) {
+                engine.policy().actions().note_end(cause, peer_close);
+            }
+            let before = engine.get_current_state();
+            engine.process_event(event);
+            let actions = engine.policy().actions();
+            if engine.get_current_state() != before {
+                actions.rearm_due();
+            }
+            actions.carry_link_intents();
+        }),
+    );
 }
 
 /// Why a session's link ends when its machine is handed `event`, for the events that end it with

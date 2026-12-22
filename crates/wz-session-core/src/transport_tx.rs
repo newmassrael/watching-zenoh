@@ -2757,7 +2757,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         take: ConduitTake,
         on: PushOn,
         emit: FrameEmit,
-        body: &dyn crate::tx_buf::WireWrite,
+        body: crate::tx_buf::WireWriter<'_>,
     ) -> Pushed {
         #[cfg(all(feature = "alloc", feature = "tx-held-wait"))]
         let left = core::cell::Cell::new(emit.deadline);
@@ -2852,7 +2852,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         batch: &mut BatchTx,
         on: PushOn,
         emit: FrameEmit,
-        encode_body: &dyn crate::tx_buf::WireWrite,
+        encode_body: crate::tx_buf::WireWriter<'_>,
     ) -> Pushed {
         use crate::send_place::{PlaceMessage, PlaceRide};
         let PushOn {
@@ -3186,7 +3186,7 @@ pub struct OutboundMessage<'a> {
     /// has a caller that waits for its answer.
     pub told: bool,
     /// The encoder of the network message the frame carries.
-    pub body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+    pub body: crate::tx_buf::WireWriter<'a>,
 }
 
 #[cfg(wz_data_send)]
@@ -3196,7 +3196,7 @@ impl<'a> OutboundMessage<'a> {
     pub fn new(
         outbound: Outbound,
         class: crate::stats::NetworkStatsClass,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self {
             outbound,
@@ -3218,7 +3218,7 @@ impl<'a> OutboundMessage<'a> {
         qos: crate::sample::QosLevel,
         size: SizeHint,
         class: crate::stats::NetworkStatsClass,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::new(
             Outbound::publication(priority, reliable, qos, size),
@@ -3234,7 +3234,7 @@ impl<'a> OutboundMessage<'a> {
         reliable: bool,
         size: SizeHint,
         class: crate::stats::NetworkStatsClass,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::new(Outbound::own_band(qos, reliable, size), class, body).telling(true)
     }
@@ -3245,7 +3245,7 @@ impl<'a> OutboundMessage<'a> {
         reliable: bool,
         size: SizeHint,
         class: crate::stats::NetworkStatsClass,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::new(Outbound::own_band(qos, reliable, size), class, body).telling(true)
     }
@@ -3257,7 +3257,7 @@ impl<'a> OutboundMessage<'a> {
         qos: crate::sample::QosLevel,
         reliable: bool,
         size: SizeHint,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::new(
             Outbound::own_band(qos, reliable, size),
@@ -3271,7 +3271,7 @@ impl<'a> OutboundMessage<'a> {
         qos: crate::sample::QosLevel,
         reliable: bool,
         size: SizeHint,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::new(
             Outbound::control(qos, reliable, size),
@@ -3288,7 +3288,7 @@ impl<'a> OutboundMessage<'a> {
         reliable: bool,
         once: bool,
         size: SizeHint,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::new(
             Outbound::control(qos, reliable, size),
@@ -3303,7 +3303,7 @@ impl<'a> OutboundMessage<'a> {
         qos: crate::sample::QosLevel,
         reliable: bool,
         size: SizeHint,
-        body: &'a (dyn crate::tx_buf::WireWrite + 'a),
+        body: crate::tx_buf::WireWriter<'a>,
     ) -> Self {
         Self::new(
             Outbound::control(qos, reliable, size),
@@ -3567,7 +3567,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     pub fn send(
         &self,
         message: Outbound,
-        body: &dyn crate::tx_buf::WireWrite,
+        body: crate::tx_buf::WireWriter<'_>,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
         // A message that may be dropped tries the conduit's lock, as zenoh-pico's dropping send
         // tries the transmit lock.
@@ -3584,7 +3584,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     pub fn send_at_once(
         &self,
         message: Outbound,
-        body: &dyn crate::tx_buf::WireWrite,
+        body: crate::tx_buf::WireWriter<'_>,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
         let at_once = crate::session_init_params::TxQueueConf {
             wait_before_drop_us: 0,
@@ -3634,7 +3634,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     pub fn send_reserved(
         &self,
         message: Outbound,
-        body: &dyn crate::tx_buf::WireWrite,
+        body: crate::tx_buf::WireWriter<'_>,
     ) -> Result<crate::tx_deadline::PushOutcome, crate::send_wire_error::SendWireError> {
         self.send_within(message, body, &self.tx_queue, false, true)
     }
@@ -3663,7 +3663,7 @@ impl<R: SessionRuntime> GroupTx<R> {
     fn send_within(
         &self,
         message: Outbound,
-        body: &dyn crate::tx_buf::WireWrite,
+        body: crate::tx_buf::WireWriter<'_>,
         conf: &crate::session_init_params::TxQueueConf,
         try_lock: bool,
         reserved: bool,
@@ -5758,7 +5758,8 @@ mod outbound_message_tests {
                 size_hint(|| 0),
             ),
         ] {
-            let message = OutboundMessage::new(outbound, class, &body);
+            let message =
+                OutboundMessage::new(outbound, class, crate::tx_buf::WireWriter::new(&body));
             assert_eq!(message.outbound, outbound);
             assert_eq!(*message.count.class(), class);
         }
@@ -5786,31 +5787,45 @@ mod outbound_message_tests {
             assert_eq!(*message.count.class(), NetworkStatsClass::control(label));
         };
         control(
-            OutboundMessage::declaration(qos, true, none, &body),
+            OutboundMessage::declaration(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
             MessageLabel::Declare,
         );
         control(
-            OutboundMessage::interest(qos, true, false, none, &body),
+            OutboundMessage::interest(
+                qos,
+                true,
+                false,
+                none,
+                crate::tx_buf::WireWriter::new(&body),
+            ),
             MessageLabel::Interest,
         );
         control(
-            OutboundMessage::oam(qos, true, none, &body),
+            OutboundMessage::oam(qos, true, none, crate::tx_buf::WireWriter::new(&body)),
             MessageLabel::Oam,
         );
         for message in [
-            OutboundMessage::query(qos, true, none, data, &body),
-            OutboundMessage::reply(qos, true, none, data, &body),
+            OutboundMessage::query(qos, true, none, data, crate::tx_buf::WireWriter::new(&body)),
+            OutboundMessage::reply(qos, true, none, data, crate::tx_buf::WireWriter::new(&body)),
         ] {
             assert_eq!(message.outbound, Outbound::own_band(qos, true, none));
             assert_eq!(*message.count.class(), data);
         }
-        let last = OutboundMessage::response_final(qos, true, none, &body);
+        let last =
+            OutboundMessage::response_final(qos, true, none, crate::tx_buf::WireWriter::new(&body));
         assert_eq!(last.outbound, Outbound::own_band(qos, true, none));
         assert_eq!(
             *last.count.class(),
             NetworkStatsClass::control(MessageLabel::ResponseFinal)
         );
-        let put = OutboundMessage::publication(Priority::Background, false, qos, none, data, &body);
+        let put = OutboundMessage::publication(
+            Priority::Background,
+            false,
+            qos,
+            none,
+            data,
+            crate::tx_buf::WireWriter::new(&body),
+        );
         assert_eq!(
             put.outbound,
             Outbound::publication(Priority::Background, false, qos, none)
