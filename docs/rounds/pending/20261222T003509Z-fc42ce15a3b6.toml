@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+A row hold in the session core is read by its row's address only where rows lie apart, and a retracted key's slot stays until its last hold goes, so the interpreter finds no aliasing fault in the row hold units under Stacked Borrows or Tree Borrows. The verify lane gets the units row-holds and row-holds-fixed, and a bx run of it receives WZ_MIRI_BORROWS (declared in bx.toml's env pass list, owner approval 2026-12-22), so the aliasing model a run judged under is part of its key and printed with its MIRIFLAGS.
+'''
+changes = '''
+- wz-session-core: a hold whose declaration went names no id; a held row is read by address only where rows lie apart; a retracted key's slot is kept until its last hold; a hold is given back as it goes on its session (KeyHoldOn).
+- wz-capi-core: the faces' key rows are asserted to lie apart from the tables.
+- tests: a released hold's count is read at its row's address; an entity's going gives back a retracted hold.
+- scripts/verify.sh, scripts/lib/verify_plan.py: units row-holds and row-holds-fixed; WZ_MIRI_BORROWS=tree runs Tree Borrows; verify.sh prints the MIRIFLAGS it ran under; a selftest arm.
+- bx.toml: [env] pass names WZ_MIRI_BORROWS.
+- scripts/lib/miri_inventory.py: the unread ceiling stays at 120 (main added one unread module, wz-capi-port test_groups; the branch's earlier 119 was the count before it).
+'''
+verification = '''
+- Miri on the branch before the merge (82abb9ad9f4): Stacked Borrows (-Zmiri-ignore-leaks -Zmiri-strict-provenance) row-holds 15 passed, row-holds-fixed 15 passed, rc 0; Tree Borrows (the same plus -Zmiri-tree-borrows) 15 and 15 passed, rc 0.
+- After merging origin/main: verify_plan --selftest 36 cases pass; miri_inventory --check OK (120 unread, ceiling 120); cargo check of wz-session-core with its tests.
+- Not run after the merge: the Miri units themselves (the lane runs them).
+'''
+carry = '''
+- The Miri units row-holds and row-holds-fixed were judged on the branch before the merge; the lane's own run judges them on the landed tree.
+'''
