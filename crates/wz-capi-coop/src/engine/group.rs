@@ -29,7 +29,7 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin};
 use wz_capi_port::{FanoutError, WireKey};
 #[cfg(feature = "app-transport")]
 use wz_runtime_coop::group_transport::GroupOpen;
-use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, SplitGroup};
+use wz_runtime_coop::group_transport::{GroupReceive, GroupTransport, JoinedGroup, SplitGroup};
 use wz_runtime_coop::session_drive::{DynSink, LinkWait, WaitOn};
 use wz_runtime_coop::transport::{GroupPlan, GroupRecord};
 use wz_runtime_coop::ClockSource;
@@ -239,6 +239,11 @@ pub(super) struct GroupSlot<
     /// in the plan, which a member's row is reported by too (`GroupEndpoints`), or why the
     /// endpoint names no group.
     join: ReadJoin,
+    /// The port the group's first join was joined on, kept for every join after it
+    /// ([`JoinedGroup`]); `None` before the first join the stack kept. A build whose joiners
+    /// keep no port (no `group-port-kept`, no program's transport) holds none.
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+    port: Cell<Option<u16>>,
 }
 
 impl<
@@ -271,6 +276,8 @@ impl<
                 .write(core::cell::UnsafeCell::new(GroupStats::default()));
             core::ptr::addr_of_mut!((*at).row_place).write(Cell::new(None));
             core::ptr::addr_of_mut!((*at).join).write(join);
+            #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+            core::ptr::addr_of_mut!((*at).port).write(Cell::new(None));
             MemberPlace::init_in_keyed(
                 &mut *core::ptr::addr_of_mut!((*at).members)
                     .cast::<core::mem::MaybeUninit<MemberPlace>>(),
@@ -284,6 +291,13 @@ impl<
                 ),
             ));
         }
+    }
+
+    /// The UDP group the row's endpoint names, as the open read it; `None` for an endpoint of
+    /// another kind or one that names no group.
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+    fn udp(&self) -> Option<&wz_session_core::group_locator::UdpGroup> {
+        self.join.endpoint.as_ref().ok()?.locator().udp()
     }
 }
 
@@ -830,6 +844,19 @@ impl<
     /// endpoint that names no group.
     pub(super) fn plan(self, row: usize) -> Option<&'a GroupPlan> {
         self.join(row)?.endpoint.as_ref().ok()
+    }
+
+    /// What the rows say of the config's group `row` as a join of it hands it the stack: each
+    /// UDP group a join was kept of, by its endpoint as the open read it, with the port kept in its
+    /// row, and the place in `row`'s row its first join keeps its port in; `None` past the rows.
+    /// The session holds a row for each group it joins, so the stack needs no table of its own.
+    #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+    pub(super) fn joined_at(self, row: usize) -> Option<JoinedGroup<'a>> {
+        let slot = self.row(row)?;
+        let kept = (0..self.rows())
+            .filter_map(move |at| self.at(at))
+            .filter_map(|slot| Some((slot.udp()?, slot.port.get()?)));
+        Some(JoinedGroup::read(slot.udp(), &slot.port, kept))
     }
 
     /// The handle on the row of the config's group `row`; `None` past the rows.
@@ -1732,7 +1759,24 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbac
                 Refusal::Link(why),
             ))
         };
-        let halves = self.engine.transport.open_group(plan).map_err(refused)?;
+        // What the rows say of the group, where the stack keeps its first join's port; a build
+        // whose joiners keep none hands a reading of nothing, kept nowhere.
+        #[cfg(any(feature = "group-port-kept", feature = "app-transport"))]
+        let joined =
+            super::groups_of(&self.faces)
+                .joined_at(row)
+                .ok_or(TransportRefusal::NoTask(
+                    wz_runtime_core::error::SpawnRefusal::NoTaskCell,
+                ))?;
+        #[cfg(not(any(feature = "group-port-kept", feature = "app-transport")))]
+        let kept_nowhere = Cell::new(None);
+        #[cfg(not(any(feature = "group-port-kept", feature = "app-transport")))]
+        let joined = JoinedGroup::read(None, &kept_nowhere, []);
+        let halves = self
+            .engine
+            .transport
+            .open_group(plan, &joined)
+            .map_err(refused)?;
         #[cfg(all(test, feature = "std"))]
         super::seams::group_join_answered(row);
         let declarations = group.declarations;
