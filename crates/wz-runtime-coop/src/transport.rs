@@ -228,7 +228,9 @@ mod tests {
     fn records_written_at_their_place_go_with_a_refused_making() {
         let dropped = core::cell::Cell::new(0);
         let mut place = core::mem::MaybeUninit::uninit();
-        drop(RecordsPlace::new(&mut place));
+        {
+            let _never_written = RecordsPlace::new(&mut place);
+        }
         assert_eq!(
             dropped.get(),
             0,
