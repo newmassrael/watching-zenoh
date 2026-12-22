@@ -18,7 +18,9 @@ owner = "link-pick-1221"
 #   -> 1,765.0/1,788.5 (8 B/64 B, d9), the walk 490 -> 407; .text +4,272 (two copies of
 #   legs_unheld, unheld_pass twice): not taken.
 # 6c (6efbf00b9bb): every pass is one body (unheld_pass) with the walk and the leg inlined in it;
-#   legs_unheld one body; walk_lent_legs and LentLeg the promise passes' alone. Ir, size pending.
+#   legs_unheld one body; walk_lent_legs and LentLeg the promise passes' alone. Ir a put
+#   1,847.9/1,871.3 -> 1,782.8/1,806.4 (8 B/64 B, -65, -3.5%, d9), the walk 490 -> 425, the door
+#   308 unchanged; .text +944 (MT twin, 15 B an Ir). Taken as a step of LC.
 #   Left to delete at the finish: walk_lent_legs's dyn walk (promise_faces, send_under_promises).
 estimate = [680, 1227]
 deletes = ["Session::kept_head_on and its closure's SendTo::send_to", "SessionLinkActions::kept_head", "put_on_faces as a frame of its own", "SendParts::stated_levels and SendParts::release as bodies of their own"]
