@@ -1,7 +1,8 @@
 # TX-sys: the sending thread's kernel calls, against the reference's and zenoh-pico's
 
-Status: step 0, design and the reading it asks for, 2026-12-22. Kind: structural replacement
-`TX-sys`, step 0 (this note; no code, no step chosen before its reading). Lane: `rx-1222`.
+Status: closed, 2026-12-22: the reading (section 8) finds the sending thread's kernel calls not
+losing, and the one step it suggested is withdrawn (section 9). Kind: structural replacement
+`TX-sys`, step 0 (this note; no code). Lane: `rx-1222`.
 Register row: `deploy/size-steps/register/TX-sys.toml`.
 
 The receive replacement (`rx-path.md`, step 2's reading in 4.2a) left the receiver ahead of its
@@ -147,36 +148,32 @@ the millisecond ends first, and the send after it takes what the acknowledgement
 `EAGAIN` while they freed none. `tcp_notsent_lowat` is unset there (`4294967295`), so the
 not-sent bound of `tcp_stream_memory_free` plays no part.
 
-## 9. Step 1: the rest has one owner
+## 9. Step 1 considered and withdrawn: the rest has one owner
 
-The rest of a frame a short send left is written by the thread that left it while that thread
-waits for the link's room, and by the read task only once no such send waits:
+The step looked at the slowed receiver's one contention (section 8): a run of short sends whose
+first let go wakes the read task, which sends the same rest again. The rest was to be written by
+the send that left it while that send waits for the link's room, the read neither woken for it nor
+waiting for its room meanwhile, and handed back to the read as the wait ends: a count on each
+face's facts of the sends that keep its write, a reading of what is owed for the read beside the
+one for sends, two fences that order a let go against a tell, and the set of faces a waiting send
+keeps.
 
-- a send that waits for its links' room with nothing held (`Session::passes_until_room`) keeps
-  the write of each face its passes find without room (`KeptWrites`, `SiteFacts::keep_write`)
-  and lets it go as a pass finds the face room or its wait ends, however it ends;
-- while a send keeps a link's write, a write left owed wakes no reader (`tell_parts`), and the
-  read's waits and steps read the link as owing nothing (`SiteFacts::owed_to_read`: `look_of`,
-  the seat's entries, the owners' sets, `step_owed`);
-- the last send to let go of it, with the link still owing, wakes the reader under a hold of the
-  place (`FaceSite::hand_over_write`), from which the read waits for the link's room as before.
+Withdrawn on 2026-12-22, before landing:
 
-What stays: the first pass of a send that finds no room lets go before the send keeps, so a run
-of short sends that begins on a link owing nothing still wakes the read once; the read then finds
-the write kept and goes back to its wait for input. A step the read makes for input writes what
-the link owes as it did, under a try of the send half that a send holding it passes. The send's
-look stays a millisecond where other threads send (`ROOM_LOOK_MS`, for the droppable sends that
-would take the room), and section 8.1 is why it ends empty: that wait is the next step's.
+- no gain to measure: the wakes it removes are 1.4 % of the short sends, a wake's `write`, the
+  read's `sendto` and its `poll` each, so 0.1 to 0.2 kernel calls a thousand messages, while wz's
+  sending thread already makes 13 sends a thousand messages where the reference's makes 3,947;
+- it deletes no body: the read writes the rest of every send that does not wait for it (a
+  droppable put the stream took in part, a blocking put whose wait was spent, a peer's flush, a
+  declaration, a retraction or an Interest's answer left owed), which the link's keeping of a rest,
+  the read that never waits and the peer's flush were made for. The kept count would have stood
+  beside that path for good; deleting the path means every send that leaves a rest waits for it,
+  which is a change of those designs and not a step of this note.
 
-Built only where a send waits for room with nothing held beside a read task and a link may be
-left owing (`wz_keeps_writes`: `threads`, a link that keeps its rest, not the one-lock form);
-every other build counts no send and reads `owed_to_read` as `owes_write`. RAM: one byte a face
-in `SiteFacts`, wherever a link may keep its rest (`wz_link_owes`): in the room the struct's
-alignment leaves beside the listening facts (`dialled`, `joins`, `crossing`) in a build that
-listens, a word a face in one that keeps a rest and does not listen. Of the measured images the
-peers listen and the client keeps no rest, so none grows.
+Its commits are abandoned on the record (`bx-wt abandoned`, `tx-sys`).
 
-Tests: `faces::tests::a_write_kept_by_a_waiting_send_goes_to_the_reader_as_the_last_lets_go`
-(`wz-runtime-coop`), `tests::congestion::stalled_link::
-a_blocking_publish_keeps_its_links_write_from_the_read_while_it_waits` (`wz-capi-coop`, a peer
-that reads nothing).
+## 10. Verdict of the cell
+
+The sending thread's kernel calls are not a losing cell: level with the reference where the
+receiver keeps up, fewer where it lags (section 8). What the publisher loses is user-space
+cycles a message, which is the `LC` lane's (section 1). The row is closed with no step.
