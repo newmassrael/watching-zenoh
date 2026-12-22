@@ -840,24 +840,29 @@ need not be one: without `tx-conduit-lock` "the session makes every send, its re
 under one transmit lock, as zenoh-pico does, and the conduit is a value of that lock's"
 (`wz-session-core/Cargo.toml` @ `tx-conduit-lock = []`), as zenoh-pico's one transmit mutex
 (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc,`). In the
-cooperative engine a session's actions are reached through its face's place
-(`direct.rs` `fn lend_actions`: `site.lend(|parts| .. parts.tx.wire().map(|wire| f(&wire.actions)))`),
-so the place already excludes every other holder of the conduit; the conduit's own lock excludes no
-one.
+DLL that one transmit lock is the conduit's `R::Mutex`, and the face's place is a second lock above
+it. The place does not exclude every other holder of the conduit: a send of a program reaches the
+session's actions through its face's place (`direct.rs` `fn lend_actions`), but the read steps its
+pump "with nothing of the session held" (`direct.rs` `fn walk`), and its step's own writes reach
+the conduit without the place: the batch window's flushes and the dispatch's drains
+(`session_actions.rs` `dispatch_network_message_in`, `flush_open_batch`, `flush_express`,
+`try_flush_open_batch`), the session's periodic jobs, the link's end. The conduit's lock is what keeps
+those apart from a put on another thread.
 
-The structure: a session whose every reach is under its face's place keeps its values as the place's
-(`LockKind::Mutex<T>` of the kind such a session runs under: a cell the place's hold makes
-exclusive, no atomic of its own, a debug build checking that the place is held), and a session that
-is reached otherwise (`reader-never-waits`, a group, the tokio engine) keeps its locks. The step is
-landable only on the audit that every reach of a session's `R::Mutex` values in such a build is
-under the face's place: the conduit's 21 takers (`transport_tx.rs` 18, `session_actions.rs` 3:
-the push and the kept chain's three asks under the place; the batch window's flushes, the kept
-batch's offer, the link's end, vacate and delete, the reopen's reset, the open's start, the unicast
-handshake's mint, each asked of its coop caller), and every other `R::Mutex` of the session's,
-each with the hold it runs under. A reach found outside the place is moved under it in the same
-step or the step is refused. Deleted: the conduit's `RawLock` lock and unlock a put (2 locked
-operations, the out-of-line `RawLock::lock` d9 measured), and with them any other `R::Mutex` of
-the session the audit finds held only under the place.
+The structure: the face's place is the session's one transmit lock, as zenoh-pico's tx mutex is: in a
+build whose every send is made in its call (no `reader-never-waits`, no group, not the tokio
+engine), every write of the read's step that reaches a conduit takes its face's place for that write
+alone (not across a record's callback, whose send takes the place itself and would find it held), and
+the conduit is then a value of the place's (`LockKind::Mutex<T>` of such a session's kind: a cell
+the place's hold makes exclusive, no atomic of its own, a debug build checking the hold). A put then
+takes one lock; the read pays a take of the place on the writes it makes, which zenoh-pico's read
+task pays on its tx mutex for the same writes. The step is landable only on the audit, its first
+deliverable, of every reach of a session's `R::Mutex` values in such a build with the hold it runs
+under: the conduit's 21 takers (`transport_tx.rs` 18, `session_actions.rs` 3), each asked of its
+coop caller (a program's send under the place; the read's step, its jobs, the open and the link's end
+without it), and every other `R::Mutex` of the session's. A reach that cannot take the place for its
+write refuses the step. Deleted: the conduit's `RawLock` lock and unlock a put (2 locked
+operations, the out-of-line `RawLock::lock` d9 measured).
 
 **Completion.** 7c is complete when a put's send is one body over one place type as above, every
 body named deleted is gone, RAM does not grow, and a stream of 8 B puts goes at least as fast as the
