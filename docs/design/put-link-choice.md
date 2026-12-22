@@ -808,6 +808,27 @@ of the twelve who calls it in the one place type, inlines each with one caller a
 The estimates are read from put-lines3 and the frames named there; the steps are judged by d9's runs,
 written in the register row as each lands. 7c-1 is apart from the rest and walks first.
 
+**7c-2, one numbers type.** A place's numbers are one type, `PlaceSn<T>` (sn.rs): the ring its
+sender stated last and, for each conduit the place sends on, the counts of its two channels, each
+read as its position on the ring. A link's place sends on its one conduit (`ConduitSn`, one row);
+a group's on each conduit the group carries (`GROUP_SN_CONDUITS`): one where the build carries no
+priorities, which every image the compared stack is measured against is, so a link's place and a
+group's number their frames from the same type there, and one per priority under
+`transport-qos`, where the place's body takes both as the counts' unsized form
+(`PlaceSn<[[Sn; 2]]>`), so the body stays one. A count is held in the build's sequence word, not in
+64 bits: masking a count of the word is the same ring walk, since every ring a build of 32-bit words
+runs is at most 28 bits wide and `from_wire` keeps the low bits. Deleted: the trait `TxNumbers`
+and its three implementations, `as_numbers` (both forms) and `ConduitTxSn`, with its tests moved
+to `PlaceSn`'s. `MulticastTxConduits` stays what a JOIN is encoded from, filled from the place
+(`SendPlace::advertise`), and is no place's numbers. RAM a place, in bytes, for a 32-bit and a
+64-bit word:
+
+| place | before | after |
+|---|---|---|
+| a link's conduit | 24 / 24 (`ConduitTxSn`: two `u64` counts and the ring) | 12 / 24 |
+| a group's, no priorities | 12 / 24 (`TxSn`: a mask and two numbers) | 12 / 24 |
+| a group's, priorities | 96 / 192 (eight `TxSn`, a mask each) | 68 / 136 |
+
 **Completion.** 7c is complete when a put's send is one body over one place type as above, every
 body named deleted is gone, RAM does not grow, and a stream of 8 B puts goes at least as fast as the
 compared stack's. d9 split main's 8 B (`fc4d44604c0`, the publishing thread, pc6): the batch (145
