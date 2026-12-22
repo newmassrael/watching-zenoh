@@ -484,13 +484,13 @@ fn run_rx<R: FaceRx, H: EventSink>(
     if (due || !took || opened || left) && rx.serve(now_ms, hand) {
         return Walked::Ended;
     }
-    let mut run = 1;
+    let mut run = 1_usize;
     while took && settled && !left && rx.takes_on(run) && hand.reads_on() {
         if !rx.take_held(now_ms, hand) {
             break;
         }
         *taken = taken.wrapping_add(1);
-        run += 1;
+        run = run.wrapping_add(1);
     }
     Walked::Done
 }
@@ -961,11 +961,11 @@ mod tests {
         let settled = rx.established();
         let mut took = false;
         let mut served = false;
-        let mut run = 0;
+        let mut run = 0_usize;
         while rx.take_held(now_ms, hand) {
             took = true;
             *taken = taken.wrapping_add(1);
-            run += 1;
+            run = run.wrapping_add(1);
             if due && !served {
                 served = true;
                 if rx.serve(now_ms, hand) {
