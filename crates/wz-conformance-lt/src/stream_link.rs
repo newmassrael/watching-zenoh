@@ -47,12 +47,13 @@ pub enum LinkEvent {
     },
 }
 
-/// A `split-next-write`: the next message leaves as two writes, the first of its first `at`
-/// octets, counted from the first length octet, and the second of the rest, `gap` later.
+/// A `split-next-write`: the next message leaves as two writes, the first of its first
+/// `first_octets` octets, counted from the first length octet, and the second of the rest, `gap`
+/// later.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Split {
-    /// The octet the second write starts at.
-    pub at: u16,
+    /// The octets of the first write, which is where the second starts.
+    pub first_octets: u16,
     /// The time between the two writes.
     pub gap: Duration,
 }
@@ -61,11 +62,11 @@ pub struct Split {
 #[derive(Debug)]
 pub enum WriteRefused {
     /// The split asked for a first write of no octet.
-    SplitAtZero,
-    /// The split asked for a second write of no octet: `at` is not inside the message.
-    SplitPastEnd {
-        /// The split's octet.
-        at: u16,
+    FirstWriteEmpty,
+    /// The split asked for a second write of no octet: the message ends within its first.
+    SecondWriteEmpty {
+        /// The split's first write.
+        first_octets: u16,
         /// The message's octet count.
         octets: usize,
     },
@@ -120,13 +121,13 @@ impl StreamLink {
         let Some(split) = split else {
             return self.stream.write_all(octets).map_err(WriteRefused::Io);
         };
-        let at = usize::from(split.at);
+        let at = usize::from(split.first_octets);
         if at == 0 {
-            return Err(WriteRefused::SplitAtZero);
+            return Err(WriteRefused::FirstWriteEmpty);
         }
         if at >= octets.len() {
-            return Err(WriteRefused::SplitPastEnd {
-                at: split.at,
+            return Err(WriteRefused::SecondWriteEmpty {
+                first_octets: split.first_octets,
                 octets: octets.len(),
             });
         }
@@ -264,7 +265,7 @@ mod tests {
         let (mut link, mut peer) = linked();
         let message = batch(&(0u8..20).collect::<Vec<_>>());
         link.split_next_write(Split {
-            at: 7,
+            first_octets: 7,
             gap: Duration::from_secs(1),
         });
         let sent = message.clone();
@@ -292,16 +293,16 @@ mod tests {
         let message = batch(&[1, 2, 3]);
         for at in [0, 5, 6] {
             link.split_next_write(Split {
-                at,
+                first_octets: at,
                 gap: Duration::ZERO,
             });
             match link.write(&message) {
-                Err(WriteRefused::SplitAtZero) => assert_eq!(at, 0),
-                Err(WriteRefused::SplitPastEnd {
-                    at: refused,
+                Err(WriteRefused::FirstWriteEmpty) => assert_eq!(at, 0),
+                Err(WriteRefused::SecondWriteEmpty {
+                    first_octets,
                     octets,
                 }) => {
-                    assert_eq!((refused, octets), (at, 5));
+                    assert_eq!((first_octets, octets), (at, 5));
                 }
                 other => panic!("a split at {at} was {other:?}"),
             }
@@ -336,7 +337,7 @@ mod tests {
     fn a_peer_that_ends_the_stream_closes_the_link_by_eof() {
         let (mut link, peer) = linked();
         link.split_next_write(Split {
-            at: 1,
+            first_octets: 1,
             gap: Duration::ZERO,
         });
         drop(peer);
