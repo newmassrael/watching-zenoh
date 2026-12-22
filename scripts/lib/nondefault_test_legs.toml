@@ -4934,6 +4934,7 @@
 "wz-capi-pico:ffi::tests:::9ec8c2db query" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db queryable" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db scout" = ""
+"wz-capi-pico:ffi::tests:::9ec8c2db supervision" = ""
 "wz-capi-pico:ffi::tests:::9ec8c2db unstable-api" = ""
 
 # A sample with no attachment after one with an attachment, between two sessions of the
