@@ -53,15 +53,16 @@
 
 use crate::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::mem::MaybeUninit;
 use core::num::NonZeroUsize;
+use core::ptr::NonNull;
 use core::time::Duration;
 
 #[cfg(feature = "driven-reader")]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
 use wz_platform::os;
+use wz_runtime_coop::kept::{KeptHold, Shared};
 use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
 
 use super::direct::SeatCalls;
@@ -449,13 +450,191 @@ pub(crate) trait PooledSession: Send + Sync {
     fn wait_ended(&self);
 }
 
+/// A call of the pool on a session, which the one function of the session's type answers
+/// ([`Reach`]), each answer written where the call names.
+enum PoolCall<'a> {
+    OwnPass {
+        member: usize,
+        run: usize,
+        base: usize,
+        mine: &'a mut OwnedRun,
+        came: &'a [usize],
+        set: &'a dyn ReadySet,
+        pass: &'a mut Pass,
+    },
+    Hand {
+        at: usize,
+        from: usize,
+        to: usize,
+        run: usize,
+        handed: &'a mut bool,
+    },
+    GiveBack(LentSet),
+    ReadySet(&'a mut Option<Box<dyn ReadySet>>),
+    HandOwed,
+    NowUs(&'a mut u64),
+    #[cfg(test)]
+    WaitEnded,
+}
+
+/// The pool's calls on a session of type `S`, each its method.
+///
+/// # Safety
+/// `session` is an `S` a [`Reach`] holds a count of for the length of the call.
+unsafe fn calls<S: PooledSession>(session: NonNull<()>, call: PoolCall<'_>) {
+    // SAFETY: the caller's: the session stands while the reach's count is held.
+    let session = unsafe { session.cast::<S>().as_ref() };
+    match call {
+        PoolCall::OwnPass {
+            member,
+            run,
+            base,
+            mine,
+            came,
+            set,
+            pass,
+        } => *pass = S::own_pass(session, member, run, base, mine, came, set),
+        PoolCall::Hand {
+            at,
+            from,
+            to,
+            run,
+            handed,
+        } => *handed = S::hand(session, at, from, to, run),
+        PoolCall::GiveBack(rows) => S::give_back(session, rows),
+        PoolCall::ReadySet(set) => *set = S::ready_set(session),
+        PoolCall::HandOwed => S::hand_owed(session),
+        PoolCall::NowUs(now_us) => *now_us = S::now_us(session),
+        #[cfg(test)]
+        PoolCall::WaitEnded => S::wait_ended(session),
+    }
+}
+
+/// A session as the pool holds it while a run of it is registered or its calls are owed: a count
+/// of its holders, where its record of owners lies, and the one function its type answers the
+/// pool's calls by (`calls`), so a hold takes no memory and names no table of the session's type.
+#[derive(Clone)]
+pub(crate) struct Reach {
+    session: NonNull<()>,
+    owners: NonNull<Owners>,
+    call: unsafe fn(NonNull<()>, PoolCall<'_>),
+    // Given back when the reach goes: the last holder of the session drops it.
+    _hold: KeptHold,
+}
+
+// SAFETY: made of a `PooledSession`, which is sent and shared, and a count its last holder gives
+// back on any thread (`Reach::of`).
+unsafe impl Send for Reach {}
+// SAFETY: as for `Send`: every call through it takes the session by a shared reference.
+unsafe impl Sync for Reach {}
+
+impl Reach {
+    /// The pool's hold of the session `held`, whose count it takes over.
+    pub(crate) fn of<S: PooledSession>(held: Shared<S>) -> Self {
+        let kept = Shared::kept(&held);
+        let session = Shared::into_raw(held);
+        // SAFETY: the count of `held`, handed over once by `into_raw`; an `S` is sent and shared,
+        // so its last holder may run on any thread.
+        let hold = unsafe { KeptHold::of(kept) };
+        // SAFETY: the session stands while its count is held, here and by the reach.
+        let owners = NonNull::from(unsafe { session.as_ref() }.owners());
+        Self {
+            session: session.cast(),
+            owners,
+            call: calls::<S>,
+            _hold: hold,
+        }
+    }
+
+    /// One call of the pool on the session.
+    fn call(&self, call: PoolCall<'_>) {
+        // SAFETY: `call` is `calls` of the session's type, and the reach holds a count of it.
+        unsafe { (self.call)(self.session, call) }
+    }
+
+    /// [`PooledSession::owners`].
+    pub(crate) fn owners(&self) -> &Owners {
+        // SAFETY: the session's record, which stands while the reach holds a count of it.
+        unsafe { self.owners.as_ref() }
+    }
+
+    /// [`PooledSession::own_pass`].
+    fn own_pass(
+        &self,
+        member: usize,
+        run: usize,
+        base: usize,
+        mine: &mut OwnedRun,
+        came: &[usize],
+        set: &dyn ReadySet,
+    ) -> Pass {
+        let mut pass = Pass {
+            gone: LentSet::new(),
+            wait_ms: None,
+        };
+        self.call(PoolCall::OwnPass {
+            member,
+            run,
+            base,
+            mine,
+            came,
+            set,
+            pass: &mut pass,
+        });
+        pass
+    }
+
+    /// [`PooledSession::hand`].
+    fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {
+        let mut handed = false;
+        self.call(PoolCall::Hand {
+            at,
+            from,
+            to,
+            run,
+            handed: &mut handed,
+        });
+        handed
+    }
+
+    /// [`PooledSession::give_back`].
+    fn give_back(&self, rows: LentSet) {
+        self.call(PoolCall::GiveBack(rows));
+    }
+
+    /// [`PooledSession::ready_set`].
+    fn ready_set(&self) -> Option<Box<dyn ReadySet>> {
+        let mut set = None;
+        self.call(PoolCall::ReadySet(&mut set));
+        set
+    }
+
+    /// [`PooledSession::hand_owed`].
+    fn hand_owed(&self) {
+        self.call(PoolCall::HandOwed);
+    }
+
+    /// [`PooledSession::now_us`].
+    fn now_us(&self) -> u64 {
+        let mut now_us = 0;
+        self.call(PoolCall::NowUs(&mut now_us));
+        now_us
+    }
+
+    /// [`PooledSession::wait_ended`].
+    #[cfg(test)]
+    fn wait_ended(&self) {
+        self.call(PoolCall::WaitEnded);
+    }
+}
+
 /// A session's run whose rows the pool's owners may hold, held while a row of it is marked an
 /// owner's or on its way back to the seat.
 struct Registered {
     /// Where the session's engine lies: what the session names itself by.
     session: usize,
     run: usize,
-    reach: Arc<dyn PooledSession>,
+    reach: Reach,
     /// The rows of the run its owners released whose give-back to the seat is under way: a stop
     /// waits for the run to leave the register, which it does once they are back
     /// (`given_back`).
@@ -492,7 +671,7 @@ impl Slot {
 #[derive(Clone, Copy)]
 pub(crate) struct SessionReach<'a> {
     pub(crate) session: usize,
-    pub(crate) reach: &'a dyn Fn() -> Option<Arc<dyn PooledSession>>,
+    pub(crate) reach: &'a dyn Fn() -> Option<Reach>,
     pub(crate) made: &'a dyn Fn() -> Option<Box<dyn ReadySet>>,
 }
 
@@ -500,7 +679,7 @@ pub(crate) struct SessionReach<'a> {
 /// has made them.
 struct Owed {
     session: usize,
-    reach: Arc<dyn PooledSession>,
+    reach: Reach,
     /// The owner making them, `None` while none has taken them.
     by: Option<usize>,
 }
@@ -588,7 +767,7 @@ struct Entry {
     session: usize,
     run: usize,
     base: usize,
-    reach: Arc<dyn PooledSession>,
+    reach: Reach,
     mine: OwnedRun,
     over: bool,
 }
@@ -1135,7 +1314,7 @@ impl OwnerPool {
 
     /// The first session owed (`Self::owe`) that no owner took, taken by the owner `me`, with
     /// its hold.
-    fn take_owed(&'static self, me: usize) -> Option<(usize, Arc<dyn PooledSession>)> {
+    fn take_owed(&'static self, me: usize) -> Option<(usize, Reach)> {
         let mut state = self.lock();
         let owed = state.owed.iter_mut().find(|owed| owed.by.is_none())?;
         owed.by = Some(me);
@@ -1980,8 +2159,10 @@ mod tests {
 
     use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
 
+    use wz_runtime_coop::kept::Shared;
+
     use super::{
-        Entry, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession,
+        Entry, LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession, Reach,
         RuntimeVariableRefused, Seen, SessionReach, SpinGate, MOST_OWNERS, STUCK_US,
     };
     use crate::arena::MAX_FACE_SETS;
@@ -2191,8 +2372,8 @@ mod tests {
     impl Fake {
         const HOST: u64 = u64::MAX;
 
-        fn new() -> Arc<Self> {
-            Arc::new(Self {
+        fn new() -> Shared<Self> {
+            let fake = Self {
                 owners: Owners::new(),
                 stopped: AtomicUsize::new(0),
                 block_at: AtomicUsize::new(NONE),
@@ -2207,22 +2388,8 @@ mod tests {
                 owed_made: AtomicUsize::new(0),
                 owed_threads: Mutex::new(Vec::new()),
                 clock_us: AtomicU64::new(Self::HOST),
-            })
-        }
-
-        /// Owe `pool` a call of its seat's (`OwnerPool::owe`).
-        fn owe(self: &Arc<Self>, pool: &'static OwnerPool) -> bool {
-            let reach = self.clone();
-            pool.owe(SessionReach {
-                session: self.at(),
-                reach: &move || Some(reach.clone() as Arc<dyn PooledSession>),
-                made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
-            })
-        }
-
-        /// Where the session lies, as it names itself to the pool.
-        fn at(self: &Arc<Self>) -> usize {
-            Arc::as_ptr(self) as usize
+            };
+            Shared::try_boxed(fake).unwrap_or_else(|_| panic!("the heap holds a session"))
         }
 
         /// The threads its turns ran on, each once.
@@ -2232,14 +2399,36 @@ mod tests {
             threads.dedup();
             threads
         }
+    }
 
+    /// A session of the tests as the pool reaches it: held by a count, as an engine is.
+    trait HeldFake {
+        /// Owe `pool` a call of its seat's (`OwnerPool::owe`).
+        fn owe(&self, pool: &'static OwnerPool) -> bool;
+        /// Where the session lies, as it names itself to the pool.
+        fn at(&self) -> usize;
         /// Give its row `at` to `pool` in the run `run`, a socket of the row's number.
-        fn give(self: &Arc<Self>, pool: &'static OwnerPool, at: usize, run: usize) -> bool {
-            let reach = self.clone();
+        fn give(&self, pool: &'static OwnerPool, at: usize, run: usize) -> bool;
+    }
+
+    impl HeldFake for Shared<Fake> {
+        fn owe(&self, pool: &'static OwnerPool) -> bool {
+            pool.owe(SessionReach {
+                session: self.at(),
+                reach: &|| Some(Reach::of(self.clone())),
+                made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
+            })
+        }
+
+        fn at(&self) -> usize {
+            Shared::as_ptr(self).as_ptr() as usize
+        }
+
+        fn give(&self, pool: &'static OwnerPool, at: usize, run: usize) -> bool {
             pool.give(
                 SessionReach {
                     session: self.at(),
-                    reach: &move || Some(reach.clone() as Arc<dyn PooledSession>),
+                    reach: &|| Some(Reach::of(self.clone())),
                     made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
                 },
                 run,
@@ -2338,7 +2527,7 @@ mod tests {
 
     /// Stop every run of `fakes` and take their faces back, so the test's owners
     /// end once they have lingered.
-    fn stop_all(pool: &'static OwnerPool, fakes: &[&Arc<Fake>]) {
+    fn stop_all(pool: &'static OwnerPool, fakes: &[&Shared<Fake>]) {
         for fake in fakes {
             fake.stopped.store(usize::MAX, Ordering::SeqCst);
             let _ = reclaim_whole(pool, fake.at(), None, &fake.owners);
@@ -2360,6 +2549,46 @@ mod tests {
         {
             pool.reclaim(session, run, owners, None).0
         }
+    }
+
+    /// The pool's hold of a session counts as one of its holders while it and each copy of it
+    /// stand, reaches the session's own record of owners, and makes each call by the session's own
+    /// method. Turned red by a reach that takes no count of its own (`Reach::of`), or a call that
+    /// reaches another method or another session (`calls`).
+    #[test]
+    fn a_reach_holds_its_session_and_calls_its_own_methods() {
+        let fake = Fake::new();
+        let other = Fake::new();
+        assert_eq!(Shared::holders(&fake), 1, "CONTROL: the test's hold alone");
+        let reach = Reach::of(fake.clone());
+        assert_eq!(Shared::holders(&fake), 2, "the reach holds the session");
+        let copy = reach.clone();
+        assert_eq!(Shared::holders(&fake), 3, "and so does each copy");
+        assert!(core::ptr::eq(reach.owners(), &fake.owners));
+        fake.clock_us.store(1_234, Ordering::SeqCst);
+        other.clock_us.store(9, Ordering::SeqCst);
+        assert_eq!(copy.now_us(), 1_234, "the session's own clock");
+        copy.hand_owed();
+        assert_eq!(fake.owed_made.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            other.owed_made.load(Ordering::SeqCst),
+            0,
+            "no other session's"
+        );
+        fake.owners.give(2, 0, RUN);
+        assert!(reach.hand(2, 0, 1, RUN), "moved by the session's own hand");
+        assert_eq!(fake.owners.owner_of(2), Some(1));
+        let mut back = LentSet::new();
+        back.lend(2);
+        reach.give_back(back);
+        assert_eq!(fake.given_back.load(Ordering::SeqCst), 1);
+        assert!(
+            reach.ready_set().is_some(),
+            "the session's stack makes a set"
+        );
+        drop(reach);
+        drop(copy);
+        assert_eq!(Shared::holders(&fake), 1, "each hold given back as it goes");
     }
 
     /// A call a seat owes is made by an owner of the pool, on the owner's thread and not the
@@ -2766,7 +2995,7 @@ mod tests {
             state.register.push(Some(Registered {
                 session: other.at(),
                 run: RUN,
-                reach: other.clone(),
+                reach: Reach::of(other.clone()),
                 leaving: 0,
             }));
         }
@@ -2888,7 +3117,7 @@ mod tests {
             state.register.push(Some(Registered {
                 session: other.at(),
                 run: RUN,
-                reach: other.clone(),
+                reach: Reach::of(other.clone()),
                 leaving: 0,
             }));
         }
@@ -2959,7 +3188,7 @@ mod tests {
             session: fake.at(),
             run: RUN,
             base: 0,
-            reach: fake.clone() as Arc<dyn PooledSession>,
+            reach: Reach::of(fake.clone()),
             mine: OwnedRun::default(),
             over: false,
         });
@@ -3265,10 +3494,10 @@ mod tests {
     fn a_run_is_seated_in_a_vacant_place_and_the_held_ones_are_kept() {
         use super::{seat, Registered};
 
-        let registered = |fake: &Arc<Fake>| Registered {
+        let registered = |fake: &Shared<Fake>| Registered {
             session: fake.at(),
             run: RUN,
-            reach: fake.clone(),
+            reach: Reach::of(fake.clone()),
             leaving: 0,
         };
         let (first, last, seated, after) = (Fake::new(), Fake::new(), Fake::new(), Fake::new());
@@ -3288,7 +3517,7 @@ mod tests {
             "the held runs are kept"
         );
         assert_eq!(
-            Arc::strong_count(&first),
+            Shared::holders(&first),
             2,
             "the held run still holds its session"
         );
@@ -3328,13 +3557,13 @@ mod tests {
     mod searched {
         use std::boxed::Box;
         use std::sync::atomic::AtomicUsize as Counted;
-        use std::sync::Arc;
         use std::vec::Vec;
 
         use core::num::NonZeroUsize;
 
         use wz_host_sync::model::{check_with, scope, Sampled, Search};
         use wz_platform::os;
+        use wz_runtime_coop::kept::Shared;
         use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
 
         use super::super::{LentSet, OwnedRun, OwnerLoop, OwnerPool, Owners, Pass, PooledSession};
@@ -3520,7 +3749,7 @@ mod tests {
         /// their own, each waiting on a set of the search's, and a session of the search over it.
         fn owners_made(
             running: usize,
-        ) -> (&'static OwnerPool, [&'static ModelSet; 2], Arc<Searched>) {
+        ) -> (&'static OwnerPool, [&'static ModelSet; 2], Shared<Searched>) {
             let pool: &'static OwnerPool = Box::leak(Box::new(OwnerPool::new()));
             pool.name(NonZeroUsize::new(2))
                 .expect("the build holds that many owners");
@@ -3532,23 +3761,24 @@ mod tests {
                 pool.sets[member].store(Box::into_raw(Box::new(set)), Ordering::Release);
                 pool.live[member].store(member < running, Ordering::Release);
             }
-            let session = Arc::new(Searched {
+            let session = Shared::try_boxed(Searched {
                 owners: Owners::new(),
                 pool,
                 sets,
                 slots: [const { AtomicBool::new(false) }; ROWS],
                 stopped: AtomicBool::new(false),
                 back: [const { AtomicUsize::new(0) }; ROWS],
-            });
+            })
+            .unwrap_or_else(|_| panic!("the heap holds the session"));
             (pool, sets, session)
         }
 
         /// Give row `at` of `session` to `pool`, as its seat does.
-        fn give(pool: &'static OwnerPool, session: &Arc<Searched>, at: usize) -> bool {
+        fn give(pool: &'static OwnerPool, session: &Shared<Searched>, at: usize) -> bool {
             pool.give(
                 super::super::SessionReach {
                     session: session.at(),
-                    reach: &|| Some(session.clone() as Arc<dyn PooledSession>),
+                    reach: &|| Some(super::super::Reach::of(session.clone())),
                     made: &|| None,
                 },
                 RUN,

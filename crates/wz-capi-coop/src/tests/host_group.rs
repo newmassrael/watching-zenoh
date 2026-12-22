@@ -1597,11 +1597,11 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
         "the one group's row may go to an owner"
     );
     let at = mine.faces[0].at;
-    PooledSession::owners(&engine).give(at, MEMBER, RUN);
+    PooledSession::owners(&*engine).give(at, MEMBER, RUN);
     let turns = || engine.takes.group_row_turns.load(SeqCst);
     let units = || engine.takes.group_walk_units.load(SeqCst);
     let mut pass = |came: &[usize]| {
-        let pass = PooledSession::own_pass(&engine, MEMBER, RUN, 0, &mut mine, came, &Silent);
+        let pass = PooledSession::own_pass(&*engine, MEMBER, RUN, 0, &mut mine, came, &Silent);
         assert!(pass.gone.none(), "the row stays the owner's");
         pass.wait_ms.expect("the session runs")
     };

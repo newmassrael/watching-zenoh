@@ -7652,10 +7652,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// A session as the pool of owners reaches it (`owners`): its engine, held while one of its faces
-/// is owned.
+/// is owned (`owners::Reach`).
 #[cfg(wz_owners)]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    owners::PooledSession for EngineHold<Session<L, C, Abi>>
+    owners::PooledSession for Session<L, C, Abi>
 {
     fn owners(&self) -> &owners::Owners {
         &self.owners
@@ -7678,7 +7678,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         came: &[usize],
         set: &dyn wz_runtime_coop::session_drive::ReadySet,
     ) -> owners::Pass {
-        Session::own_pass(&**self, member, run, base, mine, came, set)
+        Session::own_pass(self, member, run, base, mine, came, set)
     }
 
     fn hand(&self, at: usize, from: usize, to: usize, run: usize) -> bool {

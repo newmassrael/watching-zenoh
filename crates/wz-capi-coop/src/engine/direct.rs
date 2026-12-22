@@ -9781,11 +9781,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// for it given a set of the session's stack.
     #[cfg(wz_owners)]
     fn reached<R>(&self, with: impl FnOnce(super::owners::SessionReach<'_>) -> R) -> R {
-        let reach = || {
-            self.hold().map(|engine| {
-                alloc::sync::Arc::new(engine) as alloc::sync::Arc<dyn super::owners::PooledSession>
-            })
-        };
+        let reach = || self.hold().map(super::hold::EngineHold::into_reach);
         let made = || wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits());
         with(super::owners::SessionReach {
             session: self.pooled_at(),
