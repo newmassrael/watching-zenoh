@@ -222,6 +222,8 @@ members = [
   "wz-e2e-silent-peer",
   "wz-e2e-admin-probe",
   "wz-conformance-suite",
+  "wz-conformance-ut",
+  "wz-conformance-ut-c",
 ]
 chooses = true
 
