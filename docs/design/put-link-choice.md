@@ -586,6 +586,18 @@ now. Deletes, on every let-go of a face's place: `TxHalf::try_hold` and its rele
 `told_owes`, and `owes_held` there; `owes_held` stays the body of the holders' own questions
 (room, the rest written).
 
+**6d, what 6e-3's measure leaves to delete** (d9, MT, lc6r against its merge-base
+`4727cc1049c`: .text +1,296, .eh_frame +128; the put path's functions 19,768 to 19,560, -208; every
+function +1,280). Of the growth, +1,323 is `unheld_pass`, +2,371 with its closure (-1,048)
+inlined into it. That is the walk's row (425 Ir), and goes with it: a plan that reached one face
+keeps that face's place and its send is made with no walk, so `unheld_pass` and its closure are
+deleted from the kept put's path and stay only the take's pass over faces it decides. `write_family`
+grew by 650 (2,141 to 2,791) with the door's kept branch: a second take of the moved payload
+(`take_moved_bytes` and its two refusals), a second exit through `publish_code`, and the payload
+handed from the branch to the general path (`taken`). The door takes the payload once, before it
+asks for the plan, and leaves by one exit; `publisher_kept` (+128) and `publish_kept` (+1,117)
+are the one read of the plan, as 6e-3 set.
+
 Order: 6e-3, then 6d's form, then the push layer; each measured by d9. The let-go's question is
 the first step of 6d: it deletes two of the four atomics outside the locks and changes no body
 above the link.
