@@ -296,10 +296,7 @@ type SecuredLinks = host::Joined;
 /// build has serial links (`transport_serial`). A `ws/` link runs over the host's own TCP stream,
 /// which that place holds already.
 #[cfg(feature = "transport_serial")]
-type TtyPlace = wz_capi_coop::OneOf<
-    <SecuredLinks as ComposedLinks>::Place,
-    wz_capi_coop::host_serial::SerialStream,
->;
+type TtyPlace = wz_capi_coop::host_serial::SerialPlace<<SecuredLinks as ComposedLinks>::Place>;
 #[cfg(not(feature = "transport_serial"))]
 type TtyPlace = <SecuredLinks as ComposedLinks>::Place;
 
@@ -317,7 +314,7 @@ type PipePlace = TtyPlace;
     all(feature = "transport_unixsock-stream", not(windows)),
     all(feature = "transport_vsock", target_os = "linux")
 ))]
-type FamPlace = wz_capi_coop::OneOf<PipePlace, host::SockStream>;
+type FamPlace = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::OneStream<host::SockStream>>;
 #[cfg(not(any(
     all(feature = "transport_unixsock-stream", not(windows)),
     all(feature = "transport_vsock", target_os = "linux")
@@ -328,7 +325,7 @@ type FamPlace = PipePlace;
 /// (`transport_quic`): every stream the stacks wrapping the host's links place, so a link of any
 /// of them is one body.
 #[cfg(feature = "transport_quic")]
-type WrappedPlace = wz_capi_coop::OneOf<FamPlace, host::QuicStream>;
+type WrappedPlace = wz_capi_coop::OneOf<FamPlace, wz_capi_coop::OneStream<host::QuicStream>>;
 #[cfg(not(feature = "transport_quic"))]
 type WrappedPlace = FamPlace;
 

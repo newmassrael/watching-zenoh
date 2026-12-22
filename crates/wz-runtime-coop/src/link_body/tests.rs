@@ -22,7 +22,10 @@ use crate::udp_link::{DatagramSocket, Received};
 
 /// The place of the tests' links: the datagram socket and the stream they hold, as a composer
 /// states it.
-type Tested = crate::erased_socket::OneOf<Datagrams, Stream>;
+type Tested = crate::erased_socket::OneOf<
+    crate::erased_socket::OneDatagram<Datagrams>,
+    crate::erased_socket::OneStream<Stream>,
+>;
 
 /// The link the tests make, over the sockets of [`Tested`].
 type LinkBody = super::LinkBody<Tested>;
@@ -420,8 +423,20 @@ fn a_stream_link_promises_the_room_its_ring_holds_and_a_datagram_link_the_trivia
 struct DatagramsOnly(Tested);
 
 impl PlacedSockets for DatagramsOnly {
+    const TYPES: u8 = Tested::TYPES;
     type Datagrams = crate::erased_socket::Present;
     type Streams = crate::erased_socket::Absent;
+
+    fn rank_of(id: core::any::TypeId, flow: crate::erased_socket::Flow) -> Option<u8> {
+        Tested::rank_of(id, flow)
+    }
+
+    fn with_table<W: crate::erased_socket::Side, R>(
+        rank: u8,
+        f: impl FnOnce(&'static crate::erased_socket::SocketOps) -> R,
+    ) -> R {
+        Tested::with_table::<W, R>(rank, f)
+    }
 }
 
 /// A place of the tests' sockets that states it carries streams alone.
@@ -429,8 +444,20 @@ impl PlacedSockets for DatagramsOnly {
 struct StreamsOnly(Tested);
 
 impl PlacedSockets for StreamsOnly {
+    const TYPES: u8 = Tested::TYPES;
     type Datagrams = crate::erased_socket::Absent;
     type Streams = crate::erased_socket::Present;
+
+    fn rank_of(id: core::any::TypeId, flow: crate::erased_socket::Flow) -> Option<u8> {
+        Tested::rank_of(id, flow)
+    }
+
+    fn with_table<W: crate::erased_socket::Side, R>(
+        rank: u8,
+        f: impl FnOnce(&'static crate::erased_socket::SocketOps) -> R,
+    ) -> R {
+        Tested::with_table::<W, R>(rank, f)
+    }
 }
 
 /// The stream flow over `wire`, made in `place` over the sockets of `P`.

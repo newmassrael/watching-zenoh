@@ -1316,13 +1316,9 @@ mod tests {
         }
     }
 
-    // A line is held only in a place that names no one stream type: one of two.
     crate::ip_link::places_behind_tables!(
         NoLinks,
-        crate::erased_socket::OneOf<
-            LineLease<TestLine, <OneTask as CountKind>::Shared>,
-            crate::stream_link::NoStream,
-        >
+        crate::erased_socket::OneLine<LineLease<TestLine, <OneTask as CountKind>::Shared>>
     );
 
     fn links(open: &TestOpen) -> SerialLinks<NoLinks, TestOpen> {

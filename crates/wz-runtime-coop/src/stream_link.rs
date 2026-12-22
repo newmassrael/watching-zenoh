@@ -5326,11 +5326,17 @@ mod tests {
 
     /// The place of the tests' links: each stream they hold one in, as a composer states it.
     #[cfg(feature = "posted-reads")]
-    type Tested = crate::erased_socket::OneOf<Pipe, Posting>;
+    type Tested = crate::erased_socket::OneOf<
+        crate::erased_socket::OneStream<Pipe>,
+        crate::erased_socket::OneStream<Posting>,
+    >;
     /// See the form with posted reads, which has a posting stream beside the pipe: here the pipes
-    /// that wait for room and that try their writes, two types, read through their tables.
+    /// that wait for room and that try their writes, two types, matched by their ranks.
     #[cfg(not(feature = "posted-reads"))]
-    type Tested = crate::erased_socket::OneOf<Pipe, Pipe<true>>;
+    type Tested = crate::erased_socket::OneOf<
+        crate::erased_socket::OneStream<Pipe>,
+        crate::erased_socket::OneStream<Pipe<true>>,
+    >;
 
     /// The link the tests make, over the streams of [`Tested`].
     type StreamFlow = super::StreamFlow<Tested>;
@@ -10458,8 +10464,13 @@ mod tests {
         }
 
         // The tests put a pipe of either kind in one place, so the place composes both and its
-        // links read their stream through the table each was held with.
-        type Heap = LinkBody<crate::erased_socket::OneOf<Pipe<false>, Pipe<true>>>;
+        // links read their stream as the type at the rank each was held with.
+        type Heap = LinkBody<
+            crate::erased_socket::OneOf<
+                crate::erased_socket::OneStream<Pipe<false>>,
+                crate::erased_socket::OneStream<Pipe<true>>,
+            >,
+        >;
 
         /// What the test's pipe under `link`, made as a stream, recorded.
         fn pipe(link: &Heap) -> &super::PipeState {

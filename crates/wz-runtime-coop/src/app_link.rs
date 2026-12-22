@@ -68,7 +68,9 @@ use wz_session_core::text_out::FixedText;
 
 use crate::atomic::{AtomicBool, Ordering};
 use crate::datagram_loss::DatagramLoss;
-use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf, PlacedSockets};
+use crate::erased_socket::{
+    ErasedSocket, HoldsSocket, OneDatagram, OneOf, OneStream, PlacedSockets,
+};
 use crate::group_transport::{
     GroupBuffer, GroupHalves, GroupLent, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource,
     GroupTransport, RxBytes, SplitGroup,
@@ -2198,7 +2200,7 @@ impl wz_session_core::app_link_table::KeepsStorage for KeptHold {
 
 /// The place of the sockets of [`AppLinks`]: the longest and most aligned of its stream and its
 /// datagram socket ([`OneOf`]), which is all its links hold.
-pub type AppSockets = OneOf<AppStreamSocket, AppDatagramSocket>;
+pub type AppSockets = OneOf<OneStream<AppStreamSocket>, OneDatagram<AppDatagramSocket>>;
 
 impl AppLinks {
     /// Links over `transport`, as the session whose bound it carries opens them.
@@ -2243,7 +2245,7 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
     /// others beside them, so the drivers of all are one body
     /// ([`IpLinks::placed_in`](crate::ip_stack::IpLinks::placed_in) states the same of a host's).
     /// A place that does not hold both sockets of these links is refused at compile time.
-    pub fn placed_in<Q>(self) -> AppLinks<N, Q, E> {
+    pub fn placed_in<Q: PlacedSockets>(self) -> AppLinks<N, Q, E> {
         const {
             assert!(
                 ErasedSocket::<Q>::fits::<AppSockets>(),
@@ -2288,7 +2290,10 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it.
-    pub unsafe fn make_in(at: NonNull<Self>, transport: SessionTransport, making: AppMaking) {
+    pub unsafe fn make_in(at: NonNull<Self>, transport: SessionTransport, making: AppMaking)
+    where
+        P: PlacedSockets,
+    {
         const {
             assert!(
                 ErasedSocket::<P>::fits::<AppSockets>(),

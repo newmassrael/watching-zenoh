@@ -19,9 +19,12 @@ pub type SerialStream = wz_runtime_posix::serial::PosixSerialStream<crate::LinkC
 #[cfg(windows)]
 pub type SerialStream = wz_runtime_posix::windows::serial::WindowsSerialStream<crate::LinkCount>;
 
+/// The place of a serial line alone, which a composer names beside the places of its sockets.
+pub use wz_runtime_coop::erased_socket::OneLine;
+
 /// The place `P` of a stack's sockets with the line of a serial link beside them: what the links
 /// [`with_serial`] wraps are placed in (`ComposedLinks::PlacedIn`).
-pub type SerialPlace<P> = crate::OneOf<P, SerialStream>;
+pub type SerialPlace<P> = crate::OneOf<P, OneLine<SerialStream>>;
 
 /// The links `S` with links over the host's serial lines beside them, which `serial/` locators
 /// are dialled and listened on with.

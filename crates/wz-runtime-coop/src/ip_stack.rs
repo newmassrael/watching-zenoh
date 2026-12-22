@@ -725,7 +725,7 @@ where
     /// sockets of links beside them that share their body ([`crate::erased_socket`]). A place that
     /// does not hold every socket of these links ([`IpSockets`]) does not compile.
     #[must_use]
-    pub fn placed_in<Q: 'static>(self) -> IpLinks<U, D, L, G, N, X, Q, E> {
+    pub fn placed_in<Q: PlacedSockets>(self) -> IpLinks<U, D, L, G, N, X, Q, E> {
         const {
             assert!(
                 ErasedSocket::<Q>::fits::<IpSockets<U, D, L, N>>(),
@@ -2691,7 +2691,7 @@ mod tests {
             let socket = Datagrams::<V6>(SocketAddr::new(NODE, 40_001));
             Opening::<P, core::cell::Cell<bool>>::datagram(socket, peer).fits()
         }
-        type Either = OneOf<Datagrams<false>, Datagrams<true>>;
+        type Either = OneOf<OneDatagram<Datagrams<false>>, OneDatagram<Datagrams<true>>>;
 
         for (peer, v4, v6) in [
             (Some(ROUTER), true, true),
@@ -5139,7 +5139,10 @@ mod tests {
             NoGroups,
             OneTask,
             NoLink,
-            crate::erased_socket::OneOf<IpSockets<Datagrams, Dial, NoDial, OneTask>, Counted>,
+            crate::erased_socket::OneOf<
+                IpSockets<Datagrams, Dial, NoDial, OneTask>,
+                crate::erased_socket::OneStream<Counted>,
+            >,
         >;
 
         let drops = Rc::new(Cell::new(0));

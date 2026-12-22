@@ -778,7 +778,10 @@ type BuildPlace = WrappedPlace;
 /// beside them where the build has serial links. A `ws/` link runs over the host's own TCP
 /// stream, which that place holds already.
 #[cfg(feature = "transport-link-serial")]
-type TtyPlace = wz_capi_coop::OneOf<GroupsPlace, crate::coop_host::SerialStream>;
+type TtyPlace = wz_capi_coop::OneOf<
+    GroupsPlace,
+    wz_capi_coop::host_serial::OneLine<crate::coop_host::SerialStream>,
+>;
 #[cfg(not(feature = "transport-link-serial"))]
 type TtyPlace = GroupsPlace;
 
@@ -787,7 +790,7 @@ type TtyPlace = GroupsPlace;
 #[cfg(all(feature = "raweth-transport", not(windows)))]
 type GroupsPlace = wz_capi_coop::OneOf<
     <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
-    crate::coop_host::RawethSocket,
+    wz_capi_coop::OneDatagram<crate::coop_host::RawethSocket>,
 >;
 #[cfg(not(all(feature = "raweth-transport", not(windows))))]
 type GroupsPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
@@ -795,14 +798,16 @@ type GroupsPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 /// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
 /// them ([`PipeLinks`]).
 #[cfg(all(feature = "transport-link-unixpipe", unix))]
-type PipePlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
+type PipePlace =
+    wz_capi_coop::OneOf<TtyPlace, wz_capi_coop::OneStream<crate::coop_host::PipeStream>>;
 #[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
 type PipePlace = TtyPlace;
 
 /// [`PipePlace`], and the connection a `quic/` link holds beside it where the build has QUIC
 /// links ([`HostLinks`]).
 #[cfg(feature = "transport-link-quic")]
-type QuicPlace = wz_capi_coop::OneOf<PipePlace, crate::coop_host::QuicStream>;
+type QuicPlace =
+    wz_capi_coop::OneOf<PipePlace, wz_capi_coop::OneStream<crate::coop_host::QuicStream>>;
 #[cfg(not(feature = "transport-link-quic"))]
 type QuicPlace = PipePlace;
 

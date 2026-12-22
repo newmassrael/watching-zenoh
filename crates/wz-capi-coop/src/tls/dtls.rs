@@ -24,7 +24,7 @@ use core::net::{IpAddr, SocketAddr};
 
 use wz_platform::tls_material::{SessionTls, TlsPsk, TlsRole};
 use wz_runtime_coop::dtls_link::{DtlsLinks, DtlsOpen};
-use wz_runtime_coop::erased_socket::OneOf;
+use wz_runtime_coop::erased_socket::{OneDatagram, OneOf};
 use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::stream_link::DialPeer;
@@ -48,11 +48,13 @@ pub type HostPort<U, C> = DtlsPort<U, C, PORT_SESSIONS, Box<PortMemory<U, C, POR
 /// What a `dtls/` link of these holds in the place of the links it wraps: a dial's sealed socket,
 /// or a port's peer's share of the port's socket.
 pub type DtlsSockets<U, C> = OneOf<
-    DtlsSocket<U, C>,
-    LinkSocket<
-        HostPort<U, C>,
-        <crate::LinkCount as CountKind>::Shared,
-        <crate::LinkCount as CountKind>::Ports,
+    OneDatagram<DtlsSocket<U, C>>,
+    OneDatagram<
+        LinkSocket<
+            HostPort<U, C>,
+            <crate::LinkCount as CountKind>::Shared,
+            <crate::LinkCount as CountKind>::Ports,
+        >,
     >,
 >;
 

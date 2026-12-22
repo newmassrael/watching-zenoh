@@ -2249,15 +2249,23 @@ mod tests {
         not(feature = "session-slot"),
         feature = "posted-reads"
     ))]
-    type Tested =
-        crate::erased_socket::OneOf<Loop, crate::erased_socket::OneOf<PostingUdp, Lending>>;
+    type Tested = crate::erased_socket::OneOf<
+        crate::erased_socket::OneDatagram<Loop>,
+        crate::erased_socket::OneOf<
+            crate::erased_socket::OneDatagram<PostingUdp>,
+            crate::erased_socket::OneDatagram<Lending>,
+        >,
+    >;
     /// See the heap profile's form with posted reads, which has a posting socket beside the loop
     /// and the lender.
     #[cfg(any(
         feature = "session-slot",
         all(feature = "alloc", not(feature = "posted-reads"))
     ))]
-    type Tested = crate::erased_socket::OneOf<Loop, Lending>;
+    type Tested = crate::erased_socket::OneOf<
+        crate::erased_socket::OneDatagram<Loop>,
+        crate::erased_socket::OneDatagram<Lending>,
+    >;
 
     /// The link the tests make, over the sockets of [`Tested`].
     type DatagramLink = crate::stream_link::StreamFlow<Tested>;
@@ -3569,8 +3577,8 @@ mod tests {
         const TRUSTS_A_DIAL: bool;
     }
 
-    impl<const CONNECTS: bool, B: 'static> LoopPlace
-        for crate::erased_socket::OneOf<LoopOf<CONNECTS>, B>
+    impl<const CONNECTS: bool, B: PlacedSockets> LoopPlace
+        for crate::erased_socket::OneOf<crate::erased_socket::OneDatagram<LoopOf<CONNECTS>>, B>
     {
         type Socket = LoopOf<CONNECTS>;
 
@@ -3606,7 +3614,10 @@ mod tests {
                 #[test]
                 fn composed_connecting() {
                     super::$body::<
-                        crate::erased_socket::OneOf<super::ConnectingLoop, super::Lending>,
+                        crate::erased_socket::OneOf<
+                            crate::erased_socket::OneDatagram<super::ConnectingLoop>,
+                            crate::erased_socket::OneDatagram<super::Lending>,
+                        >,
                     >();
                 }
 

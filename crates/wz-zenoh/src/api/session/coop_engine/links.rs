@@ -84,7 +84,7 @@ type Secured = host::Links;
 ))]
 type FamilyPlace = wz_capi_coop::OneOf<
     <Secured as wz_capi_coop::ComposedLinks>::Place,
-    wz_runtime_posix::sock_stream::PosixSockStream,
+    wz_capi_coop::OneStream<wz_runtime_posix::sock_stream::PosixSockStream>,
 >;
 #[cfg(not(any(
     all(feature = "transport_unixsock-stream", not(windows)),
@@ -115,7 +115,10 @@ type PipePlace = TtyPlace;
 /// links: every stream the stacks wrapping [`Secured`] place, so a link of any of them is one
 /// body.
 #[cfg(feature = "transport_quic")]
-type WrappedPlace = wz_capi_coop::OneOf<PipePlace, wz_capi_coop::quic::QuicConnection<Udp>>;
+type WrappedPlace = wz_capi_coop::OneOf<
+    PipePlace,
+    wz_capi_coop::OneStream<wz_capi_coop::quic::QuicConnection<Udp>>,
+>;
 #[cfg(not(feature = "transport_quic"))]
 type WrappedPlace = PipePlace;
 

@@ -235,7 +235,24 @@ fn port(name: &'static str, mark: u8, journal: &Journal, drops: &Rc<Cell<u32>>) 
 }
 
 /// Every test's place: room for either test socket, as a composer states it.
-type Place = OneOf<Probe, Port>;
+type Place = OneOf<OneStream<Probe>, OneDatagram<Port>>;
+
+/// A place laid out as `T` that holds no socket: what a test of a place's layout alone names.
+struct Laid<T>(#[allow(dead_code)] T);
+
+impl<T: 'static> PlacedSockets for Laid<T> {
+    const TYPES: u8 = 0;
+    type Datagrams = Present;
+    type Streams = Present;
+
+    fn rank_of(_: TypeId, _: Flow) -> Option<u8> {
+        None
+    }
+
+    fn with_table<W: Side, R>(_: u8, f: impl FnOnce(&'static SocketOps) -> R) -> R {
+        f(SocketOps::stream::<NoStream>())
+    }
+}
 
 /// A socket held is dropped once, when its place goes, by the table of its own type: a stream
 /// and a datagram socket each, and neither by the other's. Turned red by a drop the table does
@@ -500,7 +517,7 @@ impl crate::serial_link::SerialDevice for Line {
 fn a_serial_line_is_held_as_a_stream_with_no_connection() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let mut line = ErasedSocket::<OneOf<Place, Line>>::line(Line {
+    let mut line = ErasedSocket::<OneOf<Place, OneLine<Line>>>::line(Line {
         journal: journal.clone(),
         drops: drops.clone(),
         room: 2,
@@ -551,9 +568,9 @@ fn a_serial_line_is_held_as_a_stream_with_no_connection() {
 fn a_socket_fits_its_place_only_when_no_longer_and_no_more_aligned() {
     #[repr(align(16))]
     struct Wide(#[allow(dead_code)] u8);
-    assert!(ErasedSocket::<[usize; 2]>::fits::<[usize; 2]>());
-    assert!(!ErasedSocket::<[usize; 2]>::fits::<[usize; 3]>());
-    assert!(!ErasedSocket::<[usize; 4]>::fits::<Wide>());
+    assert!(ErasedSocket::<Laid<[usize; 2]>>::fits::<[usize; 2]>());
+    assert!(!ErasedSocket::<Laid<[usize; 2]>>::fits::<[usize; 3]>());
+    assert!(!ErasedSocket::<Laid<[usize; 4]>>::fits::<Wide>());
     assert!(ErasedSocket::<Place>::fits::<Probe>() && ErasedSocket::<Place>::fits::<Port>());
 }
 
@@ -603,7 +620,7 @@ fn the_place_of_one_of_two_sockets_is_the_longer_and_the_more_aligned() {
     struct Wide(#[allow(dead_code)] [u8; 16]);
     #[repr(align(32))]
     struct Wider(#[allow(dead_code)] u8);
-    type Either = OneOf<[u8; 40], Wide>;
+    type Either = OneOf<Laid<[u8; 40]>, Laid<Wide>>;
     assert_eq!(core::mem::size_of::<Either>(), 48);
     assert_eq!(core::mem::align_of::<Either>(), 16);
     assert!(ErasedSocket::<Either>::fits::<[u8; 40]>() && ErasedSocket::<Either>::fits::<Wide>());
@@ -680,7 +697,7 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
             names(<Both as PlacedSockets>::STREAM)
         ),
         ("port", "none"),
-        "two streams are read through their tables"
+        "two streams are matched by their ranks"
     );
     type Paired = StackSockets<Port, Probe, NoStream, SealedPort>;
     type SealedAlone = StackSockets<NoDatagram, Probe, NoStream, SealedPort>;
@@ -691,7 +708,7 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
             names(<Paired as PlacedSockets>::STREAM)
         ),
         ("none", "sealed", "probe"),
-        "two datagram sockets are read through their tables"
+        "two datagram sockets are matched by their ranks"
     );
     assert_eq!(
         (
@@ -700,13 +717,22 @@ fn a_stack_place_names_the_one_socket_of_each_flow_it_holds() {
         ),
         ("none", "none")
     );
+}
+
+/// Each socket type of a place has a rank of its own, counted across the places a composer nests,
+/// for its own flow alone. Turned red by a rank counted from the wrong place of a union, or one
+/// answered for a type of another flow or for a type the place does not hold.
+#[test]
+fn each_type_of_a_place_has_a_rank_for_its_flow() {
+    let rank = |id, flow| <Place as PlacedSockets>::rank_of(id, flow);
+    assert_eq!(<Place as PlacedSockets>::TYPES, 8);
+    assert_eq!(rank(TypeId::of::<Probe>(), Flow::Stream), Some(2));
+    assert_eq!(rank(TypeId::of::<Port>(), Flow::Datagram), Some(4));
+    assert_eq!(rank(TypeId::of::<Port>(), Flow::Stream), None);
+    assert_eq!(rank(TypeId::of::<Other>(), Flow::Stream), None);
     assert_eq!(
-        (
-            names(SideOf::<Fixed, StreamSide>::ONE),
-            names(SideOf::<Fixed, DatagramSide>::ONE),
-            names(SideOf::<Fixed, AnySide>::ONE)
-        ),
-        ("probe", "port", "none")
+        <Fixed as PlacedSockets>::rank_of(TypeId::of::<Probe>(), Flow::Stream),
+        Some(2)
     );
 }
 
@@ -749,12 +775,12 @@ fn answers<P: PlacedSockets, S: Side, D: Side>() -> (Vec<std::string::String>, J
 }
 
 /// A holder whose place names its socket's type reads the socket as that type and answers every
-/// call as a holder reading the table of the type does, reaching the same methods of the same
+/// call as a holder over a composed place, matched by the socket's rank, does, reaching the same methods of the same
 /// socket in the same order, and drops each socket once. Turned red by a fixed side that reads its
 /// socket through another type's calls or another flow's, by a call forwarded to another of the
 /// trait's, or by a drop made twice or never.
 #[test]
-fn a_holder_of_the_type_its_place_names_answers_as_the_tables_holder_does() {
+fn a_holder_of_the_type_its_place_names_answers_as_a_composed_places_holder_does() {
     let (fixed, fixed_journal, fixed_drops) = answers::<Fixed, StreamSide, DatagramSide>();
     let (tabled, tabled_journal, tabled_drops) = answers::<Place, AnySide, AnySide>();
     assert_eq!(fixed, tabled);
@@ -783,7 +809,7 @@ fn a_holder_of_the_type_its_place_names_answers_as_the_tables_holder_does() {
 /// held, before anything reads it as the place's type. Turned red by a hold that does not check
 /// the type, which would read the socket through another type's calls.
 #[test]
-#[should_panic(expected = "the socket is not the one type its place holds for its flow")]
+#[should_panic(expected = "the socket is not a type its place holds for its flow")]
 fn a_socket_of_another_type_is_refused_where_its_place_names_one() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
@@ -792,22 +818,13 @@ fn a_socket_of_another_type_is_refused_where_its_place_names_one() {
     )));
 }
 
-/// A holder of either flow over a place that names its socket's type keeps that type's drop
-/// alone, so no table of the type is made, and is read through the view of its socket's flow:
-/// each call reaches the socket's own method and each socket is dropped once. A place that names
-/// no type for streams (it holds two) keeps the stream's table, read through the same view.
-/// Turned red by a hold that keeps a drop alone where a view reads a table, or a table where a
-/// view reads the named type (`ErasedSocket::hold`), or by a holder of either flow said to keep a
-/// table where its place names a type (`SideOf::HELD_TABLE`).
+/// A holder of either flow keeps its socket's rank alone and is read through the view of its
+/// socket's flow: each call reaches the socket's own method and each socket is dropped once,
+/// whether the place names one type for the flow or holds two of it. Turned red by a view that
+/// reads the rank among another flow's types, or by a drop of another rank's type.
 #[test]
 fn a_holder_of_either_flow_is_read_through_its_sockets_flow() {
     type Both = StackSockets<Port, Probe, Other>;
-    const {
-        assert!(!SideOf::<Fixed, AnySide>::HELD_TABLE);
-        assert!(!SideOf::<Both, AnySide>::HELD_TABLE);
-        assert!(SideOf::<Place, AnySide>::HELD_TABLE);
-        assert!(SideOf::<Fixed, StreamSide>::HELD_TABLE && SideOf::<Both, StreamSide>::HELD_TABLE);
-    }
 
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
