@@ -830,8 +830,14 @@ mod tests {
     /// slot and the link still stands: a link keeps no lease of its own, its session's lease of
     /// the peer ends it. Turned red by a write that waits inside itself for room
     /// (`LwipTcpStream::write`), whose bound ends the link with the write's error after seconds,
-    /// or by a link that ends itself while its stream takes nothing.
-    #[cfg(all(not(feature = "static-link-storage"), not(feature = "session-slot")))]
+    /// or by a link that ends itself while its stream takes nothing. A link of the engine's that
+    /// keeps the rest of a frame (`wz_runtime_link_owes`); one that writes each frame whole is
+    /// the next test's.
+    #[cfg(all(
+        not(feature = "static-link-storage"),
+        not(feature = "session-slot"),
+        wz_runtime_link_owes
+    ))]
     #[test]
     fn a_peer_that_never_reads_leaves_the_link_owing_and_standing() {
         use wz_runtime_coop::link_body::LinkBody;
@@ -885,6 +891,103 @@ mod tests {
         );
         assert_eq!(client.lost(), None, "the link stands");
         assert!(spent < 1_000, "no write waited for room: {spent} ms");
+    }
+
+    /// How long a send waits for the stream's room, in the test below.
+    #[cfg(all(
+        not(feature = "static-link-storage"),
+        not(feature = "session-slot"),
+        not(wz_runtime_link_owes)
+    ))]
+    const WRITE_WAIT_US: u64 = 50_000;
+
+    /// A peer that never reads keeps the connection's send buffer full, and a link that writes
+    /// each frame whole in the call that sends it (`wz_runtime_coop::stream_link::in_call`) waits
+    /// for the stream's room no longer than its session's `wait_before_close`, as zenoh-pico's
+    /// send does: the send it waited in answers the frame let go, the writer gone where the stream
+    /// took part of it, no room where it took none, and the link stands in the latter. CONTROL:
+    /// every frame before it was sent. Turned red by a send that waits for room with no bound, or
+    /// by one that answers before its wait was spent.
+    #[cfg(all(
+        not(feature = "static-link-storage"),
+        not(feature = "session-slot"),
+        not(wz_runtime_link_owes)
+    ))]
+    #[test]
+    fn a_peer_that_never_reads_holds_a_send_no_longer_than_its_wait() {
+        use wz_runtime_coop::link_body::LinkBody;
+        use wz_runtime_coop::link_storage::TxRegion;
+        use wz_runtime_coop::session_drive::SessionDatagramLink;
+        use wz_runtime_coop::stream_link::StreamFlow;
+        use wz_session_core::link::{
+            BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxPipeline, TxQueueShape,
+        };
+        use wz_session_core::reliability::Reliability;
+
+        let (_gate, link) = lwip_test_link();
+        let link: &'static LwipLink = std::boxed::Box::leak(std::boxed::Box::new(link));
+        QUIET_LISTENER.listen(47_512).unwrap();
+        let listen = LwipTcpListen::new(link, &QUIET_LISTENER);
+        let dialled = dial(link)
+            .dial(SocketAddr::from(([127, 0, 0, 1], 47_512)))
+            .expect("dial");
+        let mut accepted = None;
+        for _ in 0..4_000 {
+            if let Some(stream) = listen.accepted().expect("the listener is sound") {
+                accepted = Some(stream);
+                break;
+            }
+        }
+        // Held and never read: its receive window closes, then the dialler's send buffer fills.
+        let _accepted = accepted.expect("the connection that arrived");
+
+        let client: LinkBody<OneStream<LwipTcpStream<&'static LwipLink, RX>>> =
+            StreamFlow::with_buffers(dialled, 2_048, TxRegion::heap(4, 2_048)).into();
+        client.shape_tx_queue(TxQueueShape {
+            sizes: [TxQueueShape::DEFAULT_SIZE; wz_session_core::qos::Priority::NUM],
+            qos: false,
+            batch_bytes: 1_024,
+            queue_unit_bytes: 1_024,
+            pipeline: TxPipeline {
+                write_wait_us: WRITE_WAIT_US,
+                ..TxPipeline::DEFAULT
+            },
+        });
+        let batch = [5u8; 1_000];
+        let mut sent = 0usize;
+        let mut answered = None;
+        for _ in 0..100_000 {
+            let started = link.now_ms();
+            match client.send_blocking(&batch, Reliability::Reliable) {
+                LinkSendOutcome::Sent => sent += 1,
+                other => {
+                    answered = Some((other, link.now_ms().wrapping_sub(started)));
+                    break;
+                }
+            }
+        }
+        assert!(sent > 0, "CONTROL: the stream took frames before it filled");
+        let (outcome, waited_ms) = answered.expect("a send the full stream let go");
+        let wait_ms = WRITE_WAIT_US / 1_000;
+        assert!(
+            u64::from(waited_ms) >= wait_ms,
+            "the send waited for room ({waited_ms} ms of {wait_ms})"
+        );
+        assert!(
+            u64::from(waited_ms) < 20 * wait_ms,
+            "the send waited {waited_ms} ms, past its wait of {wait_ms}"
+        );
+        match outcome {
+            LinkSendOutcome::Dropped(LinkDropCause::NoRoom) => {
+                assert_eq!(
+                    client.lost(),
+                    None,
+                    "a frame untaken leaves the link standing"
+                );
+            }
+            LinkSendOutcome::Dropped(LinkDropCause::WriterGone) => {}
+            other => panic!("the frame of a full stream is let go, not {other:?}"),
+        }
     }
 
     /// Both ends of a connection are the same stream: a dial and an accept yield streams that the
