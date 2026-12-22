@@ -168,7 +168,9 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_coop::session_runtime::{LinksEntropy, SessionEntropy, SessionHandle};
 use wz_runtime_coop::sync::Lend;
 use wz_runtime_coop::sync::{HoldRank, RankHeld};
-use wz_runtime_coop::transport::{LinkCalls, TransportFaces, WireMaking};
+use wz_runtime_coop::transport::{
+    LinkCalls, RecordsPlace, RecordsWritten, TransportFaces, WireMaking,
+};
 #[cfg(not(wz_on_use))]
 use wz_runtime_coop::RuntimePlace;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeRows};
@@ -11282,12 +11284,18 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
     }
 
     /// See the task form's: the read that steps the link itself reaches the registry under the
-    /// session's lock for each record (`direct`), and the link holds no gates.
-    fn link_parts<C: ClockSource + 'static, D: ?Sized + DynSink>(
+    /// session's lock for each record (`direct`), and the link holds no gates. The records are
+    /// written at `records`, where the face's row keeps them.
+    #[inline(always)]
+    fn link_parts<'r, C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: LinkHandle<C, D>,
-    ) -> (direct::LinkRecords<C, D, Abi>, LinkSession<C, D>) {
-        let dispatch = direct::FaceRecords {
+        records: RecordsPlace<'r, direct::LinkRecords<C, D, Abi>>,
+    ) -> (
+        RecordsWritten<'r, direct::LinkRecords<C, D, Abi>>,
+        LinkSession<C, D>,
+    ) {
+        let written = records.write(direct::FaceRecords {
             // The face's record holds its set before its link is made.
             face: self.face,
             actions: actions.clone(),
@@ -11308,8 +11316,8 @@ impl<Abi: EngineCallbacks> LinkMaking<'_, Abi> {
             // Nor of any answer owed it.
             #[cfg(feature = "interest-answer")]
             owed_answer: Default::default(),
-        };
-        (dispatch, LinkSession { actions })
+        });
+        (written, LinkSession { actions })
     }
 }
 
@@ -11330,12 +11338,13 @@ impl<C: ClockSource + 'static, L: ?Sized + DynLink, D: ?Sized + DynSink, Abi: En
         self.tell_made(actions, key_form);
     }
 
-    fn wire_parts(
+    fn wire_parts<'r>(
         &self,
         _face: FaceId,
         actions: LinkHandle<C, D>,
-    ) -> (Self::Dispatch, LinkSession<C, D>) {
-        self.link_parts(actions)
+        records: RecordsPlace<'r, Self::Dispatch>,
+    ) -> (RecordsWritten<'r, Self::Dispatch>, LinkSession<C, D>) {
+        self.link_parts(actions, records)
     }
 }
 
