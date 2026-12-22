@@ -740,8 +740,8 @@ pub use wz_session_core::frame_encode::encode_frame_with_response_final;
 
 // ─────────────────────────── inbound parser ───────────────────────────
 
-// InboundFrame + parse_inbound + inbound_to_fsm_event + the
-// decode_ext_chain helper moved to wz-session-core::inbound (the MCU
+// InboundFrame + parse_inbound + inbound_to_fsm_event moved to
+// wz-session-core::inbound (the MCU
 // no_std profile needs the decode SSOT; the surrounding parse_error /
 // network_message / driver_loop types were migrated in prior rounds).
 // Re-exported so every callsite
@@ -2502,9 +2502,7 @@ mod turn_tests {
 }
 
 // init_cbyte / pack_sn_res moved to wz-session-core::handshake_encode
-// alongside encode_init (their sole production caller). The orphaned
-// decode_ext_chain doc that had drifted onto init_cbyte was dropped —
-// decode_ext_chain itself lives in wz-session-core::inbound.
+// alongside encode_init (their sole production caller).
 
 // R311il — the Lua-binding helpers (`bind_close_reason`, `bind_bool`, the
 // `bind_unit` / `bind_guard` imports, the `dispatch_script` test shim, and

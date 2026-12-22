@@ -8833,10 +8833,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Err` is a handshake ABORT upstream (`?` out of the establishment FSM),
     /// so the caller tears the session down rather than degrading silently.
     #[cfg(all(feature = "session-extqos", feature = "codec-init-body"))]
-    pub fn negotiate_qos_link_against_peer(
+    pub fn negotiate_qos_link_against_peer<E: crate::ext_view::ExtEntryView>(
         &self,
         is_ack: bool,
-        extensions: &[ExtEntryOwned],
+        extensions: impl IntoIterator<Item = E>,
     ) -> Result<(), crate::extqos::QosLinkError> {
         use crate::extqos::PeerQos;
         let peer = crate::extqos::peer_qos_ext_state(extensions)?;
@@ -9542,7 +9542,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// all. Measured — that is exactly what happened before this existed, and it
     /// presented as "the challenge-response never completes".
     #[cfg(all(feature = "session-extshm", feature = "codec-init-body"))]
-    pub fn shm_peer_offered(&self, extensions: &[ExtEntryOwned]) -> bool {
+    pub fn shm_peer_offered<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &self,
+        extensions: impl IntoIterator<Item = E>,
+    ) -> bool {
         if self.shm_auth_installed() {
             crate::extshm::peer_shm_zbuf_body(extensions).is_some()
         } else {
@@ -9586,7 +9589,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// challenge. Never refuses the link: a body that does not decode is ignored, as zenoh
     /// 1.10.x ignores it.
     #[cfg(feature = "session-extshm")]
-    pub fn shm_recv_init_syn(&self, extensions: &[ExtEntryOwned]) {
+    pub fn shm_recv_init_syn<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &self,
+        extensions: impl IntoIterator<Item = E>,
+    ) {
         R::with_own_lock(&self.shm_auth, |d| d.recv_init_syn(extensions));
         // R3123 -- a new establishment is a new peer: this link lets go of the handoff it opened
         // from the last one, so nothing is written to counters that are no longer in play.
@@ -9610,7 +9616,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// map the acceptor's segment. A failure here is not an error: it clears the
     /// SHM capability and the session continues without shared memory.
     #[cfg(feature = "session-extshm")]
-    pub fn shm_recv_init_ack(&self, extensions: &[ExtEntryOwned]) {
+    pub fn shm_recv_init_ack<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
+        &self,
+        extensions: impl IntoIterator<Item = E>,
+    ) {
         // The `installed` guard is NOT optional: without an authenticator
         // `recv_init_ack` reports `false` because there is no exchange to
         // complete, and clearing on that would tear the SHM capability off every
@@ -9660,9 +9669,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// 1.10.2 refuses the link rather than run plain beside a peer that sends descriptors); the
     /// caller fails the establishment.
     #[cfg(feature = "session-extshm")]
-    pub fn shm_recv_open_syn(
+    pub fn shm_recv_open_syn<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
         &self,
-        extensions: &[ExtEntryOwned],
+        extensions: impl IntoIterator<Item = E>,
     ) -> Result<(), crate::extshm::ShmAuthError> {
         let (installed, received) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_open_syn(extensions))
@@ -9693,9 +9702,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// this node cannot honour (zenoh 1.10.2 refuses the link); the caller fails the
     /// establishment.
     #[cfg(feature = "session-extshm")]
-    pub fn shm_recv_open_ack(
+    pub fn shm_recv_open_ack<'c, E: crate::ext_view::ExtEntryBytes<'c>>(
         &self,
-        extensions: &[ExtEntryOwned],
+        extensions: impl IntoIterator<Item = E>,
     ) -> Result<(), crate::extshm::ShmAuthError> {
         let (installed, received) = R::with_own_lock(&self.shm_auth, |d| {
             (d.is_installed(), d.recv_open_ack(extensions))

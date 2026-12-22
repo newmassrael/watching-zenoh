@@ -31,7 +31,7 @@
 //! is decided one layer up. An analyzer reading a capture must still see the
 //! extension — reporting "this frame carries a mandatory extension nobody
 //! implements" is the single most useful thing it can say about it — while a
-//! participant must refuse. Folding the refusal into `decode_ext_chain` would
+//! participant must refuse. Folding the refusal into the chain's decode would
 //! delete the analyzer's answer to buy the participant's.
 //!
 //! So the rule lives here as a PREDICATE over header bytes, the participant

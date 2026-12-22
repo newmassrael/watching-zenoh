@@ -64,7 +64,9 @@ pub fn encode_lowlatency_ext() -> ExtEntryOwned {
 /// `true` iff the chain carries the Z_EXT_LOWLATENCY id. The merge side
 /// (`SessionLinkActions::negotiate_lowlatency_against_peer`) ANDs this against the
 /// local offer, reproducing zenoh `is_lowlatency &= other_ext.is_some()`.
-pub fn peer_offered_lowlatency(extensions: &[ExtEntryOwned]) -> bool {
+pub fn peer_offered_lowlatency<E: crate::ext_view::ExtEntryView>(
+    extensions: impl IntoIterator<Item = E>,
+) -> bool {
     chain_has_ext_eid(extensions, LOWLATENCY_EXT_ID)
 }
 
@@ -105,7 +107,7 @@ mod tests {
     /// id is not confused with a neighbour in the id space.
     #[test]
     fn peer_offer_absent_without_the_ext() {
-        assert!(!peer_offered_lowlatency(&[]));
+        assert!(!peer_offered_lowlatency::<&ExtEntryOwned>(&[]));
         // A foreign establishment ext (a 0x06 Compression-shaped unit entry).
         assert!(!peer_offered_lowlatency(&[encode_unit_ext(0x06)]));
     }

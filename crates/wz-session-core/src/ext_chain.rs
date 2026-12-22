@@ -1312,39 +1312,6 @@ pub(crate) fn encode_ext_chain(entries: &[ExtEntryOwned]) -> Vec<u8> {
     buf
 }
 
-/// Decode the Z-flag-gated ext chain into the lifetime-free owned mirror, to
-/// the entry whose `Z` flag is clear. Each entry consumes at least its header
-/// byte, so a chain that never terminates ends at the cursor's end as a
-/// truncated wire rather than in a loop.
-///
-/// The chain no message's document holds: the authentication extension's inner
-/// list of method entries, which travels inside a ZBuf body (`auth_dispatch`'s
-/// demultiplex). Every message chain is read by its message's document and kept
-/// through [`collect_ext_chain`] or `collect_handshake_ext_chain`.
-#[cfg(feature = "session-extauth")]
-pub(crate) fn decode_ext_chain(
-    cursor: &mut sce_forge_runtime::codec::SceCursor<'_>,
-) -> Result<Vec<ExtEntryOwned>, crate::parse_error::InboundParseError> {
-    use crate::parse_error::InboundParseError;
-    use wz_codecs::lent::ExtEntry;
-
-    let mut entries = Vec::new();
-    loop {
-        let entry = ExtEntry::decode(cursor).map_err(InboundParseError::Codec)?;
-        let z = entry.z();
-        // Deep-copy the borrowed decode view into the lifetime-free owned mirror
-        // so the parsed chain can outlive the input buffer.
-        entries.push(
-            entry
-                .try_into_owned_in::<crate::transport_profile::TransportStorage>()
-                .map_err(InboundParseError::Codec)?,
-        );
-        if !z {
-            return Ok(entries);
-        }
-    }
-}
-
 // Every staged chain, on both forms. The fixed form holds the kinds the build stages, so the tests
 // that run on it stage the one every build has, the patch level. A build that stages no handshake
 // extension holds no chain, so there is none to test.

@@ -3466,12 +3466,17 @@ std::thread_local! {
 /// (`direct::Session::hold_walk`): what a test sends from `hold` lies on the socket before the
 /// walk turns the rows after that face. The hold runs on the thread that reads, so a read of a
 /// simulated world, whose one thread is the test's, is held with no second thread to let it go.
-// Its tests read the seat's walk, which no read makes where the team's threads own the faces.
+// Its tests read the seat's walk, which no read makes where the team's threads own the faces,
+// and are built where `tests::quiet_read` is: a listener that queries, answers and pushes.
 #[cfg(all(
     test,
     feature = "std",
     feature = "threads",
     feature = "udp-listen",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "push",
     not(wz_owners)
 ))]
 pub(crate) fn hold_walk_with(hold: impl FnOnce() + 'static) {
@@ -17124,7 +17129,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test
     /// of the cost of a hold counts. Read under the lock, whose drop reads nothing it changed.
     // Read only by the face-locks form's costs of a round trip (`tests::listen`, `std`), so
-    // compiled where it is.
+    // compiled where it is: a read team's form counts it only beside the driven reader
+    // (`OwnedWork`).
     #[cfg(all(
         test,
         feature = "std",
@@ -17133,7 +17139,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "query",
         feature = "queryable",
         feature = "threads",
-        not(wz_one_lock)
+        not(wz_one_lock),
+        any(not(wz_owners), feature = "driven-reader")
     ))]
     pub(crate) fn due_readings(&self) -> usize {
         self.lock().0.engine.due_readings.get()
