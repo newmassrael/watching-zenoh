@@ -9526,6 +9526,47 @@
       "carry_forward_bullets": [
         "The remaining tables (5.2) go step by step: RL-3, RL-8 type parameters, RL-8 enums, RL-9 rest, RL-4 strings and profiles, RL-5, waker and log, RL-7."
       ]
+    },
+    "Round 6802": {
+      "decision_summary": "The anonymous memory a session takes over the reference (+128 to +164 KiB) is answered by a structural replacement, AO: test-only probes print where each row, column and block of a session's image lies, so each page a measured run touched is named by its row, and the note sets per-role targets beside the reference and orders the steps that leave pages untouched (A6, A7).",
+      "changes_bullets": [
+        "wz-capi-coop, wz-capi-pico tests (cfg(test), #[ignore]): the parts of an on-use session's image by page, where each row of a region's block lies, the block of each session shape by part, where each column of the application rows lies.",
+        "docs/size/steps/listener-face-at-open.md 8.5-8.7: pages to rows, per-role targets with the reference's KiB on the same line, steps A6 (no write of a zero row; the free block's tail word at the area's end) and A7 (index columns first, slots from the first row).",
+        "deploy/size-steps/register/AO.toml: the bodies A6 and A7 delete."
+      ],
+      "verification_bullets": [
+        "The four probes under bx with --ignored: ran=4, ok.",
+        "clippy -D warnings: coop and pico in the twin's form, rc 0.",
+        "Static gates rc 0; fact_owner --entities rc 1 is the workspace baseline and names none of this change.",
+        "No product code changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "A6 and A7 land as their steps are ready; the probe offsets before 0x25000 stay approximate until the twin's WZ_LIMIT environment is read."
+      ]
+    },
+    "Round 6803": {
+      "decision_summary": "ST-7a, step 1 of the open path's structural replacement: an endpoint's text is walked once by config_extent, which keeps no value and returns only what is left, whether it is malformed and what it took, so the readers that needed only those no longer build a whole link config reading; the deepest open stack falls from 10,072 to 9,000 B on the twin.",
+      "changes_bullets": [
+        "wz-session-core: walk_pairs, one body walking a span's pairs, called by read_link_config (which fills values) and config_extent (which keeps none).",
+        "endpoint_extent (dtls included), metadata_malformed, open_source::without_material, group_locator::read_metadata and EndpointView::metadata_unread read the extent alone.",
+        "tests: the_extent_of_a_span_is_what_its_reading_tells (13 spans, two keys, two rules).",
+        "deploy/size-steps/register/ST-7a.toml and the note's deleted bodies."
+      ],
+      "verification_bullets": [
+        "Twin stack (measured, merge base 9224477a524): s1 10,072 to 9,000; endpoint_extent 1,056 to 144; s2 11,752 unchanged.",
+        "size-verdict against the merge base: nostd -16, pdef +0, api +0, ship +80, RAM +0 (a structural step).",
+        "Named tests: session-core locator_grammar, group_locator, endpoint 47 passed; runtime-coop locator_text 29 and 31 (dtls); capi-coop open_source 10.",
+        "wz-capi-coop --all-features --lib and wz-session-core --all-features --lib: no failure outside the known list."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "ST-7b (endpoint checks as a stage before the image is taken), ST-7c (with the st-4c gains), ST-7d (assemble_at split by branch)."
+      ]
     }
   },
   "inventory_entries": {
