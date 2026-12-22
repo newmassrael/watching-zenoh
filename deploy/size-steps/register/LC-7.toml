@@ -22,7 +22,13 @@ owner = "link-pick-1221"
 #   word walk, held_past_first's walk of every row. Kept: face_leg (the place half, also
 #   offer_face_legs's), send_alone, Leg::send_to, SendWait (7b). Tests: the new
 #   a_kept_put_to_one_face_takes_its_place_once_and_walks_no_set; face form `plain_put:: put`
-#   119 passed, group form 147 passed. Ir and the four images: pending (d9, c9).
+#   119 passed, group form 147 passed. Ir a put (d9, lc7a, against f4deaa53ae1 in one run):
+#   1,599.3/1,623.4 -> 1,514.3/1,538.4 (8 B/64 B, -85.0); the layers above 803.5 -> 738.5
+#   (the compared stack 165), judgements 383.9 -> 363.9, encode, locks and socket unchanged.
+#   The put chain's static frames 1,808 -> 1,344 B (legs_unheld and unheld_pass gone;
+#   publish_kept 352 -> 512 B, its 160 B grown are 7b's to delete). Four images: pending (c9).
+#   Out of line on the one-face branch and paid with it: FaceSlots::only 31, chain_sender 29,
+#   the leg's closure 77 (a frame of its own, 128 B).
 #   The send layers d9 read by line (get-lines3, Ir an op, compared stack in wz words): the put
 #   line's send 118 (wz dispatch_network_message_in 150 + push_within 115), append 65 (wz
 #   LinksLent 73 + TxRegion::lend 30 + tx_slot_send 120), encode+socket 53 (wz the write_face
