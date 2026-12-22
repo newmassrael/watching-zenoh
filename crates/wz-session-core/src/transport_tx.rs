@@ -4514,9 +4514,20 @@ fn hold_conduit<R: SessionRuntime, U>(
 }
 
 /// [`hold_conduit`] that waits for no holder: `None`, and `f` not run, where another has it.
-// Built where one of its takers is: `try_with_conduit` (batching or a data send),
-// `room_is_owed` (`wz_chain_to_end`), and the kept chain's two asks, which a data send gates.
-#[cfg(any(feature = "transport-batching", wz_data_send, wz_chain_to_end))]
+// Built where one of its takers is: `try_with_conduit`, `room_is_owed` (`wz_chain_to_end`),
+// and the kept chain's two asks, which only a data send that cuts chains makes.
+#[cfg(any(
+    feature = "transport-batching",
+    wz_link_keeps,
+    wz_chain_to_end,
+    all(
+        feature = "tx-kept-chain",
+        feature = "storage-profile",
+        feature = "session-unicast",
+        feature = "transport-fragmentation",
+        wz_data_send
+    )
+))]
 #[inline(always)]
 fn try_conduit<R: SessionRuntime, U>(
     conduit: &HeldConduit<R>,
@@ -4677,8 +4688,9 @@ impl<R: SessionRuntime> TxConduits<R> {
     }
 
     /// [`Self::with_conduit`] that waits for no holder: `None`, and `f` not run, where another
-    /// holds the conduit now. Its takers are a send of a network message and a batch's drain.
-    #[cfg(any(feature = "transport-batching", wz_data_send))]
+    /// holds the conduit now. Its takers are a batch's drain and the offer of what a link kept
+    /// (`TxRoute::offer_kept`); a send's take is [`Self::take_conduit`].
+    #[cfg(any(feature = "transport-batching", wz_link_keeps))]
     #[inline(always)]
     pub(crate) fn try_with_conduit<U>(
         &self,
