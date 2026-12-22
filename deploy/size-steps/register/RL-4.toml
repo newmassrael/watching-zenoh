@@ -4,6 +4,9 @@ section = "3.4"
 status = "branch"
 branch = "rl8-1222"
 change = "I4918760b00dbc3ae3aaf09f80fbf3e5e07ca9d83"
+# Step 1 at 91ba69986e against the merge base 5c9b22662b: +0 in every image of its own; none of
+# the four builds config-document. Read on the package library, which does (3.4.1).
+measured = ["nostd=+0", "pdef=+0", "api=+0", "ship=+0"]
 families = ["text", "rest"]
 cases = ["*"]
 owner = "one-owner"
