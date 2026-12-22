@@ -6195,7 +6195,7 @@ unsafe impl<'a> wz_capi_coop::session_time::MakeLinks<SessionClockOf> for LinkSo
         // value does at the keys, and never degrades to a session without the protection asked
         // for. An inbound handshake is timed on the session's clock, as the session's own is.
         #[cfg(any(feature = "tls-mbedtls", feature = "transport-link-tls"))]
-        wz_capi_coop::tls::HostTls::from_session_in(
+        wz_capi_coop::tls::HostTls::<crate::coop_host::TcpDial, SessionClockOf>::from_session_in(
             crate::coop_host::tcp_dial(self.policy),
             self.tls,
             self.limits.pico_accept_timeout_ms() as u64,
