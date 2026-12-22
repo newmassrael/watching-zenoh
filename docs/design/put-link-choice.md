@@ -771,9 +771,9 @@ pair, or one `dyn` socket at the write alone), not an adapter around the whole b
 
 - the lender: the group's batch lent from a one-record ring of the same type as the link's
   (`RingLend` over a `TxRegion` the group owns), so the lender is one type and `OwnBatch` goes;
-- the numbers: one type that holds every conduit's (`MulticastTxConduits`' shape), the link's place
-  reading its one conduit's as a group reads the default's, so `ConduitTxSn` and the
-  `TxNumbers` trait go;
+- the numbers: one type, `PlaceSn`, a row for each conduit the place sends on (a link's one, a
+  group's one for each priority it carries), so `ConduitTxSn` and the `TxNumbers` trait go and no
+  link's place holds rows for priorities it does not send on (7c-2, below);
 - the wire: the link's room, admission and loss read from the place's facts (a group answers them as
   the defaults do today), so `PlaceWire` shrinks to the socket half, and `TxWire`'s counting moves
   to the group's socket half.
