@@ -8,8 +8,6 @@ owner = "link-pick-1221"
 # Estimated (note 11, by d9's lines at the LC-4 tip): -35 to -50 Ir a put for 5a, write as
 # push's body in every form; -25 to -30 for 5b, the conduit a value of the face's send place.
 # The bytes are a guess until the completion table of note 8.
-# Its first step pays the bytes LC-4 grew on the put path (+334 B in the DLL): one leg's send
-# for a take's leg and a kept put's, put_written's tail inlined once.
 estimate = [100, 400]
-deletes = ["KeptLeg::send_as and LinkLeg::send_as as two bodies of one leg's send", "TxRoute::write as a symbol, its frame and the FrameEmit, PushOn and Pushed copies across it", "the conduit's own lock in the threads form with reader-never-waits", "TxRoute::push's take match and try loop where the conduit is the send place's", "SenderInside on a unicast route there"]
+deletes = ["TxRoute::write as a symbol, its frame and the FrameEmit, PushOn and Pushed copies across it", "the conduit's own lock in the threads form with reader-never-waits", "TxRoute::push's take match and try loop where the conduit is the send place's", "SenderInside on a unicast route there"]
 after = ["LC-4"]
