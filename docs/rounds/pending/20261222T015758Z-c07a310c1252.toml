@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Red repaid: wz-session-core built with session-unicast and no session-multicast failed group_tx_tests::a_message_its_socket_has_no_room_for_is_congested_and_spends_its_number. Since f4c407c9dcf a route to a group is zero bytes without session-multicast and gives up no room, by design (its own test asserts it), so the test's expectation holds only where groups are sent; it now runs there.
+'''
+changes = '''
+crates/wz-session-core: the congestion test of a group's send is built under session-multicast, the condition every product user of GroupTx turns on.
+'''
+verification = '''
+wz-session-core --features alloc,codec-push,session-unicast,session-multicast group_tx_tests: 14 passed; clippy of that form and of alloc,codec-push,session-unicast: 0; forms 2 of 2. Test code only.
+'''
+carry = '''
+GroupTx still compiles in builds that send no group: binding it to session-multicast is a separate item.
+'''
