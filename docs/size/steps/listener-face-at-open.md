@@ -654,3 +654,38 @@ stays while the slot profile's observer and the tests that lay one hold it, and 
 profile (the ruling's stage 4). Bytes: the same key bytes, moved; no row more, so RAM does not grow.
 Tests: a layout test that the key space's blocks lie past the last row the open writes, and
 `region_pages` in the release build, the head 4 pages to 2, listener and dialler.
+
+### 8.13 The completion condition on pc5, and what each step moves there
+
+The verdict of AO's cells is read on pc5, the measurement host: the peak resident set (VmHWM) of
+wz over the reference product's, the kernel's fault-around at 4,096 B (one page a fault), 30 runs,
+CPUs 6 and 7, at main. **AO is complete when all four roles are at or under 1.0 there.** The pc5
+reading at main, before `AO-pools` and `AO-head`:
+
+| | pub | sub | ping | pong |
+|--|---:|---:|---:|---:|
+| VmHWM, wz / the reference product | 1.046 | 1.006 | 1.041 | 0.986 |
+| over the reference, KiB | about +95 | +12 (2,084 / 2,072) | about +85 | about -29 |
+| `AO-pools`, the process pools 6 pages to 1 | -20 | -20 | -20 | -20 |
+| `AO-head`, the image head 4 pages to 2 | -8 | -8 | -8 | -8 |
+| after both, KiB | about +67 | about -16 | about +57 | about -57 |
+| `AO-block-rows`, `AO-link-page`, `AO-rx-stack` | -8 | -8 | -12 | -8 |
+| after every AO step, KiB | about +59 | about -24 | about +45 | about -65 |
+
+Only sub's figure is in KiB; pub's, ping's and pong's are the ratio's excess times the reference's
+VmHWM, taken as sub's 2,072 KiB until their own are read. The steps move written pages of
+anonymous memory, each one a fault at pc5's fault-around, so each page is 4 KiB of VmHWM: the pools'
+5 pages and the head's 2 are the same in every role, as every role opens one session and its
+process reserves one set of pools (`region_pages`, release: the pools at 1 page, the block at the
+open 8 pages to 6 for the listener and 10 to 8 for the dialler).
+
+By this estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
+ping stay over by about 59 and 45 KiB once every AO step has landed. The stack lane's and the
+reloc-free lane's cells (RELRO 12, `.bss` 4, a 4 KiB mapping and the main thread's stack, 24 to 32
+KiB a role, section 8.11) do not close that gap either. pc6 read pub at 0.985, where its
+fault-around maps 16 pages a fault; at 4,096 B every page of the text a run touches counts alone.
+So the rest of pub's and ping's gap is probably file-backed pages of the text, not anonymous
+memory, but this is not read yet. The next reading pc5 is asked for is the split of each role's
+VmHWM into anonymous and file-backed pages (`/proc/<pid>/smaps_rollup` at the peak) on both
+sides. If the text is the gap, the step that closes it is a cell of the image lanes, the text's
+pages a run touches, not a step of AO. AO's own cells are held to the targets of section 8.11.
