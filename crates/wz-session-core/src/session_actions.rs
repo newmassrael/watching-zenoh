@@ -11723,7 +11723,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 #[cfg(feature = "transport-lowlatency")]
                 lean,
             },
-            crate::transport_tx::FrameEmit {
+            &mut crate::transport_tx::FrameEmit {
                 class: crate::transport_tx::FrameClass::of(wire_reliability),
                 deadline,
                 #[cfg(not(feature = "tx-lend-only"))]

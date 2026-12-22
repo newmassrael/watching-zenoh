@@ -13456,7 +13456,7 @@ mod group_tx_tests {
                     #[cfg(feature = "transport-lowlatency")]
                     lean: false,
                 },
-                FrameEmit {
+                &mut FrameEmit {
                     class: crate::transport_tx::FrameClass::Reliable,
                     deadline: PushDeadline::new(true, &waits()),
                     worst_case_payload: 2,
@@ -13712,7 +13712,7 @@ mod conduit_sender_mark {
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
-            FrameEmit {
+            &mut FrameEmit {
                 class: FrameClass::Reliable,
                 deadline: PushDeadline::new(false, &params().tx_queue),
                 worst_case_payload: 2,
@@ -18085,7 +18085,7 @@ mod ring_lend {
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
-            FrameEmit {
+            &mut FrameEmit {
                 class: crate::transport_tx::FrameClass::of(
                     crate::reliability::Reliability::from_reliable_bool(reliable),
                 ),

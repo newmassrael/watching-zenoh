@@ -1747,13 +1747,14 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     where
         L: BatchLend<W>,
     {
-        let deadline = PushDeadline::new(message.droppable, tx_queue);
+        let mut deadline = PushDeadline::new(message.droppable, tx_queue);
         let ride = self.state.own_ride();
-        self.push_riding(wire, message, body, ride, deadline)
+        self.push_riding(wire, message, body, ride, &mut deadline)
     }
 
-    /// [`Self::push`] riding as its sender decides (`ride`), within the sender's `deadline`: a
-    /// transport whose batch windows are its sessions' and whose senders may hold the link's room.
+    /// [`Self::push`] riding as its sender decides (`ride`), within the sender's `deadline`, which
+    /// the push spends where it lies: a transport whose batch windows are its sessions' and whose
+    /// senders may hold the link's room.
     ///
     /// # Errors
     ///
@@ -1765,7 +1766,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         message: PlaceMessage,
         body: WireWriter<'_>,
         ride: PlaceRide,
-        deadline: PushDeadline,
+        deadline: &mut PushDeadline,
     ) -> Result<PushOutcome, SendWireError>
     where
         L: BatchLend<W>,
@@ -1797,7 +1798,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         message: PlaceMessage,
         body: WireWriter<'_>,
         reserved: bool,
-        deadline: PushDeadline,
+        deadline: &mut PushDeadline,
     ) -> Result<PushOutcome, SendWireError>
     where
         L: BatchLend<W>,
@@ -1837,7 +1838,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             message,
             body,
             ride,
-            PushDeadline::new(message.droppable, &at_once),
+            &mut PushDeadline::new(message.droppable, &at_once),
         )
     }
 }
@@ -1887,7 +1888,7 @@ impl PlaceState {
         message: PlaceMessage,
         body: WireWriter<'_>,
         ride: PlaceRide,
-        mut deadline: PushDeadline,
+        deadline: &mut PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
         self.lost = false;
         let lane = Lane {
@@ -1900,11 +1901,11 @@ impl PlaceState {
         }
         #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
         if KEEPS {
-            if let Some(answer) = self.resume_chain(io, sns, lane, ride, &mut deadline, body) {
+            if let Some(answer) = self.resume_chain(io, sns, lane, ride, deadline, body) {
                 return answer;
             }
         }
-        if !self.room(io, &mut deadline) {
+        if !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
         }
         let reserved = KEEPS && ride.reserved;
@@ -1955,7 +1956,7 @@ impl PlaceState {
             }
             // Nor behind the batch its socket had no room for, given up: the message is not
             // written, as zenoh-pico's is not behind the flush its socket refused.
-            if given_up || !self.room(io, &mut deadline) {
+            if given_up || !self.room(io, deadline) {
                 return Ok(PushOutcome::Congested);
             }
         }
@@ -1965,7 +1966,7 @@ impl PlaceState {
         let room_asked = if ride.in_window || reserved {
             false
         } else {
-            match self.push_whole(io, sns, lane, body, &mut deadline) {
+            match self.push_whole(io, sns, lane, body, deadline) {
                 core::ops::ControlFlow::Break(answer) => return answer,
                 core::ops::ControlFlow::Continue(room_asked) => room_asked,
             }
@@ -1983,7 +1984,7 @@ impl PlaceState {
         let ask = if reserved || room_asked {
             RoomAsk::not_with_bytes(reserved)
         } else {
-            RoomAsk::Within(&mut deadline)
+            RoomAsk::Within(&mut *deadline)
         };
         if let Err(answer) = claim_answer(self.claim(io, lane, kind, ask), io) {
             return answer;
@@ -2011,7 +2012,7 @@ impl PlaceState {
                     self.release(io);
                     return io.fell_short();
                 }
-                self.chain::<KEEPS, _, _>(io, sns, lane, deadline, body)
+                self.chain::<KEEPS, _, _>(io, sns, lane, *deadline, body)
             }
             Err(error) => {
                 self.release(io);
@@ -2205,7 +2206,7 @@ impl PlaceState {
         message: PlaceMessage,
         body: WireWriter<'_>,
         reserved: bool,
-        mut deadline: PushDeadline,
+        deadline: &mut PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
         self.lost = false;
         let lane = Lane {
@@ -2217,18 +2218,18 @@ impl PlaceState {
             self.loss.writes(&message);
         }
         // What the place holds leaves first: a kept batch, then an open one.
-        if !self.room(io, &mut deadline) {
+        if !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
         }
         let may_wait = deadline.ask().wait_us() > 0;
         let given_up = self.send_batch(io, may_wait, false);
-        if given_up || !self.room(io, &mut deadline) {
+        if given_up || !self.room(io, deadline) {
             return Ok(PushOutcome::Congested);
         }
         let ask = if reserved {
             RoomAsk::not_with_bytes(true)
         } else {
-            RoomAsk::Within(&mut deadline)
+            RoomAsk::Within(&mut *deadline)
         };
         if let Err(answer) = claim_answer(self.claim(io, lane, BatchKind::Frame, ask), io) {
             return answer;
@@ -3175,7 +3176,9 @@ mod tests {
     ) -> Result<PushOutcome, SendWireError> {
         let body = body(bytes);
         let deadline = PushDeadline::new(message.droppable, tx_queue);
-        place.push_riding(socket, message, WireWriter::new(&body), ride, deadline)
+        place.push_riding(socket, message, WireWriter::new(&body), ride, &mut {
+            deadline
+        })
     }
 
     /// A ride outside any window, the link's room asked.
@@ -4047,7 +4050,7 @@ mod tests {
                     message(true, droppable),
                     WireWriter::new(&body),
                     ALONE,
-                    deadline
+                    &mut { deadline }
                 ),
                 Ok(PushOutcome::Pushed)
             );
@@ -4081,7 +4084,7 @@ mod tests {
                 message(true, false),
                 WireWriter::new(&long),
                 ALONE,
-                deadline
+                &mut { deadline }
             ),
             Ok(PushOutcome::Congested),
             "kept, the sender's to send again"
@@ -4108,7 +4111,9 @@ mod tests {
         deadline: PushDeadline,
     ) -> Result<PushOutcome, SendWireError> {
         let body = body(bytes);
-        place.push_riding(socket, message, WireWriter::new(&body), ALONE, deadline)
+        place.push_riding(socket, message, WireWriter::new(&body), ALONE, &mut {
+            deadline
+        })
     }
 
     /// A blocking chain whose fragment past its first finds no room is kept for the sender that
@@ -4267,10 +4272,10 @@ mod tests {
                     message(true, true),
                     body,
                     ALONE,
-                    deadline,
+                    &mut { deadline },
                 )
             } else {
-                place.push_riding(&socket, message(true, true), body, ALONE, deadline)
+                place.push_riding(&socket, message(true, true), body, ALONE, &mut { deadline })
             };
             assert_eq!(sent, Ok(PushOutcome::Pushed));
             let asked = socket.asked.borrow().clone();
@@ -4328,7 +4333,7 @@ mod tests {
                 message(true, false),
                 WireWriter::new(&body),
                 ALONE,
-                deadline,
+                &mut { deadline },
             )
         };
         assert_eq!(
@@ -4480,7 +4485,7 @@ mod tests {
                 message(true, false),
                 WireWriter::new(&other),
                 ALONE,
-                PushDeadline::new(false, &conf)
+                &mut PushDeadline::new(false, &conf)
             ),
             Ok(PushOutcome::Congested),
             "CONTROL: a sender that holds no room"
@@ -4495,7 +4500,7 @@ mod tests {
                 message(true, false),
                 WireWriter::new(&other),
                 reserved,
-                PushDeadline::new(false, &conf)
+                &mut PushDeadline::new(false, &conf)
             ),
             Ok(PushOutcome::Pushed),
             "the promised room is not refused"
@@ -4579,7 +4584,7 @@ mod tests {
                     message(true, false),
                     WireWriter::new(&other),
                     ride,
-                    deadline
+                    &mut { deadline }
                 ),
                 Ok(PushOutcome::Congested),
                 "another sender behind the chain: {deadline:?}"
@@ -5065,7 +5070,7 @@ mod tests {
                     message(reliable, !reliable),
                     WireWriter::new(&body),
                     windowed,
-                    deadline
+                    &mut { deadline }
                 ),
                 Ok(PushOutcome::Pushed)
             );
@@ -5156,7 +5161,7 @@ mod tests {
                         message(true, false),
                         WireWriter::new(&body),
                         ride,
-                        deadline
+                        &mut { deadline }
                     ),
                     Ok(PushOutcome::Pushed)
                 );
@@ -5305,7 +5310,9 @@ mod tests {
         ) -> Result<PushOutcome, SendWireError> {
             let body = body(bytes);
             let deadline = PushDeadline::new(message.droppable, &waits(0));
-            place.push_riding(socket, message, WireWriter::new(&body), ride, deadline)
+            place.push_riding(socket, message, WireWriter::new(&body), ride, &mut {
+                deadline
+            })
         }
 
         /// A frame sent whole is written behind its numbered header and handed over in the one
@@ -5538,7 +5545,7 @@ mod tests {
                 message(false, true),
                 WireWriter::new(&body),
                 windowed,
-                deadline
+                &mut { deadline }
             ),
             Ok(PushOutcome::Pushed)
         );
@@ -5610,7 +5617,7 @@ mod tests {
                 message(true, false),
                 WireWriter::new(&body),
                 reserved,
-                PushDeadline::covered(false, &waits(0))
+                &mut PushDeadline::covered(false, &waits(0))
             ),
             Ok(PushOutcome::Pushed)
         );
@@ -6078,7 +6085,7 @@ mod tests {
                 message(true, false),
                 WireWriter::new(&body),
                 reserved,
-                covered
+                &mut { covered }
             ),
             Ok(PushOutcome::Pushed),
             "CONTROL: a chain whose room is held leaves whole"
@@ -6309,7 +6316,7 @@ mod tests {
                 message,
                 WireWriter::new(&body(LONG)),
                 ALONE,
-                deadline,
+                &mut { deadline },
             );
             (pushed, socket.lost.get(), socket.framed_data_lost.get())
         };
@@ -6457,7 +6464,7 @@ mod tests {
                 message,
                 WireWriter::new(&body(LONG)),
                 ALONE,
-                deadline,
+                &mut { deadline },
             );
             assert_eq!(socket.waits.get(), 0, "nothing waited for the socket");
             #[cfg(feature = "link-loss-count")]
