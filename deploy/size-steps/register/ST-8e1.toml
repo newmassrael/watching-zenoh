@@ -1,0 +1,22 @@
+title = "a link's records made where its row keeps them"
+design = "docs/size/steps/open-in-place.md"
+section = "4.1"
+status = "branch"
+branch = "st-8e1"
+change = "I17d4da4ac2dece2c9feec73553fa95d794c231a9"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# The link branch at ST-8b4: place_link_session 3,792, of which dispatch (FaceRecords) 1,672 at
+# three offsets: the value wire_parts answered, WireBuilt's and PlacedWire's moves of it, and the
+# row's RowRecords::Link(dispatch). The records are now written at the row's place: wire_parts
+# writes them at a RecordsPlace the owner lends (RowRecords laid out by its tag, the Link field's
+# place), a refused making drops them there (RecordsWritten), and the row's tag is written once
+# the link is whole (hold_link). About -1,600 on the link branch.
+estimate = [-1600, -1000]
+deletes = [
+    "the records as a value: wire_parts' answer, WireBuilt::dispatch and PlacedWire::dispatch",
+    "the row's write of RowRecords::Link(dispatch), a move of 1,672 B",
+]
+adds = ["RecordsPlace", "RecordsWritten", "RowRecords::link_place", "RowRecords::hold_link", "field_place", "write_tag", "TagLaid"]
+after = ["ST-8d1"]
