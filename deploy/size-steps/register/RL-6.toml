@@ -11,7 +11,9 @@ owner = "one-owner"
 # (wz_capi_coop::engine::owners::PROCESS, 1,440 B in .bss at 34c7acac1c), linked only where cfg
 # wz_owners holds (read-team, concurrent-reads, host): no case of the ledger and not the ship DLL.
 # Step 1 sizes its places by MOST_RECEIVE_OWNERS (0 B at the default 16); step 2 keeps who owns a
-# face in the session's rows alone. The heap pool of the first form was withdrawn (3.8).
+# face in the session's rows alone. The heap pool of the first form was withdrawn (3.8). Step 3
+# (3.8.3, after RL-3) takes off the pool's allocations after the open, against the ruling of
+# 2026-12-19: each a place the build states, made at the open, a growth past it refused there.
 estimate = [384, 1420]
 deletes = [
     "Face",
@@ -23,5 +25,10 @@ deletes = [
     "let_go_of",
     "the set's hold in OwnerPool::give_held",
     "the Slot::faces moves of take_stuck and reclaim",
+    "the register's growth after the open in seat",
+    "the growth of the calls owed after the open in owe_held",
+    "the owner's set boxed after the open in spawn",
+    "the owner's thread start boxed after the open in spawn",
+    "the growth of an owner's entries after the open at a take-in",
 ]
 after = ["RL-1"]

@@ -166,7 +166,8 @@ datagram and a sealed datagram. There the holder keeps the type's rank in the pl
 which it has room for beside the place) and each call is a match over the place's `OneOf` nesting,
 each arm the type's own method, which the compiler calls directly. The table, `SocketOps` and its
 forwarders, and the `dropper` of a type go; `OneSocket` keeps the identity. A type the place
-does not name cannot be held, as today. The scout port's call table is the same shape, one
+does not name is not held: step 1 refuses it at the link's open, and step 3 makes the place state
+its types so that such a hold does not compile. The scout port's call table is the same shape, one
 implementor per build: it is called by its type.
 
 #### 3.3.1 Every socket a place holds, by its rank (RL-3, step 1)
@@ -181,16 +182,49 @@ is that type's own function, called directly, and no table is laid in the image.
 of the nesting holds no socket of is pruned with no rank read; a place that names one type for
 the holder's flow has one arm, as it had one type before. The drop is the same match.
 
-The set of types is now the composer's statement, not only their room: a socket of a type its
-place does not rank is refused where it is held, as one of a type other than the one a stack's
-place names already was. The program's transport holds a joined group's own socket, which its
+The set of types is now the composer's statement, not only their room. A socket of a type its
+place does not rank is not held (`ErasedSocket::hold` answers `None`, the socket dropped there)
+and the link's open answers `LinkOpenError::Unsupported`, with no panic: the place is the build's,
+so no later try can hold it, and `Refused` (worth trying again) would have the session redial a
+link it can never open. Every constructor of a link over a socket answers that `Result`
+(`Opening`, `StreamFlow::over`, `framed`, `with_peer`, `initiator`, `acceptor` and their
+`_in` forms, `link_over`). The program's transport holds a joined group's own socket, which its
 place (`AppSockets`) now names; the stacks' groups are held as their own datagram socket and a
 raw Ethernet group's socket is named by the composer that joins one (`capi-pico`).
 
+Each composer states it in a test (`wz_capi_coop::held_sockets`): the sockets its stacks hold,
+each read off the stack that holds it (`HeldSockets` of `IpLinks` names its datagram socket and
+the streams of its two dials; `tls::dtls::held` and `held_sockets::app` the `dtls/` and the
+program's sockets) or named by the features that compose a family beside them, each have a rank
+in the composer's place. The tests are
+`every_socket_the_builds_links_hold_has_a_rank_in_its_place` (`capi-pico`, `capi-c`, `zenoh`)
+and `every_socket_the_links_hold_has_a_rank_in_their_place` (`capi-coop`, its `dtls/` composer).
+
 Deleted: the holder's table pointer (`ErasedSocket::by`) and its read (`ErasedSocket::table`),
-`Dropper` and `DropOf`, `SideOf` with its `ONE` and `HELD_TABLE`, and the `dropper` of
-`OneSocket`. `SocketOps` stays as the calls a match hands, never laid. The scout port's call table
-is step 2.
+`Dropper` and `DropOf`, `SideOf` with its `ONE` and `HELD_TABLE`, the `dropper` of
+`OneSocket`, and the assert that a held socket's type is ranked. `SocketOps` stays as the calls a
+match hands, never laid. The scout port's call table is step 2.
+
+#### 3.3.2 The scout port, by its type (RL-3, step 2)
+
+The scout port's call table (96 B on the shared library), one implementor per build, called by its
+type as 3.3 states.
+
+#### 3.3.3 A place that states its types (RL-3, step 3)
+
+Step 1 reads a socket's rank at run time (`rank_of` compares `TypeId`s), so a hold of a type
+the place does not name is found at the open. A place of role-ranked types makes it the
+compiler's: each family's stack names the role its socket fills (`Role<R>`, with an associated
+`Socket` and a constant `RANK`), the composer's place implements the roles of the families it
+composes, and a hold is `ErasedSocket::hold::<R>`, its rank the role's constant. A stack whose
+role the place does not implement does not compile. Stable Rust gives no other form: a generic
+`OneOf` membership overlaps (coherence), an index parameter is unconstrained through the generic
+holders (E0207), and `TypeId` is not comparable in a constant.
+
+The replacement is complete only with this step: a hold of a type the place does not name does
+not compile, and step 1's refusal at run time, the `Option` of `hold` and the
+`LinkOpenError::Unsupported` answers of the constructors that carry it, is then a body to delete.
+The composers' tests of step 1 then hold by construction and are deleted with it.
 
 ### 3.4 Names as one text and offsets (RL-4)
 
@@ -365,6 +399,26 @@ owner's share. zenoh-pico keeps one list, its transport's `_peers`
   40 B (three words and a 16 B `WaitOn`) for each owned face, in a `Vec` a place whose first
   growth reserves four. Read from the types, not measured.
 
+#### 3.8.3 No allocation of the pool after the open (RL-6, step 3)
+
+Read off `crates/wz-capi-coop/src/engine/owners.rs` against the owner's ruling of 2026-12-19
+(allocation only at the open), as the BSS lane found them (`docs/size/steps/bss.md` section 7):
+
+- the register of runs grows (`seat`, :1915, `register.push`, :1927, from `give_held`, :1214) at
+  a give of a session's run, after the open for every face accepted or redialed after it;
+- the calls owed grow (`state.owed.push`, :1118, in `owe_held`, :1093) at each call a seat's pass
+  leaves owed;
+- an owner's set is made and boxed (`Box::new(set)`, :1306, in `spawn`, :1286) at the owner's
+  first thread, whenever that owner is first made for a face or a call that came after the open,
+  and kept for the process.
+
+This lane's reading adds two of the same shape, to be confirmed in the step: an owner's thread start
+is boxed at its spawn (:801, :831), and an owner's entries grow at a take-in (`entries.push`,
+:1506, `faces.push`, :1520). The form: each is a place the build states (`MOST_RECEIVE_OWNERS`
+places, as 3.8.1 sized the per-owner arrays), made with the pool, or at the open that first needs
+it, and a growth past it refused at the open rather than made after it. Deleted: the five
+allocations above. Ordered after RL-3 (section 5).
+
 ## 4. What does not change
 
 The C ABI's surface and every door's answers; the static images' tables except as each step
@@ -375,11 +429,12 @@ removes one; the TLS library's own tables; core's `RawWakerVTable`s (`FD_WAKER`,
 ## 5. Order and verdict
 
 Steps land as they are ready, each with its tests green, its measured deltas in its register row,
-and the old path deleted in the step that adds the new one. Order: RL-1, RL-2, RL-9, RL-3, RL-4,
-RL-5, RL-6, RL-8; RL-7 when the generator moves. The coordinator measures the shared library's sections
-at each tip. The replacement is judged when finished: `.data.rel.ro` and `.rela.dyn` of wz's own
-share at zenoh-pico's level, static RAM not grown at any step, no table form kept beside its
-replacement.
+and the old path deleted in the step that adds the new one. Order: RL-1, RL-2, RL-9, RL-3 (steps 1
+and 2), RL-6 step 3, RL-4, RL-5, RL-6, RL-8, RL-3 step 3; RL-7 when the generator moves. The
+coordinator measures the shared library's sections at each tip. The replacement is judged when
+finished: `.data.rel.ro` and `.rela.dyn` of wz's own share at zenoh-pico's level, static RAM not
+grown at any step, no table form kept beside its replacement, a hold of a socket type its place
+does not name not compiling (3.3.3), and no allocation of the pool after the open (3.8.3).
 
 ### 5.1 What the steps left delete, before they start
 
@@ -464,4 +519,8 @@ images measured at its tip and its row written.
   encoding of a constant holds the mark and is never let go to a pool, a pooled encoding's handle is
   never read as a mark, a dropped encoding keeps its constant, the table holds no address (its words
   are the marks), and a schema set on a constant moves it into the pool.
+- RL-3 step 1: `a_socket_of_a_type_its_place_does_not_hold_is_refused_and_dropped` (no holder,
+  the socket dropped once, no panic, in a place of one type and in a composed one),
+  `a_link_over_a_stream_its_place_does_not_hold_is_refused_as_unsupported` (the open answers
+  `Unsupported`; the CONTROL, a place that names it, opens), and each composer's test of 3.3.1.
 - RL-2 and later: named with each step.

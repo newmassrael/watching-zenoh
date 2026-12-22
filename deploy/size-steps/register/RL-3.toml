@@ -13,7 +13,9 @@ cases = ["*"]
 owner = "one-owner"
 # Read on the shared library of pico-api-coop-nostd: the tables of the sockets held in places of
 # two or more types of a flow, 6 of 104 B and 4 of 72 B, and their drops; the scout port's call
-# table (96 B) is step 2.
+# table (96 B) is step 2. Step 1 refuses a hold of a type its place does not rank at the link's
+# open (LinkOpenError::Unsupported, no panic). Step 3, the places of role-ranked types, completes
+# the replacement: such a hold does not compile, and step 1's refusal at run time is deleted.
 estimate = [1000, 1250]
 deletes = [
     "ErasedSocket::by",
@@ -23,5 +25,7 @@ deletes = [
     "SideOf::ONE",
     "SideOf::HELD_TABLE",
     "OneSocket::dropper",
+    "the assert that a held socket's type is ranked",
+    "the run-time refusal of a hold of a type of no rank (step 3)",
 ]
 after = ["RL-1"]
