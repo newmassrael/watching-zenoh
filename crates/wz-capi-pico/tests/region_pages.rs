@@ -257,6 +257,43 @@ fn written_bytes(start: usize, end: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The pages the image head lies on in a pico form at most: its head is 27,296 B
+/// (`docs/size/steps/listener-face-at-open.md`, section 8.5.1).
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+const HEAD_PAGES: usize = 8;
+
+/// The spans of `bytes` that are not zero, each `(first, last)` by offset, two spans fewer than
+/// `gap` zero bytes apart joined: where in the image head the open's writes lie, to be read
+/// against the layout of its fields.
+fn nonzero_spans(bytes: &[u8], gap: usize) -> Vec<(usize, usize)> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (at, _) in bytes.iter().enumerate().filter(|(_, byte)| **byte != 0) {
+        match spans.last_mut() {
+            Some((_, last)) if at - *last <= gap => *last = at,
+            _ => spans.push((at, at)),
+        }
+    }
+    spans
+}
+
+/// The image head's bytes, `HEAD_PAGES` pages from `start` and none past `end`, a page the
+/// process does not hold read as zero and not touched.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+fn head_bytes(start: usize, end: usize) -> Vec<u8> {
+    let head_end = (start + HEAD_PAGES * PAGE).min(end);
+    let present = present_pages(start, head_end);
+    (start..head_end)
+        .map(|at| {
+            if present[(at - start) / PAGE] {
+                // SAFETY: the page is mapped readable and present, and a byte is read whole.
+                unsafe { std::ptr::read_volatile(at as *const u8) }
+            } else {
+                0
+            }
+        })
+        .collect()
+}
+
 /// `written` as `page:bytes` by page index, and the sum of the bytes.
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 fn written_runs(written: &[(usize, usize)]) -> (usize, String) {
@@ -576,6 +613,11 @@ fn report(point: &str, faces: usize, reservation: Option<(usize, usize)>, before
     );
     let (sum, each) = written_runs(&written_bytes(start, end));
     println!("region-pages: written {point} bytes={sum} pages={each}");
+    let spans: Vec<String> = nonzero_spans(&head_bytes(start, end), 16)
+        .iter()
+        .map(|(first, last)| format!("{first}-{last}"))
+        .collect();
+    println!("region-pages: head-spans {point} {}", spans.join(","));
 }
 
 /// A config of `mode` with `endpoint` under `key`.
@@ -903,6 +945,22 @@ fn the_written_pages_are_the_rolled_up_maps_anonymous() {
     let rollup = "00400000-7fff [rollup]\nRss: 900 kB\nPss: 800 kB\nAnonymous:\t  412 kB\n";
     assert_eq!(anonymous_kib(rollup), Some(412));
     assert_eq!(anonymous_kib("Rss: 900 kB\n"), None, "no anonymous line");
+}
+
+/// The bytes not zero are read as spans, two closer than the gap joined. Turned red by a span
+/// that ends past its last byte not zero, or by two spans the gap holds left apart.
+#[test]
+fn the_bytes_not_zero_are_read_as_spans() {
+    let mut bytes = vec![0u8; 64];
+    for at in [3, 4, 10, 40, 63] {
+        bytes[at] = 1;
+    }
+    assert_eq!(nonzero_spans(&bytes, 8), [(3, 10), (40, 40), (63, 63)]);
+    assert_eq!(
+        nonzero_spans(&bytes, 0),
+        [(3, 3), (4, 4), (10, 10), (40, 40), (63, 63)]
+    );
+    assert!(nonzero_spans(&[0; 8], 8).is_empty());
 }
 
 /// The bytes written are summed and listed by page, and a page of none is listed with none.
