@@ -6643,7 +6643,7 @@ register = ["D7-G2"]
 why = "3 field(s) copied by ended"
 
 [[second_form]]
-key = "form:wz-app-schema::transfer_options::Options~wz-capi-pico-ext::transfer_endpoint::zext_transfer_endpoint_options_t"
+key = "form:wz-app-schema::transfer_options::Options~wz-capi-pico-ext::transfer_endpoint::body::zext_transfer_endpoint_options_t"
 count = 2
 bytes = 3629
 linked = { api = 0, client = 0, peer = 0 }
@@ -6651,9 +6651,9 @@ images = []
 allow = "the C ABI struct is the options in the form the extension library exports"
 sites = [
   "crates/wz-app-schema/src/transfer_options.rs:16",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:232",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:191",
 ]
-source = "crates/wz-capi-pico/src/transfer_endpoint.rs"
+source = "crates/wz-capi-pico/src/transfer_endpoint/body.rs"
 register = []
 why = "20 field(s) copied by endpoint_options"
 
@@ -11028,56 +11028,56 @@ register = []
 why = "one list of codes, 3 or more of one name and value, in 2 places"
 
 [[value_table]]
-key = "table:crates/wz-capi-pico/src/transfer_endpoint.rs#ZEXT_TRANSFER"
+key = "table:crates/wz-capi-pico/src/transfer_endpoint/body.rs#ZEXT_TRANSFER"
 count = 2
 bytes = 435
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-app-schema/src/transfer_endpoint/receiving.rs:36",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:137",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:114",
 ]
 source = "crates/wz-app-schema/src/transfer_endpoint/receiving.rs"
 register = []
 why = "one list of codes, 8 or more of one name and value, in 2 places"
 
 [[value_table]]
-key = "table:crates/wz-capi-pico/src/transfer_endpoint.rs#ZEXT_TRANSFER_CLASS"
+key = "table:crates/wz-capi-pico/src/transfer_endpoint/body.rs#ZEXT_TRANSFER_CLASS"
 count = 2
 bytes = 323
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-app-schema/src/transfer_plan.rs:24",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:72",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:49",
 ]
 source = "crates/wz-app-schema/src/transfer_plan.rs"
 register = []
 why = "one list of codes, 7 or more of one name and value, in 2 places"
 
 [[value_table]]
-key = "table:crates/wz-capi-pico/src/transfer_endpoint.rs#ZEXT_TRANSFER_END"
+key = "table:crates/wz-capi-pico/src/transfer_endpoint/body.rs#ZEXT_TRANSFER_END"
 count = 2
 bytes = 463
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-app-schema/src/transfer_endpoint.rs:271",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:113",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:90",
 ]
 source = "crates/wz-app-schema/src/transfer_endpoint.rs"
 register = []
 why = "one list of codes, 9 or more of one name and value, in 2 places"
 
 [[value_table]]
-key = "table:crates/wz-capi-pico/src/transfer_endpoint.rs#ZEXT_TRANSFER_PUT"
+key = "table:crates/wz-capi-pico/src/transfer_endpoint/body.rs#ZEXT_TRANSFER_PUT"
 count = 2
 bytes = 176
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
   "crates/wz-app-schema/src/transfer_endpoint.rs:184",
-  "crates/wz-capi-pico/src/transfer_endpoint.rs:89",
+  "crates/wz-capi-pico/src/transfer_endpoint/body.rs:66",
 ]
 source = "crates/wz-app-schema/src/transfer_endpoint.rs"
 register = []
