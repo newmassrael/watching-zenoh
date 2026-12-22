@@ -9514,11 +9514,7 @@ fn lends_no_link<C: ClockSource + 'static, D: ?Sized + DynSink>(tx: LinkTx<'_, C
 /// another holds it: the question goes unanswered, and nothing may be decided on it.
 #[cfg(all(
     feature = "push",
-    any(
-        feature = "key-wire-forms",
-        feature = "static-key-ids",
-        wz_prepared_puts
-    )
+    any(feature = "key-wire-forms", feature = "static-key-ids")
 ))]
 fn ask_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     wire: &direct::DirectWire<'_, L, C, Abi>,

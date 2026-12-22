@@ -325,7 +325,7 @@ The pdef symbol diff, by the body that owns each line:
 | `kept_head_on`'s closure as `SendTo::send_to` | +141 | LC-4: the head asked of the first link |
 | `OwedSend::send_to` | +177 | not read yet: a callee inlined into it |
 | `Session::put_on_faces` +411, `put_on_links` -69 | +342 | LC-4: the first pass inlined, the kept put asked first |
-| `SendParts::take_moved` +232, `stated_levels` +108, `release` +55, `write_family` +95, `send_reply` +186, `SendParts::of` -167, its drop -55 | +454 | `e6a85c0310c` on the lane's base: the options read only where a write has some |
+| `SendParts::take_moved` +232, `stated_levels` +108, `release` +55, `write_family` +95, `send_reply` +186, `SendParts::of` -167, its drop -55 | +454 | LC's own: `e6a85c0310c`, a step of LC-4 (on `lc4d`, not on main), the options read only where a write has some |
 | `class_budget` +103, `settle_class` -141, `enter_established` +25 | -13 | LC-2/LC-3: the class words |
 | `lend_on` -192, `TxRoute::push` -7, `at_once::send` +7 | -192 | LC-4 |
 
@@ -342,7 +342,7 @@ Steps, each its own landing, each measured on the four images and on Ir:
 
 | step | what | deletes | bytes (pdef) | Ir a put |
 |---|---|---|---:|---:|
-| LC-6a | the head a put's take wrote is kept from that write: the take's leg returns the head `send_put` judged, and no first link is asked again | `kept_head_on`, its closure's `SendTo::send_to`, `SessionLinkActions::kept_head` | -250 to -350 | 0 (once a way) |
+| LC-6a | the head is judged once by the Push's form (`PushParts::kept_head`), the same over every link, and refused where the session's links are made in a namespace: no first link is asked | `kept_head_on`, its closure's `SendTo::send_to`, `SessionLinkActions::kept_head` | -250 to -350 | 0 (once a way) |
 | LC-6b | `put_on_faces` is `put_on_links`'s body in each form | the second frame and the `PutOn`, `droppable` and `remote` passed across it | -80 to -150 | -8 to -15 |
 | LC-6c | a write's options read once, as `SendParts` takes them: `stated_levels` and `release` folded into `take_moved`, `write_family` the one reader | `SendParts::stated_levels`, `SendParts::release` as bodies of their own | -150 to -300 | 0 to -5 |
 | LC-6d | `OwedSend::send_to` read against its base, and what LC-4 inlined into it put back | as read | -100 to -177 | 0 |

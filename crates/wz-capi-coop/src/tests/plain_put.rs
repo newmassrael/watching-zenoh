@@ -1001,8 +1001,8 @@ fn a_bare_put_its_plan_prepared_is_sent_with_nothing_of_the_session_taken() {
 /// A session under a namespace writes no Put from a head it judged once, as the link rewrites the
 /// key of every message the session originates: no take keeps its publisher's bare puts, so each
 /// takes the session, none is sent as prepared, and every one reaches the router. Turned red by a
-/// head kept where the link rewrites its keys (`SessionLinkActions::kept_head`), or by a plan
-/// kept with no head (`Session::keep_plan`).
+/// head kept where the session rewrites its keys, or by a plan kept with no head
+/// (`Session::keep_plan`).
 #[cfg(all(wz_prepared_puts, feature = "routing-namespace"))]
 #[test]
 fn a_namespaced_sessions_bare_puts_are_never_sent_as_prepared() {

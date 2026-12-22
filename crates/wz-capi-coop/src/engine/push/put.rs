@@ -4417,7 +4417,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(wz_prepared_puts)]
         if let Some(filter) = put.filter().and_then(row_of) {
-            let Some(head) = Self::kept_head_on(core, tx, planned, record) else {
+            // Every link of the session writes a plain Put alike, so the head is judged once, by
+            // the Push's form; a session that rewrites the keys it originates writes its Puts from
+            // the owned message and keeps none (`SessionLinkActions::rewrites_originated_keys`).
+            #[cfg(feature = "routing-namespace")]
+            if core
+                .engine
+                .config
+                .link_namespace(&core.engine.namespace)
+                .is_some()
+            {
+                return;
+            }
+            let parts = wz_session_core::session_actions::PushParts {
+                kind: record.body.kind,
+                value: wz_session_core::byte_run::RunRef::of(record.body.payload),
+                meta: &record.body.meta,
+                head: record.body.head,
+            };
+            let Some(head) = parts.kept_head(planned) else {
                 return;
             };
             #[cfg(wz_face_places)]
@@ -4430,33 +4448,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .keep(filter, record.keyexpr, head, record.plain_params(), reached);
             }
         }
-    }
-
-    /// The head the take's put `record` is written from on the session's links, its key named
-    /// `planned`, as a link judges it (`SessionLinkActions::kept_head`): asked of the first link
-    /// up, as every link of a session writes a Push alike, its keys under the session's one
-    /// namespace (`CoopConfig::link_namespace`). `None` where no link is up and lent, and where
-    /// the link writes the put from no head.
-    #[cfg(wz_prepared_puts)]
-    fn kept_head_on(
-        core: &EngineState<L, C, Abi>,
-        tx: LinkTxOf<'_, C, L>,
-        planned: NamedKey<'_>,
-        record: &Publication<'_>,
-    ) -> Option<lent_push::KeptHead> {
-        let parts = wz_session_core::session_actions::PushParts {
-            kind: record.body.kind,
-            value: wz_session_core::byte_run::RunRef::of(record.body.payload),
-            meta: &record.body.meta,
-            head: record.body.head,
-        };
-        let kept = ::core::cell::Cell::new(None);
-        let (_, wire) = core.up_wires_on(Reach::every()).next()?;
-        ask_through(&wire, tx, &|actions: &LinkActions<C, SinkOf<L>>| {
-            kept.set(actions.kept_head(planned, &parts));
-            true
-        })?;
-        kept.get()
     }
 
     /// A put where every face is sent under the session's lock, the faces sharing it as their one
