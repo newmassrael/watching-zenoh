@@ -2723,7 +2723,8 @@ mod tx_half {
     /// since a second thread first held it was made under one lock in common (`crate::lockset`).
     pub(super) struct TxHalf<C: CellFlag> {
         /// Whether a [`TxHold`] of the half stands ([`HELD`]), and whether the ring owed its stream
-        /// a record as the last hold let go ([`OWED`]): the ring is reached only under a hold, so
+        /// a record as the last hold let go ([`OWED`]), and, while a hold stands, whether a step
+        /// under it moved the ring ([`MOVED`]): the ring is reached only under a hold, so
         /// what a let-go read of it stands until the next hold, and a teller of what the link owes
         /// reads it with no hold ([`TxHalf::owed_if_free`]).
         #[cfg(feature = "keeps-rest")]
@@ -2770,6 +2771,11 @@ mod tx_half {
     #[cfg(feature = "keeps-rest")]
     const OWED: u8 = 1 << 1;
 
+    /// A step under the standing hold moved the ring (`TxHold::ring_moves`): its let-go reads what
+    /// the ring owes again (`TxHalf::word`).
+    #[cfg(feature = "keeps-rest")]
+    const MOVED: u8 = 1 << 2;
+
     /// A close whose wait starts at its next turn (`StreamState::close_due_us`).
     pub(super) const CLOSE_UNTIMED: u64 = 0;
 
@@ -2810,23 +2816,25 @@ mod tx_half {
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
             let was = self.word.fetch_or(HELD, Ordering::Acquire);
             // Made only where the take won: a hold made and dropped here would let go of another's.
-            (was & HELD == 0).then(|| TxHold {
-                half: self,
-                owed: was & OWED,
-                moved: core::cell::Cell::new(false),
-            })
+            (was & HELD == 0).then(|| TxHold { half: self })
         }
 
-        /// What the ring owes its stream now, as a hold that changed it lets go ([`OWED`] or none).
-        /// Out of line: every let-go of a hold that moved the ring reads it here, one body for all.
+        /// Let go of the hold the caller has: the word kept with what the ring owes its stream,
+        /// read again where a step under the hold moved the ring ([`MOVED`]), else as the hold
+        /// found it. Under a hold only a try that fails touches the word besides its holder, and
+        /// it adds [`HELD`] alone. Out of line: every let-go is this one body.
         #[cfg(feature = "keeps-rest")]
         #[inline(never)]
-        fn owed_now(&self) -> u8 {
-            if self.region.owes() && !self.region.parked() {
+        fn let_go(&self) {
+            let word = self.word.load(Ordering::Relaxed);
+            let owed = if word & MOVED == 0 {
+                word & OWED
+            } else if self.region.owes() && !self.region.parked() {
                 OWED
             } else {
                 0
-            }
+            };
+            self.word.store(owed, Ordering::Release);
         }
 
         /// Whether the ring owed its stream a record as the last hold of the half let go, read
@@ -2915,13 +2923,6 @@ mod tx_half {
     /// A hold of a link's [`TxHalf`], the one way to its ring. Let go of as it drops.
     pub(super) struct TxHold<'a, C: CellFlag> {
         half: &'a TxHalf<C>,
-        /// What the half's word said the ring owed as this hold took it ([`OWED`] or none).
-        #[cfg(feature = "keeps-rest")]
-        owed: u8,
-        /// Whether a step under this hold may have changed what the ring owes
-        /// ([`TxHold::ring_moves`]): only then does the let-go read the ring again.
-        #[cfg(feature = "keeps-rest")]
-        moved: core::cell::Cell<bool>,
         #[cfg(all(
             debug_assertions,
             feature = "std",
@@ -2940,8 +2941,9 @@ mod tx_half {
         /// The link's ring, for a step that may change what it owes its stream (a publish, a
         /// write, an abort, a park, a discard): the hold's let-go reads the ring again for it.
         pub(super) fn ring_moves(&self) -> &TxRegion<C> {
+            // The holder's own word while it holds: a try beside it adds `HELD` alone.
             #[cfg(feature = "keeps-rest")]
-            self.moved.set(true);
+            self.half.word.store(HELD | MOVED, Ordering::Relaxed);
             &self.half.region
         }
 
@@ -2964,14 +2966,7 @@ mod tx_half {
         // Where no hold is marked, a hold ends as it is let go of and has nothing to undo.
         fn drop(&mut self) {
             #[cfg(feature = "keeps-rest")]
-            {
-                let owed = if self.moved.get() {
-                    self.half.owed_now()
-                } else {
-                    self.owed
-                };
-                self.half.word.store(owed, Ordering::Release);
-            }
+            self.half.let_go();
         }
     }
 }
@@ -8814,8 +8809,8 @@ mod tests {
     /// with no hold of the half: the rest of a frame the stream took part of is owed once its send
     /// let go, owed still past a hold that changed nothing, and owed no more once a service wrote
     /// it and let go. Turned red by a let-go that records nothing of the ring (`TxHold`'s drop),
-    /// whose teller then answers what the hold before it found, by one that forgets what the hold
-    /// found as it took the half (`TxHold::owed`), or by a write that reads the ring by
+    /// whose teller then answers what the hold before it found, by one that forgets what the word
+    /// said as the hold took the half (`TxHalf::let_go`), or by a write that reads the ring by
     /// `TxHold::region` and so leaves the let-go to answer what was owed before it.
     #[cfg(feature = "keeps-rest")]
     #[test]
