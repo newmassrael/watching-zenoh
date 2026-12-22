@@ -10020,6 +10020,25 @@
       "carry_forward_bullets": [
         "S1 lands with SCE's R4 (static/dynamic admission type) and the wz build constant at ChainAdmission::judged; d9 measures four images and get Ir before and after."
       ]
+    },
+    "Round 6828": {
+      "decision_summary": "The receiving-session cell gets one map and one owner. Across all three receive cases, wz pays more than the comparison target and pico for each wake-up, though it wins on batches. The map splits the loss into two axes.\n- The wake-up's fixed cost: the session-turn machinery reads the same facts three times (seat_wait, rows_due_us, row_turn), and the link read copies each byte twice where pico copies once.\n- The declaration table layer: each received declaration makes publish_verdicts_at re-judge every write filter, where pico moves the one interest target it met.\nLanes whose owners are gone (one-read, PC-4) move to this cell's lane. New rows: rxs-L1 (one copy on the link read), rxs-T1 (per-filter counts) and rxs-T2.",
+      "changes_bullets": [
+        "docs/size/steps/rx-session.md: the map, compared with pico line by line, with every share assigned to an owning lane",
+        "deploy/size-steps/register: owners of one-read and PC-4 moved; rows rxs-L1, rxs-T1, rxs-T2 added"
+      ],
+      "verification_bullets": [
+        "size_register_gate --check: rc 0",
+        "forms: the change compiles no Rust source",
+        "nda-scan clean",
+        "documents and register rows only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first structural steps of the receiving-session cell are one-read 4 and 5 (turn), rxs-L1 (link read copy) and rxs-T1 (declaration table walk); each is measured by d9 against the comparison target and pico."
+      ]
     }
   },
   "inventory_entries": {
