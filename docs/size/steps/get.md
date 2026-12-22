@@ -835,8 +835,27 @@ walk of every placed face and its up judgement at each get and each put. The lin
 node judgements stay per up face for a reach that states them, until the steps after S4a keep
 their sets as the table above says. The measured get states none of them.
 
-S4 is complete when a get's op side costs no more than zenoh-pico's in the same run. S1 measured
-it at 11,255 Ir against 10,553 (1.07), so S4 and the steps after it owe that gap.
+S4 is complete when a get's op side costs no more than zenoh-pico's in the same run, and when no
+judged image is larger than at its base. S1 measured the op side at 11,255 Ir against 10,553
+(1.07), so S4 and the steps after it owe that gap.
+
+S1's images, judged on its landing against main: nostd -16, pdef +880, api +1,760, ship +1,736, RAM
+0. The growth is S1's doors, read by symbol:
+
+| image | `order_get` deleted | `get_on_session` | `get_on_querier` | `snapshot_on_session` | the rest |
+|---|---|---|---|---|---|
+| api | -2,686 | +1,886 | +2,065 | +534 | -84 |
+| ship | -2,773 | +1,981 | +2,032 | +568 | -80 |
+| pdef | -2,430 | +1,377 | +1,678 | +382 | -144 |
+
+The rest of each row is `open_session_handle` (-66), the exported `z_*get*` entries (-9 to -25
+each), `issue_order` (-33 to +35) and one ask of the advanced subscriber (+43 to +47). The one
+body for every kind became three doors. Each door got its own inlined copy of the part every kind
+shares: the moves of the closure and the token (`Moved::take`, `Moved::adopt`, `Moved::lend`),
+the refusal of a door (`door_refused`) and the call into the engine (`issue`). That copying is the
++1.7K that S4 owes the images. Each shared part becomes one body out of line, so each door keeps
+only the reading of its own kind. The target is the three doors together at most `order_get`'s
+bytes in each image (api 2,686). This is judged with the finished replacement, beside the op side.
 
 ### 10.3 The executor: a wake runs the row its wait found
 
