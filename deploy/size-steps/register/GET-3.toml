@@ -7,4 +7,3 @@ cases = ["pico-api-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
 # Step 2 of 3 of GET: Layout::vle is the put's as well, so the put is judged with it.
 deletes = ["Layout::vle's out-of-line call for a one-byte value"]
-after = ["GET-1"]

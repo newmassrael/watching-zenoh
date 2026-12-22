@@ -1,8 +1,7 @@
 title = "a get's query starts at its defaults: the door writes each field once"
 design = "docs/size/steps/get.md"
 section = "6"
-status = "branch"
-branch = "get-1222"
+status = "withdrawn"
 change = "If44027278f101ec9708e7f307a188b5906630c70"
 families = ["query"]
 cases = ["pico-api-coop-nostd", "pico-peer-coop"]
@@ -11,4 +10,4 @@ owner = "get-1222"
 # on bytes: the asking side 11,317.3 against zenoh-pico's 10,549.6, its entry 537.0 against 258.0.
 # The replacement is done when the asking side is at or under 10,550 and the answering side at or
 # under 8,878 net, no old body beside a new one, RAM not grown (note section 7).
-deletes = ["get::state_defaults"]
+reason = "measured: a get 11,317.3 to 11,312.3 Ir (-5.0) for api +112 and ship +80 bytes (the defaults' 144-byte image), reverted on its branch"
