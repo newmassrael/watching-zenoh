@@ -46,6 +46,7 @@ generated!(
     tmp_msg_hello,
     tmp_msg_hello_reply,
     tmp_msg_indication,
+    tmp_msg_observations_lost,
     tmp_msg_reset,
     tmp_msg_run_procedure,
     tmp_pics,
