@@ -297,13 +297,13 @@ pub fn row_text_of<'a>(
 fn without_material<'a>(read: &str, config: &str, made: &'a mut LocatorText) -> Option<&'a str> {
     use wz_session_core::bounded::push_text;
     use wz_session_core::locator_grammar::{
-        read_extent, read_link_config, split_byte, PairRule, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
+        config_extent, read_extent, split_byte, PairRule, TLS_MATERIAL_KEYS, TLS_PSK_KEYS,
     };
 
     push_text(made, read_extent(read, config, 0)).ok()?;
     let mut before = "#";
     for pair in split_byte(config, b';') {
-        let material = read_link_config(
+        let material = config_extent(
             pair,
             TLS_MATERIAL_KEYS.and(TLS_PSK_KEYS),
             PairRule::OF_THE_BUILD,
