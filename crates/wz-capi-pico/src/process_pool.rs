@@ -952,6 +952,15 @@ unsafe fn unmark(marks: NonNull<u8>, at: usize) -> bool {
     }
 }
 
+/// The first byte of the marks of `pool`'s slots in `table` ([`mark_bytes`]), laid just before
+/// them, the lead of its class; `None` past the pools or before they are laid.
+fn marks_in(table: &ChunkTable<POOLS>, pool: usize) -> Option<NonNull<u8>> {
+    let start = table.class_start(pool)?;
+    let bytes = mark_bytes(table.capacity(pool));
+    // SAFETY: the plan laid the pool's marks as its lead ([`table_of`]), inside the table.
+    Some(unsafe { start.sub(bytes) })
+}
+
 /// Where the memory of the pools came from, and so what giving them up does with it.
 #[derive(Clone, Copy)]
 enum Origin {
@@ -1170,13 +1179,9 @@ impl Pools {
         }
     }
 
-    /// The first byte of the marks of `pool`'s slots ([`mark_bytes`]), laid just before them, the
-    /// lead of its class in the table; `None` past the pools or before they are laid.
+    /// The first byte of the marks of `pool`'s slots ([`marks_in`]).
     fn marks_of(&self, pool: usize) -> Option<NonNull<u8>> {
-        let start = self.table.class_start(pool)?;
-        let bytes = mark_bytes(self.table.capacity(pool));
-        // SAFETY: the plan laid the pool's marks as its lead ([`table_of`]), inside the table.
-        Some(unsafe { start.sub(bytes) })
+        marks_in(&self.table, pool)
     }
 
     /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
@@ -1322,13 +1327,10 @@ impl Pools {
         }
         // A place of the pools that is no slot's start, or of a slot that is not out, is refused
         // and changes nothing; only a build that counts the slots in use reads the kind.
-        let given = self.table.chunk_at(place).filter(|&(pool, at)| {
+        let given = self.table.give_place(place, |table, pool, at| {
             // SAFETY: slot `at` of the pool these marks are of.
-            self.marks_of(pool)
-                .is_some_and(|marks| unsafe { unmark(marks, at) })
-                && self.table.give_in(pool, at)
+            marks_in(table, pool).is_some_and(|marks| unsafe { unmark(marks, at) })
         });
-        let given = given.map(|(pool, _)| pool);
         #[cfg(not(any(test, feature = "object-pool")))]
         let _ = given;
         #[cfg(any(test, feature = "object-pool"))]

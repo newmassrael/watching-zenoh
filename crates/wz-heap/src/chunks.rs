@@ -491,8 +491,8 @@ impl<const N: usize> ChunkTable<N> {
     }
 
     /// [`Self::take_in`] for a holder that names its chunk by its first byte, of
-    /// [`Self::size`] bytes, and gives it back by it ([`Self::chunk_at`], [`Self::give_in`]):
-    /// the chunk's place among its class's chunks, and the byte.
+    /// [`Self::size`] bytes, and gives it back by it ([`Self::give_place`]): the chunk's place
+    /// among its class's chunks, and the byte.
     pub fn take_place(&mut self, class: usize) -> Option<(usize, NonNull<u8>)> {
         let (at, chunk) = self.pools.get_mut(class)?.take_at()?;
         Some((at as usize, chunk))
@@ -504,21 +504,21 @@ impl<const N: usize> ChunkTable<N> {
         give(&mut self.pools, &self.firsts, id.at())
     }
 
-    /// The class of the chunk whose first byte is `place` and its place among the class's chunks;
-    /// `None` for a place that is no chunk's start. What a holder that keeps a mark of each chunk
-    /// reads before it gives the chunk back ([`Self::give_in`]).
-    pub fn chunk_at(&self, place: NonNull<u8>) -> Option<(usize, usize)> {
+    /// Give back the chunk whose first byte is `place`, where `out` says it is held, asked with
+    /// the table, the chunk's class and its place among the class's chunks: the class, or `None`,
+    /// changing nothing, for a place that is no chunk's start, of which `out` is not asked, for a
+    /// chunk `out` says is free, or one of a class that holds none. The place is found once, for
+    /// a holder that keeps a mark of each chunk ([`Self::class_start`]) as for one that keeps none.
+    pub fn give_place(
+        &mut self,
+        place: NonNull<u8>,
+        out: impl FnOnce(&Self, usize, usize) -> bool,
+    ) -> Option<usize> {
         let (class, at) = find(self.base, self.bytes, &self.pools, &self.order, place)?;
-        Some((class, at as usize))
-    }
-
-    /// Give back chunk `at` of class `class`, which its holder holds: `false`, changing nothing,
-    /// for a class that holds none, or past the classes or their chunks.
-    pub fn give_in(&mut self, class: usize, at: usize) -> bool {
-        let at = u32::try_from(at).unwrap_or(END);
-        self.pools
-            .get_mut(class)
-            .is_some_and(|pool| pool.give_at(at))
+        if !out(self, class, at as usize) {
+            return None;
+        }
+        self.pools.get_mut(class)?.give_at(at).then_some(class)
     }
 
     /// The first byte of class `class`'s chunks, where its lead ends ([`ChunkClass::lead`]);
@@ -873,8 +873,7 @@ mod tests {
     /// Give back the chunk whose first byte is `place` as a holder that keeps no mark of its own:
     /// the class it was of; `None` where the table gives nothing back.
     fn give_place<const N: usize>(table: &mut ChunkTable<N>, place: NonNull<u8>) -> Option<usize> {
-        let (class, at) = table.chunk_at(place)?;
-        table.give_in(class, at).then_some(class)
+        table.give_place(place, |_, _, _| true)
     }
 
     /// The chunk at place `at`.
@@ -1211,12 +1210,13 @@ mod tests {
         );
     }
 
-    /// A chunk found by its first byte names its class and its place among that class's chunks, and
-    /// is given back by them alone; a place inside a chunk names none, and a give of a chunk of a
-    /// class that holds none changes nothing. Turned red by a place read in the wrong class or as
-    /// the wrong chunk of it, or a give that takes back a chunk its class does not hold.
+    /// A chunk given back by its first byte asks its holder whether it is out, by its class and its
+    /// place among that class's chunks, and goes back only where the holder says so; a place
+    /// inside a chunk asks nothing and gives nothing back. Turned red by a place read in the wrong
+    /// class or as the wrong chunk of it, a chunk given back that its holder says is free, or a
+    /// holder asked of a place that is no chunk's start.
     #[test]
-    fn a_chunk_found_by_its_place_is_given_back_by_its_class_and_place() {
+    fn a_chunk_given_back_by_its_place_asks_its_holder_by_its_class_and_place() {
         let mut span = Span::zeroed();
         let base = span.base();
         // SAFETY: the array is aligned, zeroed, holds the span and is used by nothing else.
@@ -1225,16 +1225,29 @@ mod tests {
         let (first, at) = table.take_place(1).expect("a free chunk");
         let (second, next) = table.take_place(1).expect("a free chunk");
         assert_eq!((first, second), (0, 1));
-        assert_eq!(
-            (table.chunk_at(at), table.chunk_at(next)),
-            (Some((1, 0)), Some((1, 1)))
-        );
+        let mut asked = None;
         // SAFETY: inside the first chunk.
-        assert_eq!(table.chunk_at(unsafe { at.add(4) }), None);
-        assert!(!table.give_in(0, 0), "a class that holds none");
-        assert!(!table.give_in(1, 3), "past the class's chunks");
+        let inside = unsafe { at.add(4) };
+        let given = table.give_place(inside, |_, class, place| {
+            asked = Some((class, place));
+            true
+        });
+        assert_eq!((given, asked), (None, None), "no chunk starts there");
+        let given = table.give_place(next, |_, class, place| {
+            asked = Some((class, place));
+            false
+        });
+        assert_eq!(
+            (given, asked),
+            (None, Some((1, 1))),
+            "a chunk its holder says is free"
+        );
         assert_eq!(table.free_in(1), 1, "nothing given back");
-        assert!(table.give_in(1, 0));
+        let given = table.give_place(at, |table, class, place| {
+            asked = Some((class, place));
+            table.class_start(class) == Some(at)
+        });
+        assert_eq!((given, asked), (Some(1), Some((1, 0))));
         assert_eq!(
             table.take_place(1),
             Some((0, at)),
@@ -1287,9 +1300,18 @@ mod tests {
         assert_eq!(table.take_place(1), Some((0, at(8))));
         assert_eq!(table.take_place(2), None);
         for lead in [0, 4, 40, 52] {
-            assert_eq!(table.chunk_at(at(lead)), None, "a lead's byte {lead}");
+            assert_eq!(
+                table.id_of(at(lead)).map(ChunkId::index),
+                None,
+                "a lead's byte {lead}"
+            );
         }
-        assert_eq!(table.chunk_at(at(72)), Some((0, 1)));
+        let mut asked = None;
+        let refused = table.give_place(at(72), |_, class, place| {
+            asked = Some((class, place));
+            false
+        });
+        assert_eq!((refused, asked), (None, Some((0, 1))));
         assert_eq!(
             table.id_of(at(8)).map(ChunkId::index),
             Some(0),
