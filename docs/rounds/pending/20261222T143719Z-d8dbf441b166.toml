@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Land-forms keys a form unit by what a cold build reads. On a fresh build, cargo lists the repository from its root down to each package that has a build script. For a package inside a submodule it also reads .gitmodules. The cargo-read model (lane_graph.loaded) left those reads out. So every form unit read entries it did not declare, got no verdict, and ran again over the whole tree, which held every landing. The model now adds, for each built package with a build script: the package's whole tree, the directory listings from the root down to it, and .gitmodules. The packages come from the lock entries the unit builds, not from a hand-written list.
+'''
+changes = '''
+- scripts/lib/lane_graph.py: loaded(tree, ws, built) adds a build-script package's tree, its ancestor listings and .gitmodules; runs_build_script reads the manifest's build key or build.rs; lock_entry is shared
+- scripts/lib/leg_forms.py: inputs() passes the record's lock lines to loaded; the root listing is spelled "./", as bx spells it
+'''
+verification = '''
+- lane_graph --selftest: 182 cases pass (4 new assertions)
+- leg_forms --selftest: OK
+- forms --judge: the change compiles no Rust source
+- nda-scan clean
+- a real unit (clippy -p wz-capi-coop) now lists ./, crates/, third-party/, .gitmodules, crates/wz-capi-coop/**, crates/wz-runtime-coop/** and third-party/ring/**
+'''
+carry = '''
+Observe that the next land-forms run keeps verdicts on hkl001, now that the units no longer read undeclared entries.
+'''
