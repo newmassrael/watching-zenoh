@@ -13756,7 +13756,7 @@ mod conduit_sender_mark {
                 deadline: PushDeadline::new(false, &params().tx_queue),
                 worst_case_payload: 2,
             },
-            &probe,
+            crate::tx_buf::WireWriter::new(&probe),
         );
         (
             inside.get(),
