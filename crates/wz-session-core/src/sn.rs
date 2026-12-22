@@ -413,7 +413,13 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
         let counts = self.counts.as_ref();
         counts
             .get(Self::row(counts.len(), priority))
-            .map_or(0, |row| row[usize::from(reliable)])
+            .map_or(0, |&[best_effort, reliable_count]| {
+                if reliable {
+                    reliable_count
+                } else {
+                    best_effort
+                }
+            })
     }
 
     /// The number the next frame of `(priority, reliable)` takes, read and not taken.
@@ -428,12 +434,18 @@ impl<T: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized> PlaceSn<T> {
     pub fn mint_on(&mut self, priority: crate::qos::Priority, reliable: bool, ring: Sn) -> Sn {
         let counts = self.counts.as_mut();
         let row = Self::row(counts.len(), priority);
-        counts.get_mut(row).map_or(0, |row| {
-            let count = &mut row[usize::from(reliable)];
-            let sn = *count & ring;
-            *count = count.wrapping_add(1);
-            sn
-        })
+        counts
+            .get_mut(row)
+            .map_or(0, |[best_effort, reliable_count]| {
+                let count = if reliable {
+                    reliable_count
+                } else {
+                    best_effort
+                };
+                let sn = *count & ring;
+                *count = count.wrapping_add(1);
+                sn
+            })
     }
 
     /// Take the number the next frame of `(priority, reliable)` takes, on the ring the sender
