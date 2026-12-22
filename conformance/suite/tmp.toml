@@ -6,38 +6,75 @@
 # channel, which is never the test link's interface (pixit.toml, X-TMP-CHANNEL).
 # crates/wz-conformance-suite defines every field and holds the file to it and to asp.toml.
 #
-# Every message is one CBOR data item (RFC 8949): a map with unsigned integer keys. Key 0 is the
-# message's kind; the other keys are the message's fields. A field of type `params` is a map from
-# the primitive's parameter keys (asp.toml) to their values. On a link that does not keep message
-# boundaries a message is preceded by its length, a 32-bit unsigned integer, big-endian. The
-# encoding is written once more as an SCE codec document of the CBOR format, from which both
-# executors' codecs come; this file is what that document is written from and checked against.
+# The encoding is SCE's CBOR codec (RFC 8949, deterministically encoded), and its codec documents
+# in conformance/suite/tmp/ are generated from this file, asp.toml and pics.toml by
+# crates/wz-conformance-suite, which holds the committed documents to their generation; both
+# executors' codecs and every upper tester's come from them. What the lower tester sends is one
+# CBOR map whose key 0 holds the union of the messages from `lower`, and what the upper tester
+# sends the union of those from `upper`: a map of one entry keyed by the message's name, each
+# hyphen an underscore, whose value is the message's record, a map keyed by its fields' names.
+# A field of type `request` or `indication` holds the union of the request or the indication
+# primitives (asp.toml), keyed by the primitive's id with each hyphen an underscore, each case the
+# record of the primitive's parameters; `procedure` the union of the compound procedures below;
+# `pics` a record of one optional field per PICS item (pics.toml), a boolean for a support item
+# and an unsigned integer for a value item; `result` the number of one of the results below.
+# On a link that does not keep message boundaries a message is preceded by its length, a 32-bit
+# unsigned integer, big-endian (the codec document tmp_stream_frame). A message's `kind` is the
+# number of its case. A name is lower-case words joined by hyphens, none spelled as a word TTCN-3
+# reserves.
+#
+# The bounds of every text, key expression and byte string, and of a whole message, are
+# [limits]. `bytes` holds the largest payload a test purpose carries through the protocol, the
+# 3000 bytes of TP-FRAG-1's sample (TP-BATCH-2 puts 2000), in the 4096 bytes a pico-equal build
+# reassembles (T-FRAG-MAX); `message` is the largest encoding of a message under the other
+# bounds, which the crate computes and holds this number to. A codec refuses a value past its
+# bound by name, on encode and on decode.
 #
 # The rules:
 #   * the lower tester opens with `hello`, and the upper tester answers with `hello-reply`;
 #     until a `hello-reply` that refuses nothing, no other message is sent;
-#   * every `command`, `reset` and `procedure` carries a sequence number, one more than the last;
-#     the upper tester carries out a sequence number at most once and answers it with exactly one
-#     `confirm`, so a command sent twice is answered twice and done once;
+#   * every `command`, `reset` and `run-procedure` carries a sequence number: 1 for the first
+#     after the `hello-reply`, then one more than the last, a `reset` taking a number as a
+#     command does and the numbering going on after it;
+#   * the lower tester sends a `command`, `reset` or `run-procedure` only once the one before it
+#     is confirmed, so the upper tester holds one confirm, the last;
+#   * the upper tester carries out a sequence number at most once and answers it with exactly one
+#     `confirm`: the last number sent again is answered with the last confirm again and not done
+#     again, and any number that is neither that one nor one more than it is answered with the
+#     result `sequence` and not done;
 #   * handles are the upper tester's: it gives one in the confirm of a request that makes an
 #     entity, and the lower tester names the entity by it; a wire identifier is never a handle;
+#     a handle is a number from 1, and no number is given twice after a `hello`, a `reset`
+#     included;
 #   * an `indication` carries the instant the upper tester observed it, by its own monotonic clock
 #     in nanoseconds; the upper tester counts nothing, the executor does;
-#   * `reset` returns every session and every entity of the implementation and leaves it idle.
+#   * `reset` returns every session and every entity of the implementation and leaves it idle;
+#   * a frame that is not one message of the protocol changes nothing: when its sequence number
+#     can be read the upper tester answers that number with the result `malformed`, and
+#     otherwise it closes the TMP connection;
+#   * the upper tester's callbacks only put what they observe in a queue of a fixed size; what
+#     the queue could not hold is counted and sent in an `observations-lost`, and the executor
+#     reads every purpose that observes in the span it covers as inconclusive.
 
 format = "wz-conformance-tmp"
-format_version = 1
-version = 1
+format_version = 2
+version = 2
 encoding = "cbor"
 stream_length_prefix = "u32-be"
+
+[limits]
+text = 255
+keyexpr = 1024
+bytes = 4096
+message = 13731
 
 [[message]]
 name = "hello"
 kind = 1
 from = "lower"
 fields = [
-    { key = 1, name = "tmp-version", type = "uint" },
-    { key = 2, name = "suite", type = "text" },
+    { name = "tmp-version", type = "uint" },
+    { name = "suite", type = "text" },
 ]
 
 [[message]]
@@ -45,12 +82,12 @@ name = "hello-reply"
 kind = 2
 from = "upper"
 fields = [
-    { key = 1, name = "tmp-version", type = "uint" },
-    { key = 2, name = "implementation", type = "text" },
-    { key = 3, name = "abi", type = "text", optional = true },
-    { key = 4, name = "statement-digest", type = "text", optional = true },
-    { key = 5, name = "pics", type = "map", optional = true },
-    { key = 6, name = "refusal", type = "uint", optional = true },
+    { name = "tmp-version", type = "uint" },
+    { name = "implementation", type = "text" },
+    { name = "abi", type = "text", optional = true },
+    { name = "statement-digest", type = "text", optional = true },
+    { name = "pics", type = "pics", optional = true },
+    { name = "refusal", type = "result", optional = true },
 ]
 
 [[message]]
@@ -58,9 +95,8 @@ name = "command"
 kind = 3
 from = "lower"
 fields = [
-    { key = 1, name = "seq", type = "uint" },
-    { key = 2, name = "primitive", type = "uint" },
-    { key = 3, name = "params", type = "params" },
+    { name = "sequence-number", type = "uint" },
+    { name = "request", type = "request" },
 ]
 
 [[message]]
@@ -68,11 +104,11 @@ name = "confirm"
 kind = 4
 from = "upper"
 fields = [
-    { key = 1, name = "seq", type = "uint" },
-    { key = 2, name = "result", type = "uint" },
-    { key = 3, name = "handle", type = "uint", optional = true },
-    { key = 4, name = "detail", type = "text", optional = true },
-    { key = 5, name = "value", type = "bytes", optional = true },
+    { name = "sequence-number", type = "uint" },
+    { name = "result", type = "result" },
+    { name = "handle", type = "uint", optional = true },
+    { name = "detail", type = "text", optional = true },
+    { name = "answer", type = "bytes", optional = true },
 ]
 
 [[message]]
@@ -80,25 +116,34 @@ name = "indication"
 kind = 5
 from = "upper"
 fields = [
-    { key = 1, name = "at-ns", type = "uint" },
-    { key = 2, name = "primitive", type = "uint" },
-    { key = 3, name = "params", type = "params" },
+    { name = "at-ns", type = "uint" },
+    { name = "report", type = "indication" },
 ]
 
 [[message]]
 name = "reset"
 kind = 6
 from = "lower"
-fields = [{ key = 1, name = "seq", type = "uint" }]
+fields = [{ name = "sequence-number", type = "uint" }]
 
 [[message]]
-name = "procedure"
+name = "run-procedure"
 kind = 7
 from = "lower"
 fields = [
-    { key = 1, name = "seq", type = "uint" },
-    { key = 2, name = "procedure", type = "uint" },
-    { key = 3, name = "params", type = "map" },
+    { name = "sequence-number", type = "uint" },
+    { name = "compound", type = "procedure" },
+]
+
+# The observations the upper tester's bounded queue could not hold since the last such message,
+# sent at the instant `at-ns` (the clock of `indication`).
+[[message]]
+name = "observations-lost"
+kind = 8
+from = "upper"
+fields = [
+    { name = "at-ns", type = "uint" },
+    { name = "count", type = "uint" },
 ]
 
 # The results a confirm carries, and the refusals of a hello-reply: one list for every
@@ -124,7 +169,7 @@ summary = "No entity has the handle the command names."
 
 [[result]]
 code = 4
-name = "timeout"
+name = "timed-out"
 summary = "The implementation did not finish the request within its own bound."
 
 [[result]]
@@ -152,15 +197,29 @@ code = 9
 name = "sequence"
 summary = "A sequence number that is not one more than the last, nor one already answered."
 
+[[result]]
+code = 10
+name = "malformed"
+summary = "A frame that is not one message of the protocol, whose sequence number could be read."
+
 # The compound stimuli the upper tester runs locally, because their timing is finer than the
 # protocol's round trip; each is the same in every upper tester and depends on no implementation.
+# periodic-put, so that every upper tester sends the same bytes and the lower tester reads them
+# with one template:
+#   * put number i (0 to count - 1) carries `payload-size` bytes: i as a 64-bit unsigned integer,
+#     big-endian, in the first 8, and zero in the rest;
+#   * a `count` of 0, or a `payload-size` below 8 or above `limits.bytes`, is answered with
+#     `invalid-argument` and nothing is put;
+#   * the one `confirm` follows the last put, handed to the implementation; a put the
+#     implementation refuses ends the procedure there, the confirm carrying its result and the
+#     `detail` its number, and no later put is made.
 [[procedure]]
 code = 1
 name = "periodic-put"
-summary = "Put through a publisher `count` times, one every `period` microseconds, the payload numbered from 0."
+summary = "Put through a publisher `count` times, one every `period-us` microseconds, put i carrying i."
 parameters = [
-    { key = 1, name = "publisher", type = "handle" },
-    { key = 2, name = "count", type = "uint" },
-    { key = 3, name = "period-us", type = "uint" },
-    { key = 4, name = "payload-size", type = "uint" },
+    { name = "publisher", type = "handle" },
+    { name = "count", type = "uint" },
+    { name = "period-us", type = "uint" },
+    { name = "payload-size", type = "uint" },
 ]

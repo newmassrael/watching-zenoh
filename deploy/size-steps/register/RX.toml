@@ -1,0 +1,17 @@
+title = "a walk's run reads on while its link holds input, to a bound, before the reader waits again"
+design = "docs/size/steps/rx-path.md"
+section = "4.1"
+status = "branch"
+branch = "rx-s1"
+change = "I305655548c864a6fb8865a25cda7959ca068fb25"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-1222"
+# Judged on the receiving thread's waits a receive and kernel cycles a message (rx-path.md
+# sections 1 and 5), its bytes recorded per step; step 2 (4.2) is named only on step 1's reading.
+estimate = [-200, 150]
+# Step 1 on 1215a563088 against 6bbdaf8370e: RAM 0; the Windows read tests green. The receiving
+# thread's Ir a message 150.2 -> 147.3 at 8 B and 223.4 -> 205.1 at 64 B (the pass between two
+# frames of a run gone); poll and recvfrom a message unchanged, kernel cycles within noise.
+measured = ["nostd=+0", "pdef=-16", "api=-16", "ship=-48"]
+deletes = ["StreamFlow::holds_whole_unit", "SessionDatagramLink::holds_whole_unit", "LinkBody::holds_whole_unit", "OwnedLink::holds_whole_unit", "PumpRx::holds_whole_unit"]

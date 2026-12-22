@@ -445,7 +445,12 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
         let away =
             publisher_on_set(&engine, "demo/pub/away", slots([AWAY])).expect("declared on its set");
         fence("demo/fence/1");
-        let away_key = u64::from(super::lent_id(away.1));
+        let away_key = declared_id(&engine, "demo/pub/away");
+        assert_eq!(
+            super::lent_id(away.1),
+            0,
+            "the program is lent the key of a publisher on a set as its text alone"
+        );
         assert_ne!(
             away_key, 0,
             "the publisher's key is a declaration of its own"
@@ -463,7 +468,11 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
         let here = publisher_on_set(&engine, "demo/pub/here", slots([DIALLED]))
             .expect("declared on its set");
         fence("demo/fence/2");
-        let here_key = u64::from(super::lent_id(here.1));
+        let here_key = declared_id(&engine, "demo/pub/here");
+        assert_ne!(
+            here_key, 0,
+            "CONTROL: the publisher's key is a declaration of its own"
+        );
         assert!(
             router.seen(|s| s.keyexprs.contains(&here_key)),
             "CONTROL: the key of the publisher on slot 0 is declared to the dial role's face"
@@ -485,6 +494,18 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
             );
         }
     });
+}
+
+/// The id of the session's declaration of `key`, `0` for none: read off the session's tables, as
+/// a row on a set lends its key as the text alone (`admit_key`), the program being free to name
+/// it on a link the set leaves out.
+#[cfg(feature = "link-sets")]
+fn declared_id(engine: &IpEngine, key: &str) -> u64 {
+    engine
+        .keyexpr_declarations()
+        .into_iter()
+        .find(|(_, declared)| declared == key)
+        .map_or(0, |(id, _)| u64::from(id))
 }
 
 /// Declare a client's publisher on `keyexpr`, limited to `links`: its write filter's name and

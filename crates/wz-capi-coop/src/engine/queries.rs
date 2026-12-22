@@ -29,57 +29,20 @@
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
-use wz_session_core::driver_loop::{InPlaceRecord, IterationEvent};
+use wz_session_core::driver_loop::InPlaceRecord;
 use wz_session_core::query::pinned::{PinnedQuery, QueryRoom};
 use wz_session_core::session_tables::PinnedSubscribers;
 
-use super::direct::{RecordActions, RecordsLent};
+use super::direct::{ReadRecords, RecordActions, RecordsLent};
 use super::pinned::{QueryFrom, Walk};
 
 /// What the walk of a peer's query reads of the face it came from, beside the session's tables:
-/// the face and its generation, and the calls that answer through the face's kind (a link's
-/// actions; a group's records answer nothing under the session's lock). The walk is the engine's,
-/// compiled once for every kind of face; only these calls are compiled for each.
-pub(super) trait QueryFace {
-    /// The face the query came from.
-    fn face(&self) -> HeldFace;
-    /// The face's generation, which the query is answered under.
-    fn generation(&self) -> u64;
-    /// Keep the key form of each query `event` carries, so a reply on its key mirrors it.
-    fn keep_query_keys(&self, event: &IterationEvent<'_, '_>);
+/// the face and its generation (the records' fields), and the calls that answer through the face's
+/// kind (a link's actions; a group's records answer nothing under the session's lock). The records
+/// are the read's one type (`direct::ReadRecords`), so the walk is one body for every kind of face.
+impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     /// The walk of the query `rid` owes its Final, of `qos`, and lets go of it.
-    fn owe_query_final(
-        &self,
-        rid: wz_session_core::wire_id::RequestId,
-        qos: wz_session_core::sample::QosLevel,
-    );
-    /// Hold the replies the face sends until [`Self::release_answers`], and say whether this call
-    /// raised the hold.
-    fn hold_answers(&self) -> bool;
-    /// Let go of the hold [`Self::hold_answers`] raised, when `raised`, and send what it held.
-    #[cfg(not(wz_holds_in_call))]
-    fn release_answers(&self, raised: bool);
-    /// Leave `to`, the Final of the Request the step refused for want of a row, on the reader's
-    /// stack, for the face's mark to keep once the session's lock is let go of
-    /// (`DirectSink::keep_refused`).
-    #[cfg(feature = "queryable")]
-    fn leave_refused(&self, to: wz_session_core::query_plane::UnsentFinal);
-}
-
-impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Abi> {
-    fn face(&self) -> HeldFace {
-        self.face
-    }
-
-    fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    fn keep_query_keys(&self, event: &IterationEvent<'_, '_>) {
-        self.note_requests(event);
-    }
-
-    fn owe_query_final(
+    pub(super) fn owe_query_final(
         &self,
         rid: wz_session_core::wire_id::RequestId,
         qos: wz_session_core::sample::QosLevel,
@@ -100,21 +63,26 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
         let _ = left;
     }
 
-    fn hold_answers(&self) -> bool {
+    /// Hold the replies the face sends until [`Self::release_answers`], and say whether this call
+    /// raised the hold.
+    pub(super) fn hold_answers(&self) -> bool {
         self.answer
             .sink()
             .is_some_and(wz_session_core::response_sink::ResponseSink::hold_replies)
     }
 
+    /// Let go of the hold [`Self::hold_answers`] raised, when `raised`, and send what it held.
     #[cfg(not(wz_holds_in_call))]
-    fn release_answers(&self, raised: bool) {
+    pub(super) fn release_answers(&self, raised: bool) {
         if let Some(sink) = self.answer.sink() {
             wz_session_core::response_sink::ResponseSink::release_replies(sink, raised);
         }
     }
 
-    #[cfg(feature = "queryable")]
-    fn leave_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
+    /// Leave `to`, the Final of the Request the step refused for want of a row, on the reader's
+    /// stack, for the face's mark to keep once the session's lock is let go of
+    /// (`DirectSink::keep_refused`).
+    pub(super) fn leave_refused(&self, to: wz_session_core::query_plane::UnsentFinal) {
         self.refused.set(Some(to));
     }
 }
@@ -123,20 +91,27 @@ impl<X: RecordActions, Abi: EngineCallbacks> QueryFace for RecordsLent<'_, X, Ab
 /// dispatch refused for want of a row kept beside them, and the QoS its Final carries, for the
 /// engine to answer once the dispatch is over (`Session::answer_refused`). A Request its dispatch
 /// leaves owing ends there, as a walk's query ends at the walk's end
-/// (`QueryFace::owe_query_final`): nothing of it was handed to a queryable, so no reply of it waits
+/// (`RecordsLent::owe_query_final`): nothing of it was handed to a queryable, so no reply of it waits
 /// for the Final, and no later record or event of the face looks for it.
-pub(super) struct Arriving<'a, Abi: EngineCallbacks> {
+pub(super) struct Arriving<
+    'a,
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+> {
     plane: &'a QueryPlane<Abi>,
-    records: &'a dyn QueryFace,
+    records: &'a ReadRecords<'a, L, C, Abi>,
     refused: Option<(
         wz_session_core::wire_id::RequestId,
         wz_session_core::sample::QosLevel,
     )>,
 }
 
-impl<'a, Abi: EngineCallbacks> Arriving<'a, Abi> {
+impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Arriving<'a, L, C, Abi>
+{
     /// The queries the face `records` reads, as the session's plane `plane` keeps them.
-    pub(super) fn of(plane: &'a QueryPlane<Abi>, records: &'a dyn QueryFace) -> Self {
+    pub(super) fn of(plane: &'a QueryPlane<Abi>, records: &'a ReadRecords<'a, L, C, Abi>) -> Self {
         Self {
             plane,
             records,
@@ -145,9 +120,11 @@ impl<'a, Abi: EngineCallbacks> Arriving<'a, Abi> {
     }
 }
 
-impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriving<'_, Abi> {
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    wz_session_core::reply_stage::RequestFinals for Arriving<'_, L, C, Abi>
+{
     fn arrive(&mut self, rid: wz_session_core::wire_id::RequestId) -> bool {
-        let (generation, at) = (self.records.generation(), self.records.face().at());
+        let (generation, at) = (self.records.generation, self.records.face.at());
         self.plane
             .with_holds(|holds| holds.arrive(generation, rid, at))
     }
@@ -158,7 +135,7 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
         accept: Option<wz_session_core::reply_acceptance::ReplyKeyExpr>,
         qos: wz_session_core::sample::QosLevel,
     ) -> bool {
-        let (generation, at) = (self.records.generation(), self.records.face().at());
+        let (generation, at) = (self.records.generation, self.records.face.at());
         // Every reply to the query, from any thread, is built from what its row keeps
         // (`Session::reply_query`).
         self.plane.with_holds(|holds| {
@@ -179,12 +156,12 @@ impl<Abi: EngineCallbacks> wz_session_core::reply_stage::RequestFinals for Arriv
     }
 
     fn close(&mut self, rid: wz_session_core::wire_id::RequestId) {
-        let generation = self.records.generation();
+        let generation = self.records.generation;
         self.plane.with_holds(|holds| holds.close(generation, rid));
     }
 
     fn forget(&mut self, rid: wz_session_core::wire_id::RequestId) {
-        let generation = self.records.generation();
+        let generation = self.records.generation;
         self.plane.with_holds(|holds| holds.forget(generation, rid));
         self.records
             .owe_query_final(rid, wz_session_core::sample::QosLevel::DEFAULT);
@@ -212,15 +189,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// of, has the mark of the face it came by keep it with what the reader owes the face's link
     /// (`DirectSink::keep_refused`). Elsewhere it is sent as a Final no row holds is,
     /// at once.
-    pub(super) fn answer_refused(&self, records: &dyn QueryFace, arriving: &Arriving<'_, Abi>) {
+    pub(super) fn answer_refused(
+        &self,
+        records: &ReadRecords<'_, L, C, Abi>,
+        arriving: &Arriving<'_, L, C, Abi>,
+    ) {
         let Some((rid, qos)) = arriving.refused else {
             return;
         };
         let qos = self.wire_dialect.final_qos(qos);
         let to = wz_session_core::query_plane::UnsentFinal::of(
-            records.generation(),
+            records.generation,
             rid,
-            records.face().at(),
+            records.face.at(),
             qos,
         );
         records.leave_refused(to);
@@ -232,7 +213,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_projected_query(
         &self,
         held: LiveCore<'_, L, C, Abi>,
-        records: &dyn QueryFace,
+        records: &ReadRecords<'_, L, C, Abi>,
         record: &InPlaceRecord<'_, '_>,
     ) {
         if let Some(request) = wz_session_core::query::pinned::project_request(record) {
@@ -249,13 +230,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_owned_query(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        records: &dyn QueryFace,
+        records: &ReadRecords<'_, L, C, Abi>,
         request: &wz_session_core::wire::RequestOwned,
     ) {
         let mut room = QueryRoom::default();
         let mut hand = held.0.hand();
         let mut arriving = Arriving::of(&self.plane, records);
-        let mut pinned = hand.pin_owned_query(records.face(), request, &mut room, &mut arriving);
+        let mut pinned = hand.pin_owned_query(records.face, request, &mut room, &mut arriving);
         let Some(query) = &mut pinned else {
             self.answer_refused(records, &arriving);
             return;
@@ -270,7 +251,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand `query`, which `from` says where it came from, to the queryable `call` was begun for
     /// ([`Self::ask_queryable`]). The call holds nothing of the query: its dispatch holds the
-    /// query's Final until every call of it returned (`QueryFace::owe_query_final`), so a call's end
+    /// query's Final until every call of it returned (`RecordsLent::owe_query_final`), so a call's end
     /// sends none. What a reply of the call may leave, from this thread or another, is the hold on
     /// the link's replies, which another thread's turn kept the walk from raising
     /// ([`Self::hand_query`]), marked in the query's row while the call runs
@@ -326,13 +307,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn hand_query(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        records: &dyn QueryFace,
+        records: &ReadRecords<'_, L, C, Abi>,
         query: &mut PinnedQuery<'_>,
     ) {
         let from = QueryFrom {
-            generation: records.generation(),
+            generation: records.generation,
             #[cfg(feature = "link-peer")]
-            link_peer: link_peer_of(&held.0.faces, records.face()),
+            link_peer: link_peer_of(&held.0.faces, records.face),
         };
         // What each reply to the query is built from is in its row since it arrived
         // (`Arriving::arrive_asked`).
