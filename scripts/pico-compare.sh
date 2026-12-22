@@ -3321,6 +3321,21 @@ opprofile_stages() {
     done
 }
 
+# opprofile_peer_stages <base> <count> <run>: the line of the queryable a get asks, per query it answered in its window,
+# cut into the stages of the rules of get-peer in scripts/host-bench/op_stages.tsv (op_stages.py read --role peer),
+# into report.txt and <run>/stages-get-peer.tsv; read from the windows opprofile_trial left of both arms, as
+# opprofile_peer reads its line from them. A reading aid as the op role's stages are: it changes no exit status.
+opprofile_peer_stages() {
+    local base="$1" count="$2" run="$3" table="$root/scripts/host-bench/op_stages.tsv" rc=0
+    grep -q "^get-peer"$'\t' "$table" || return 0
+    python3 -I "$root/scripts/host-bench/op_stages.py" read --run "$run" --op get --role peer --base "$base" \
+        --count "$count" --arms "${OPPROF_ARMS[0]},${OPPROF_ARMS[1]}" --tsv "$run/stages-get-peer.tsv" \
+        >"$run/stages.txt" 2>&1 || rc=$?
+    [ "$rc" = 0 ] || echo "  op=get-peer stages: op_stages.py exit $rc (1: functions no row of $table names, listed above; 2: refused)" >>"$run/stages.txt"
+    tee -a "$run/report.txt" <"$run/stages.txt"
+    rm -f "$run/stages.txt"
+}
+
 # opprofile_summary <per-op.tsv>: each operation's instructions for P (B in a pair) and W, W over it, and net: for the op role
 # its figure less the paced loop's (op=none, of the same arm), or the figure itself for an operation that runs no
 # loop (declare-recv), for the peer role the larger run past the idle run.
@@ -3468,8 +3483,11 @@ opprofile() {
             tee -a "$run/report.txt" <"$run/arm.txt"
             rm -f "$run/arm.txt"
         done
-        # The stages are the op role's, which a get over a group has none of.
+        # The stages are the op role's, which a get over a group has none of; a get's peer has its own.
         opprofile_queryable_alone "$op" || opprofile_stages "$op" "$base" "$count" "$run"
+        if [ "$op" = get ]; then
+            opprofile_peer_stages "$base" "$count" "$run"
+        fi
     done
     opprofile_summary "$run/per-op.tsv" | tee -a "$run/report.txt"
     echo "pico-compare: opprofile run $run (report.txt, record.txt, per-op.tsv, waits.tsv, each run's files)"
