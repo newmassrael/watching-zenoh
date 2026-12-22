@@ -12272,7 +12272,8 @@ mod unicast_transport {
         feature = "codec-frame",
         feature = "codec-push",
         feature = "rx-push",
-        feature = "codec-request"
+        feature = "codec-request",
+        feature = "rx-request"
     ))]
     #[test]
     fn a_request_handed_apart_is_lent_after_its_walk_and_the_walk_goes_on() {
