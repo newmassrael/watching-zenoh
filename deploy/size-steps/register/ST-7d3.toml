@@ -1,0 +1,22 @@
+title = "a plan's refusals written where met, entity rows judged once"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7d"
+change = "I3d6bc75cd0c3be3cdde928d4b65be93f0f16ab54"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Step 3 of ST-7d, on the plan's branch (7,320 B at 18cf09001c5: from_config 304, lay_out 512,
+# entity_rows 176). d9's reading: lay_out held a 32 B ArenaRefused for each of eight refusal
+# sites, the copy handed to the out-of-line refuse; refuse is now written inline into the plan.
+# The open's walk no longer judges the entity rows abi_rows judged first, so entity_rows' frame
+# is off the walk's on the open's path. -224 to -400 B estimated on that branch.
+estimate = [-400, 0]
+deletes = [
+    "lay_out's eight ArenaRefused copies handed to the out-of-line refuse",
+    "the open's second judgement of the entity rows, under the walk's frame",
+    "refuse's out-of-line body",
+]
+adds = ["ArenaPlan::lay_out_judged"]
+after = ["ST-7d2"]
