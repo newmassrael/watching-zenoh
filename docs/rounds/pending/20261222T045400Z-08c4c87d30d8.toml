@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The conformance suite's upper tester serves the lower tester over one connection: an executor answers each test management frame, indicates what a held entity sees, answers a malformed frame and counts lost observations, and a C program of the pico API drives it; the program compiles in the crate's tests and the images are unchanged.
+'''
+changes = '''
+- wz-conformance-ut executor: no indication for an entity no longer held; unreadable (malformed with a readable number), lost (after a hello, when above 0) and close (releases every entity, queued queries included).
+- wz-conformance-ut-c: serve.rs and wzut_serve (one TCP connection, a 2 ms read poll); c/ut_pico.c, the pico API program; a get's state is owned by its closure alone and freed where the closure drops (pico's z_get contract, api.c and primitives.c read).
+- pico_program.rs compiles ut_pico.c in cargo test against the rendered config.h in the default and the coop forms, the way wz-capi-pico's C tests do; no new job or leg.
+- The TMP codecs regenerated with the observations-lost unit; deploy/crate_layers.toml gives the C upper tester's library its form and peer.
+'''
+verification = '''
+- wz-conformance-ut-c --lib 25 passed (adapter, observer, frame, serve, pico_program); wz-conformance-ut executor and handle ran=34 pass; clippy rc 0.
+- crate_layer --check, upstream census, no-allocator population, SPDX --check: rc 0.
+- size-verdict: nostd, pdef, api, ship +0, RAM +0; forms: 5 compile.
+'''
+carry = '''
+- Linking ut_pico.c against the library under test and running it against the lower tester is the next step (CF-2 S5).
+'''
