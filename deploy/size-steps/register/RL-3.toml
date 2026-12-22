@@ -4,11 +4,10 @@ section = "3.3"
 status = "branch"
 branch = "rl3-1222"
 change = "Ia03143464f621e460a4b23c5d8569421f17893bd"
-# Step 1 at f7f914efeb against 9224477a52, which holds neither RL-8 nor RL-4's first step: nostd
-# +24, pdef -410, api -426, ship -572; RAM +0 in every image. Less RL-8's own measured (nostd +0,
-# pdef -386, api -354, ship -476) and RL-4's (+0), below. The nostd growth is the drop of a link's
-# socket, a match of two arms where it was one call through the kept drop.
-measured = ["nostd=+24", "pdef=-24", "api=-72", "ship=-96"]
+# Step 1 at bb4fae7900 against the merge base 1c3666a103: its own, RAM +0 in every image. The
+# nostd growth is the drop of a link's socket, a match of two arms where it was one call through
+# the kept drop; the shipped library's tables are read on its twin.
+measured = ["nostd=+24", "pdef=-24", "api=-72", "ship=-80"]
 families = ["links", "rest"]
 cases = ["*"]
 owner = "one-owner"
