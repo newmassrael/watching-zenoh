@@ -297,13 +297,13 @@ impl Clone for NoLinkSink {
 /// went (the pump in `drop_pump`, the wire's facts before the parts' hold of this cell), which a
 /// debug build checks at each read of a reference.
 #[cfg(not(feature = "session-slot"))]
-pub struct RowCell<D: ?Sized + DynSink, N: CountKind, W: WordCell> {
+pub struct FaceLinkCell<D: ?Sized + DynSink, N: CountKind, W: WordCell> {
     place: RowPlace<D, W>,
     cell: CellOwner<D, N>,
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> RowCell<D, N, W> {
+impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> FaceLinkCell<D, N, W> {
     /// The cell `cell`, whose link the row's handle `place` names, kept by the face.
     pub fn new(place: RowPlace<D, W>, cell: CellOwner<D, N>) -> Self {
         Self { place, cell }
@@ -321,7 +321,7 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> RowCell<D, N, W> {
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> Drop for RowCell<D, N, W> {
+impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> Drop for FaceLinkCell<D, N, W> {
     fn drop(&mut self) {
         // The gate moves off the link before its cell lets the bytes go; a gate already moved on
         // (the link retired, or the next placed) is left as it is.
@@ -329,7 +329,7 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> Drop for RowCell<D, N, W> {
     }
 }
 
-/// A link's owner with its gate's place on it ([`RowCell`]), and what keeps the table its gate
+/// A link's owner with its gate's place on it ([`FaceLinkCell`]), and what keeps the table its gate
 /// lies in (`G`) where that table is not one that outlives the hold: a count on a runtime's gate
 /// table ([`crate::gates`]) for a link a holder places in a row of its own, or the owner of a held
 /// session's actions, whose cell keeps such a count. Either way the gate stays where the owner's
@@ -337,7 +337,7 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell> Drop for RowCell<D, N, W> {
 /// keeps the table.
 #[cfg(not(feature = "session-slot"))]
 pub struct GatedHold<D: ?Sized + DynSink, N: CountKind, W: WordCell, G = crate::gates::GatesRef> {
-    row: RowCell<D, N, W>,
+    row: FaceLinkCell<D, N, W>,
     /// Held for its drop alone: it keeps the gate's table until `row`'s retire has found the gate.
     _gate: Option<G>,
 }
@@ -350,7 +350,7 @@ impl<D: ?Sized + DynSink, N: CountKind, W: WordCell, G> GatedHold<D, N, W, G> {
     /// # Safety
     /// `gate`, where given, keeps the gate `row`'s place names where it lies until it is dropped;
     /// where `None`, that gate stays where it lies until the hold is dropped.
-    pub unsafe fn new(row: RowCell<D, N, W>, gate: Option<G>) -> Self {
+    pub unsafe fn new(row: FaceLinkCell<D, N, W>, gate: Option<G>) -> Self {
         Self { row, _gate: gate }
     }
 
@@ -1848,7 +1848,7 @@ mod link_place_tests {
     }
 
     /// The face's cell of a row's link retires the row's gate as it goes, before the bytes do, and
-    /// leaves a gate that holds the next link alone. Turned red by a `RowCell` drop that leaves
+    /// leaves a gate that holds the next link alone. Turned red by a `FaceLinkCell` drop that leaves
     /// the gate live on bytes let go of, or that retires a later link.
     #[test]
     fn a_row_cell_retires_its_own_link_as_it_goes() {
@@ -1863,9 +1863,9 @@ mod link_place_tests {
 
         let gate: RowGate<RowWord> = RowGate::empty();
         let first = owned();
-        // SAFETY: the gate lies here for the whole test; the cell is let go of by its `RowCell`,
+        // SAFETY: the gate lies here for the whole test; the cell is let go of by its `FaceLinkCell`,
         // whose drop retires the gate first.
-        let first = RowCell::new(unsafe { gate.place(NonNull::from(&*first)) }, first);
+        let first = FaceLinkCell::new(unsafe { gate.place(NonNull::from(&*first)) }, first);
         let stale = first.place();
         assert!(stale
             .resolve()
@@ -1876,9 +1876,9 @@ mod link_place_tests {
         let next = owned();
         let after = owned();
         // SAFETY: as above.
-        let next = RowCell::new(unsafe { gate.place(NonNull::from(&*next)) }, next);
+        let next = FaceLinkCell::new(unsafe { gate.place(NonNull::from(&*next)) }, next);
         // SAFETY: as above; placing `after` moves the gate off `next`.
-        let after = RowCell::new(unsafe { gate.place(NonNull::from(&*after)) }, after);
+        let after = FaceLinkCell::new(unsafe { gate.place(NonNull::from(&*after)) }, after);
         drop(next);
         assert!(
             after.place().resolve().is_some(),
@@ -1926,7 +1926,7 @@ mod link_place_tests {
         // SAFETY: the gate lies here for the whole test; the link is let go of by its owner, which
         // the row's cell holds and whose drop retires the gate first.
         let row = unsafe { gate.place(NonNull::from(&*owner)) };
-        let held = RowCell::new(row, owner);
+        let held = FaceLinkCell::new(row, owner);
         assert!(
             row.resolve().is_some() && CellRef::owner_lives(&pump),
             "CONTROL: the link is placed and owned"

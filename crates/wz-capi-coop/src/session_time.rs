@@ -39,7 +39,7 @@ pub type TimeBaseHold = wz_node_time::time_base::TimeBaseHold;
 /// What [`TimedLinks::time_base`] holds in a build without `time-base`: no program supplies a
 /// time base, so the type has no value and an open hands `None`, the same text in either build.
 #[cfg(not(feature = "time-base"))]
-pub enum TimeBaseHold {}
+pub type TimeBaseHold = core::convert::Infallible;
 
 /// What makes the links of a session over the clock its timers read, in two steps: every part of
 /// them that may be refused first ([`Self::parts`]), then the links of those parts, which nothing
