@@ -12,6 +12,9 @@ owner = "stack-paths-1221"
 # sites, the copy handed to the out-of-line refuse; refuse is now written inline into the plan.
 # The open's walk no longer judges the entity rows abi_rows judged first, so entity_rows' frame
 # is off the walk's on the open's path. -224 to -400 B estimated on that branch.
+# Measured by d9 at 9522f63bf77: lay_out 512 to lay_out_judged 384, the plan's branch -128
+# only; lay_out_judged 2,444 to 2,616 B of .text (+172), refuse inlined at its sites. To be read
+# again by d9 (the slots left in lay_out_judged's frame) before refuse is kept inline.
 estimate = [-400, 0]
 deletes = [
     "lay_out's eight ArenaRefused copies handed to the out-of-line refuse",
