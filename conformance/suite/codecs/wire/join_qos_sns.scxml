@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The eight pairs of next sequence numbers of a Join's QoS extension, priorities 0 to 7 in order
+  (B-JOIN-3).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="join_qos_sns">
+  <sce:import src="priority_sn.scxml" kind="codec" as="priority_sn"/>
+  <datamodel>
+    <sce:embed id="p0" type="priority_sn" sce:byte="0"/>
+    <sce:embed id="p1" type="priority_sn" sce:byte="1"/>
+    <sce:embed id="p2" type="priority_sn" sce:byte="2"/>
+    <sce:embed id="p3" type="priority_sn" sce:byte="3"/>
+    <sce:embed id="p4" type="priority_sn" sce:byte="4"/>
+    <sce:embed id="p5" type="priority_sn" sce:byte="5"/>
+    <sce:embed id="p6" type="priority_sn" sce:byte="6"/>
+    <sce:embed id="p7" type="priority_sn" sce:byte="7"/>
+  </datamodel>
+</scxml>

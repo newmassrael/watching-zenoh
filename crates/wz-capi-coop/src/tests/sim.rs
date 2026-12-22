@@ -5122,6 +5122,14 @@ impl HandedSession {
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
         &self.engine
     }
+
+    /// Turn the session no more for the rest of the test, its links and its ports held: a node
+    /// that reads nothing more, as a host whose program stopped reading, so a dial of its port is
+    /// taken by its backlog and the dialler's InitSyn is never answered. Closed when let go of.
+    #[cfg(all(feature = "push", feature = "gossip"))]
+    pub(super) fn stand_still(&mut self) {
+        drop(self.turned.take());
+    }
 }
 
 #[cfg(any(

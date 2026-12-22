@@ -1,0 +1,8 @@
+title = "a reply's responder and a lent read are read once, where the document keeps them"
+design = "docs/size/steps/get.md"
+section = "6"
+status = "withdrawn"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
+reason = "handed to the receive-decode lane (section 10.5): its bodies are that lane's decoder's to delete"

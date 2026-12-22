@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Query (B-QUERY-1): the consolidation when C is set, the parameters when P is set, and the
+  extensions. A consolidation of another value than the four is read as it is.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="query">
+  <sce:import src="ext_entry.scxml" kind="codec" as="ext_entry"/>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="mid" bit="0" width="5" fixed="0x03"/>
+      <sce:flag name="C" bit="5"/>
+      <sce:flag name="P" bit="6"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:field id="consolidation" sce:type="uint64" sce:byte="1" sce:bit-size="vle" sce:present-if="header.C"/>
+    <sce:field id="parameters_len" sce:type="uint64" sce:byte="2" sce:bit-size="vle" sce:present-if="header.P"/>
+    <sce:field id="parameters" sce:type="string" sce:byte="3" sce:bit-size="length-ref"
+               sce:length-field="parameters_len" sce:max-size="params_max=256" sce:present-if="header.P"/>
+    <sce:tlv-chain id="extensions" type="ext_entry" sce:byte="4" max-depth="ext_max=16"
+                   terminate-on="entry-flag" entry-flag-name="Z" sce:present-if="header.Z"/>
+  </datamodel>
+</scxml>

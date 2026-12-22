@@ -1008,7 +1008,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`scouting/gossip/multihop`).
         #[cfg(feature = "gossip")]
         if let Some(gossip) = &engine.config.gossip {
-            router.set_gossip_multihop(gossip.multihop);
+            router.set_gossip_multihop(gossip.policy.multihop);
         }
         // Both are in place before the router holds a face: the bound is read as an interest is
         // sent on, and a link carries its weight from the first flood of the graph it joins.
@@ -1059,7 +1059,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if engine.config.whatami == WhatAmI::Client {
             return None;
         }
-        let policy = engine.config.gossip.as_ref()?;
+        let policy = &engine.config.gossip.as_ref()?.policy;
         Some(wz_routing_graph::AutoConnect::with_strategies(
             zid,
             policy.autoconnect,

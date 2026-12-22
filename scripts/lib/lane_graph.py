@@ -57,10 +57,15 @@ read as cargo reads it laid out: a path under its `wz/` is that path of this tre
                                                    nothing (`cargo metadata`) reads: every
                                                    manifest, lock, pin and cargo config, and the
                                                    paths that decide each package's targets
-    loaded(tree, ws) -> (paths, directories)       what any cargo call of the workspace touches of
+    loaded(tree, ws, built) -> (paths, directories)
+                                                   what any cargo call of the workspace touches of
                                                    the packages it loads and does not build: their
                                                    manifests, the files that decide their targets
-                                                   and the directories it lists for them
+                                                   and the directories it lists for them; and of
+                                                   each package it builds that has a build script
+                                                   (`built`, its lock entries), all of it, the
+                                                   directories above it and `.gitmodules`
+    lock_entry(package) -> str                     a package as a build's lock entries name it
     graph_file(path) -> bool                       whether cargo reads what that path holds when
                                                    it reads the graph, and not only that it is there
     resolve(spaces, spec) -> [(ws_root, key)]      a `lanes.toml` package spec or a cargo `-p`
@@ -110,6 +115,7 @@ import posixpath
 import re
 import sys
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -1142,15 +1148,52 @@ def manifest_inputs(tree) -> tuple[set[str], dict[str, str]]:
     return paths, dict(links)
 
 
-def loaded(tree, ws: Workspace) -> tuple[set[str], set[str]]:
+def lock_entry(p: Package) -> str:
+    """`p` as the lock entries of a build's listing name it: `name version source checksum`."""
+    return f"{p.name} {p.version} {p.source} {p.checksum}".rstrip()
+
+
+def runs_build_script(tree, p: Package) -> bool:
+    """Whether a build of `p` runs a build script: its manifest's `build`, or a `build.rs` beside
+    a manifest that names none. A package whose manifest the tree does not hold (one in a
+    submodule), or whose manifest does not read, is taken to run one."""
+    if not p.dirs:
+        return True
+    for d in p.dirs:
+        try:
+            build = read_toml(tree.text(_join(d, "Cargo.toml")) or "").get("package", {}).get("build")
+        except TomlError:
+            return True
+        if build is not False and (build not in (None, True) or _join(d, "build.rs") in tree.entries):
+            return True
+    return False
+
+
+def loaded(tree, ws: Workspace, built: Iterable[str] = ()) -> tuple[set[str], set[str]]:
     """What every cargo call of the workspace touches of the packages it loads, those it builds or
     not: (tracked paths, directories it lists). A run in a copy of the tree that holds only what it
     is given needs all of these, where a key needs only `workspace_files`: the manifest of each
     local package and of each directory above it, where cargo looks for its workspace, the lock,
-    and what decides the package's targets (`_DISCOVERED`)."""
+    and what decides the package's targets (`_DISCOVERED`).
+
+    Of each local package the call builds (`built`, by `lock_entry`) that runs a build script
+    (`runs_build_script`), cargo reads more on a build whose script has not run yet, which every
+    form that builds the script in its own features is: it lists the package's files through the
+    repository, so it lists each directory from the root of the tree down to the package's, reads
+    the package's whole directory, and reads the repository's `.gitmodules`."""
     dirs = {ws.root} | {d for p in ws.packages.values() for d in p.dirs}
     asked = {_join(ws.root, "Cargo.lock")}
     listed: set[str] = set()
+    wanted = set(built)
+    for p in ws.packages.values():
+        if p.source or lock_entry(p) not in wanted or not runs_build_script(tree, p):
+            continue
+        for d in (*p.dirs, *p.gitlinks):
+            parts = d.split("/")
+            listed.update("/".join(parts[:i]) for i in range(len(parts)))
+        for d in p.dirs:
+            asked.update(tree.under(d))
+        asked.add(".gitmodules")
     for d in dirs:
         parts = d.split("/") if d else []
         asked.update(_join("/".join(parts[:i]), "Cargo.toml") for i in range(len(parts) + 1))
@@ -1202,7 +1245,7 @@ def inputs(tree, ws: Workspace, keys, asks: dict[str, Ask] | None = None
     reached = closure(ws, keys) if asks is None else feature_closure(tree, ws, asks)
     for k in sorted(reached):
         p = ws.packages[k]
-        lock_entries.append(f"{p.name} {p.version} {p.source} {p.checksum}".rstrip())
+        lock_entries.append(lock_entry(p))
         for d in p.dirs:
             for path in tree.under(d):
                 if path in all_links:
@@ -2658,6 +2701,35 @@ def selftest() -> int:
             "crates/app/src/main.rs", "crates/leaf/tests/big/main.rs"} <= touched and "crates/leaf/tests" in listings
            and touched <= set(with_targets.entries)
            and not {"crates/leaf/tests/t.rs", "crates/leaf/tests/big/part.rs", "tool/Cargo.toml"} & touched,
+           (sorted(touched), sorted(listings)))
+    # A build that runs a build script it has not run yet reads more of that package. Red if a built
+    # package with a script is not read whole with every directory above it listed and
+    # `.gitmodules` read, if one the build does not compile is, if `build = false` is read as a
+    # script, or if a package in a submodule, whose manifest the tree lacks, is read as none.
+    scripted_tree = MemoryTree({**FIXTURE, "crates/core/build.rs": "fn main() {}\n", ".gitmodules": "",
+                                "crates/leaf/build.rs": "fn main() {}\n", "crates/leaf/src/more.rs": "",
+                                "crates/core/src/more.rs": "",
+                                "crates/support/Cargo.toml": FIXTURE["crates/support/Cargo.toml"] + "build = false\n",
+                                "crates/support/build.rs": "fn main() {}\n"}, FIXTURE_LINKS)
+    sws = workspaces(scripted_tree)["crates"]
+    core_key, leaf_key, support_key, sub_key = (sws.find(n)[0] for n in ("core", "leaf", "support", "subcrate"))
+    touched, listings = loaded(scripted_tree, sws, [lock_entry(sws.packages[core_key])])
+    expect("a built package with a build script is read whole, from the root down",
+           {"crates/core/Cargo.toml", "crates/core/build.rs", "crates/core/src/lib.rs", ".gitmodules"} <= touched
+           and "crates/core/src/more.rs" in touched and {"", "crates"} <= listings
+           and "crates/leaf/src/more.rs" not in touched, (sorted(touched), sorted(listings)))
+    expect("whether a package runs a build script is its manifest's and its build.rs's",
+           runs_build_script(scripted_tree, sws.packages[core_key])
+           and not runs_build_script(scripted_tree, sws.packages[support_key])
+           and runs_build_script(scripted_tree, sws.packages[sub_key])
+           and not runs_build_script(with_targets, workspaces(with_targets)["crates"].packages[core_key]))
+    touched, listings = loaded(scripted_tree, sws, [lock_entry(sws.packages[sub_key])])
+    expect("a package in a submodule lists the directories above it and reads .gitmodules",
+           ".gitmodules" in touched and {"", "vendor"} <= listings and "crates/core/src/more.rs" not in touched,
+           (sorted(touched), sorted(listings)))
+    touched, listings = loaded(scripted_tree, sws)
+    expect("a build that names no package reads none whole",
+           ".gitmodules" not in touched and "" not in listings and "crates/core/src/more.rs" not in touched,
            (sorted(touched), sorted(listings)))
     bad_tree = MemoryTree({**FIXTURE, "tool/Cargo.lock": FIXTURE["tool/Cargo.lock"] + '\n[[package]]\nname = "ghost"\nversion = "0.1.0"\ndependencies = [\n "nowhere",\n]\n'}, FIXTURE_LINKS)
     # Red if a workspace that does not read is dropped silently or fails the others.

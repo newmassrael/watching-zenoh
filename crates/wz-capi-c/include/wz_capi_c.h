@@ -2165,6 +2165,9 @@ z_result_t wz_capi_c_session_step(const z_loaned_session_t *session,
  * each sample it owes (wz_capi_c_transfer_endpoint_next_put), puts that
  * sample on the channel's key, to the node it names when it names one,
  * and says what came of the put (wz_capi_c_transfer_endpoint_settle).
+ * Or the program binds the endpoint to a session
+ * (wz_capi_c_transfer_endpoint_bind), which then carries its samples and
+ * keeps its time, and drives it (wz_capi_c_transfer_endpoint_drive).
  *
  * TIME is the program's: each function that moves one takes now_ms,
  * milliseconds of a clock the program chooses and never sets back, and
@@ -2672,6 +2675,76 @@ void
 wz_capi_c_internal_transfer_endpoint_null(wz_capi_c_owned_transfer_endpoint_t *this_);
 bool wz_capi_c_internal_transfer_endpoint_check(
     const wz_capi_c_owned_transfer_endpoint_t *this_);
+
+#if defined(Z_FEATURE_UNSTABLE_API)
+/* An endpoint bound to a session, which carries its samples and keeps its
+ * time: the pico ABI's zext_transfer_endpoint_bind and _drive, one body
+ * behind both (revision @abi-revision(transfer-endpoint-binding-capi-c)).
+ * In builds with the transport events listener, which is unstable in
+ * zenoh-c. */
+
+/* How an endpoint is bound to its session
+ * (wz_capi_c_transfer_endpoint_bind): 16 bytes on every target, with no
+ * padding; the layout of zext_transfer_binding_options_t. */
+typedef struct wz_capi_c_transfer_binding_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  const wz_capi_c_loaned_time_base_t *time_base; /* the clock of the
+                                                    endpoint's times, held
+                                                    while it is bound; NULL:
+                                                    the host's monotonic
+                                                    clock from the bind */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_tail; /* zero; the pointer takes 8 bytes on every target */
+#endif
+} wz_capi_c_transfer_binding_options_t;
+
+/* The host's monotonic clock. */
+void wz_capi_c_transfer_binding_options_default(
+    wz_capi_c_transfer_binding_options_t *this_);
+
+/* Bind the endpoint to session: it receives every sample of its channels'
+ * keys, keys[n] the key of the channel at n of the protocol's list (count
+ * of them, one for each channel), from the node at the far end of the link
+ * it came over, a sample the session made itself left alone; a transport
+ * of the session closed ends every transfer with its node; and
+ * wz_capi_c_transfer_endpoint_drive puts what it owes, to one node alone
+ * where the protocol says so. Its times are kept by the clock options
+ * names (NULL: the defaults); the functions that hand it samples, puts or
+ * a time to act on are refused on it from now on. The binding lasts until
+ * the endpoint is dropped. session outlives the endpoint. refusal may be
+ * NULL.
+ *
+ * Z_OK; Z_ENULL for a NULL or dropped endpoint, a NULL or dropped session,
+ * keys NULL with a count, a NULL key, or a dropped time base; Z_EINVAL for
+ * an endpoint bound already, a count that is not the protocol's number of
+ * channels, a key that is not UTF-8 or that no put names (empty, or with a
+ * wildcard), or a struct_size short of the options, refusal saying why;
+ * WZ_CAPI_C_E_UNSUPPORTED for a reserved byte of the options set, and a
+ * time base in a build without the time base; WZ_CAPI_C_E_POLICY_OFF for a
+ * protocol that puts to one node on a session whose targeted-publication
+ * is off; the code of a declaration the session refused. Nothing is
+ * declared on an error. */
+z_result_t wz_capi_c_transfer_endpoint_bind(
+    const wz_capi_c_loaned_transfer_endpoint_t *this_,
+    const z_loaned_session_t *session, const char *const *keys, size_t count,
+    const wz_capi_c_transfer_binding_options_t *options,
+    z_owned_string_t *refusal);
+
+/* Drive a bound endpoint at its clock's now: what waited for it happens,
+ * and every sample it owes is put; one the session drops for congestion,
+ * or whose retry is spent with no link having had room, is put again at the
+ * next drive, and one to a node no link of the session reaches is
+ * unreachable. next_ms (may be NULL) receives how many milliseconds may
+ * pass before it is driven again, UINT64_MAX while nothing waits. Drive it
+ * after the session's step, after a send or a cancel, and when next_ms has
+ * passed. Z_OK; Z_ENULL for a NULL or dropped endpoint; Z_EINVAL for an
+ * endpoint bound to no session. */
+z_result_t wz_capi_c_transfer_endpoint_drive(
+    const wz_capi_c_loaned_transfer_endpoint_t *this_, uint64_t *next_ms);
+#endif /* Z_FEATURE_UNSTABLE_API */
 
 #ifdef __cplusplus
 }
