@@ -13,8 +13,9 @@
 //! several pieces. A reply's ([`ReplyRun`]), which a responder and a cache both keep in one
 //! slice, is its slice, and no reader of it holds a body for a rest none is lent.
 
-/// What hands the bytes of a run past its first slice ([`Rest::walked`]).
-pub use sce_forge_runtime::table::RunWalk;
+/// What hands the bytes of a run past its first slice ([`Rest::walked`]), and the callback it
+/// hands each of them to.
+pub use sce_forge_runtime::table::{OnBytes as WalkBytes, RunWalk};
 
 /// The words a put's run holds its rest in: one, as it can lie past its first slice in every
 /// build, across the pieces of a payload a program writes or appends, which only the memory bounds.
@@ -128,7 +129,7 @@ impl<'a, const R: usize> Run<'a, R> {
     fn slices(&self, mut f: impl FnMut(&[u8])) {
         f(self.first);
         if let Some(rest) = self.rest() {
-            rest.walk.each(&mut f);
+            rest.walk.each(WalkBytes::new(&mut f));
         }
     }
 
@@ -215,8 +216,11 @@ impl<const R: usize> sce_forge_runtime::table::RunWalk for Run<'_, R> {
         Run::len(self)
     }
 
-    fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.slices(f);
+    fn each(&self, mut f: WalkBytes<'_>) {
+        f.call(self.first);
+        if let Some(rest) = self.rest() {
+            rest.walk.each(f);
+        }
     }
 }
 
@@ -303,8 +307,8 @@ impl RunWalk for Pieces<'_> {
         self.0.iter().map(|piece| piece.len()).sum()
     }
 
-    fn each(&self, f: &mut dyn FnMut(&[u8])) {
-        self.0.iter().for_each(|piece| f(piece));
+    fn each(&self, mut f: WalkBytes<'_>) {
+        self.0.iter().for_each(|piece| f.call(piece));
     }
 }
 
