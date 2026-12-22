@@ -25,8 +25,10 @@
 //! One record says who owns what: each session's ([`Owners`]), the owner of each of its rows and
 //! the run of read tasks it was given in, which a give, a move, a let-go and a stop write, read
 //! with no lock by the owner under the row's read slot, so a row moved to another owner, or given
-//! back, while its owner was in a turn is not stepped by it again. The pool's lock holds the runs
-//! whose rows its owners may hold (`Registered`); an owner reads its rows from their marks at
+//! back, while its owner was in a turn is not stepped by it again. Under the pool's lock each
+//! session's seat in it (`PoolSeat`, in the session's record) places the runs whose rows its
+//! owners may hold, and the pool's list runs through those seats; an owner reads its rows from
+//! their marks at
 //! every change of its share (`OwnerPool::sync`) and holds each one's link in its own set at
 //! its first turn of it.
 //!
@@ -54,6 +56,7 @@
 use crate::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
@@ -237,6 +240,9 @@ pub(crate) struct Owners {
     owed: AtomicU8,
     /// The reading, in milliseconds, the periodic jobs among them are due by.
     jobs_due_ms: AtomicU64,
+    /// The session's seat in the pool's list of sessions, under the pool's lock alone
+    /// (`Self::seat`).
+    seat: UnsafeCell<PoolSeat>,
 }
 
 impl Owners {
@@ -246,7 +252,22 @@ impl Owners {
             of_row: core::array::from_fn(|_| AtomicU32::new(NOBODY)),
             owed: AtomicU8::new(0),
             jobs_due_ms: AtomicU64::new(0),
+            seat: UnsafeCell::new(PoolSeat::new()),
         }
+    }
+
+    /// The session's seat in the pool, read under the pool's lock, whose state `_locked` is.
+    fn seat<'s>(&'s self, _locked: &'s State) -> &'s PoolSeat {
+        // SAFETY: written only through `Self::seat_mut`, which asks for the pool's lock held
+        // alone, so no write is under way while the lock is shared.
+        unsafe { &*self.seat.get() }
+    }
+
+    /// The session's seat in the pool, written under the pool's lock held alone (`_locked`).
+    #[allow(clippy::mut_from_ref)]
+    fn seat_mut<'s>(&'s self, _locked: &'s mut State) -> &'s mut PoolSeat {
+        // SAFETY: the pool's lock held alone, for as long as the seat is borrowed.
+        unsafe { &mut *self.seat.get() }
     }
 
     /// Note `calls`, which a pass of the session's seat left, with those noted already, until a
@@ -352,6 +373,82 @@ impl Owners {
         };
         row.compare_exchange(was, now, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+    }
+}
+
+// SAFETY: the seat is read and written under the pool's lock alone (`Owners::seat`), and the
+// rest of the record is atomics.
+unsafe impl Sync for Owners {}
+
+/// The places a session holds in the pool for its runs: the run that gives, and the one before it
+/// while its rows are on their way back to the seat (`OwnerPool::reclaim`). A give of a third run
+/// is refused, and its face stays with the seat as a give that finds no owner does.
+const RUN_PLACES: usize = 2;
+
+/// A run of a session whose rows the pool's owners may hold, placed while a row of it is marked an
+/// owner's or on its way back to the seat.
+#[derive(Clone, Copy)]
+struct RunPlace {
+    run: usize,
+    /// The rows of the run its owners released whose give-back to the seat is under way: a stop
+    /// waits for the run to leave its place, which it does once they are back (`given_back`).
+    leaving: usize,
+}
+
+/// A session's seat in the pool, kept in the session's own record of owners (`Owners::seat`):
+/// the pool's list of sessions runs through these, so the pool keeps no register of its own and
+/// takes no memory for one. A session is in the list while a run of it is placed or a call of it
+/// owed or being made, held by the list through `next` of the session before it (the pool's
+/// `State::head` for the first).
+struct PoolSeat {
+    next: Option<Reach>,
+    linked: bool,
+    /// Its number in the list, the smallest no other session in it held as it went in: what
+    /// keys its faces in an owner's set (`Self::place`).
+    number: usize,
+    /// The session, as it names itself to the pool.
+    session: usize,
+    runs: [Option<RunPlace>; RUN_PLACES],
+    /// A call its seat left owed that no owner took (`OwnerPool::owe`).
+    owed: bool,
+    /// The owners making the calls each took, while they make them.
+    making: [bool; MOST_OWNERS],
+}
+
+impl PoolSeat {
+    const fn new() -> Self {
+        Self {
+            next: None,
+            linked: false,
+            number: 0,
+            session: 0,
+            runs: [None; RUN_PLACES],
+            owed: false,
+            making: [false; MOST_OWNERS],
+        }
+    }
+
+    /// Whether the session has no run placed and no call owed or being made: the list lets it go.
+    fn unneeded(&self) -> bool {
+        self.runs.iter().all(Option::is_none) && !self.owed && !self.making.contains(&true)
+    }
+
+    /// The place of the run in `slot`, unique among the sessions in the list: what keys its faces
+    /// in an owner's set and names its run to an owner (`Entry::place`).
+    fn place(&self, slot: usize) -> usize {
+        self.number.saturating_mul(RUN_PLACES).saturating_add(slot)
+    }
+
+    /// The run `run` in the place `place`, where the session is in the list.
+    fn run_at(&mut self, place: usize, run: usize) -> Option<&mut Option<RunPlace>> {
+        let number = self.number;
+        let linked = self.linked;
+        self.runs.iter_mut().enumerate().find_map(|(slot, held)| {
+            (linked
+                && number.saturating_mul(RUN_PLACES).saturating_add(slot) == place
+                && held.is_some_and(|held| held.run == run))
+            .then_some(held)
+        })
     }
 }
 
@@ -628,19 +725,6 @@ impl Reach {
     }
 }
 
-/// A session's run whose rows the pool's owners may hold, held while a row of it is marked an
-/// owner's or on its way back to the seat.
-struct Registered {
-    /// Where the session's engine lies: what the session names itself by.
-    session: usize,
-    run: usize,
-    reach: Reach,
-    /// The rows of the run its owners released whose give-back to the seat is under way: a stop
-    /// waits for the run to leave the register, which it does once they are back
-    /// (`given_back`).
-    leaving: usize,
-}
-
 /// An owner's place in the pool: its thread, while it runs. The faces it holds are the rows marked
 /// its own (`Owners`).
 struct Slot {
@@ -665,38 +749,28 @@ impl Slot {
     }
 }
 
-/// A session as the pool reaches it: the word it names itself by (`session`), what holds it for
-/// the pool while the pool owes it a turn (`reach`), and what makes the set of an owner made for
-/// it (`made`).
+/// A session as the pool reaches it: the word it names itself by (`session`), its record of
+/// owners, which holds its seat in the pool (`owners`), what holds it for the pool while it is in
+/// the pool's list (`reach`), and what makes the set of an owner made for it (`made`).
 #[derive(Clone, Copy)]
 pub(crate) struct SessionReach<'a> {
     pub(crate) session: usize,
+    pub(crate) owners: &'a Owners,
     pub(crate) reach: &'a dyn Fn() -> Option<Reach>,
     pub(crate) made: &'a dyn Fn() -> Option<Box<dyn ReadySet>>,
-}
-
-/// A session whose seat left calls owed for an owner to make (`OwnerPool::owe`), held until one
-/// has made them.
-struct Owed {
-    session: usize,
-    reach: Reach,
-    /// The owner making them, `None` while none has taken them.
-    by: Option<usize>,
 }
 
 /// What the pool's lock holds, made by its first lock ([`Held`]).
 struct State {
     slots: [Slot; MOST_OWNERS],
-    register: Vec<Option<Registered>>,
-    /// The sessions whose calls are owed, each in the order it was owed, once at most while none
-    /// has taken it.
-    owed: Vec<Owed>,
+    /// The first session in the pool's list (`PoolSeat`), held by it.
+    head: Option<Reach>,
 }
 
 /// The pool's [`State`] behind its lock, made by the first lock of the pool
 /// ([`OwnerPool::lock`]): until then all zero bytes, so a pool's initial value is, and the
-/// process's lies in `.bss`, no byte of the file and none copied at load. A `State` made at once
-/// is not: an empty `Vec` holds the address its elements align to.
+/// process's lies in `.bss`, no byte of the file and none copied at load, whatever bytes a slot
+/// with no thread holds on the platform.
 struct Held {
     made: bool,
     state: MaybeUninit<State>,
@@ -715,8 +789,7 @@ impl Held {
         if !self.made {
             self.state.write(State {
                 slots: [const { Slot::new() }; MOST_OWNERS],
-                register: Vec::new(),
-                owed: Vec::new(),
+                head: None,
             });
             self.made = true;
         }
@@ -1142,7 +1215,7 @@ impl OwnerPool {
     #[cfg(all(test, feature = "listen", feature = "query", feature = "queryable"))]
     pub(crate) fn holding(&'static self, session: usize) -> usize {
         let state = self.lock();
-        let holding = holders(&state, |reg| reg.session == session);
+        let holding = holders(&state, |of, _| of == session);
         holding.iter().filter(|&&holds| holds).count()
     }
 
@@ -1181,13 +1254,9 @@ impl OwnerPool {
         if session == 0 {
             return None;
         }
-        let reach = self
-            .lock()
-            .register
-            .iter()
-            .flatten()
-            .find(|reg| reg.session == session)
-            .map(|reg| reg.reach.clone())?;
+        let reach = seated(&self.lock())
+            .find(|(_, seat)| seat.session == session)
+            .map(|(reach, _)| reach.clone())?;
         Some(reach.now_us())
     }
 
@@ -1272,6 +1341,7 @@ impl OwnerPool {
     fn owe_held(&'static self, of: SessionReach<'_>) -> bool {
         let SessionReach {
             session,
+            owners,
             reach,
             made,
         } = of;
@@ -1286,19 +1356,14 @@ impl OwnerPool {
         if member.is_none() && !(0..MOST_OWNERS).any(|member| self.alive(member)) {
             return false;
         }
-        let queued = state
-            .owed
-            .iter()
-            .any(|owed| owed.session == session && owed.by.is_none());
-        if !queued {
-            let Some(reach) = reach() else {
-                return false;
-            };
-            state.owed.push(Owed {
-                session,
-                reach,
-                by: None,
-            });
+        if !owners.seat(&state).owed {
+            if !owners.seat(&state).linked {
+                let Some(reach) = reach() else {
+                    return false;
+                };
+                link(&mut state, reach, session);
+            }
+            owners.seat_mut(&mut state).owed = true;
         }
         drop(state);
         match member {
@@ -1312,27 +1377,48 @@ impl OwnerPool {
         true
     }
 
-    /// The first session owed (`Self::owe`) that no owner took, taken by the owner `me`, with
-    /// its hold.
+    /// The first session in the list owed a call (`Self::owe`) that no owner took, taken by the
+    /// owner `me`, with a hold of it.
     fn take_owed(&'static self, me: usize) -> Option<(usize, Reach)> {
         let mut state = self.lock();
-        let owed = state.owed.iter_mut().find(|owed| owed.by.is_none())?;
-        owed.by = Some(me);
-        Some((owed.session, owed.reach.clone()))
+        let (session, reach) = seated(&state)
+            .find(|(_, seat)| seat.owed)
+            .map(|(reach, seat)| (seat.session, reach.clone()))?;
+        let seat = reach.owners().seat_mut(&mut state);
+        seat.owed = false;
+        if let Some(making) = seat.making.get_mut(me) {
+            *making = true;
+        }
+        Some((session, reach))
     }
 
-    /// The owner `me` made the calls of `session` it took (`Self::take_owed`): their entry
-    /// out, returned so its hold of the session is let go of with no lock held, and a stop that
-    /// waits for them told.
-    fn owed_made(&'static self, me: usize, session: usize) -> Option<Owed> {
+    /// The owner `me` made the calls of the session `reach` holds it took (`Self::take_owed`):
+    /// a stop that waits for them told, and the session let go of by the list where it needs no
+    /// place in it any more.
+    fn owed_made(&'static self, me: usize, reach: &Reach) {
+        {
+            let mut state = self.lock();
+            if let Some(making) = reach.owners().seat_mut(&mut state).making.get_mut(me) {
+                *making = false;
+            }
+            self.changed.get().notify_all();
+        }
+        self.release_unneeded();
+    }
+
+    /// Let the sessions the list holds and needs no more go, one at a time with the pool's lock
+    /// let go of: the last holder of a session drops its engine.
+    fn release_unneeded(&'static self) {
+        while let Some(gone) = self.unlink_one() {
+            drop(gone);
+        }
+    }
+
+    /// The first session in the list that needs no place in it, taken out of it, with the list's
+    /// hold of it.
+    fn unlink_one(&'static self) -> Option<Reach> {
         let mut state = self.lock();
-        let at = state
-            .owed
-            .iter()
-            .position(|owed| owed.session == session && owed.by == Some(me))?;
-        let made = state.owed.remove(at);
-        self.changed.get().notify_all();
-        Some(made)
+        unlink_unneeded(&mut state)
     }
 
     /// Tell the owner `member` its share changed, and end its wait.
@@ -1355,7 +1441,7 @@ impl OwnerPool {
     /// its links' end) is read by each once its wait ends.
     pub(crate) fn wake_session(&'static self, session: usize) {
         let state = self.lock();
-        let holding = holders(&state, |reg| reg.session == session);
+        let holding = holders(&state, |of, _| of == session);
         for (member, _) in holding.iter().enumerate().filter(|(_, &holds)| holds) {
             self.wake(member);
         }
@@ -1370,35 +1456,24 @@ impl OwnerPool {
         })
     }
 
-    /// Give row `at` of the run `run` of `of`'s session, whose rows' owners are `owners`, to the
-    /// owner holding the fewest faces, making one where every owner holds a face and the width
-    /// allows (its set made by `of`'s `made`): the row is marked that owner's and the owner told,
-    /// which takes the row in (`Self::sync`) and holds its link in its set at its first turn of
-    /// it. `of`'s `reach` holds the session for the pool while one of its faces is owned. `false`
-    /// where no owner can be had: the face stays with the seat.
-    pub(crate) fn give(
-        &'static self,
-        of: SessionReach<'_>,
-        run: usize,
-        at: usize,
-        owners: &Owners,
-    ) -> bool {
-        let given = self.give_held(of, run, at, owners);
+    /// Give row `at` of the run `run` of `of`'s session to the owner holding the fewest faces,
+    /// making one where every owner holds a face and the width allows (its set made by `of`'s
+    /// `made`): the row is marked that owner's and the owner told, which takes the row in
+    /// (`Self::sync`) and holds its link in its set at its first turn of it. `of`'s `reach` holds
+    /// the session for the pool while one of its faces is owned. `false` where no owner can be had
+    /// or the session's run places hold two other runs: the face stays with the seat.
+    pub(crate) fn give(&'static self, of: SessionReach<'_>, run: usize, at: usize) -> bool {
+        let given = self.give_held(of, run, at);
         #[cfg(feature = "driven-reader")]
         self.start_made();
         given
     }
 
     /// [`Self::give`] under the pool's lock: an owner made for a driver is handed to it after.
-    fn give_held(
-        &'static self,
-        of: SessionReach<'_>,
-        run: usize,
-        at: usize,
-        owners: &Owners,
-    ) -> bool {
+    fn give_held(&'static self, of: SessionReach<'_>, run: usize, at: usize) -> bool {
         let SessionReach {
             session,
+            owners,
             reach,
             made,
         } = of;
@@ -1406,24 +1481,8 @@ impl OwnerPool {
         let Some(member) = self.choose(&mut state, made) else {
             return false;
         };
-        let register = &mut state.register;
-        let registered = register
-            .iter()
-            .flatten()
-            .any(|reg| reg.session == session && reg.run == run);
-        if !registered {
-            let Some(reach) = reach() else {
-                return false;
-            };
-            seat(
-                register,
-                Registered {
-                    session,
-                    run,
-                    reach,
-                    leaving: 0,
-                },
-            );
+        if !seat_run(&mut state, session, run, reach, owners) {
+            return false;
         }
         owners.give(at, member, run);
         drop(state);
@@ -1568,9 +1627,8 @@ impl OwnerPool {
             if let Some(turns) = self.turns.get(me) {
                 turns.fetch_add(1, Ordering::Release);
             }
-            let made = self.owed_made(me, session);
+            self.owed_made(me, &reach);
             // A session's hold is let go of with no lock held: the last one drops the engine.
-            drop(made);
             drop(reach);
         }
         if owner.entries.is_empty() && owner.lingered && self.end(me, false) {
@@ -1651,16 +1709,15 @@ impl OwnerPool {
     /// a turn, or let go of by a stop on its thread) is let go of by its set.
     fn sync(&'static self, me: usize, entries: &mut Vec<Entry>) {
         let set = self.set(me);
-        let mut unheld = Vec::new();
         let mut state = self.lock();
-        unmarked(&mut state.register, &mut unheld, |_| true);
+        unmarked(&mut state, |_, _| true);
         for entry in entries.iter_mut() {
-            let same = state
-                .register
-                .get(entry.place)
-                .and_then(Option::as_ref)
-                .is_some_and(|reg| reg.session == entry.session && reg.run == entry.run);
             let (owners, run) = (entry.reach.owners(), entry.run);
+            let seat = owners.seat(&state);
+            let same = seat.linked
+                && seat.runs.iter().enumerate().any(|(slot, held)| {
+                    seat.place(slot) == entry.place && held.is_some_and(|held| held.run == run)
+                });
             entry.mine.faces.retain(|owned| {
                 if same && owners.owns(owned.at, me, run) {
                     return true;
@@ -1671,23 +1728,20 @@ impl OwnerPool {
                 false
             });
         }
-        for (place, reg) in state.register.iter().enumerate() {
-            let Some(reg) = reg else {
-                continue;
-            };
-            let owners = reg.reach.owners();
-            for at in (0..MAX_FACE_SETS).filter(|&at| owners.owns(at, me, reg.run)) {
+        for (reach, seat, place, held) in placed(&state) {
+            let owners = reach.owners();
+            for at in (0..MAX_FACE_SETS).filter(|&at| owners.owns(at, me, held.run)) {
                 let index = match entries.iter().position(|entry| {
-                    entry.place == place && entry.session == reg.session && entry.run == reg.run
+                    entry.place == place && entry.session == seat.session && entry.run == held.run
                 }) {
                     Some(index) => index,
                     None => {
                         entries.push(Entry {
                             place,
-                            session: reg.session,
-                            run: reg.run,
+                            session: seat.session,
+                            run: held.run,
                             base: place.saturating_mul(MAX_FACE_SETS),
-                            reach: reg.reach.clone(),
+                            reach: reach.clone(),
                             mine: OwnedRun::default(),
                             over: false,
                         });
@@ -1707,8 +1761,7 @@ impl OwnerPool {
             }
         }
         drop(state);
-        // A session's hold is let go of with no lock held: the last one drops the engine.
-        drop(unheld);
+        self.release_unneeded();
         entries.retain(|entry| !entry.mine.faces.is_empty());
     }
 
@@ -1739,9 +1792,9 @@ impl OwnerPool {
                 left = left.saturating_add(1);
                 false
             });
-            let reg = state.register.get_mut(entry.place).and_then(Option::as_mut);
-            if let Some(reg) = reg.filter(|reg| reg.session == entry.session && reg.run == run) {
-                reg.leaving = reg.leaving.saturating_add(released);
+            let held = owners.seat_mut(&mut state).run_at(entry.place, run);
+            if let Some(held) = held.and_then(Option::as_mut) {
+                held.leaving = held.leaving.saturating_add(released);
             }
         }
         if left == 0 {
@@ -1752,18 +1805,12 @@ impl OwnerPool {
         if released > 0 {
             entry.reach.give_back(back);
         }
-        let unheld = {
+        {
             let mut state = self.lock();
-            let unheld = given_back(
-                &mut state.register,
-                (entry.place, entry.session, run),
-                released,
-            );
+            given_back(&mut state, owners, (entry.place, run), released);
             self.changed.get().notify_all();
-            unheld
-        };
-        // A session's hold is let go of with no lock held: the last one drops the engine.
-        drop(unheld);
+        }
+        self.release_unneeded();
     }
 
     /// Where the owner `me` begins a turn while every other owner running is in one and the width
@@ -1837,16 +1884,13 @@ impl OwnerPool {
         };
         let mut told = [false; MOST_OWNERS];
         let state = self.lock();
-        for (place, reg) in state.register.iter().enumerate() {
-            let Some(reg) = reg else {
-                continue;
-            };
-            let owners = reg.reach.owners();
+        for (reach, seat, place, held) in placed(&state) {
+            let owners = reach.owners();
             for at in 0..MAX_FACE_SETS {
-                let Some(from) = owners.marked_by(at, reg.run) else {
+                let Some(from) = owners.marked_by(at, held.run) else {
                     continue;
                 };
-                if stuck.get(from) != Some(&true) || !reg.reach.hand(at, from, me, reg.run) {
+                if stuck.get(from) != Some(&true) || !reach.hand(at, from, me, held.run) {
                     continue;
                 }
                 if let Some(told) = told.get_mut(from) {
@@ -1855,7 +1899,9 @@ impl OwnerPool {
                 let kept = entries
                     .iter_mut()
                     .filter(|entry| {
-                        entry.place == place && entry.session == reg.session && entry.run == reg.run
+                        entry.place == place
+                            && entry.session == seat.session
+                            && entry.run == held.run
                     })
                     .flat_map(|entry| entry.mine.faces.iter_mut())
                     .find(|owned| owned.at == at);
@@ -1893,7 +1939,7 @@ impl OwnerPool {
         let other_idle =
             (0..MOST_OWNERS).any(|member| member != me && self.alive(member) && faces(member) == 0);
         // Calls owed and not yet taken may have woken this owner alone (`Self::owe`).
-        let owes = state.owed.iter().any(|owed| owed.by.is_none());
+        let owes = seated(&state).any(|(_, seat)| seat.owed);
         let mine = faces(me);
         let Some(slot) = state.slots.get_mut(me) else {
             return false;
@@ -1918,20 +1964,18 @@ impl OwnerPool {
     /// an owner is making: what [`Self::reclaim`] waits for, asked without waiting.
     #[cfg(feature = "held-close")]
     pub(crate) fn holds_session(&'static self, session: usize) -> bool {
-        let of = |reg: &Registered| reg.session == session;
         let state = self.lock();
-        for (member, _) in holders(&state, of)
+        for (member, _) in holders(&state, |of, _| of == session)
             .iter()
             .enumerate()
             .filter(|(_, &holds)| holds)
         {
             self.tell(member);
         }
-        state.register.iter().flatten().any(of)
-            || state
-                .owed
-                .iter()
-                .any(|owed| owed.session == session && owed.by.is_some())
+        seated(&state).any(|(_, seat)| {
+            seat.session == session
+                && (seat.runs.iter().any(Option::is_some) || seat.making.contains(&true))
+        })
     }
 
     /// Take the faces of `session`'s runs a stop of `run` ends (`stop_ends`; of every run with
@@ -1948,8 +1992,8 @@ impl OwnerPool {
         owners: &Owners,
         #[cfg(feature = "task-deadlines")] by: Option<os::Deadline>,
     ) -> Reclaimed {
-        let of = |reg: &Registered| {
-            reg.session == session && run.is_none_or(|run| super::stop_ends(reg.run, run))
+        let of = |of: usize, held: usize| {
+            of == session && run.is_none_or(|run| super::stop_ends(held, run))
         };
         let here = os::current_word();
         let me = (0..MOST_OWNERS).find(|&member| {
@@ -1960,23 +2004,19 @@ impl OwnerPool {
                     .is_some_and(|word| word.load(Ordering::Acquire) == here)
         });
         let mut back = LentSet::new();
-        let mut unheld = Vec::new();
         let mut state = self.lock();
         if let Some(me) = me {
             // Its rows' marks released here; its set lets go of them at its next turn, whose share
             // this moves (`Self::sync`).
-            let register = &mut state.register;
-            for place in 0..register.len() {
-                let Some(run) = register
-                    .get(place)
-                    .and_then(Option::as_ref)
-                    .filter(|reg| of(reg))
-                    .map(|reg| reg.run)
-                else {
-                    continue;
-                };
+            let seat = owners.seat(&state);
+            for held in seat
+                .runs
+                .iter()
+                .flatten()
+                .filter(|held| of(session, held.run))
+            {
                 for at in 0..MAX_FACE_SETS {
-                    if owners.release(at, me, run) {
+                    if owners.release(at, me, held.run) {
                         back.lend(at);
                     }
                 }
@@ -1988,22 +2028,21 @@ impl OwnerPool {
         // The calls the session's seat left owed and no owner took stay noted in its record
         // (`Owners::owe`), for the next thread that makes them; those an owner is making are
         // waited for, but the calling thread's own, which this stop is made from.
-        let (untaken, owed): (Vec<Owed>, Vec<Owed>) = core::mem::take(&mut state.owed)
-            .into_iter()
-            .partition(|owed| owed.session == session && owed.by.is_none());
-        state.owed = owed;
+        owners.seat_mut(&mut state).owed = false;
         #[cfg(feature = "task-deadlines")]
         let mut ended = true;
         loop {
-            unmarked(&mut state.register, &mut unheld, of);
+            unmarked(&mut state, of);
             let holding = holders(&state, of);
+            let seat = owners.seat(&state);
             // A face its owner let go of is counted off its run once the seat has it back
-            // (`Self::leave`): the run registered still is a give-back under way.
-            let giving_back = state.register.iter().flatten().any(of);
-            let making = state
-                .owed
+            // (`Self::leave`): the run placed still is a give-back under way.
+            let giving_back = seat.runs.iter().flatten().any(|held| of(session, held.run));
+            let making = seat
+                .making
                 .iter()
-                .any(|owed| owed.session == session && owed.by.is_some_and(|by| Some(by) != me));
+                .enumerate()
+                .any(|(by, &making)| making && Some(by) != me);
             if !holding.contains(&true) && !giving_back && !making {
                 break;
             }
@@ -2024,8 +2063,7 @@ impl OwnerPool {
             }
         }
         drop(state);
-        drop(unheld);
-        drop(untaken);
+        self.release_unneeded();
         #[cfg(not(feature = "task-deadlines"))]
         {
             back
@@ -2046,14 +2084,150 @@ pub(crate) type Reclaimed = LentSet;
 #[cfg(feature = "task-deadlines")]
 pub(crate) type Reclaimed = (LentSet, bool);
 
-/// How many faces each owner holds: the rows of the runs registered marked its own.
+/// Each session in the pool's list with its seat, in the order it went in.
+struct Seated<'s> {
+    next: Option<&'s Reach>,
+    state: &'s State,
+}
+
+impl<'s> Iterator for Seated<'s> {
+    type Item = (&'s Reach, &'s PoolSeat);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let reach = self.next?;
+        let seat = reach.owners().seat(self.state);
+        self.next = seat.next.as_ref();
+        Some((reach, seat))
+    }
+}
+
+/// The sessions in the pool's list (`PoolSeat`).
+fn seated(state: &State) -> Seated<'_> {
+    Seated {
+        next: state.head.as_ref(),
+        state,
+    }
+}
+
+/// Each run placed in the list: its session's hold and seat, its place and the run.
+fn placed(state: &State) -> impl Iterator<Item = (&Reach, &PoolSeat, usize, RunPlace)> + '_ {
+    seated(state).flat_map(|(reach, seat)| {
+        seat.runs
+            .iter()
+            .enumerate()
+            .filter_map(move |(slot, held)| held.map(|held| (reach, seat, seat.place(slot), held)))
+    })
+}
+
+/// Each seat in the list, written: `each` neither takes a session out of the list nor puts one in.
+fn each_seat_mut(state: &mut State, mut each: impl FnMut(&Owners, &mut PoolSeat)) {
+    let mut at = state
+        .head
+        .as_ref()
+        .map(|reach| NonNull::from(reach.owners()));
+    while let Some(owners) = at {
+        // SAFETY: the record of a session in the list, which holds the session while it is in it.
+        let owners = unsafe { owners.as_ref() };
+        let seat = owners.seat_mut(state);
+        each(owners, seat);
+        at = seat
+            .next
+            .as_ref()
+            .map(|reach| NonNull::from(reach.owners()));
+    }
+}
+
+/// Put the session `reach` holds, which names itself `session`, at the end of the list, which
+/// keeps `reach` while it is in it, numbered the smallest number no session in it holds.
+fn link(state: &mut State, reach: Reach, session: usize) {
+    let mut number = 0usize;
+    while seated(state).any(|(_, seat)| seat.number == number) {
+        number = number.saturating_add(1);
+    }
+    let last = seated(state)
+        .last()
+        .map(|(last, _)| NonNull::from(last.owners()));
+    let owners = NonNull::from(reach.owners());
+    // SAFETY: the session's record, which stands while `reach` holds it, here and in the list.
+    let seat = unsafe { owners.as_ref() }.seat_mut(state);
+    seat.linked = true;
+    seat.number = number;
+    seat.session = session;
+    seat.next = None;
+    match last {
+        None => state.head = Some(reach),
+        // SAFETY: the record of a session in the list, which holds it.
+        Some(last) => unsafe { last.as_ref() }.seat_mut(state).next = Some(reach),
+    }
+}
+
+/// Take the first session in the list that needs no place in it (`PoolSeat::unneeded`) out of
+/// it: the list's hold of it, to be let go of with the pool's lock let go of.
+fn unlink_unneeded(state: &mut State) -> Option<Reach> {
+    let mut before: Option<NonNull<Owners>> = None;
+    let mut at = state
+        .head
+        .as_ref()
+        .map(|reach| NonNull::from(reach.owners()));
+    while let Some(owners) = at {
+        // SAFETY: the record of a session in the list, which holds the session while it is in it.
+        let seat = unsafe { owners.as_ref() }.seat_mut(state);
+        if seat.unneeded() {
+            seat.linked = false;
+            let after = seat.next.take();
+            let link = match before {
+                None => &mut state.head,
+                // SAFETY: as for `owners`: the session before it, in the list.
+                Some(before) => &mut unsafe { before.as_ref() }.seat_mut(state).next,
+            };
+            return core::mem::replace(link, after);
+        }
+        before = Some(owners);
+        at = seat
+            .next
+            .as_ref()
+            .map(|reach| NonNull::from(reach.owners()));
+    }
+    None
+}
+
+/// Place the run `run` of the session `session` whose record is `owners`, putting the session in
+/// the list held by `reach` where it is not: whether the run is placed, `false` where the
+/// session's run places hold two other runs or `reach` holds nothing.
+fn seat_run(
+    state: &mut State,
+    session: usize,
+    run: usize,
+    reach: &dyn Fn() -> Option<Reach>,
+    owners: &Owners,
+) -> bool {
+    let seat = owners.seat(state);
+    if seat.runs.iter().flatten().any(|held| held.run == run) {
+        return true;
+    }
+    let Some(slot) = seat.runs.iter().position(Option::is_none) else {
+        return false;
+    };
+    if !seat.linked {
+        let Some(reach) = reach() else {
+            return false;
+        };
+        link(state, reach, session);
+    }
+    if let Some(place) = owners.seat_mut(state).runs.get_mut(slot) {
+        *place = Some(RunPlace { run, leaving: 0 });
+    }
+    true
+}
+
+/// How many faces each owner holds: the rows of the runs placed marked its own.
 fn held_counts(state: &State) -> [usize; MOST_OWNERS] {
     let mut held = [0usize; MOST_OWNERS];
-    for reg in state.register.iter().flatten() {
-        let owners = reg.reach.owners();
+    for (reach, _, _, run) in placed(state) {
+        let owners = reach.owners();
         for at in 0..MAX_FACE_SETS {
             if let Some(faces) = owners
-                .marked_by(at, reg.run)
+                .marked_by(at, run.run)
                 .and_then(|member| held.get_mut(member))
             {
                 *faces = faces.saturating_add(1);
@@ -2063,14 +2237,15 @@ fn held_counts(state: &State) -> [usize; MOST_OWNERS] {
     held
 }
 
-/// Which owners hold a face of a session's run `of` names: one read of those runs' marks.
-fn holders(state: &State, of: impl Fn(&Registered) -> bool) -> [bool; MOST_OWNERS] {
+/// Which owners hold a face of a run `of` names by its session and run: one read of those runs'
+/// marks.
+fn holders(state: &State, of: impl Fn(usize, usize) -> bool) -> [bool; MOST_OWNERS] {
     let mut holders = [false; MOST_OWNERS];
-    for reg in state.register.iter().flatten().filter(|reg| of(reg)) {
-        let owners = reg.reach.owners();
+    for (reach, _, _, run) in placed(state).filter(|(_, seat, _, run)| of(seat.session, run.run)) {
+        let owners = reach.owners();
         for at in 0..MAX_FACE_SETS {
             if let Some(holds) = owners
-                .marked_by(at, reg.run)
+                .marked_by(at, run.run)
                 .and_then(|member| holders.get_mut(member))
             {
                 *holds = true;
@@ -2080,69 +2255,46 @@ fn holders(state: &State, of: impl Fn(&Registered) -> bool) -> [bool; MOST_OWNER
     holders
 }
 
-/// Whether a row of the run registered as `reg` is marked an owner of the pool's.
-fn marked(reg: &Registered) -> bool {
-    let owners = reg.reach.owners();
+/// Whether a row of the run `run` of the session whose record is `owners` is marked an owner of
+/// the pool's.
+fn marked(owners: &Owners, run: usize) -> bool {
     (0..MAX_FACE_SETS).any(|at| {
         owners
-            .marked_by(at, reg.run)
+            .marked_by(at, run)
             .is_some_and(|member| member < MOST_OWNERS)
     })
 }
 
-/// Seat `reg` in the register's first vacant place, or after its last: the place it is in.
-fn seat(register: &mut Vec<Option<Registered>>, reg: Registered) -> usize {
-    // Written into the place just seen vacant with nothing between, so the compiler sees it is
-    // empty: an assignment through a place found by its index kept the call that drops a run held
-    // there through its session's vtable.
-    if let Some((place, vacant)) = register
-        .iter_mut()
-        .enumerate()
-        .find(|(_, held)| held.is_none())
-    {
-        *vacant = Some(reg);
-        return place;
-    }
-    register.push(Some(reg));
-    register.len().saturating_sub(1)
-}
-
-/// `released` rows of the run `run` of `session`, registered at `place`, are back in the seat:
-/// the run taken out of the register once no row of it is on its way back nor marked an owner's,
-/// returned so its hold of the session is let go of with no lock held.
-fn given_back(
-    register: &mut [Option<Registered>],
-    (place, session, run): (usize, usize, usize),
-    released: usize,
-) -> Option<Registered> {
-    let slot = register.get_mut(place)?;
-    let reg = slot
-        .as_mut()
-        .filter(|reg| reg.session == session && reg.run == run)?;
-    reg.leaving = reg.leaving.saturating_sub(released);
-    if reg.leaving == 0 && !marked(reg) {
-        slot.take()
-    } else {
-        None
-    }
-}
-
-/// Take the runs `of` names that no owner holds a row of, none on its way back, out of the
-/// register into `unheld`: a session that took its rows back itself, or a stop that released
-/// them on an owner's thread, leaves such a run, which nothing else counts off.
-fn unmarked(
-    register: &mut [Option<Registered>],
-    unheld: &mut Vec<Registered>,
-    of: impl Fn(&Registered) -> bool,
-) {
-    for slot in register.iter_mut() {
-        if slot
-            .as_ref()
-            .is_some_and(|reg| of(reg) && reg.leaving == 0 && !marked(reg))
-        {
-            unheld.extend(slot.take());
+/// `released` rows of the run `run` in the place `place` of the session whose record is `owners`
+/// are back in the seat: the run taken out of its place once no row of it is on its way back nor
+/// marked an owner's. The list lets the session go once it needs no place
+/// (`OwnerPool::release_unneeded`).
+fn given_back(state: &mut State, owners: &Owners, (place, run): (usize, usize), released: usize) {
+    let Some(slot) = owners.seat_mut(state).run_at(place, run) else {
+        return;
+    };
+    if let Some(held) = slot.as_mut() {
+        held.leaving = held.leaving.saturating_sub(released);
+        if held.leaving == 0 && !marked(owners, run) {
+            *slot = None;
         }
     }
+}
+
+/// Take the runs `of` names by their session and run that no owner holds a row of, none on its
+/// way back, out of their places: a session that took its rows back itself, or a stop that
+/// released them on an owner's thread, leaves such a run, which nothing else counts off.
+fn unmarked(state: &mut State, of: impl Fn(usize, usize) -> bool) {
+    each_seat_mut(state, |owners, seat| {
+        let session = seat.session;
+        for slot in &mut seat.runs {
+            if slot.is_some_and(|held| {
+                of(session, held.run) && held.leaving == 0 && !marked(owners, held.run)
+            }) {
+                *slot = None;
+            }
+        }
+    });
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -2198,7 +2350,7 @@ mod tests {
         {
             let state = pool.lock();
             assert!(state.slots.iter().all(|slot| slot.thread.is_none()));
-            assert!(state.register.is_empty() && state.owed.is_empty());
+            assert!(state.head.is_none());
         }
         let reads = AtomicUsize::new(0);
         for _ in 0..2 {
@@ -2415,6 +2567,7 @@ mod tests {
         fn owe(&self, pool: &'static OwnerPool) -> bool {
             pool.owe(SessionReach {
                 session: self.at(),
+                owners: &self.owners,
                 reach: &|| Some(Reach::of(self.clone())),
                 made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
             })
@@ -2428,12 +2581,12 @@ mod tests {
             pool.give(
                 SessionReach {
                     session: self.at(),
+                    owners: &self.owners,
                     reach: &|| Some(Reach::of(self.clone())),
                     made: &|| Some(Box::new(FakeSet::default()) as Box<dyn ReadySet>),
                 },
                 run,
                 at,
-                &self.owners,
             )
         }
     }
@@ -2979,7 +3132,7 @@ mod tests {
     /// that reads the session's clock at its first look.
     #[test]
     fn a_turn_is_judged_on_the_clock_of_its_session() {
-        use super::Registered;
+        use super::seat_run;
 
         let pool = pool(2);
         let other = Fake::new();
@@ -2990,15 +3143,14 @@ mod tests {
         }
         pool.turns[0].store(1, Ordering::Release);
         pool.turning[0].store(other.at(), Ordering::Release);
-        {
-            let mut state = pool.lock();
-            state.register.push(Some(Registered {
-                session: other.at(),
-                run: RUN,
-                reach: Reach::of(other.clone()),
-                leaving: 0,
-            }));
-        }
+        let reach = || Some(Reach::of(other.clone()));
+        assert!(seat_run(
+            &mut pool.lock(),
+            other.at(),
+            RUN,
+            &reach,
+            &other.owners
+        ));
         other.owners.give(0, 0, RUN);
         let mut seen = [Seen::default(); MOST_OWNERS];
         let clock = |session: usize| pool.session_now_us(session);
@@ -3102,7 +3254,7 @@ mod tests {
     /// look at the turns that does not read the mark (`OwnerPool::take_stuck`, `Seen::look`).
     #[test]
     fn a_marked_owners_faces_are_taken_before_the_clock_judges_its_turn() {
-        use super::{held_counts, Registered};
+        use super::{held_counts, seat_run};
 
         let pool = pool(2);
         let other = Fake::new();
@@ -3112,15 +3264,14 @@ mod tests {
             pool.live[member].store(true, Ordering::Release);
         }
         pool.turns[0].store(1, Ordering::Release);
-        {
-            let mut state = pool.lock();
-            state.register.push(Some(Registered {
-                session: other.at(),
-                run: RUN,
-                reach: Reach::of(other.clone()),
-                leaving: 0,
-            }));
-        }
+        let reach = || Some(Reach::of(other.clone()));
+        assert!(seat_run(
+            &mut pool.lock(),
+            other.at(),
+            RUN,
+            &reach,
+            &other.owners
+        ));
         other.owners.give(0, 0, RUN);
         let mut seen = [Seen::default(); MOST_OWNERS];
         assert!(
@@ -3487,42 +3638,80 @@ mod tests {
         assert!(owners.release(7, 1, RUN), "a run past the bits wraps");
     }
 
-    /// A run is seated in the first vacant place of the register, and a place that holds a run
-    /// keeps it, with its hold of its session; with none vacant the run goes after the last.
-    /// Turned red by a seat that writes over a place that holds a run.
+    /// A session goes into the pool's list at the smallest number no session in it holds, at its
+    /// end, held by it; a third run of a session finds no place; a session that needs no place
+    /// leaves the list, its hold given back, and its number goes to the next. Turned red by a
+    /// number another session in the list holds (`link`), a run placed past a session's two
+    /// places (`seat_run`), or a session the list keeps once it needs no place
+    /// (`unlink_unneeded`).
     #[test]
-    fn a_run_is_seated_in_a_vacant_place_and_the_held_ones_are_kept() {
-        use super::{seat, Registered};
+    fn a_session_is_listed_at_a_free_number_and_let_go_once_unneeded() {
+        use super::{placed, seat_run, seated, unlink_unneeded, unmarked};
 
-        let registered = |fake: &Shared<Fake>| Registered {
-            session: fake.at(),
-            run: RUN,
-            reach: Reach::of(fake.clone()),
-            leaving: 0,
+        let pool = pool(1);
+        let (first, second, third, fourth) = (Fake::new(), Fake::new(), Fake::new(), Fake::new());
+        let mut state = pool.lock();
+        for fake in [&first, &second, &third] {
+            let reach = || Some(Reach::of(fake.clone()));
+            assert!(seat_run(&mut state, fake.at(), RUN, &reach, &fake.owners));
+        }
+        let numbers = |state: &super::State| -> Vec<(usize, usize)> {
+            seated(state)
+                .map(|(_, seat)| (seat.session, seat.number))
+                .collect()
         };
-        let (first, last, seated, after) = (Fake::new(), Fake::new(), Fake::new(), Fake::new());
-        let mut register = std::vec![Some(registered(&first)), None, Some(registered(&last))];
         assert_eq!(
-            seat(&mut register, registered(&seated)),
-            1,
-            "the vacant place"
+            numbers(&state),
+            [(first.at(), 0), (second.at(), 1), (third.at(), 2)],
+            "in the order they went in"
         );
-        let sessions: Vec<Option<usize>> = register
-            .iter()
-            .map(|held| held.as_ref().map(|held| held.session))
-            .collect();
-        assert_eq!(
-            sessions,
-            [Some(first.at()), Some(seated.at()), Some(last.at())],
-            "the held runs are kept"
+        assert_eq!(Shared::holders(&second), 2, "the list holds each session");
+        assert!(
+            unlink_unneeded(&mut state).is_none(),
+            "CONTROL: each has a run placed"
         );
+
+        let reach = || Some(Reach::of(first.clone()));
+        assert!(seat_run(
+            &mut state,
+            first.at(),
+            RUN + 1,
+            &reach,
+            &first.owners
+        ));
+        assert!(
+            !seat_run(&mut state, first.at(), RUN + 2, &reach, &first.owners),
+            "no third run"
+        );
+        assert_eq!(placed(&state).count(), 4);
         assert_eq!(
             Shared::holders(&first),
             2,
-            "the held run still holds its session"
+            "one hold of the list's for both runs"
         );
-        assert_eq!(seat(&mut register, registered(&after)), 3, "after the last");
-        assert_eq!(register.len(), 4);
+
+        unmarked(&mut state, |session, _| session == second.at());
+        let gone = unlink_unneeded(&mut state).expect("the session with no run leaves");
+        assert_eq!(
+            Shared::holders(&second),
+            2,
+            "CONTROL: the list's hold, handed out"
+        );
+        drop(gone);
+        assert_eq!(Shared::holders(&second), 1, "given back");
+        let reach = || Some(Reach::of(fourth.clone()));
+        assert!(seat_run(
+            &mut state,
+            fourth.at(),
+            RUN,
+            &reach,
+            &fourth.owners
+        ));
+        assert_eq!(
+            numbers(&state),
+            [(first.at(), 0), (third.at(), 2), (fourth.at(), 1)],
+            "the number let go of, at the end"
+        );
     }
 
     /// A slot runs on the thread it is handed where it holds none, and a slot holding its owner's
@@ -3778,12 +3967,12 @@ mod tests {
             pool.give(
                 super::super::SessionReach {
                     session: session.at(),
+                    owners: &session.owners,
                     reach: &|| Some(super::super::Reach::of(session.clone())),
                     made: &|| None,
                 },
                 RUN,
                 at,
-                &session.owners,
             )
         }
 
@@ -3900,7 +4089,7 @@ mod tests {
         /// its way back, the row given back to the seat once, and once the owner turned again its
         /// set holds nothing and its entries are empty. CONTROL: the row is held before the stop.
         /// Turned red by a stop that returns with the row marked or its give-back under way
-        /// (`OwnerPool::reclaim`, `Registered::leaving`), a row given back twice
+        /// (`OwnerPool::reclaim`, `RunPlace::leaving`), a row given back twice
         /// (`OwnerPool::leave`), or a set left holding a row of the stopped run (`OwnerPool::sync`).
         #[test]
         fn a_stop_beside_its_owners_leave_returns_with_every_row_back_once() {
@@ -3924,8 +4113,8 @@ mod tests {
                             "the stop returns with the row not marked"
                         );
                         assert!(
-                            pool.lock().register.iter().all(Option::is_none),
-                            "and no run registered"
+                            super::super::placed(&pool.lock()).next().is_none(),
+                            "and no run placed"
                         );
                         assert_eq!(
                             session.back[1].load(Ordering::Acquire),

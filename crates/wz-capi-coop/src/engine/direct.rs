@@ -9768,7 +9768,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         {
             return false;
         }
-        let given = self.reached(|of| self.pool().give(of, run, at, &self.owners));
+        let given = self.reached(|of| self.pool().give(of, run, at));
         drop(reader);
         #[cfg(test)]
         if given {
@@ -9785,6 +9785,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made = || wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits());
         with(super::owners::SessionReach {
             session: self.pooled_at(),
+            owners: &self.owners,
             reach: &reach,
             made: &made,
         })
