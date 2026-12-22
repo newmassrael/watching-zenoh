@@ -459,18 +459,28 @@ NOT_APPLICABLE = {
 UDP_LISTENER_FEATURE = "udp-listen"
 W_UDP_WITHOUT_LISTENER = ("arm W's udp build has no udp/ listener (wz-capi-pico's udp-listen), so its server side "
                           "refuses a udp/ endpoint to listen on (its open fails with -102)")
+#: Arm X's udp cells when its record says its build has no udp/ listener (`udp_listener` False, of
+#: `external_record`): a library of wz's states each capability in its config.h, and a package whose profile leaves
+#: udp-listen off has none.
+X_UDP_WITHOUT_LISTENER = ("arm X's build has no udp/ listener (its zenoh-pico/config.h states udp-listen off, as the "
+                          "profile it was built by declares), so its server side refuses a udp/ endpoint to listen on")
 
 
-def not_applicable(w_udp_features, b_udp_features=None, x_program: bool = False) -> dict[tuple[str, str], str]:
+def not_applicable(w_udp_features, b_udp_features=None, x_program: bool = False,
+                   x_udp_listener: bool | None = None) -> dict[tuple[str, str], str]:
     """The cells an arm has no such transport for, and why, for a run whose arm W runs its udp cells on a build
     with `w_udp_features` (the wz-capi-pico features that build turns on, as cargo resolves them; the record's
     `wz_udp_features`): NOT_APPLICABLE, and arm W's udp cells when that build has no udp/ listener
     (UDP_LISTENER_FEATURE). With `b_udp_features`, those of the build before's udp build (arm B), its udp cells
     likewise. With `x_program`, arm X is a library of wz's that carries the program's transport, with a probe over
-    it (the record's `program_transport`, EXTERNAL_PROGRAM), so its program cells are run."""
+    it (the record's `program_transport`, EXTERNAL_PROGRAM), so its program cells are run. With `x_udp_listener`
+    False, arm X's build states no udp/ listener (the record's `udp_listener`), so its udp cells are not run; None,
+    a library that states nothing of it, runs them, as its record cannot say they are absent."""
     absent = dict(NOT_APPLICABLE)
     if x_program:
         del absent[("X", "program")]
+    if x_udp_listener is False:
+        absent[("X", "udp")] = X_UDP_WITHOUT_LISTENER
     if UDP_LISTENER_FEATURE not in set(w_udp_features):
         absent[("W", "udp")] = W_UDP_WITHOUT_LISTENER
     if b_udp_features is not None and UDP_LISTENER_FEATURE not in set(b_udp_features):
@@ -2315,7 +2325,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"perf-matrix: NOT-MEASURED, the build before (--base-record) {why}", flush=True)
             return 2
     absent = not_applicable(w_udp_features, before.get("wz_udp_features") if before is not None else None,
-                            record["external"].get("program_transport") is True)
+                            record["external"].get("program_transport") is True,
+                            record["external"].get("udp_listener"))
     try:
         arms = traced_arms(run_arms(record["external"], before is not None),
                            [a for a in args.arms.split(",") if a], under_tracer(args))
@@ -3266,14 +3277,21 @@ def sha256_of(path: pathlib.Path) -> str:
 
 def external_record(env: dict[str, str], why: str) -> dict:
     """The record of arm X: not measured, with `why`, or built from what the environment names, with the
-    digests of the library and of its config.h so a run says which build it timed."""
+    digests of the library and of its config.h so a run says which build it timed, and whether its build has a
+    udp/ listener as its config.h states it (`udp_listener`: the macro of udp-listen at 1 or 0, as a library of
+    wz's states every capability of the profile it was built by; None where the header states nothing of it)."""
+    import wz_config
+
     if why:
         return {"status": "not-measured", "why": why}
     lib = pathlib.Path(env[EXTERNAL_LIB]).resolve()
     config = pathlib.Path(env[EXTERNAL_INCLUDE]).resolve() / "zenoh-pico" / "config.h"
+    stated = wz_config.wz_feature_states(config.read_text(encoding="utf-8"))
+    listener = stated.get(wz_config.wz_feature_macro(UDP_LISTENER_FEATURE))
     return {"status": "built", "name": env.get(EXTERNAL_NAME) or "unnamed", "library": str(lib),
             "library_sha256": sha256_of(lib), "config_h": str(config), "config_h_sha256": sha256_of(config),
-            "program_transport": env.get(EXTERNAL_PROGRAM) == "1"}
+            "program_transport": env.get(EXTERNAL_PROGRAM) == "1",
+            "udp_listener": None if listener is None else listener == 1}
 
 
 def base_refusal(before: object, record: dict) -> str:
@@ -5083,6 +5101,13 @@ def cmd_selftest() -> int:
            ("X", "program") in not_applicable(["udp-listen"])
            and ("X", "program") not in not_applicable(["udp-listen"], None, True)
            and ("P", "program") in not_applicable(["udp-listen"], None, True))
+    expect("arm X's udp cells are not applicable where its record says its build has no udp/ listener, and run "
+           "where it says it has one or says nothing",
+           not_applicable(["udp-listen"], None, False, False)[("X", "udp")] == X_UDP_WITHOUT_LISTENER
+           and ("X", "udp") not in not_applicable(["udp-listen"], None, False, True)
+           and ("X", "udp") not in not_applicable(["udp-listen"])
+           and binary_name("X", "udp", not_applicable(["udp-listen"], None, False, False)) is None
+           and binary_name("X", "tcp", not_applicable(["udp-listen"], None, False, False)) == "perf_probe_X")
     absent, limits = not_applicable(["udp-listen"]), {"P": 10}
     past = cell_not_applicable("P", "tcp", RESERVE, 100, absent, limits)
     expect("a reserve cell past the links an arm's build listens for is not applicable to that arm, run for none",
@@ -5939,6 +5964,14 @@ def cmd_selftest() -> int:
                                    EXTERNAL_PROGRAM: "1"}, "")
         expect("arm X records whether its probe over the program's transport was built, and it was not unless said",
                built["program_transport"] is False and carried["program_transport"] is True)
+        listening = {}
+        for said, value in (("off", 0), ("on", 1)):
+            text = f"#define ZEXT_FEATURE_UDP_LISTEN {value}\n"
+            (base / "inc" / "zenoh-pico" / "config.h").write_text(text, encoding="utf-8")
+            listening[said] = external_record({EXTERNAL_LIB: str(base / "libx.so"),
+                                               EXTERNAL_INCLUDE: str(base / "inc")}, "")["udp_listener"]
+        expect("arm X records the udp/ listener its config.h states, and nothing where the header states none",
+               listening == {"off": False, "on": True} and built["udp_listener"] is None, listening)
     with_x = summarize([cell("P", "measured", 1, 100.0), cell("W", "measured", 1, 300.0),
                         cell("X", "measured", 1, 150.0)])
     expect("a run with arm X has W over X beside W over P, and X over P, and its report shows them",
