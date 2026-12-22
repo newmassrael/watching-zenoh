@@ -181,8 +181,13 @@ mod window {
         type Links = ();
         type Refused = core::convert::Infallible;
 
-        fn parts(self, _clock: &Clock) -> Result<Self, core::convert::Infallible> {
-            Ok(self)
+        fn parts(
+            self,
+            _clock: &Clock,
+            place: &mut core::mem::MaybeUninit<Self>,
+        ) -> Result<(), core::convert::Infallible> {
+            place.write(self);
+            Ok(())
         }
 
         fn links(window: Self, clock: &Clock, _place: &mut core::mem::MaybeUninit<()>) {

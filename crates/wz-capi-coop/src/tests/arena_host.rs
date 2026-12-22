@@ -152,6 +152,65 @@ fn print_the_arena_of_the_speed_client_under_arm_w_limits() {
     }
 }
 
+/// Where each row of a session's block lies, by its offset from the block's first byte and the
+/// pages it spans, for a peer that dials one endpoint and one that listens on one, at the build's
+/// limits and on the batch the pico ABI opens with: what a reading of the pages a process wrote of
+/// its block names its rows by (`docs/size/steps/listener-face-at-open.md`, section 8). The head's
+/// own parts are `engine::image_layout`'s; the plan holds no place of the ABI's. Read with
+/// `--ignored --nocapture`, under the features and the limits of the build to read.
+#[cfg(not(wz_on_use))]
+#[test]
+#[ignore = "a measurement: prints where each row of a session's block lies, by page"]
+fn print_where_each_row_of_a_sessions_block_lies() {
+    const PAGE: usize = 4096;
+    let limits = SessionLimits::defaults();
+    let batch_size = u16::try_from(limits.pico_unicast_batch_bytes()).unwrap_or(u16::MAX);
+    let peer = |config: CoopConfig| CoopConfig {
+        whatami: wz_session_core::WhatAmI::Peer,
+        batch_size,
+        ..config
+    };
+    // The faces each role holds besides its dial, as the pico ABI counts them: none for a peer
+    // that dials one endpoint and listens on none, every one its limits admit for one that
+    // listens and dials none.
+    let dial = client_config()
+        .with(|config| CoopConfig {
+            max_faces: 0,
+            ..peer(config)
+        })
+        .under(limits)
+        .dial(vec!["tcp/127.0.0.1:7447".to_owned()]);
+    let listen = listener_config(limits)
+        .expect("the limits admit their own faces")
+        .with(peer);
+    for (role, config) in [("dial", dial), ("listen", listen)] {
+        let plan = host_plan(&config).expect("the limits lay an arena out");
+        let reserved = plan.reserved_bytes().expect("within the address space");
+        let [head, rows_at, arena_at, block] = crate::engine::image_layout::block_parts(reserved);
+        std::println!(
+            "block {role}: {block} B, {} pages; head {head} B; application rows at {rows_at}, \
+             {} B; arena at {arena_at}, {reserved} B",
+            block.div_ceil(PAGE),
+            arena_at - rows_at,
+        );
+        let mut at = arena_at;
+        for row in plan.rows() {
+            let span = row.span().expect("within the address space");
+            std::println!(
+                "block-row: {role} {} at {at} bytes {} pages {}-{} count {} entry {} basis {}",
+                row.part(),
+                row.bytes().expect("within the address space"),
+                at / PAGE,
+                (at + span.max(1) - 1) / PAGE,
+                row.count,
+                row.entry_bytes,
+                row.basis(),
+            );
+            at += span;
+        }
+    }
+}
+
 /// The counts of each kind the pico preset is to be raised to, by the limit that counts it.
 const RAISED_PRESET: [(&str, usize); 4] = [
     ("MAX_PUBLISHERS", 100),

@@ -31,7 +31,7 @@ pub(in crate::engine) const fn image_block_layout<
     >())
 }
 
-/// Count the session opened with `config` from `from` by its plan (`OpenFrom::plan`), then take
+/// Count the session opened with `config` by its plan (`plan`, `Session::assemble_at`), then take
 /// its image of `memory`: the session's own state, which holds the places of its values and the
 /// budget its keys are counted against, and the place of its engine. Each table of the session is
 /// counted as the plan counts its rows and takes them at its first row; the ABI's places, the
@@ -55,7 +55,7 @@ pub(in crate::engine) fn lend_session<
     M: LinksAt<L, C>,
 >(
     links: M,
-    from: &OpenFrom<'_>,
+    plan: &RegionPlan,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
     #[cfg(feature = "link-admission")] admit: impl FnOnce(LinkBookRows<AdmissionPolicy>) -> Admission<C>,
@@ -63,13 +63,13 @@ pub(in crate::engine) fn lend_session<
     let LendAsks {
         #[cfg(any(
             feature = "app-transport",
-            feature = "link-settings",
             feature = "lookup-walk",
             feature = "queryable"
         ))]
         config,
         limits,
         texts,
+        judged,
         #[cfg(feature = "reassembly-router")]
         policy,
         #[cfg(feature = "group")]
@@ -80,22 +80,10 @@ pub(in crate::engine) fn lend_session<
         clock,
         handles,
     } = asks;
-    #[cfg(any(feature = "runtime-plan", test))]
-    let mut laid_out = core::mem::MaybeUninit::uninit();
-    let plan = from.plan(
-        #[cfg(any(feature = "runtime-plan", test))]
-        limits,
-        #[cfg(any(feature = "runtime-plan", test))]
-        &mut laid_out,
-    )?;
-    // The texts of the endpoints, each judged against the rows the plan counts for its role before
-    // the open takes anything: a text that has no row, or states what its reader refuses, is
-    // refused here with nothing to give back.
-    texts.admit(
-        plan.transport().endpoint_rows(),
-        #[cfg(feature = "link-settings")]
-        config.batch_size,
-    )?;
+    // The texts of the endpoints, counted against the rows the plan counts for each role before the
+    // open takes anything, and the first text the judgement before the open's frame refused, each
+    // answered in the order the open writes them, with nothing to give back.
+    texts.admit(plan.transport().endpoint_rows(), judged)?;
     // What the open takes of the heap by the plan's counts alone, before its image: they read
     // nothing of it.
     #[cfg(feature = "link-admission")]
@@ -363,7 +351,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(feature = "group")]
     let group_table = held.group_table(
         crate::arena::group_rows(texts.groups.len()),
-        group::read_joins(
+        group::JoinsToRead::of(
             texts.groups,
             #[cfg(feature = "link-settings")]
             statements,
@@ -495,7 +483,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn group_table(
         &mut self,
         rows: usize,
-        joins: impl Iterator<Item = group::ReadJoin>,
+        joins: group::JoinsToRead<'_>,
         member_keys: group::MemberKeys,
     ) -> Result<group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>, ArenaRefused> {
         group::GroupRows::<SinkOf<L>, C, GroupOf<L>, Abi>::counted(

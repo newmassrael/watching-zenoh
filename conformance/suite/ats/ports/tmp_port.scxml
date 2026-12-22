@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  The lower tester's end of the test management protocol: it sends what the lower tester sends
+  (tmp_lower: hello, command, reset, run-procedure) and receives what the upper tester sends
+  (tmp_upper: hello-reply, confirm, indication). Each message is one codec's octets; the stream
+  framing of the channel (tmp_stream_frame) is the adapter's, so no template writes it.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="test-port-type" name="tmp_port">
+  <sce:import kind="codec" src="../../tmp/tmp_lower.scxml" as="TmpLower"/>
+  <sce:import kind="codec" src="../../tmp/tmp_upper.scxml" as="TmpUpper"/>
+  <sce:message type="TmpLower" direction="out"/>
+  <sce:message type="TmpUpper" direction="in"/>
+</scxml>

@@ -709,4 +709,49 @@ mod tests {
             "the face gave its key back through its set's handle"
         );
     }
+
+    /// The columns of the application's rows of callback set `PortCallbacks`, each by the count
+    /// that sizes it, its room and its row's bytes, where it starts after the head of the
+    /// session's image and the pages it spans: what names the pages a process wrote of those rows
+    /// (`docs/size/steps/listener-face-at-open.md`, section 8). Read with `--ignored --nocapture`
+    /// under the features and the limits of the build to read; it asserts only that the columns
+    /// sum to the rows' bytes.
+    #[test]
+    #[ignore = "a measurement: prints where each column of the application's rows lies, by page"]
+    fn print_where_each_column_of_the_application_rows_lies() {
+        use wz_session_core::bounded::{Arena, Shape};
+
+        const PAGE: usize = 4096;
+        let [_, rows_at, ..] = crate::engine::image_layout::block_parts(0);
+        let mut at = 0_usize;
+        for (index, line) in app_lines::<wz_capi_port::PortCallbacks>()
+            .seq_lines()
+            .iter()
+            .enumerate()
+        {
+            let bytes = match line.shape {
+                Shape::Column => Arena::stride_bytes(line.room as usize, line.stride as usize)
+                    .expect("within the address space"),
+                Shape::Handle | Shape::Seq => 0,
+            };
+            let from = rows_at + at;
+            std::println!(
+                "app-row: {index} {:?} {:?} at {from} bytes {bytes} room {} stride {} pages {}-{} \
+                 (field at {})",
+                line.count,
+                line.shape,
+                line.room,
+                line.stride,
+                from / PAGE,
+                (from + bytes.max(1) - 1) / PAGE,
+                line.seq,
+            );
+            at += bytes;
+        }
+        assert_eq!(
+            at,
+            app_row_bytes::<wz_capi_port::PortCallbacks>(),
+            "the columns sum to the rows' bytes"
+        );
+    }
 }

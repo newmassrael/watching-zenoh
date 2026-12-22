@@ -38,7 +38,7 @@
 
 [totals.type_twin]
 items = 409
-bytes = 240344
+bytes = 240163
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -6123,8 +6123,8 @@ why = "6 members, the same set, in 2 crates"
 #   go: the struct is the ABI, the levels are the core's.
 
 [totals.second_form]
-items = 243
-bytes = 341629
+items = 239
+bytes = 340374
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -6226,21 +6226,6 @@ register = []
 why = "3 field(s) copied by rows"
 
 [[second_form]]
-key = "form:wz-session-core::pubsub::RowRef~wz-session-core::session_tables::SubscriberRow"
-count = 2
-bytes = 392
-linked = { api = 160, client = 182, peer = 182 }
-images = ["api", "client", "peer"]
-folds = ["decl", "interest"]
-sites = [
-  "crates/wz-session-core/src/pubsub.rs:2866",
-  "crates/wz-session-core/src/session_tables.rs:2233",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "3 field(s) copied by any_row, each_row_mut"
-
-[[second_form]]
 key = "form:wz-session-core::query::QueryableRef~wz-session-core::session_tables::SubscriberRow"
 count = 2
 bytes = 937
@@ -6254,21 +6239,6 @@ sites = [
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
 why = "5 field(s) copied by queryable_ref"
-
-[[second_form]]
-key = "form:wz-session-core::session_tables::LivelinessSubscriberRow~wz-session-core::session_tables::SubscriberRow"
-count = 2
-bytes = 340
-linked = { api = 160, client = 182, peer = 182 }
-images = ["api", "client", "peer"]
-folds = ["decl", "interest"]
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:2233",
-  "crates/wz-session-core/src/session_tables.rs:2319",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = []
-why = "5 field(s) copied by liveliness"
 
 [[second_form]]
 key = "form:wz-session-core::metadata::PushMetadata~wz-session-core::publish_options::PublishOptions"
@@ -6716,20 +6686,6 @@ register = []
 why = "3 field(s) copied by ze_closure_miss_loan"
 
 [[second_form]]
-key = "form:wz-capi-c::app_transport::wz_capi_c_transport_t~wz-capi-coop::program_port::ProgramCalls"
-count = 2
-bytes = 250
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-c/src/app_transport.rs:122",
-  "crates/wz-capi-coop/src/program_port.rs:53",
-]
-source = "crates/wz-capi-c/src/app_transport.rs"
-register = ["OP-8"]
-why = "6 field(s) copied by wz_capi_c_transport_new"
-
-[[second_form]]
 key = "form:wz-capi-c::config::ConfigState~wz-capi-c::session::coop_engine::ConfigKeeps"
 count = 2
 bytes = 723
@@ -7013,20 +6969,6 @@ sites = [
 source = "crates/wz-open-plan/src/open_plan.rs"
 register = []
 why = "3 field(s) copied by of"
-
-[[second_form]]
-key = "form:wz-capi-coop::program_port::ProgramCalls~wz-capi-pico::app_transport::zext_transport_t"
-count = 2
-bytes = 250
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-coop/src/program_port.rs:53",
-  "crates/wz-capi-pico/src/app_transport.rs:128",
-]
-source = "crates/wz-capi-pico/src/app_transport.rs"
-register = ["OP-8"]
-why = "6 field(s) copied by zext_transport_new"
 
 [[second_form]]
 key = "form:wz-capi-coop::scout::autoconnect::AutoconnectSockets~wz-capi-coop::scout_port::AskSockets"
@@ -7997,6 +7939,19 @@ sites = [
 source = "crates/wz-open-plan/src/open_plan.rs"
 register = []
 why = "4 field(s) copied by endpoint_tls"
+
+[[second_form]]
+key = "form:wz-open-plan::open_plan::OpenPlan~wz-zenoh::api::session::coop_engine::links::HostPlan"
+count = 2
+bytes = 1249
+sites = [
+  "crates/wz-open-plan/src/open_plan.rs:1718",
+  "crates/wz-zenoh/src/api/session/coop_engine/links.rs:199",
+]
+source = "crates/wz-open-plan/src/open_plan.rs"
+register = []
+why = "8 field(s) copied by take"
+
 
 [[second_form]]
 key = "form:wz-open-plan::policy_statement::PolicyStatement~wz-router-core::interceptor::InterceptorConfig"
@@ -9137,18 +9092,6 @@ sites = [
 source = "crates/wz-session-core/src/session_tables.rs"
 register = []
 why = "3 field(s) copied by facts"
-
-[[second_form]]
-key = "form:wz-session-core::session_tables::RowFacts~wz-session-core::session_tables::SubscriberRow"
-count = 2
-bytes = 1442
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:2233",
-  "crates/wz-session-core/src/session_tables.rs:4861",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = ["ONE-decl-body"]
-why = "5 field(s) copied by write_listener"
 
 [[second_form]]
 key = "form:wz-session-core::sink::FrameRange~wz-session-core::sink::PlainSample"

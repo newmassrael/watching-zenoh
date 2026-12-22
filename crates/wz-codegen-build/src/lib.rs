@@ -612,15 +612,27 @@ pub struct Codegen {
 
 impl Codegen {
     /// Locate the vendored `sce-codegen` from a crate's manifest dir
-    /// (`<manifest>/../../vendor/sce`), panicking with the `build-sce.sh`
-    /// directive if absent. Emits the binary's `rerun-if-changed` so a
-    /// vendor/sce pin bump + rebuild re-triggers codegen even when the crate
-    /// sources are unchanged.
+    /// (`<manifest>/../../vendor/sce`), as [`Self::at_sce_workspace`] does from the
+    /// workspace. The manifest dir must exist for the path to resolve.
     pub fn from_manifest(manifest_dir: &Path) -> Self {
-        let sce_workspace = manifest_dir
-            .join("../../vendor/sce")
-            .canonicalize()
-            .expect("canonicalize vendor/sce");
+        Self::at_sce_workspace(&manifest_dir.join("../../vendor/sce"))
+    }
+
+    /// Locate the `sce-codegen` of the SCE workspace `sce_workspace`, panicking with
+    /// the `build-sce.sh` directive if it is not built. Emits the binary's
+    /// `rerun-if-changed` so a vendor/sce pin bump + rebuild re-triggers codegen even
+    /// when the crate sources are unchanged.
+    ///
+    /// A caller that generates for a crate it does not read names the workspace itself:
+    /// a tree that holds only what the generation reads (the landing's derivation of
+    /// `out/**`) has no directory of that crate to resolve a path through.
+    pub fn at_sce_workspace(sce_workspace: &Path) -> Self {
+        let sce_workspace = sce_workspace.canonicalize().unwrap_or_else(|e| {
+            panic!(
+                "the SCE workspace {} cannot be resolved: {e}",
+                sce_workspace.display()
+            )
+        });
 
         let codegen = SceCodegen::locate(&sce_workspace);
         println!("cargo:rerun-if-changed={}", codegen.binary().display());
@@ -661,9 +673,7 @@ impl Codegen {
     }
 
     /// Codegen the `sce:kind="algorithm"` documents `stems` of `resource_dir` as ONE set, with
-    /// every document they import (`sce-codegen generate --with-imports`), each into
-    /// `$OUT_DIR/{stem}.rs` with its inner attributes stripped, as [`Self::emit_algorithm`]
-    /// writes one.
+    /// every document they import, as [`Self::emit_set`] writes a set.
     ///
     /// A set is what the generator reads the calls between documents from: an algorithm another
     /// document of the set calls is emitted without `#[inline]`, since its caller is in the same
@@ -672,11 +682,19 @@ impl Codegen {
     /// would carry it, and the hint on a leaf already inlined changes its caller's code (the
     /// keyexpr walk, +161 B in the pico library at SCE 7e81eea4a3c). The C11 lane emits the
     /// same documents as one set too (`scripts/c11-lane.sh`).
+    pub fn emit_algorithm_set(&self, stems: &[&str], resource_dir: &Path, out_dir: &Path) {
+        self.emit_set(stems, resource_dir, out_dir);
+    }
+
+    /// Codegen the documents `stems` of `resource_dir`, of any kinds, as ONE set, with every
+    /// document they import (`sce-codegen generate --with-imports`), each into
+    /// `$OUT_DIR/{stem}.rs` with its inner attributes stripped, and answer the names of the files
+    /// written, so a directory that holds one set alone can drop what the set no longer makes.
     ///
     /// The generator writes into a directory of its own first, so every file it wrote, an
     /// imported document's included, is the listing of that directory and none is missed by
     /// the strip.
-    pub fn emit_algorithm_set(&self, stems: &[&str], resource_dir: &Path, out_dir: &Path) {
+    pub fn emit_set(&self, stems: &[&str], resource_dir: &Path, out_dir: &Path) -> Vec<String> {
         let scratch = ScratchDir::new(&format!(
             "wz-codegen-set-{}",
             stems.first().copied().unwrap_or("empty")
@@ -699,7 +717,7 @@ impl Codegen {
         if let Err(refusal) = self.codegen.run(args) {
             panic!("sce-codegen generate --with-imports for {stems:?}: {refusal}");
         }
-        copy_stripped(staging, out_dir);
+        copy_stripped(staging, out_dir)
     }
 
     /// Codegen the instance of the generic `sce:kind="algorithm"` document `stem` of
@@ -801,11 +819,12 @@ impl Codegen {
 }
 
 /// Every `.rs` file the generator wrote into `staging`, its inner attributes stripped, copied
-/// into `out_dir`. The generator's side artifacts are left behind (see the sourcemap note in
-/// xtask).
-fn copy_stripped(staging: &Path, out_dir: &Path) {
+/// into `out_dir`, and the names of those files. The generator's side artifacts are left behind
+/// (see the sourcemap note in xtask).
+fn copy_stripped(staging: &Path, out_dir: &Path) -> Vec<String> {
     let written =
         std::fs::read_dir(staging).unwrap_or_else(|e| panic!("read {}: {e}", staging.display()));
+    let mut names = Vec::new();
     for entry in written {
         let from = entry
             .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()))
@@ -814,10 +833,13 @@ fn copy_stripped(staging: &Path, out_dir: &Path) {
             continue;
         }
         strip_inner_attrs_file(&from);
-        let to = out_dir.join(from.file_name().expect("a generated file has a name"));
+        let name = from.file_name().expect("a generated file has a name");
+        let to = out_dir.join(name);
         std::fs::copy(&from, &to)
             .unwrap_or_else(|e| panic!("copy {} to {}: {e}", from.display(), to.display()));
+        names.push(name.to_string_lossy().into_owned());
     }
+    names
 }
 
 /// The `--type-arg NAME=TYPE` flags that bind a root document's type parameters, one pair per
@@ -884,7 +906,7 @@ fn write(path: &Path, contents: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::type_arg_flags;
+    use super::{copy_stripped, read, type_arg_flags, Codegen};
 
     #[test]
     fn each_type_argument_binds_as_one_flag_in_the_order_given() {
@@ -897,5 +919,38 @@ mod tests {
     #[test]
     fn no_type_argument_adds_no_flag() {
         assert!(type_arg_flags(&[]).is_empty());
+    }
+
+    /// A tree with the SCE workspace and no crate directory: the workspace resolves,
+    /// and the locate goes on to the binary, which this tree has not built.
+    #[test]
+    #[should_panic(expected = "sce-codegen binary not found at")]
+    fn a_workspace_named_directly_resolves_with_no_crate_directory() {
+        let root = tempfile::tempdir().expect("root");
+        let sce = root.path().join("vendor/sce");
+        std::fs::create_dir_all(&sce).expect("create vendor/sce");
+        let _ = Codegen::at_sce_workspace(&sce);
+    }
+
+    #[test]
+    #[should_panic(expected = "the SCE workspace")]
+    fn a_workspace_that_does_not_exist_is_refused_by_its_path() {
+        let root = tempfile::tempdir().expect("root");
+        let _ = Codegen::at_sce_workspace(&root.path().join("vendor/sce"));
+    }
+
+    #[test]
+    fn a_set_copies_each_rust_file_stripped_and_names_it_alone() {
+        let staging = tempfile::tempdir().expect("staging");
+        let out = tempfile::tempdir().expect("out");
+        std::fs::write(
+            staging.path().join("a.rs"),
+            "#![allow(dead_code)]\n//! head\npub struct A;",
+        )
+        .expect("write");
+        std::fs::write(staging.path().join("sce_sourcemap.json"), "{}").expect("write");
+        assert_eq!(copy_stripped(staging.path(), out.path()), ["a.rs"]);
+        assert_eq!(read(&out.path().join("a.rs")), "pub struct A;");
+        assert!(!out.path().join("sce_sourcemap.json").exists());
     }
 }

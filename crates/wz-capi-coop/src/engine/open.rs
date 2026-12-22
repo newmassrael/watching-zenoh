@@ -99,7 +99,6 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The config the session opens with, read where the build carries what reads it.
     #[cfg(any(
         feature = "app-transport",
-        feature = "link-settings",
         feature = "lookup-walk",
         feature = "queryable"
     ))]
@@ -109,6 +108,9 @@ pub(in crate::engine) struct LendAsks<'a, C> {
     /// The texts of the endpoints, written into the rows the plan laid out for them, and the groups
     /// the session joins, each read into its row.
     pub(in crate::engine) texts: &'a OpenEndpoints<'a>,
+    /// What judging the texts found before the open's frame was entered, answered where the rows
+    /// are counted.
+    pub(in crate::engine) judged: crate::open_source::JudgedTexts,
     /// The policy the faces' and the dial role's Routers are made under.
     #[cfg(feature = "reassembly-router")]
     pub(in crate::engine) policy: &'a SessionPolicy,
@@ -451,37 +453,6 @@ unsafe fn let_go_links<L>(at: *mut L) {
 unsafe fn drop_part<T: ?Sized>(part: *mut T) {
     // SAFETY: the caller's.
     unsafe { core::ptr::drop_in_place(part) }
-}
-
-impl<'h> OpenFrom<'h> {
-    /// The plan the open reserves and lends by: a region's, read where the region keeps it, or
-    /// (`runtime-plan`) the rows of the config's shape over the session's links
-    /// ([`OpenFrom::Config`]), under the config's limits, among those its holds name
-    /// (`lay_out_open`), laid out in `laid_out`, which the open's frame holds: the plan is read
-    /// where it lies and never handed back by value.
-    fn plan<'p>(
-        &self,
-        #[cfg(any(feature = "runtime-plan", test))] limits: &SessionLimits,
-        #[cfg(any(feature = "runtime-plan", test))] laid_out: &'p mut core::mem::MaybeUninit<
-            RegionPlan,
-        >,
-    ) -> Result<&'p RegionPlan, ArenaRefused>
-    where
-        'h: 'p,
-    {
-        match *self {
-            Self::Region(region) => Ok(region.plan()),
-            #[cfg(any(feature = "runtime-plan", test))]
-            Self::Config(ref holds, shape) => {
-                #[cfg(feature = "runtime-plan")]
-                let mut open = OpenPlan::blank();
-                #[cfg(not(feature = "runtime-plan"))]
-                let mut open = ArenaPlan::vacant();
-                lay_out_open(&mut open, holds, shape, limits)?;
-                Ok(&*laid_out.write(open))
-            }
-        }
-    }
 }
 
 /// The lookup of a session that looks its node up over `room`, the room the open admitted

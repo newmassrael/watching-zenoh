@@ -29,6 +29,8 @@ name = "wz_conformance_suite"
 path = "src/lib.rs"
 
 [dependencies]
+# The SCE documents of the abstract test suite, read to hold their imports to what they name.
+roxmltree = "0.20"
 serde = { version = "1", features = ["derive"] }
 # The digest of the protocol facts' canonical form that `facts_pin.toml` pins.
 sha2 = "0.10"
