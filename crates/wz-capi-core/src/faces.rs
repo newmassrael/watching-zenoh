@@ -2713,6 +2713,15 @@ const _: () = assert!(
     "the faces' tables are of the growable policy: `wz-session-core/heap-tables-refused` is off"
 );
 
+// A hold names its declaration's row by its address and reads it there with no lock of the session
+// (`KeyHold::taken`): the growable policy's rows lie in pages apart from the tables, which no
+// borrow of the tables reaches. Left to the refusal above in a graph that refuses the policy.
+const _: () = assert!(
+    wz_session_core::slot_map::HEAP_TABLES_REFUSED
+        || wz_session_core::session_tables::Keyexprs::<Heap>::ROWS_STAY_APART,
+    "a key's hold reads its row at its address: the faces' tables keep their rows apart from them"
+);
+
 #[derive(Default)]
 struct Inner {
     /// What tells when each C subscription's callback, a liveliness one's too, has been let go of,
@@ -6298,7 +6307,8 @@ impl SharedSession {
             .ok()?;
         self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
-        // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
+        // in chunks that are only ever added (`Chunked`), apart from the tables (asserted beside
+        // `Inner`), so a row stays where it was put and no borrow of the tables reaches it.
         Some(unsafe { KeyHold::taken(declared.handle, declared.at) })
     }
 
@@ -6308,7 +6318,7 @@ impl SharedSession {
     /// (`vendor/zenoh-pico/src/session/resource.c` @
     /// `_z_resource_slist_value(res_ptr)->_refcount--;`). By the row and not the id: a declaration
     /// retracted whatever held it ([`Self::undeclare_keyexpr`]) leaves its id to a later one once
-    /// the ids wrap, and its row, whose generation moved on, names nothing.
+    /// the ids wrap, and its row, out of every lookup until its last hold frees it, names nothing.
     ///
     /// The count and the retraction are one step under one lock: releasing the
     /// lock between them would let an [`Self::acquire_keyexpr`] find the entry at
@@ -6331,8 +6341,9 @@ impl SharedSession {
 
     /// The keyexpr declarations this session currently holds, `(id, keyexpr)`
     /// — the SSOT every new face is replayed from. In the order of their rows: a
-    /// row a retracted declaration left is taken by the next one, so this is the
-    /// order they were declared in only while none was retracted. A replay does not
+    /// row a retracted declaration left, once its last hold went, is taken by the
+    /// next one, so this is the order they were declared in only while none was
+    /// retracted. A replay does not
     /// depend on it: each declaration names its key whole, so the declarations of
     /// key expressions may reach a peer in any order, as long as all of them come
     /// before the entities that name them ([`Self::face_up`]).
@@ -11060,7 +11071,9 @@ mod matching_aggregate_tests {
     /// not the one the entry's going lets go of. The ids are minted from the last, so they wrap at
     /// the next declaration and the id comes again within as many as it is from 1. Turned red by
     /// an entry that lets go by the id (`release_named` through `release_keyexpr`), which
-    /// retracts the new declaration.
+    /// retracts the new declaration. The retracted declaration's row stays while its program's
+    /// hold does, which goes back to the session as it is dropped (`KeyHoldOn`), its slot with
+    /// it: turned red too by a hold whose drop gives nothing back.
     #[test]
     fn an_entrys_going_spares_a_declaration_that_took_a_retracted_id_again() {
         let shared = SharedSession::new(
@@ -11070,11 +11083,13 @@ mod matching_aggregate_tests {
         )
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
-        let old = shared
+        // Given back to `shared` as it goes, as a holder that keeps a borrow of its session does.
+        let old_hold = shared
             .acquire_keyexpr("wz/held/old".to_owned())
-            .expect("the first id is not exhausted");
+            .expect("the first id is not exhausted")
+            .on(&shared);
         // SAFETY: the hold was taken of `shared`, which stands for the read.
-        let old = unsafe { old.mapping_id() };
+        let old = unsafe { old_hold.hold().mapping_id() };
         let sub = shared
             .port_subscriber_on_links(
                 "wz/held/old/x".to_owned(),
@@ -11110,8 +11125,17 @@ mod matching_aggregate_tests {
             vec![(old, "wz/held/new".to_owned())],
             "the new declaration stands after the old holder went"
         );
+        let rows = |shared: &SharedSession| shared.lock().tables.keyexprs().len();
+        assert_eq!(rows(&shared), 2, "the retracted row stays for its hold");
+        drop(old_hold);
+        assert_eq!(
+            rows(&shared),
+            1,
+            "the hold went back as it went, and its slot with it"
+        );
         again.release(&shared);
         assert!(shared.keyexpr_declarations().is_empty());
+        assert_eq!(rows(&shared), 0);
     }
 
     /// `declare_keyexpr` is not `acquire_keyexpr`: each call is its own

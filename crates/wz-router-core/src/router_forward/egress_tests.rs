@@ -363,8 +363,14 @@ fn a_blocking_put_that_finds_no_room_is_held_and_leaves_when_there_is_room() {
 /// A Put held at two destinations is held as one counted copy of its bytes that both share, and
 /// the copy is let go of once nothing is held; the next held fan-out has a copy of its own. Turned
 /// red by a copy made per destination, or one kept after every destination drained.
+///
+/// With `pubsub-ts-stack` a router records its routing on the message once for each destination
+/// (`sends_shared`), so each destination holds a message of its own and the credit keeps no copy
+/// at any step; turned red there by a held fan-out that shares one copy.
 #[test]
 fn a_fan_out_held_at_two_destinations_shares_one_copy_until_both_drain() {
+    // The credit and the two held entries keep one copy, where a fan-out is shared.
+    let one_copy = (!cfg!(feature = "pubsub-ts-stack")).then_some(3);
     let rig = Rig::new(true);
     let second = rig.add_destination(FaceId(4), zid(0xCD), true);
     assert_eq!(
@@ -377,7 +383,7 @@ fn a_fan_out_held_at_two_destinations_shares_one_copy_until_both_drain() {
     assert_eq!(rig.fwd.egress_held(), 2, "held at both destinations");
     assert_eq!(
         rig.fwd.egress_held_copy_keepers(),
-        Some(3),
+        one_copy,
         "the credit and the two held entries keep one copy"
     );
 
@@ -396,7 +402,7 @@ fn a_fan_out_held_at_two_destinations_shares_one_copy_until_both_drain() {
     forward_frame(&rig.fwd, SOURCE, vec![blocking_put(b"again")]);
     assert_eq!(
         rig.fwd.egress_held_copy_keepers(),
-        Some(3),
+        one_copy,
         "a copy of its own"
     );
 }

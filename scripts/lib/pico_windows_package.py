@@ -543,9 +543,11 @@ ARM_READS = {
         "vendor/zenoh-pico",
     ),
 }
-# The list a package's code is laid out by when `--run-text` names none: wz's own, which its Linux
-# library is linked by.
-RUN_TEXT_LIST = run_text.RUN_TEXT_SCRIPT
+# The list a package's code is laid out by when `--run-text` names none: wz's own, read by the
+# Windows release alone (a GNU/Linux release is laid out by a plan of its own build,
+# docs/design/rss-parity.md section 7.6) until the Windows release takes one too. Its head comment
+# is written by hand and kept, its SECTIONS statement as `run_text.run_text_body` writes it.
+RUN_TEXT_LIST = ROOT / "crates" / "wz-capi-pico" / "link" / "run-text.ld"
 # The widths a package is made for: the name the package and `--arch` give it -> (the Rust target
 # its DLL is built for, the argument of `vcvarsall.bat` that sets up MSVC's compiler of the same
 # width). A program of one width links the package of that width only.
@@ -10199,6 +10201,14 @@ def selftest() -> int:
            with_selection(["--arch", "x64", "--with", "udp-listen"]) == (["--arch", "x64"], ("udp-listen",))
            and with_selection(["--form", "single"]) == (["--form", "single"], ())
            and with_selection(["--with", "a,b"]) == ([], ("a", "b")))
+    listed_text = RUN_TEXT_LIST.read_text(encoding="utf-8")
+    try:
+        listed_head, listed_lines = run_text.run_text_parts(listed_text)
+    except run_text.Refused:
+        listed_head, listed_lines = "", None
+    expect("wz's own list is one run-text writes, under a head that carries the license",
+           listed_lines is not None and "SPDX-License-Identifier:" in listed_head
+           and listed_head + run_text.run_text_body(listed_lines) == listed_text)
     expect("--run-text names the list a package's code is laid out by, wz's own when it is not given",
            run_text_selection(["--arch", "x64"]) == (["--arch", "x64"], RUN_TEXT_LIST)
            and run_text_selection(["--run-text", str(RUN_TEXT_LIST), "--form", "single"])

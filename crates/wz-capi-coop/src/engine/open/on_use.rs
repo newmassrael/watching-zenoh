@@ -52,8 +52,9 @@ pub(in crate::engine) fn lend_session<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
+    M: LinksAt<L, C>,
 >(
-    links: &mut L,
+    links: M,
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     asks: LendAsks<'_, C>,
@@ -77,6 +78,7 @@ pub(in crate::engine) fn lend_session<
         statements,
         tables,
         clock,
+        handles,
     } = asks;
     #[cfg(any(feature = "runtime-plan", test))]
     let mut laid_out = core::mem::MaybeUninit::uninit();
@@ -300,12 +302,15 @@ pub(in crate::engine) fn lend_session<
         addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
     }
-    // The links are told the rows the session takes before they are lent anything, so the
-    // program's transport, the one stack that keeps a table of them, takes its room once.
-    #[cfg(feature = "app-transport")]
-    links.count_rows(plan.links(), crate::arena::ports_of(config));
-    lend_links(links, source);
-    // From here each refusal lets go of the parts written above where they lie, by the hold.
+    // The links, made where the engine keeps them and lent there, never a value of this frame.
+    // SAFETY: `core` is the place of the engine's state, valid for it; no reference is made.
+    let links_at =
+        unsafe { LinkSupervisor::links_at(addr_of_mut!((*core).engine.transport.links)) };
+    // SAFETY: the place of the links lies in the engine's place, valid for writes of them, aligned
+    // for them and reached by nothing else; a `MaybeUninit` is laid out as the value it holds.
+    links.make_at(clock, unsafe { &mut *links_at.cast() });
+    // From here each refusal lets go of the parts written above where they lie, the links among
+    // them, by the hold.
     let mut held = OpenHold {
         places: core::mem::ManuallyDrop::new(places),
         beside: core::mem::ManuallyDrop::new(LentBeside {
@@ -322,6 +327,21 @@ pub(in crate::engine) fn lend_session<
         }),
         claim,
     };
+    // SAFETY: made whole above, at a place the hold lets go of on a refusal and nothing else
+    // reaches until the engine is handed out.
+    let links = unsafe { &mut *links_at };
+    // Links over a program's transport are lent their wake of the heap before the session's waits
+    // are taken of them.
+    #[cfg(feature = "app-transport")]
+    links
+        .lend_heap_wake()
+        .map_err(|bytes| OpenError::from(heap_refused(bytes)))?;
+    let waits = session_waits(links, handles)?;
+    // The links are told the rows the session takes before they are lent anything, so the
+    // program's transport, the one stack that keeps a table of them, takes its room once.
+    #[cfg(feature = "app-transport")]
+    links.count_rows(plan.links(), crate::arena::ports_of(config));
+    lend_links(links, source);
     // The texts of the endpoints, each read and written once into the row the plan counted for
     // it, before anything is bound or dialled. Admitted at the start, so only the memory the rows
     // are taken of at a role's first text can refuse them.
@@ -378,6 +398,7 @@ pub(in crate::engine) fn lend_session<
         wait_rows,
         #[cfg(feature = "connectivity")]
         watchers,
+        waits,
     })
 }
 
