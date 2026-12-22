@@ -311,24 +311,26 @@ Q1 to Q3 go to d9: the pico probe in the twin's build tree (Q1), and a write wat
 
 ### 8.6 The target, by role
 
-d9's present KiB of the read thread's mapping and its parts (R4, section 1 of d9's split), the
-reference product's being its read thread's stack alone; the reference's whole anonymous memory is
-148 to 168 KiB, wz's 272 to 324. The block and the pools are the class wz has and the reference has
-not, so this replacement's target is the share of the gap that is theirs: the gap less the stack's
-(`ST`, 4 to 8) and less the library's own rest (RELRO 12, `.bss` 4, a page mapped 4, the main
-stack 4 to 12, other lanes').
+d9's figures of R4 (each the median of 3, KiB): the process's anonymous `Rss` (`RssAnon`), wz and
+the reference product on the same line, and wz's parts. The second thread's mapping is its stack
+and the block and the pools above it in one VMA (d9's split by `pagemap`); the reference's is its
+receive thread's stack alone. "Other" is the library's rest that the reference has not: RELRO 12,
+`.bss` 4, the 4 KiB mapping 4, and the main thread's stack over the reference's. The programs'
+own `.data` and `.bss`, -28 to -40 in wz's favour, differ by their sources and stay as they are.
 
-| role | stack (ST) | block | pools | block and pools now | target | what stays written |
-|------|-----:|------:|------:|------:|------:|---|
-| pub (dial) | 12 | 88 | 36 | 124 | 40 | head 2 pages, the rows of one key, one entity, one filter, the dial face's row, pools 3 |
-| ping (dial) | 16 | 96 | 36 | 132 | 44 | the same and one get |
-| sub (listen) | 16 | 140 (Rss 104) | 36 | 140 Rss | 44 | the same, the port and the one face taken |
-| pong (listen) | 20 | 156-160 (Rss 120-124) | 36 | 156-160 Rss | 48 | the same and one get |
+| role | wz | reference | gap | thread stack (ref) | block + pools now | other | block + pools at most, with `ST` and other gone |
+|------|---:|----------:|----:|------:|------:|------:|------:|
+| pub (dial) | 276 | 148 | +128 | 12 (8) | 124 (88 + 36) | +28 | 28 |
+| sub (listen) | 296 | 168 | +128 | 16 (12) | 140 (104 + 36) | +24 | 40 |
+| ping (dial) | 296 | 148 | +148 | 16 (8) | 132 (96 + 36) | +32 | 24 |
+| pong (listen) | 316 | 168 | +148 | 20 (12) | 156 (120 + 36) | +28 | 40 |
 
-The targets are the pages the open and one face must write, each table's first row on its own page
-at most. They bring each role under the reference only with `ST`'s 4 to 8 and the library's rest
-taken too; if those stay, this replacement goes on to the floor (the head and the pools' context,
-about 16 KiB).
+The block and the pools alone cannot close the gap: at zero they leave pub at +4 and ping at +16
+with the other shares in place. So the target is the last column, reached together with `ST`'s
+thread stack and the other shares. What must stay written is the head's written pages (2 after
+A6), the pools' context and one free block (2), each table's first row (3 to 4 after A7) and a
+face's row (1 to 2): 32 to 40 KiB. That meets sub and pong, and leaves pub and ping 4 to 16 KiB
+over: those pages are the next step's, read from d9's measure after A7.
 
 ### 8.7 The steps, and the bodies each deletes
 
