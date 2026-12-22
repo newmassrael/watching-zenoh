@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+RX step 1 of the receive path's structural replacement: a pass keeps reading the units a link already holds while its sink reads on, instead of going back to the wait after each unit, and the sink's reads_on also asks whether the link's read stopped for room, so a stream session stops taking requests where it must wait for room.
+'''
+changes = '''
+- wz-capi-coop run_rx: units a link holds are read in one pass while hand.reads_on() holds.
+- wz-capi-coop DirectSink::reads_on: asks stops_for_room as well as owes_unkept (wz_owes_answers builds).
+- wz-session-core face_read walk: the pass's unit loop.
+- docs/size/steps/rx-path.md, deploy/size-steps/register/RX.toml and its pending record: step 1's measured deltas.
+'''
+verification = '''
+- size-verdict against the merge base: nostd +0, pdef -16, api -16, ship -48, RAM +0.
+- bx cargo test -p wz-capi-coop --all-features --lib: no failure outside the known list; tests::queryable::two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_room failed before the reads_on fix and passes after it.
+- bx cargo test -p wz-session-core --all-features --lib: 6078 passed.
+- Windows read tests (step 1 tip): 113 passed. Twin measure (step 1): user Ir per message 8 B 150.2 to 147.3, 64 B 223.4 to 205.1; poll and recv counts unchanged.
+- forms: up to the rank the judge asks, compiled.
+'''
+carry = '''
+- RX step 2 (a stream's "more" kept after a full read) and step 3 (the seat's wait on the kernel set) are on their own branches.
+'''
