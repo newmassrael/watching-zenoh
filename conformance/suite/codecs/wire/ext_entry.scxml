@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  One extension of a chain whose extensions carry no body the base gives a form to: the header
+  (B-EXT-1) and the body by its encoding. An extension the reader does not know, mandatory or not,
+  is read too: whether it is refused (B-EXT-4) is the verdict's, since the lower tester also sends
+  such extensions.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="ext_entry">
+  <sce:import src="body_by_enc.scxml" kind="codec" as="body_by_enc">
+    <sce:variant-dispatch flag="header.enc"/>
+  </sce:import>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="ext_id" bit="0" width="4"/>
+      <sce:flag name="M" bit="4"/>
+      <sce:flag name="enc" bit="5" width="2"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:embed id="body" type="body_by_enc" sce:byte="1"/>
+  </datamodel>
+</scxml>

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A wire expression: the key scope, and the key suffix when the carrier's flag N is set (B-NET-2,
+  B-DECL-3). The flag M is the carrier's, not the expression's.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="wire_expr">
+  <sce:flag-inputs>
+    <sce:flag-input name="named" width="1"/>
+  </sce:flag-inputs>
+  <datamodel>
+    <sce:field id="scope" sce:type="uint16" sce:byte="0" sce:bit-size="vle"/>
+    <sce:field id="suffix_len" sce:type="uint16" sce:byte="1" sce:bit-size="vle" sce:present-if="named"/>
+    <sce:field id="suffix" sce:type="string" sce:byte="2" sce:bit-size="length-ref"
+               sce:length-field="suffix_len" sce:max-size="key_max=256" sce:present-if="named"/>
+  </datamodel>
+</scxml>

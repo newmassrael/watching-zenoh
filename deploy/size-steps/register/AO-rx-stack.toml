@@ -1,0 +1,15 @@
+title = "the receive thread's stack with faces up at the reference's pages: 3 to 2 dialling"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.11"
+status = "not-started"
+families = ["read-turn"]
+cases = ["*"]
+owner = "ao-1222"
+# AO's step 1 of 4 still to land. Release, pico form: the listener's receive thread writes 2
+# pages at the open and 3 with faces up; the reference product 2 dialling and 3 listening,
+# zenoh-pico's executor 2 (deepest write 7,944 B). The depth with faces up is the wait's walk
+# over the faces (face_entries, row_wait, placed_wait and their callers), not the handshake's
+# branch, which is the stack lane's (ST-7). The bodies it deletes are named from d9's release
+# chain of frames before the step is written.
+estimate = [-64, 64]
+after = ["AO"]

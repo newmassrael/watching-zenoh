@@ -9921,6 +9921,124 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 6822": {
+      "decision_summary": "Set structural replacement AO's target in KiB and file its four steps. The release build's pages replace the debug figures. The AO cell (receive stack, block, pools) goes from 136/156/148/176 to 28/36/32/40 KiB for the pub/sub/ping/pong roles, below the comparison's 36/52/32/52.",
+      "changes_bullets": [
+        "deploy/size-steps/register/AO.toml now states the KiB target in its comments; the image estimate is unchanged. New rows AO-rx-stack, AO-head, AO-block-rows and AO-pools are filed not-started after AO. docs/size/steps/listener-face-at-open.md gains section 8.11 with the debug/release page table, the KiB targets and the step table."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc 0; nda-scan clean over origin/main..HEAD; documentation and register rows only, no code changed."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "AO-pools is being walked (6 to 1 release pages); AO-rx-stack waits for the release receive-thread chain."
+      ]
+    },
+    "Round 6823": {
+      "decision_summary": "Land the get's measuring rules and its structural design without the diets. The stage rules let a run of the package's get be read by stage against zenoh-pico; the note designs GET as one door per kind writing the engine's row once. GET-1, GET-3 and GET-4 are withdrawn: diets that grew an image or are deleted by GET-S1 and DEC.",
+      "changes_bullets": [
+        "scripts/host-bench/op_stages.py and op_stages.tsv name the get's stages and the peer's unread bodies; scripts/pico-compare.sh carries the rules. docs/size/steps/get.md holds the design (sections 10 to 10.2.2) with targets below zenoh-pico per cell in register GET.toml. GET-1/3/4 rows are withdrawn and their pending records removed; GET-2 is withdrawn to DEC."
+      ],
+      "verification_bullets": [
+        "op_stages.py --selftest 107/107 pass; size_register_gate --check rc 0; nda-scan clean; forms: no Rust source changed; bash -n on pico-compare.sh rc 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "GET-S1 (one door per kind, one engine call) is being walked; GET-X folds l3-W2 and RD-1-P2; GET-T waits for LC-7a."
+      ]
+    },
+    "Round 6824": {
+      "decision_summary": "File structural replacement DEC: the receive decode read as one straight pass per message, against zenoh-pico's hand-written decoder. Targets below zenoh-pico per cell: asking decode <= 1,300 Ir (pico 1,434), answering <= 780 (861), a two-entry chain <= 150 (323), answering decode frames <= 400 B (624).",
+      "changes_bullets": [
+        "docs/size/steps/dec.md holds the per-line table of zenoh-pico's decode with bytes and Ir, the wz chain it replaces, the bodies it deletes (5,472 B in the x86-64 library) and steps S0 to S4; the decode shape goes to the code generator as one request (S1). deploy/size-steps/register/DEC.toml files it not-started; size_register.toml lists the note."
+      ],
+      "verification_bullets": [
+        "size_register_gate --check rc 0; nda-scan clean; documentation and register rows only."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S0 is a measurement-only spike (not landing); S1 is the generator request drafted after S0's numbers."
+      ]
+    },
+    "Round 6825": {
+      "decision_summary": "Land the conformance suite's Lower Tester wire codecs. Each zenoh transport and network message the suite exchanges gets an SCE codec under conformance/suite/codecs/wire/, and the base requirements for transport and zenoh bodies are filed, so test cases can be written against message types.",
+      "changes_bullets": [
+        "57 codec documents under conformance/suite/codecs/wire/ (transport: init, open, close, keep_alive, frame, fragment, join, oam; network: push, request, response, declare, interest, oam and their bodies and extensions). conformance/suite/requirements/base-transport.toml and base-zenoh.toml; crates/wz-conformance-suite/src/lib.rs reads them."
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-conformance-suite (bx): 81 passed, 0 failed; land-forms: 1 form compiles (clippy -D warnings of wz-conformance-suite); relicense_spdx --check OK; nda-scan clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Next: move the SCE pin past the step that generates codec message types, then the first transport INIT/OPEN cases and suite execution."
+      ]
+    },
+    "Round 6826": {
+      "decision_summary": "Land-forms keys a form unit by what a cold build reads. On a fresh build, cargo lists the repository from its root down to each package that has a build script. For a package inside a submodule it also reads .gitmodules. The cargo-read model (lane_graph.loaded) left those reads out. So every form unit read entries it did not declare, got no verdict, and ran again over the whole tree, which held every landing. The model now adds, for each built package with a build script: the package's whole tree, the directory listings from the root down to it, and .gitmodules. The packages come from the lock entries the unit builds, not from a hand-written list.",
+      "changes_bullets": [
+        "scripts/lib/lane_graph.py: loaded(tree, ws, built) adds a build-script package's tree, its ancestor listings and .gitmodules; runs_build_script reads the manifest's build key or build.rs; lock_entry is shared",
+        "scripts/lib/leg_forms.py: inputs() passes the record's lock lines to loaded; the root listing is spelled \"./\", as bx spells it"
+      ],
+      "verification_bullets": [
+        "lane_graph --selftest: 182 cases pass (4 new assertions)",
+        "leg_forms --selftest: OK",
+        "forms --judge: the change compiles no Rust source",
+        "nda-scan clean",
+        "a real unit (clippy -p wz-capi-coop) now lists ./, crates/, third-party/, .gitmodules, crates/wz-capi-coop/**, crates/wz-runtime-coop/** and third-party/ring/**"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "Observe that the next land-forms run keeps verdicts on hkl001, now that the units no longer read undeclared entries."
+      ]
+    },
+    "Round 6827": {
+      "decision_summary": "The DEC replacement records its design and its first measurement. Decode is rebuilt as a straight per-site read generated by SCE. The spike that put straight reads beside the existing reads cut get instructions by 6.8%, but grew all four images by +1,228 to +2,504 B, because the old read bodies stayed beside the new ones. So S1's completion condition is set: the generated straight read replaces the walker, no old read body remains, and all four images are no larger than the base. The core DLL's network-message reads only ever use the document set, so they can be static readers that link no walker. The package profile, where ext-body-rules is compiled, keeps them dynamic. The note also records where wz declares its hot codecs and the S4 design.",
+      "changes_bullets": [
+        "deploy/size-steps/register/DEC.toml: S0 image deltas and their cause, S1 completion condition, new row DEC-scout (not started)",
+        "docs/size/steps/dec.md: S4 table, section 8.0 (hot-codec root, static/dynamic participant reads, out-of-line walker callers)"
+      ],
+      "verification_bullets": [
+        "size_register_gate --check: rc 0",
+        "forms: the change compiles no Rust source",
+        "nda-scan clean",
+        "documents and register rows only; no build"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "S1 lands with SCE's R4 (static/dynamic admission type) and the wz build constant at ChainAdmission::judged; d9 measures four images and get Ir before and after."
+      ]
+    },
+    "Round 6828": {
+      "decision_summary": "The receiving-session cell gets one map and one owner. Across all three receive cases, wz pays more than the comparison target and pico for each wake-up, though it wins on batches. The map splits the loss into two axes.\n- The wake-up's fixed cost: the session-turn machinery reads the same facts three times (seat_wait, rows_due_us, row_turn), and the link read copies each byte twice where pico copies once.\n- The declaration table layer: each received declaration makes publish_verdicts_at re-judge every write filter, where pico moves the one interest target it met.\nLanes whose owners are gone (one-read, PC-4) move to this cell's lane. New rows: rxs-L1 (one copy on the link read), rxs-T1 (per-filter counts) and rxs-T2.",
+      "changes_bullets": [
+        "docs/size/steps/rx-session.md: the map, compared with pico line by line, with every share assigned to an owning lane",
+        "deploy/size-steps/register: owners of one-read and PC-4 moved; rows rxs-L1, rxs-T1, rxs-T2 added"
+      ],
+      "verification_bullets": [
+        "size_register_gate --check: rc 0",
+        "forms: the change compiles no Rust source",
+        "nda-scan clean",
+        "documents and register rows only"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The first structural steps of the receiving-session cell are one-read 4 and 5 (turn), rxs-L1 (link read copy) and rxs-T1 (declaration table walk); each is measured by d9 against the comparison target and pico."
+      ]
     }
   },
   "inventory_entries": {

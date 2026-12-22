@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Response: the id of the request it answers, the wire expression, the extensions, and a Reply or
+  an Err (B-RESP-1, B-BODY-1).
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" name="response">
+  <sce:import src="wire_expr.scxml" kind="codec" as="wire_expr">
+    <sce:flag-bind input="named" source="header.N"/>
+  </sce:import>
+  <sce:import src="net_ext_entry.scxml" kind="codec" as="net_ext_entry"/>
+  <sce:import src="response_body.scxml" kind="codec" as="response_body"/>
+  <datamodel>
+    <sce:flags id="header" sce:type="uint8" sce:byte="0" sce:bit-size="8">
+      <sce:flag name="mid" bit="0" width="5" fixed="0x1b"/>
+      <sce:flag name="N" bit="5"/>
+      <sce:flag name="M" bit="6"/>
+      <sce:flag name="Z" bit="7"/>
+    </sce:flags>
+    <sce:field id="request_id" sce:type="uint32" sce:byte="1" sce:bit-size="vle"/>
+    <sce:embed id="key" type="wire_expr" sce:byte="2"/>
+    <sce:tlv-chain id="extensions" type="net_ext_entry" sce:byte="3" max-depth="ext_max=16"
+                   terminate-on="entry-flag" entry-flag-name="Z" sce:present-if="header.Z"/>
+    <sce:embed id="body" type="response_body" sce:byte="4"/>
+  </datamodel>
+</scxml>
