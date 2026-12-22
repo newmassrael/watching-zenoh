@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  One transport message, chosen by the id in its header byte (B-ENC-6, B-ENC-7). An id no
+  transport message has is refused: nothing says where such a message ends.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="codec" sce:default-endian="little" sce:encode-may-fail="true" name="transport_message">
+  <sce:import src="transport_oam.scxml" kind="codec" as="transport_oam"/>
+  <sce:import src="init.scxml" kind="codec" as="init"/>
+  <sce:import src="open.scxml" kind="codec" as="open"/>
+  <sce:import src="close.scxml" kind="codec" as="close"/>
+  <sce:import src="keep_alive.scxml" kind="codec" as="keep_alive"/>
+  <sce:import src="frame.scxml" kind="codec" as="frame"/>
+  <sce:import src="fragment.scxml" kind="codec" as="fragment"/>
+  <sce:import src="join.scxml" kind="codec" as="join"/>
+  <datamodel>
+    <sce:variant tag="peek.mid">
+      <sce:peek-byte id="peek" sce:type="uint8">
+        <sce:flag name="mid" bit="0" width="5"/>
+      </sce:peek-byte>
+      <sce:arm value="0x01" type="init" default="true"/>
+      <sce:arm value="0x00" type="transport_oam"/>
+      <sce:arm value="0x02" type="open"/>
+      <sce:arm value="0x03" type="close"/>
+      <sce:arm value="0x04" type="keep_alive"/>
+      <sce:arm value="0x05" type="frame"/>
+      <sce:arm value="0x06" type="fragment"/>
+      <sce:arm value="0x07" type="join"/>
+      <sce:refuse mask="0x00" value="0x00"/>
+    </sce:variant>
+  </datamodel>
+</scxml>

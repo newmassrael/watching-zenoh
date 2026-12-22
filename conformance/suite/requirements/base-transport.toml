@@ -637,6 +637,25 @@ implementation's.
 '''
 
 # ---------------------------------------------------------------------------------------------
+# Transport OAM
+
+[[requirement]]
+id = "B-TOAM-1"
+strength = "MUST"
+kind = "dynamic"
+aspect = "encoding"
+binds = "both"
+text = '''
+A transport OAM: header bits 6 and 5 the body's encoding (as an extension's, B-EXT-1) and flag Z.
+Then the OAM id as a variable-length integer that fits 16 bits, the extensions when Z is set (QoS
+id 0x1, a 64-bit integer with M = 1), and the body by its encoding.
+'''
+sources = [
+    '`commons/zenoh-protocol/src/transport/oam.rs` @ `/// |Z|ENC|  OAM    |`',
+    '`commons/zenoh-codec/src/transport/oam.rs` @ `let body = match self.header & iext::ENC_MASK {`',
+]
+
+# ---------------------------------------------------------------------------------------------
 # Frame and Fragment
 
 [[requirement]]

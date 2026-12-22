@@ -55,6 +55,10 @@ pub const REQUIREMENT_FILES: &[(&str, &str)] = &[
         "requirements/base-network.toml",
         include_str!("../../../conformance/suite/requirements/base-network.toml"),
     ),
+    (
+        "requirements/base-zenoh.toml",
+        include_str!("../../../conformance/suite/requirements/base-zenoh.toml"),
+    ),
 ];
 
 /// The PICS proforma, `conformance/suite/pics.toml`.
@@ -378,6 +382,8 @@ mod tests {
             .collect();
         assert!(ids.contains(&"B-ENC-1"), "{ids:?}");
         assert!(ids.contains(&"B-JOIN-1"), "{ids:?}");
+        assert!(ids.contains(&"B-PUT-1"), "{ids:?}");
+        assert!(ids.contains(&"B-TOAM-1"), "{ids:?}");
         assert!(
             !ids.contains(&"B-INIT-5"),
             "a procedure is not codec input: {ids:?}"
