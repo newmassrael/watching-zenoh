@@ -34,7 +34,8 @@ pub fn encode_unit_ext(ext_id: u8) -> ExtEntryOwned {
 
 /// `true` iff `extensions` carries the extension whose encoded header is
 /// `expected_header` — the presence test the capability `&=` merges and the SHM
-/// body-marker detect share.
+/// body-marker detect share. It reads the entries a chain yields, so a chain held
+/// (`slice.iter()`) and one walked where its message lies are read alike.
 ///
 /// Matches on the extension IDENTITY (`ext_eid`: the header minus only the
 /// chain flag), NOT on the 4-bit id field. R311y505 replaced an id-only match
@@ -51,12 +52,12 @@ pub fn encode_unit_ext(ext_id: u8) -> ExtEntryOwned {
 /// ([`encode_unit_ext`], header == id) and an M-flagged body marker (header ==
 /// `id | EXT_FLAG_M`) each match only their own form.
 pub fn chain_has_ext_eid<E: crate::ext_view::ExtEntryView>(
-    extensions: &[E],
+    extensions: impl IntoIterator<Item = E>,
     expected_header: u8,
 ) -> bool {
     let want = crate::ext_header::ext_eid(expected_header);
     extensions
-        .iter()
+        .into_iter()
         .any(|e| crate::ext_header::ext_eid(e.header()) == want)
 }
 
@@ -74,7 +75,7 @@ mod tests {
         assert_eq!(ext.as_borrowed().encode_to_vec().len(), 1);
         assert!(chain_has_ext_eid(&[ext], 0x05));
         assert!(!chain_has_ext_eid(&[encode_unit_ext(0x06)], 0x05));
-        assert!(!chain_has_ext_eid::<ExtEntryOwned>(&[], 0x05));
+        assert!(!chain_has_ext_eid::<&ExtEntryOwned>(&[], 0x05));
     }
 
     /// R311y505 — the regression this round exists for: an entry that shares the
