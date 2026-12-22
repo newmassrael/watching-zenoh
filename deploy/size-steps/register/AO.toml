@@ -14,5 +14,7 @@ owner = "ao-1222"
 # A7 (row rss-C1): block 12 to 8 pages (listener), 13 to 10 (dialler); images +256, -128,
 # +192, +224, RAM +0, a structural step's growth that A9's completion pays.
 # From A8 on, each step is chosen from section 8.9's table of the two references' cells.
+# A8 (head fields): head 4 to 3 pages, block 8 to 7 (listener), 10 to 9 (dialler), 28 to
+# 27 (ten faces); images 0, -16, -16, -16 against A7 and RAM +0 (base 70a1e1fbcb, +A7).
 estimate = [-400, 200]
-deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "link_cells::OnHeap", "link_storage::HeapBuffers", "Tlsf::write_free tag of the block that ends the area", "arena record-then-entries span and the plan's one cursor (A7, rss C1)", "image head field order (A8, rss C2)", "process region pool heads beside their slots (A9, rss C3)"]
+deletes = ["PipelineBuffers", "LinkSupply::Pipeline", "RxRegion::kept", "RxBytes::Kept", "RegionBytes::Lanes Box", "TxRegion::lanes", "TxLanes book Vec", "TxLanes heap_cells", "StreamFlow::keep_pool heap pool", "link_cells::OnHeap", "link_storage::HeapBuffers", "Tlsf::write_free tag of the block that ends the area", "arena record-then-entries span and the plan's one cursor (A7, rss C1)", "the prepared puts amid the engine's written fields and their marks after their slots (A8, rss C2)", "process region pool heads beside their slots (A9, rss C3)"]
