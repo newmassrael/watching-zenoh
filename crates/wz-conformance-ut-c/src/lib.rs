@@ -13,7 +13,10 @@
 //! - [`observer`]: what the callbacks report, queued by the upper tester's clock until its thread
 //!   indicates it, and counted when the queue cannot hold it.
 //! - [`frame`]: the protocol's frames on a stream.
+//! - [`serve`]: one connection of the lower tester answered, and `wzut_serve`, which the program
+//!   calls to listen for it.
 
 pub mod adapter;
 pub mod frame;
 pub mod observer;
+pub mod serve;

@@ -196,6 +196,14 @@ void wzut_observe_reply(wzut_observer *observer, uint64_t get, wzut_bytes keyexp
                         wzut_bytes payload, bool is_error);
 void wzut_observe_reply_end(wzut_observer *observer, uint64_t get);
 
+/* Listens on listen_address (host:port, an interface other than the one under test), takes one
+ * connection of the lower tester and answers it with adapter until the lower tester closes it,
+ * the callbacks' queue holding queue_capacity observations. Returns 0 when the lower tester closed
+ * the connection; -1, with why on stderr, when an argument is refused or the connection failed.
+ * Every entity is released before it returns. */
+int wzut_serve(const wzut_adapter *adapter, const wzut_identity *identity,
+               const char *listen_address, size_t queue_capacity);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

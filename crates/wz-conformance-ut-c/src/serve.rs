@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The upper tester on one TMP connection: each frame of the lower tester answered, and what the
+//! callbacks observed indicated between frames, on one thread.
+
+use std::ffi::{c_char, c_int, CStr};
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::TcpListener;
+use std::sync::Arc;
+use std::time::Duration;
+
+use wz_conformance_ut::executor::{read, write, Adapter, Executor, Upper};
+
+use crate::adapter::{identity_of, CAdapter, WzutAdapter};
+use crate::frame::{write_frame, Frames};
+use crate::observer::Observer;
+
+/// How long a read of the connection waits before what was observed is indicated.
+const POLL: Duration = Duration::from_millis(2);
+
+/// Answers the lower tester on `stream` until it ends the stream. A frame that is no message and
+/// whose sequence number cannot be read ends it too, as an error (`InvalidData`). However it
+/// ends, every entity is taken back, the queries still queued included.
+pub fn serve<A: Adapter>(
+    executor: &mut Executor<A>,
+    observer: &Observer<A::Entity>,
+    stream: &mut (impl Read + Write),
+) -> io::Result<()> {
+    let ended = answer(executor, observer, stream);
+    executor.close();
+    // After the close nothing is indicated and a query is released.
+    for (at_ns, observation) in observer.drain().observations {
+        let _ = executor.observed(at_ns, observation);
+    }
+    match ended {
+        Err(e) if e.kind() == ErrorKind::UnexpectedEof => Ok(()),
+        ended => ended,
+    }
+}
+
+fn answer<A: Adapter>(
+    executor: &mut Executor<A>,
+    observer: &Observer<A::Entity>,
+    stream: &mut (impl Read + Write),
+) -> io::Result<()> {
+    let mut frames = Frames::new();
+    loop {
+        let drained = observer.drain();
+        for (at_ns, observation) in drained.observations {
+            if let Some(indication) = executor.observed(at_ns, observation) {
+                send(stream, indication)?;
+            }
+        }
+        if let Some(lost) = executor.lost(observer.now_ns(), drained.lost) {
+            send(stream, lost)?;
+        }
+        let Some(frame) = frames.next(stream)? else {
+            continue;
+        };
+        let reply = match read(&frame) {
+            Ok(message) => executor.receive(&message),
+            Err(why) => executor.unreadable(&frame, &why).ok_or_else(|| {
+                io::Error::new(
+                    ErrorKind::InvalidData,
+                    format!("a frame that is no message and has no sequence number: {why:?}"),
+                )
+            })?,
+        };
+        send(stream, reply)?;
+    }
+}
+
+fn send(stream: &mut impl Write, message: Upper) -> io::Result<()> {
+    let encoded = write(message).map_err(|e| {
+        io::Error::new(
+            ErrorKind::InvalidData,
+            format!("a message the codec refuses: {e:?}"),
+        )
+    })?;
+    write_frame(stream, &encoded)
+}
+
+/// `wzut_identity`.
+#[repr(C)]
+pub struct WzutIdentity {
+    pub implementation: *const c_char,
+    pub abi: *const c_char,
+    pub statement_digest: *const c_char,
+    pub statement_holds: bool,
+}
+
+/// `wzut_serve`: listens on `listen_address`, takes one connection of the lower tester and
+/// answers it with the program's `adapter` until the lower tester closes it, the callbacks' queue
+/// holding `queue_capacity` observations. 0 when the lower tester closed the connection; -1, with
+/// why on stderr, when the arguments are refused or the connection failed.
+///
+/// # Safety
+///
+/// `adapter` and `identity` point at the header's structures, their texts NUL-terminated, and
+/// `listen_address` is a NUL-terminated text; each is alive for the call, and the adapter's
+/// functions are callable from this thread and its callbacks from any.
+#[no_mangle]
+pub unsafe extern "C" fn wzut_serve(
+    adapter: *const WzutAdapter,
+    identity: *const WzutIdentity,
+    listen_address: *const c_char,
+    queue_capacity: usize,
+) -> c_int {
+    // SAFETY: the caller's.
+    match unsafe { serve_c(adapter, identity, listen_address, queue_capacity) } {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("wzut_serve: {why}");
+            -1
+        }
+    }
+}
+
+/// # Safety
+///
+/// As [`wzut_serve`].
+unsafe fn serve_c(
+    adapter: *const WzutAdapter,
+    identity: *const WzutIdentity,
+    listen_address: *const c_char,
+    queue_capacity: usize,
+) -> Result<(), String> {
+    if adapter.is_null() || identity.is_null() || listen_address.is_null() {
+        return Err("the adapter, the identity and the address are required".into());
+    }
+    if queue_capacity == 0 {
+        return Err("a queue of no observation".into());
+    }
+    // SAFETY: the caller's: each pointer is non-NULL and alive for the call.
+    let (functions, identity, address) = unsafe {
+        let identity = &*identity;
+        (
+            *adapter,
+            identity_of(
+                identity.implementation,
+                identity.abi,
+                identity.statement_digest,
+                identity.statement_holds,
+            ),
+            CStr::from_ptr(listen_address)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let observer = Arc::new(Observer::new(queue_capacity));
+    let adapter = CAdapter::new(functions, identity, Arc::clone(&observer))
+        .map_err(|refused| format!("the adapter is refused: {refused:?}"))?;
+    let listener = TcpListener::bind(&address).map_err(|e| format!("listen on {address}: {e}"))?;
+    let (mut stream, peer) = listener
+        .accept()
+        .map_err(|e| format!("accept on {address}: {e}"))?;
+    stream
+        .set_read_timeout(Some(POLL))
+        .and_then(|()| stream.set_nodelay(true))
+        .map_err(|e| format!("the connection of {peer}: {e}"))?;
+    let mut executor = Executor::new(adapter);
+    serve(&mut executor, &observer, &mut stream)
+        .map_err(|e| format!("the connection of {peer}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use sce_forge_runtime::codec::SceCursor;
+    use sce_forge_runtime::portable::Heap;
+    use wz_conformance_ut::executor::{text, Failure, Identity, Lower, Observation, TMP_VERSION};
+    use wz_conformance_ut::tmp::tmp_lower::TmpLower;
+    use wz_conformance_ut::tmp::tmp_lower_message::TmpLowerMessage;
+    use wz_conformance_ut::tmp::tmp_msg_command::TmpMsgCommandPayload;
+    use wz_conformance_ut::tmp::tmp_msg_hello::TmpMsgHelloPayload;
+    use wz_conformance_ut::tmp::tmp_req_session_close::TmpReqSessionClosePayload;
+    use wz_conformance_ut::tmp::tmp_req_session_open::TmpReqSessionOpenPayload;
+    use wz_conformance_ut::tmp::tmp_req_session_open_session_mode::TmpReqSessionOpenSessionMode;
+    use wz_conformance_ut::tmp::tmp_request::TmpRequest;
+    use wz_conformance_ut::tmp::tmp_result::TmpResult;
+    use wz_conformance_ut::tmp::tmp_upper::TmpUpper;
+    use wz_conformance_ut::tmp::tmp_upper_message::TmpUpperMessage;
+
+    use super::*;
+
+    /// Sessions only, each the handle it was given; what is released is recorded.
+    #[derive(Default)]
+    struct Sessions {
+        released: Vec<u64>,
+    }
+
+    impl Adapter for Sessions {
+        type Entity = u64;
+
+        fn identity(&self) -> Identity {
+            Identity {
+                implementation: text("sessions"),
+                abi: None,
+                statement_digest: None,
+                pics: None,
+                statement_holds: true,
+            }
+        }
+
+        fn release(&mut self, entity: u64) {
+            self.released.push(entity);
+        }
+
+        fn now_ns(&self) -> u64 {
+            0
+        }
+
+        fn wait_until_ns(&mut self, _instant: u64) {}
+
+        fn session_open(
+            &mut self,
+            _request: &TmpReqSessionOpenPayload<Heap>,
+            handle: u64,
+        ) -> Result<u64, Failure> {
+            Ok(handle)
+        }
+    }
+
+    /// What the lower tester's side of the connection does at one read.
+    enum Step {
+        /// Sends these bytes.
+        Bytes(Vec<u8>),
+        /// Sends nothing for now, and a callback observes this meanwhile.
+        Observe(Observation<u64>),
+        /// Sends nothing for now, and a callback's observation is lost meanwhile.
+        Lose,
+    }
+
+    /// A connection that reads its steps and then ends, and keeps what is written to it.
+    struct Script<'o> {
+        steps: VecDeque<Step>,
+        observer: &'o Observer<u64>,
+        written: Vec<u8>,
+    }
+
+    impl Read for Script<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.steps.pop_front() {
+                None => Ok(0),
+                Some(Step::Bytes(bytes)) => {
+                    assert!(bytes.len() <= buf.len(), "a step fits one read");
+                    buf[..bytes.len()].copy_from_slice(&bytes);
+                    Ok(bytes.len())
+                }
+                Some(Step::Observe(observation)) => {
+                    assert!(self.observer.observe(observation));
+                    Err(ErrorKind::WouldBlock.into())
+                }
+                Some(Step::Lose) => {
+                    self.observer.lose();
+                    Err(ErrorKind::WouldBlock.into())
+                }
+            }
+        }
+    }
+
+    impl Write for Script<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn framed(message: Lower) -> Step {
+        let encoded = TmpLower {
+            pdu: message.into_storage(),
+        }
+        .encode_to_vec()
+        .expect("encode");
+        framed_bytes(&encoded)
+    }
+
+    fn framed_bytes(encoded: &[u8]) -> Step {
+        let mut frame = Vec::new();
+        write_frame(&mut frame, encoded).expect("a frame");
+        Step::Bytes(frame)
+    }
+
+    fn hello() -> Step {
+        framed(TmpLowerMessage::Hello(TmpMsgHelloPayload {
+            tmp_version: TMP_VERSION,
+            suite: text("zenoh"),
+        }))
+    }
+
+    fn command(number: u64, request: TmpRequest<Heap>) -> Step {
+        framed(TmpLowerMessage::Command(TmpMsgCommandPayload {
+            sequence_number: number,
+            request,
+        }))
+    }
+
+    fn open() -> TmpRequest<Heap> {
+        TmpRequest::SESSIONOPEN(TmpReqSessionOpenPayload {
+            session_mode: TmpReqSessionOpenSessionMode::Peer,
+            connect_to: None,
+            listen_on: None,
+        })
+    }
+
+    /// Runs `steps` and answers what was written, message by message, with how the run ended
+    /// and what the adapter released.
+    fn run(steps: Vec<Step>) -> (Vec<TmpUpperMessage<Heap>>, io::Result<()>, Vec<u64>) {
+        let observer = Observer::new(8);
+        let mut executor = Executor::new(Sessions::default());
+        let mut script = Script {
+            steps: steps.into(),
+            observer: &observer,
+            written: Vec::new(),
+        };
+        let ended = serve(&mut executor, &observer, &mut script);
+        let mut frames = Frames::new();
+        let mut written = io::Cursor::new(script.written);
+        let mut messages = Vec::new();
+        while let Some(frame) = frames.next(&mut written).ok().flatten() {
+            let mut cursor = SceCursor::new(&frame);
+            let upper = TmpUpper::decode(&mut cursor).expect("an upper message");
+            assert_eq!(cursor.remaining(), 0);
+            messages.push(upper.pdu.into_storage());
+        }
+        let released = std::mem::take(&mut executor.adapter().released);
+        (messages, ended, released)
+    }
+
+    fn confirm_of(message: &TmpUpperMessage<Heap>) -> (u64, TmpResult) {
+        let confirm = message.as_confirm().expect("a confirm");
+        (confirm.sequence_number, confirm.result)
+    }
+
+    #[test]
+    fn each_frame_is_answered_and_the_end_of_the_stream_takes_every_entity_back() {
+        let (messages, ended, released) = run(vec![hello(), command(1, open())]);
+        assert!(ended.is_ok());
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0]
+            .as_hello_reply()
+            .expect("a hello-reply")
+            .refusal
+            .is_none());
+        assert_eq!(confirm_of(&messages[1]), (1, TmpResult::Ok));
+        assert_eq!(released, [1]);
+    }
+
+    #[test]
+    fn what_the_queue_lost_after_a_hello_is_sent_and_before_it_is_not() {
+        let (messages, ended, _) = run(vec![Step::Lose, hello(), Step::Lose]);
+        assert!(ended.is_ok());
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].as_hello_reply().is_some());
+        assert_eq!(messages[1].as_observations_lost().expect("lost").count, 1);
+    }
+
+    #[test]
+    fn a_frame_with_a_number_that_is_no_message_is_answered_malformed() {
+        let mut encoded = TmpLower {
+            pdu: close_of_two().into_storage(),
+        }
+        .encode_to_vec()
+        .expect("encode");
+        let name = b"session_close";
+        let at = encoded
+            .windows(name.len())
+            .position(|window| window == name)
+            .expect("the case is named");
+        encoded[at] = b't';
+        let (messages, ended, released) = run(vec![
+            hello(),
+            command(1, open()),
+            framed_bytes(&encoded),
+            command(2, open()),
+        ]);
+        assert!(ended.is_ok());
+        assert_eq!(confirm_of(&messages[2]), (2, TmpResult::Malformed));
+        assert_eq!(confirm_of(&messages[3]), (2, TmpResult::Ok));
+        assert_eq!(released, [2, 1]);
+    }
+
+    /// The command numbered 2 that closes the session of handle 1.
+    fn close_of_two() -> Lower {
+        TmpLowerMessage::Command(TmpMsgCommandPayload {
+            sequence_number: 2,
+            request: TmpRequest::SESSIONCLOSE(TmpReqSessionClosePayload { session: 1 }),
+        })
+    }
+
+    #[test]
+    fn a_frame_without_a_number_ends_the_connection_and_takes_every_entity_back() {
+        let (messages, ended, released) = run(vec![
+            hello(),
+            command(1, open()),
+            framed_bytes(&[0xff]),
+            command(2, open()),
+        ]);
+        assert_eq!(ended.expect_err("ended").kind(), ErrorKind::InvalidData);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(released, [1]);
+    }
+
+    #[test]
+    fn a_query_of_no_queryable_is_released_and_not_indicated() {
+        let query = Observation::Query {
+            queryable: 9,
+            query: 77,
+            selector: text("a/b"),
+            payload: None,
+        };
+        let (messages, ended, released) = run(vec![hello(), Step::Observe(query)]);
+        assert!(ended.is_ok());
+        assert_eq!(messages.len(), 1);
+        assert_eq!(released, [77]);
+    }
+}
