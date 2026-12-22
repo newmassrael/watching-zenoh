@@ -93,9 +93,7 @@ impl StreamLink {
         stream.set_nodelay(true)?;
         let reading = stream.try_clone()?;
         let (sender, events) = mpsc::channel();
-        let reader = thread::Builder::new()
-            .name("wz-conformance-lt-link".into())
-            .spawn(move || read_batches(reading, epoch, &sender))?;
+        let reader = thread::spawn(move || read_batches(reading, epoch, &sender));
         Ok(StreamLink {
             stream,
             events,
