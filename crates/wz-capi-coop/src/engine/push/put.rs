@@ -567,21 +567,10 @@ impl<'l, 'a> Leg<'l, 'a> {
         how: FaceSend,
     ) -> LegSent {
         let (sent, _from_head) = match self {
-            Self::Taken(leg) => {
-                #[cfg(feature = "transport-shm")]
-                if let Some(sent) = leg
-                    .put
-                    .shm
-                    .and_then(|buffer| leg.send_shm_to(actions, how, buffer))
-                {
-                    return sent;
-                }
-                let (key, parts) = leg.push_on(actions);
-                match actions.send_put(key, parts, leg.put.send, push_ask(how)) {
-                    Some(sent) => (sent, parts.takes_head(key)),
-                    None => return leg.owned_sent(actions, key, how),
-                }
-            }
+            Self::Taken(leg) => match leg.sent_from_parts(actions, how) {
+                Ok(sent) => sent,
+                Err(sent) => return sent,
+            },
             #[cfg(wz_prepared_puts)]
             Self::Kept(leg) => {
                 let sent = actions.send_kept(
@@ -852,6 +841,34 @@ impl LinkLeg<'_> {
         #[cfg(not(feature = "routing-namespace"))]
         let _ = actions;
         Ok(msg)
+    }
+
+    /// [`Leg::send_as`] of a take's leg up to the link's answer: the send of its parts, with
+    /// whether they were written from the publisher's head, or, as `Err`, the leg's whole send
+    /// where it went otherwise (by shared memory, or as the owned message of a link that rewrites
+    /// the keys the session originates).
+    // Kept apart where a put may be sent as kept (`wz_prepared_puts`): a kept put's send is the
+    // one each put of a publisher's plain way makes, and this body's registers and frame would
+    // otherwise be its own. Where none is kept, this is every put's send and is inlined.
+    #[cfg_attr(wz_prepared_puts, cold, inline(never))]
+    fn sent_from_parts<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        &self,
+        actions: &LinkActions<C, D>,
+        how: FaceSend,
+    ) -> Result<(Result<Probed, SendWireError>, bool), LegSent> {
+        #[cfg(feature = "transport-shm")]
+        if let Some(sent) = self
+            .put
+            .shm
+            .and_then(|buffer| self.send_shm_to(actions, how, buffer))
+        {
+            return Err(sent);
+        }
+        let (key, parts) = self.push_on(actions);
+        match actions.send_put(key, parts, self.put.send, push_ask(how)) {
+            Some(sent) => Ok((sent, parts.takes_head(key))),
+            None => Err(self.owned_sent(actions, key, how)),
+        }
     }
 
     /// The leg sent as its owned message (`Self::owned_push`), where the link of `actions` takes
