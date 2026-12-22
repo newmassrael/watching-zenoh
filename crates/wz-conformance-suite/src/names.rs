@@ -47,6 +47,14 @@ pub fn module_parameter(id: &str) -> String {
     id.replace('-', "_")
 }
 
+/// The identifier a name of the test management protocol (a message, a field, a parameter, an
+/// enum parameter's value, a procedure, a result) is in the protocol's codec documents: each
+/// hyphen an underscore. Such a name is a feature name ([`is_feature_name`]), lower-case words
+/// joined by hyphens, so the identifier is a TTCN-3 identifier and no two names share it.
+pub fn protocol_name(name: &str) -> String {
+    name.replace('-', "_")
+}
+
 /// Whether `name` is a feature name: lower-case letters and digits in words joined by hyphens,
 /// the first word starting with a letter.
 pub fn is_feature_name(name: &str) -> bool {
@@ -85,6 +93,8 @@ mod tests {
         assert_eq!(feature_parameter("T-UNICAST"), "PICS_T_UNICAST");
         assert_eq!(module_parameter("T-FSN-RES"), "T_FSN_RES");
         assert_eq!(module_parameter("X-TMP-CHANNEL"), "X_TMP_CHANNEL");
+        assert_eq!(protocol_name("tmp-version"), "tmp_version");
+        assert_eq!(protocol_name("hello"), "hello");
     }
 
     #[test]

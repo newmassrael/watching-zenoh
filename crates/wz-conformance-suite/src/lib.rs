@@ -14,7 +14,8 @@
 //! [`Suite`], [`AnswerFile`] and [`structure::Structure`] and held to their formats by
 //! [`check()`], [`check_answers()`] and [`structure::check_structure()`]. How each id is spelled
 //! where the abstract test suite reads it is [`names`]; the parts of the abstract test suite
-//! the proformas and the purposes decide are written from them by [`ats`].
+//! the proformas and the purposes decide are written from them by [`ats`]. The test management
+//! protocol's SCE codec documents are generated from its files by [`tmp_codec`].
 //!
 //! The checks are the static ones a test system makes before it selects any test: every
 //! selection expression names a PICS item that exists and can be answered yes or no, every
@@ -35,6 +36,7 @@ mod check;
 pub mod names;
 mod selection;
 pub mod structure;
+pub mod tmp_codec;
 
 use std::collections::BTreeMap;
 

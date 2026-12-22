@@ -8,15 +8,17 @@
 # its API family has no counterpart for with the result `unsupported`.
 # crates/wz-conformance-suite defines every field and holds the file to it and to tmp.toml.
 #
-# `code` is the primitive's number on the test management protocol, unique among the primitives.
-# A parameter's `key` is its key in the protocol's parameter map, unique within the primitive;
-# `type` is one of uint, int, bool, text, bytes, keyexpr (a key expression, as text), handle (a
-# number the upper tester gave an entity in a confirm), enum (one of `values`) and duration (in
-# milliseconds). `optional` parameters may be left out, and a selection names the PICS support
-# items the primitive needs.
+# `code` is the primitive's number, unique among the primitives: the number of its case in the
+# protocol's union of requests or of indications. A parameter's `name` is unique within the
+# primitive and is the field the parameter is in the primitive's record on the protocol, each
+# hyphen an underscore; `type` is one of uint, int, bool, text, bytes, keyexpr (a key expression,
+# as text), handle (a number the upper tester gave an entity in a confirm), enum (one of `values`,
+# numbered from 0 in their order) and duration (in milliseconds). A name and a value are lower-case
+# words joined by hyphens, and none is spelled as a word TTCN-3 reserves. `optional` parameters
+# may be left out, and a selection names the PICS support items the primitive needs.
 
 format = "wz-conformance-asp"
-format_version = 1
+format_version = 2
 
 # ---------------------------------------------------------------------------------------------
 # Session
@@ -27,9 +29,9 @@ code = 1
 kind = "request"
 summary = "Open the session, in a mode, dialling and listening on the locators given."
 parameters = [
-    { key = 1, name = "mode", type = "enum", values = ["client", "peer", "router"] },
-    { key = 2, name = "connect", type = "text", optional = true },
-    { key = 3, name = "listen", type = "text", optional = true },
+    { name = "session-mode", type = "enum", values = ["client", "peer", "router"] },
+    { name = "connect-to", type = "text", optional = true },
+    { name = "listen-on", type = "text", optional = true },
 ]
 
 [[primitive]]
@@ -37,14 +39,14 @@ id = "SESSION-CLOSE"
 code = 2
 kind = "request"
 summary = "Close the session."
-parameters = [{ key = 1, name = "session", type = "handle" }]
+parameters = [{ name = "session", type = "handle" }]
 
 [[primitive]]
 id = "SESSION-ZID"
 code = 3
 kind = "request"
 summary = "Report the session's zenoh id; the confirm carries it."
-parameters = [{ key = 1, name = "session", type = "handle" }]
+parameters = [{ name = "session", type = "handle" }]
 
 # ---------------------------------------------------------------------------------------------
 # Publication and subscription
@@ -55,8 +57,8 @@ code = 10
 kind = "request"
 summary = "Declare a key expression to the network."
 parameters = [
-    { key = 1, name = "session", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr" },
+    { name = "session", type = "handle" },
+    { name = "keyexpr", type = "keyexpr" },
 ]
 
 [[primitive]]
@@ -64,7 +66,7 @@ id = "KEYEXPR-UNDECLARE"
 code = 11
 kind = "request"
 summary = "Undeclare a declared key expression."
-parameters = [{ key = 1, name = "keyexpr", type = "handle" }]
+parameters = [{ name = "keyexpr", type = "handle" }]
 
 [[primitive]]
 id = "PUBLISHER-DECLARE"
@@ -72,12 +74,12 @@ code = 12
 kind = "request"
 summary = "Declare a publisher with its quality of service."
 parameters = [
-    { key = 1, name = "session", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr" },
-    { key = 3, name = "priority", type = "uint", optional = true },
-    { key = 4, name = "congestion", type = "enum", values = ["drop", "block"], optional = true },
-    { key = 5, name = "express", type = "bool", optional = true },
-    { key = 6, name = "reliability", type = "enum", values = ["reliable", "best-effort"], optional = true },
+    { name = "session", type = "handle" },
+    { name = "keyexpr", type = "keyexpr" },
+    { name = "priority", type = "uint", optional = true },
+    { name = "congestion", type = "enum", values = ["drop", "block"], optional = true },
+    { name = "express", type = "bool", optional = true },
+    { name = "reliability", type = "enum", values = ["reliable", "best-effort"], optional = true },
 ]
 
 [[primitive]]
@@ -85,7 +87,7 @@ id = "PUBLISHER-UNDECLARE"
 code = 13
 kind = "request"
 summary = "Undeclare a publisher."
-parameters = [{ key = 1, name = "publisher", type = "handle" }]
+parameters = [{ name = "publisher", type = "handle" }]
 
 [[primitive]]
 id = "PUBLISHER-PUT"
@@ -93,11 +95,11 @@ code = 14
 kind = "request"
 summary = "Put a value through a publisher."
 parameters = [
-    { key = 1, name = "publisher", type = "handle" },
-    { key = 2, name = "payload", type = "bytes" },
-    { key = 3, name = "encoding", type = "text", optional = true },
-    { key = 4, name = "attachment", type = "bytes", optional = true },
-    { key = 5, name = "timestamp", type = "bytes", optional = true },
+    { name = "publisher", type = "handle" },
+    { name = "payload", type = "bytes" },
+    { name = "encoding", type = "text", optional = true },
+    { name = "attachment", type = "bytes", optional = true },
+    { name = "sample-timestamp", type = "bytes", optional = true },
 ]
 
 [[primitive]]
@@ -106,8 +108,8 @@ code = 15
 kind = "request"
 summary = "Delete through a publisher."
 parameters = [
-    { key = 1, name = "publisher", type = "handle" },
-    { key = 4, name = "attachment", type = "bytes", optional = true },
+    { name = "publisher", type = "handle" },
+    { name = "attachment", type = "bytes", optional = true },
 ]
 
 [[primitive]]
@@ -116,14 +118,14 @@ code = 16
 kind = "request"
 summary = "Put a value on a key expression without a publisher."
 parameters = [
-    { key = 1, name = "session", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr" },
-    { key = 3, name = "payload", type = "bytes" },
-    { key = 4, name = "encoding", type = "text", optional = true },
-    { key = 5, name = "attachment", type = "bytes", optional = true },
-    { key = 6, name = "priority", type = "uint", optional = true },
-    { key = 7, name = "congestion", type = "enum", values = ["drop", "block"], optional = true },
-    { key = 8, name = "express", type = "bool", optional = true },
+    { name = "session", type = "handle" },
+    { name = "keyexpr", type = "keyexpr" },
+    { name = "payload", type = "bytes" },
+    { name = "encoding", type = "text", optional = true },
+    { name = "attachment", type = "bytes", optional = true },
+    { name = "priority", type = "uint", optional = true },
+    { name = "congestion", type = "enum", values = ["drop", "block"], optional = true },
+    { name = "express", type = "bool", optional = true },
 ]
 
 [[primitive]]
@@ -132,8 +134,8 @@ code = 17
 kind = "request"
 summary = "Delete a key expression without a publisher."
 parameters = [
-    { key = 1, name = "session", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr" },
+    { name = "session", type = "handle" },
+    { name = "keyexpr", type = "keyexpr" },
 ]
 
 [[primitive]]
@@ -142,9 +144,9 @@ code = 18
 kind = "request"
 summary = "Declare a subscriber; its samples arrive as indications."
 parameters = [
-    { key = 1, name = "session", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr" },
-    { key = 3, name = "locality", type = "enum", values = ["any", "session-local", "remote"], optional = true },
+    { name = "session", type = "handle" },
+    { name = "keyexpr", type = "keyexpr" },
+    { name = "locality", type = "enum", values = ["any-locality", "session-local", "remote"], optional = true },
 ]
 
 [[primitive]]
@@ -152,7 +154,7 @@ id = "SUBSCRIBER-UNDECLARE"
 code = 19
 kind = "request"
 summary = "Undeclare a subscriber."
-parameters = [{ key = 1, name = "subscriber", type = "handle" }]
+parameters = [{ name = "subscriber", type = "handle" }]
 
 # ---------------------------------------------------------------------------------------------
 # Queries
@@ -164,9 +166,9 @@ kind = "request"
 selection = "N-QUERYABLE"
 summary = "Declare a queryable; its queries arrive as indications."
 parameters = [
-    { key = 1, name = "session", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr" },
-    { key = 3, name = "complete", type = "bool", optional = true },
+    { name = "session", type = "handle" },
+    { name = "keyexpr", type = "keyexpr" },
+    { name = "complete", type = "bool", optional = true },
 ]
 
 [[primitive]]
@@ -175,7 +177,7 @@ code = 31
 kind = "request"
 selection = "N-QUERYABLE"
 summary = "Undeclare a queryable."
-parameters = [{ key = 1, name = "queryable", type = "handle" }]
+parameters = [{ name = "queryable", type = "handle" }]
 
 [[primitive]]
 id = "QUERY-REPLY"
@@ -184,10 +186,10 @@ kind = "request"
 selection = "N-QUERYABLE"
 summary = "Reply to a query the upper tester indicated, with a value or an error."
 parameters = [
-    { key = 1, name = "query", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr", optional = true },
-    { key = 3, name = "payload", type = "bytes" },
-    { key = 4, name = "error", type = "bool", optional = true },
+    { name = "query", type = "handle" },
+    { name = "keyexpr", type = "keyexpr", optional = true },
+    { name = "payload", type = "bytes" },
+    { name = "is-error", type = "bool", optional = true },
 ]
 
 [[primitive]]
@@ -196,7 +198,7 @@ code = 33
 kind = "request"
 selection = "N-QUERYABLE"
 summary = "End a query the upper tester indicated: the reply final."
-parameters = [{ key = 1, name = "query", type = "handle" }]
+parameters = [{ name = "query", type = "handle" }]
 
 [[primitive]]
 id = "GET"
@@ -205,12 +207,12 @@ kind = "request"
 selection = "N-QUERY"
 summary = "Send a query; its replies arrive as indications, then its end."
 parameters = [
-    { key = 1, name = "session", type = "handle" },
-    { key = 2, name = "selector", type = "text" },
-    { key = 3, name = "target", type = "enum", values = ["best-matching", "all", "all-complete"], optional = true },
-    { key = 4, name = "consolidation", type = "enum", values = ["auto", "none", "monotonic", "latest"], optional = true },
-    { key = 5, name = "timeout", type = "duration", optional = true },
-    { key = 6, name = "payload", type = "bytes", optional = true },
+    { name = "session", type = "handle" },
+    { name = "selector", type = "text" },
+    { name = "target", type = "enum", values = ["best-matching", "all-matching", "all-complete"], optional = true },
+    { name = "consolidation", type = "enum", values = ["auto", "no-consolidation", "monotonic", "latest"], optional = true },
+    { name = "query-timeout", type = "duration", optional = true },
+    { name = "payload", type = "bytes", optional = true },
 ]
 
 # ---------------------------------------------------------------------------------------------
@@ -223,8 +225,8 @@ kind = "request"
 selection = "N-TOKEN"
 summary = "Declare a liveliness token."
 parameters = [
-    { key = 1, name = "session", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr" },
+    { name = "session", type = "handle" },
+    { name = "keyexpr", type = "keyexpr" },
 ]
 
 [[primitive]]
@@ -233,7 +235,7 @@ code = 41
 kind = "request"
 selection = "N-TOKEN"
 summary = "Undeclare a liveliness token."
-parameters = [{ key = 1, name = "token", type = "handle" }]
+parameters = [{ name = "token", type = "handle" }]
 
 # ---------------------------------------------------------------------------------------------
 # Indications
@@ -244,14 +246,14 @@ code = 100
 kind = "indication"
 summary = "A subscriber received a sample."
 parameters = [
-    { key = 1, name = "subscriber", type = "handle" },
-    { key = 2, name = "kind", type = "enum", values = ["put", "delete"] },
-    { key = 3, name = "keyexpr", type = "keyexpr" },
-    { key = 4, name = "payload", type = "bytes" },
-    { key = 5, name = "encoding", type = "text", optional = true },
-    { key = 6, name = "attachment", type = "bytes", optional = true },
-    { key = 7, name = "timestamp", type = "bytes", optional = true },
-    { key = 8, name = "priority", type = "uint", optional = true },
+    { name = "subscriber", type = "handle" },
+    { name = "kind", type = "enum", values = ["put", "delete"] },
+    { name = "keyexpr", type = "keyexpr" },
+    { name = "payload", type = "bytes" },
+    { name = "encoding", type = "text", optional = true },
+    { name = "attachment", type = "bytes", optional = true },
+    { name = "sample-timestamp", type = "bytes", optional = true },
+    { name = "priority", type = "uint", optional = true },
 ]
 
 [[primitive]]
@@ -261,10 +263,10 @@ kind = "indication"
 selection = "N-QUERYABLE"
 summary = "A queryable received a query; the handle is what QUERY-REPLY and QUERY-END name."
 parameters = [
-    { key = 1, name = "queryable", type = "handle" },
-    { key = 2, name = "query", type = "handle" },
-    { key = 3, name = "selector", type = "text" },
-    { key = 4, name = "payload", type = "bytes", optional = true },
+    { name = "queryable", type = "handle" },
+    { name = "query", type = "handle" },
+    { name = "selector", type = "text" },
+    { name = "payload", type = "bytes", optional = true },
 ]
 
 [[primitive]]
@@ -274,10 +276,10 @@ kind = "indication"
 selection = "N-QUERY"
 summary = "A query the upper tester sent received a reply, with a value or an error."
 parameters = [
-    { key = 1, name = "get", type = "handle" },
-    { key = 2, name = "keyexpr", type = "keyexpr", optional = true },
-    { key = 3, name = "payload", type = "bytes" },
-    { key = 4, name = "error", type = "bool" },
+    { name = "get", type = "handle" },
+    { name = "keyexpr", type = "keyexpr", optional = true },
+    { name = "payload", type = "bytes" },
+    { name = "is-error", type = "bool" },
 ]
 
 [[primitive]]
@@ -286,4 +288,4 @@ code = 103
 kind = "indication"
 selection = "N-QUERY"
 summary = "A query the upper tester sent ended: no more replies follow."
-parameters = [{ key = 1, name = "get", type = "handle" }]
+parameters = [{ name = "get", type = "handle" }]
