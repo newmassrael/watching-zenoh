@@ -1,0 +1,18 @@
+title = "the endpoints' texts judged before the assembly's frame"
+design = "docs/size/steps/open-stages.md"
+section = "5"
+status = "branch"
+branch = "st-7"
+change = "Ie47fbb1beeb4b965d7473815b8c3be4acb3ab84a"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# Step 2 of 4 of ST-7, after the first part of ST-7c: s1 6,900 B estimated, from 7,880 less the
+# judging chain of 1,728 B on top of assemble_at. Refusals answered in their old order.
+estimate = [-64, 64]
+deletes = [
+    "the reading of every text in the lend's admission under assemble_at",
+    "OpenEndpoints::admit's judging closure (admit_text)",
+]
+adds = ["OpenInput::judged", "OpenEndpoints::judge", "JudgedTexts", "JudgedInput", "text_refusal"]
+after = ["ST-7c"]
