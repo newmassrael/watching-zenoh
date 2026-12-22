@@ -184,3 +184,77 @@ the on-use form, the tests cannot be green in that form without a change of what
 - The pipeline's tests in `wz-runtime-coop` and `wz-session-core` (the lanes' order, the pool's
   carry, the Close last) keep their assertions; the ones that count blocks of the heap count rows
   lent instead.
+
+## 8. The anonymous memory of a process: the plan of its split
+
+The coordinator's reading of d9's R4 (2026-12-22): the library's code pages are fewer for wz in all
+three cells, but its anonymous memory is 272 to 324 KiB against the reference product's 148 to
+168 KiB, 124 to 148 KiB more. The threads' stacks are the stack lane's (`ST`); what a session's
+image, its arena and the buffers the open takes hold of it is this replacement's to account for.
+Nothing below is measured yet: the table is the split to fill, the classes are read off the code,
+and section 8.3 is what d9 is asked to measure.
+
+### 8.1 The classes
+
+Each anonymous mapping of the process at R4's moment is put in one class, by its name in
+`/proc/<pid>/smaps` or, unnamed, by its size and its address against the blocks the session
+reports. The figure of a class is its `Private_Dirty`: the pages written, which is what resident
+anonymous memory is; `Size` (address space) is kept beside it, as a page reserved and never
+written is no RAM on a host.
+
+| class | how a mapping is put in it | owner |
+|-------|----------------------------|-------|
+| K1 thread stacks | a mapping of the thread stack size (8 MiB by default) behind a guard page, one a thread | `ST` |
+| K2 the main heap | `[heap]` (the program break) | split by K4 to K7 |
+| K3 the allocator's other arenas | the per-thread arenas glibc makes for a thread that allocates (64 MiB of address space each, most `---p`) | split by K4 to K7 |
+| K4 the session's arena | its block: `AllocatorMemory` in the pico ABI (`crates/wz-capi-pico/src/process_pool.rs:2162`, `REGION_MEMORY`), a mapping of its own where glibc serves a block that large by `mmap`, else inside K2 or K3; `HostPages` in the zenoh-c ABI (`crates/wz-capi-c/src/session/coop_engine.rs:1620`), a mapping of its own | this replacement |
+| K5 the state and the engine | where the tables take their memory on use, an allocation each apart from the arena (`tables-on-use` in `crates/wz-capi-coop/Cargo.toml`), and `OwnHandle` (`crates/wz-capi-coop/src/arena.rs:5053`) | this replacement |
+| K6 the buffers a link takes | in the pico ABI's form (`LinkSupply::OnUse`), `HeapBuffers`: a receive buffer and `LINK_TX_SLOTS` slots each link, taken of the allocator as the link opens (`crates/wz-runtime-coop/src/link_storage.rs:336`) | this replacement (A4) |
+| K7 the process pools and the tables taken on use | the ABI's object pools (`process_pool.rs`) and the on-use columns (`on_use::take_rows`) | the on-use answer, and `NH-coop` for the pools |
+| K8 the rest | what no class above takes | read case by case |
+
+### 8.2 Written or only reserved, read off the code
+
+- K4 with `HostPages`: fresh pages said zero (`ArenaMemory::reserves_zeroed`, `arena.rs:4722`),
+  laid over as they lie, so a row the session does not use is never written and never resident
+  (`arena.rs:4774`-:4780). Its `Size` is the reservation and its `Private_Dirty` the rows used.
+- K4 with `AllocatorMemory`: not said zero (`arena.rs:4755`-:4761), so the open writes every row
+  that must read empty (the head of a region, the tables of buffers) and no other. Whether the
+  rest is resident depends on where glibc found the block: a block of its own `mmap` is fresh
+  pages, one carved from K2 or K3 may lie on pages written before. This is the first suspect of
+  the gap: the pico ABI's arena, its tables written empty at the open, on the allocator.
+- K5 and `OwnHandle`: zeroed allocations (`take_block(layout, true)`, `arena.rs:5067`); glibc's
+  `calloc` writes the zeros of a block it carves from pages used before and not of a fresh one.
+- K6: each buffer zeroed as it is taken (`zeroed_bytes`, `records.rs:592`, :724), then written
+  by what the link reads and sends: a receive buffer up to the largest batch read, a slot up to
+  the largest frame sent.
+- zenoh-pico, the same classes: its transport's two buffers of 2,048 B at the open, its peers'
+  nodes of 248 B, its session's tables on use (section 2), all of the allocator, so in K2 or K3;
+  no arena, so no K4.
+
+### 8.3 What d9 is asked to measure
+
+Each item in the cells of R4, for wz and the reference product, at R4's moment:
+
+- **M1**: `/proc/<pid>/smaps` whole (every mapping's `Size`, `Rss`, `Private_Dirty`,
+  `Anonymous`, its permissions and its name), so the table of 8.1 is filled from one read.
+- **M2**: the allocator's own figures at the same moment (`malloc_info`, or `malloc_stats`
+  called from a debugger): how many arenas, each one's bytes in use and free, so K3 is split from
+  K2 and what glibc holds free from what the program holds.
+- **M3**: the threads (each one's stack mapping by its stack pointer) and the session's report of
+  its memory (`zext_session_get_memory`, its rows): the base and the bytes of the arena, so K4 is
+  found by address.
+- **M4**: R4 once more with `MALLOC_ARENA_MAX=1`, both products: K3's share as one figure.
+- **M5**: the anonymous figure with no face, one face and two faces taken: the share a face adds,
+  K6 and K7, apart from the open's.
+
+### 8.4 What follows from the split
+
+- A class written at the open that the session does not use (K4 on the allocator, K5's zeros) is
+  this replacement's to make reserved and not written: the arena on fresh pages in the pico ABI
+  too, with the rows laid over as they lie, as `HostPages` does in the zenoh-c ABI. That is a
+  step of its own after the measurement (A5, numbered when the figures are in).
+- A class that grows with the faces (K6) is A3's and A4's, whose rows lie in the arena from the
+  open: written only as a face uses them.
+- K1 goes to `ST`; K3, if it is the allocator's arenas of threads that allocate, is the allocations
+  after the open that this replacement deletes and the stack lane's thread count, read together.
