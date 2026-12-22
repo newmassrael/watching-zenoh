@@ -5,8 +5,10 @@ status = "not-started"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "link-pick-1221"
-# Estimated: -30 to -45 Ir a put (note 7); the conduit try send-pico.md named for SND-3.
+# Estimated: -30 to -45 Ir a put (note 7, note 11); the conduit try send-pico.md named for SND-3.
+# The way is a runtime whose conduit is a value of the lock its sender holds (Confined, no
+# tx-conduit-lock); the try stays where it can fail, and the group's marks stay (note 11).
 # The bytes are a guess until the completion table of note 8.
 estimate = [100, 400]
-deletes = ["TxRoute::push's try for a sender that holds its face's place", "SenderInside on that way"]
+deletes = ["TxRoute::push's try loop, its ConduitTake match and left where a conduit's try cannot fail", "TxRoute::write as a symbol of its own", "TxRoute::writer_gone on that way", "SenderInside's two stores on a unicast route whose try cannot fail"]
 after = ["LC-4"]

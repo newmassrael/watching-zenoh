@@ -231,3 +231,54 @@ What LC-4 deletes, by where each body lives today:
    (sections 3 and 7).
 2. Answered: the linked bytes of each body, by image (section 8).
 3. Answered: `ONE-put` is taken into LC-4's step (section 9).
+
+## 11. LC-5: the conduit reached by the holder of its face's place
+
+Where every value a link's session is lent is reached under one lock of the face's or the
+session's (`Confined<UnderFaceLocks>`, `Confined<UnderCoreLock>`, `crates/wz-capi-coop/src/form.rs`)
+and the conduit keeps no lock of its own (no `tx-conduit-lock`, which only `reader-never-waits`
+names and the zenoh-pico preset leaves off), the conduit is a value of the lock its sender already
+holds: `Confined::try_with` always runs its closure (`crates/wz-runtime-coop/src/sync.rs`, "No
+other thread reaches the value"). zenoh-pico takes one transmit lock a send
+(`vendor/zenoh-pico/src/transport/common/tx.c` @
+`ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`); the face's
+place is that lock in wz, and the conduit's take behind it is a second one that cannot fail.
+
+What `TxRoute::push` and `TxRoute::write` spend on that way, by the code at `9170b531147`:
+
+| body | what it does a message | read by | on the held way |
+|---|---|---|---|
+| `push`'s closure and `left` | wraps `write` with the deadline a wait behind a holder left (`tx-held-wait`) | the try loop's wait | deleted: no try fails, so nothing waits |
+| `push`'s match of `ConduitTake` and its loop | `Wait` takes, `Once` and `Try` try until free, `write.take()` through an `Option` | a lock that can be held | deleted: one take |
+| `push` as a call of its own | `inline(never)`, `write` its one callee, `FrameEmit`, `PushOn` and `Pushed` copied across both | the two callers sharing one body | merged: `write` is `push`'s body, one frame |
+| `SenderInside` in `write` | a relaxed store on take and on let go, the flag indexed by priority | a failed try (`push`), `GroupTx::sending` | kept for the group's route and the forms whose try can fail; not made on a unicast route whose try cannot |
+
+Deleted on that way: `TxRoute::push`'s try loop, its `ConduitTake` match and `left`;
+`TxRoute::write` as a symbol of its own (its one caller is `push`, which becomes its body);
+`SenderInside`'s two stores on a unicast route. Kept: the try for the forms whose conduit lock can
+be held (`tx-conduit-lock`, and a runtime whose `try_with` answers `None`), with `SenderInside`
+there; the group's marks, which `GroupTx::sending` reads to leave a group's input in its socket.
+
+How the build knows the way: the runtime states whether a conduit's try can fail, a constant of
+the lock kind beside `SENDS_END_IN_CALL` (`false` for `Confined`, `true` for the host's
+locks and for an own lock), and `push` takes the conduit once where it cannot, as it already does
+where `SENDS_END_IN_CALL` holds. No new body: the held way is the `Wait` arm `push` already has,
+made the only one there.
+
+Estimate, by the shares of section 6 (`push` 55, `write` 75 before LC-1): the closure, the take's
+match and loop and `left` some 15, the call and the copies of `FrameEmit`, `PushOn` and
+`Pushed` some 15 to 20, `SenderInside` some 5: -30 to -45 Ir a put, the low end the target as
+LC-1 and LC-2 measured half their estimates (section 8). Bytes: `push`'s loop and its wait
+(`writer_gone`, whose one caller it is, and its call of `room_within`) leave the images whose
+runtime is `Confined`;
+`TxRoute::push` 262 / 1,833 is the whole of section 8, less the one take that stays. RAM: none moves
+(`sending` stays for the group and the other forms).
+
+What the step must show besides its Ir and bytes: a test that a unicast send on a `Confined`
+runtime leaves the conduit's `sending` flag down while it writes, and one that a group's send
+raises it; the forms with `reader-never-waits` keep their try and its drop behind another sender
+(`bundle_tests::behind_a_holder_picos_profile_drops_at_once` and `tx_limits_tests`, run in a form
+whose try can fail).
+
+Asked of d9 before code: the per-line annotation of `TxRoute::push` and `TxRoute::write` on the
+LC-4 tip, to replace the shares above by measured lines.
